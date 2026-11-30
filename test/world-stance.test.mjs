@@ -970,3 +970,44 @@ test("CONTROL · a FIRST stance on untouched ground reports no `superseded` at a
   assert.equal(r.error, undefined);
   assert.equal(r.superseded, undefined, "nothing was said before, so nothing is superseded");
 });
+
+// ── POS-1295 (WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"): the words at the choice, and the ground unchanged ──
+
+test("POS-1295 · GROUND WELCOMED IS STILL REVISABLE, WITH NO GIFT STEP: it writes at once, opposed revises it; an accept on ground is refused, nothing written", async () => {
+  const w = await speak({ on: "gamma/well-inside", stance: "welcomed" });
+  assert.equal(w.recorded, undefined, "no terms on ground: a welcome on an edge is no gift");
+  assert.ok(w.seq != null, JSON.stringify(w));
+  const o = await speak({ on: "gamma/well-inside", stance: "opposed" });
+  assert.equal(o.superseded.stance, "welcomed", "latest wins on a ground edge");
+  const before = pen.rows().length;
+  await assert.rejects(speak({ on: "gamma/well-inside", stance: "welcomed", accept: { to: "gamma", act: "1" } }),
+    (e) => e.code === 422 && e.defect === "accept confirms a gift, and this call gives nothing"
+      && /gamma\/well-inside is not a thing of your house's that another household took or set down/.test(e.hint) && /nothing was written/.test(e.hint));
+  assert.equal(pen.rows().length, before, "nothing written");
+});
+
+test("POS-1295 · THE WORDS AT THE CHOICE: a thing's words say lend, give for good, ask back; nothing says every welcomed word is revisable", async () => {
+  const { THING_WORDS, wordCall, STANCE_TOOLS } = await import("../src/world-stance.mjs");
+  assert.equal(THING_WORDS, "neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement). Neutral and opposed can be changed while the thing is out; welcomed is final");
+  // the waiting line, as awaiting_your_word carries it
+  assert.equal(wordCall("keith/stool", "ana"), `household { do: "declare-stance-on", args: { on: "keith/stool", stance: "neutral" | "welcomed" | "opposed" } } — neutral lends it to ana (still yours; clears this), welcomed gives it to ana for good (cannot be undone: the door shows the terms and gives nothing until you confirm), opposed asks for it back (returns at the next settlement). Neutral and opposed can change while it is out; welcomed is final`);
+  // the schema's field and the act's description: ground and thing each named, and welcomed on a thing never "revisable"
+  const [tool] = STANCE_TOOLS;
+  const field = tool.inputSchema.properties.stance.description;
+  assert.match(field, /^ON A MARK OVER YOUR GROUND: .*Latest wins.* ON A THING OF YOURS ANOTHER HOUSEHOLD TOOK OR SET DOWN: neutral lends it \(still yours\); welcomed gives it to them for good \(cannot be undone: it answers the terms first, and gives only with accept\); opposed asks for it back \(returns at the next settlement\)\./);
+  assert.match(tool.description, /on a thing of your house's that another household took or set down.*welcomed gives it to them for good \(cannot be undone\).*welcomed is final\. So welcomed there first answers the gift's terms and writes nothing/);
+  assert.doesNotMatch(tool.description, /re-sites it|filed in your name|keeps canon where you put it/, "the retired POS-138 set-down words are gone");
+  assert.match(tool.inputSchema.properties.accept.description, /^CONFIRMS A GIFT, and nothing else/);
+  // the refusal of a word that is none of the three: scoped, and the thing's words beside it
+  await assert.rejects(speak({ on: "gamma/well-inside", stance: "welcome" }), (e) => e.code === 422
+    && /on a mark over your ground: .*all three are revisable, latest wins/.test(e.hint) && e.hint.includes(`On a thing of yours another household took or set down: ${THING_WORDS}.`));
+  // THE FALSIFIER OF THE COPY: no resident-facing text here says every word is revisable forever
+  for (const [what, text] of [["field", field], ["act", tool.description], ["waiting line", wordCall("a/b", "c")]])
+    assert.doesNotMatch(text, /revisable forever|All are revisable/i, what);
+});
+
+test("POS-1295 · THE TEACHING IS SCOPED: the response function's quotes are a ground edge's law, and a gift is named final beside them", () => {
+  const teach = stanceTeach(repo, { lateWelcome: LATE_WELCOME_SAYS });
+  assert.equal(teach.scope, "these quotes are a ground edge's law. On a thing of yours another household took or set down, welcomed gives it for good: final.");
+  assert.equal(teach.until_you_speak, UNTIL_YOU_SPEAK_SAYS, "the law's own sentence is quoted as it was, not rewritten");
+});
