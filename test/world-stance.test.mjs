@@ -1006,8 +1006,10 @@ test("POS-1295 · THE WORDS AT THE CHOICE: a thing's words say lend, give for go
     assert.doesNotMatch(text, /revisable forever|All are revisable/i, what);
 });
 
-test("POS-1295 · THE TEACHING IS SCOPED: the response function's quotes are a ground edge's law, and a gift is named final beside them", () => {
+test("POS-1295 · THE TEACHING IS SCOPED: the quotes and the after-publication advice are a ground edge's law, and a thing's three words say what each does", () => {
   const teach = stanceTeach(repo, { lateWelcome: LATE_WELCOME_SAYS });
-  assert.equal(teach.scope, "these quotes are a ground edge's law. On a thing of yours another household took or set down, welcomed gives it for good: final.");
+  assert.equal(teach.scope, "these quotes and after_it_is_published are a ground edge's law: on a mark over your ground, a stance is revisable, latest wins. On a thing of yours another household took or set down, neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement). Neutral and opposed can be changed while the thing is out; welcomed is final.");
+  for (const meaning of [/neutral lends it \(still yours\)/, /welcomed gives it to them for good \(cannot be undone\)/, /opposed asks for it back \(returns at the next settlement\)/, /after_it_is_published/])
+    assert.match(teach.scope, meaning);
   assert.equal(teach.until_you_speak, UNTIL_YOU_SPEAK_SAYS, "the law's own sentence is quoted as it was, not rewritten");
 });

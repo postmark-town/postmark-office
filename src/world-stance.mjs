@@ -291,9 +291,9 @@ export function stanceTeach(repo = WORLD_CLONE, { lateWelcome = null } = {}) {
   const said = responseFunctionSays(repo);
   return {
     ...said,
-    // SCOPED (POS-1295): the response function's quotes are a ground edge's law, so its "revisable" is never read onto a gift. Short,
-    // because the whole teaching answer is held under the connector's cap (CORE-95); the full terms ride wordCall and the schema.
-    scope: "these quotes are a ground edge's law. On a thing of yours another household took or set down, welcomed gives it for good: final.",
+    // SCOPED (POS-1295): the response function's quotes and the after-publication advice are a ground edge's law, so their "revisable"
+    // is never read onto a thing of yours that is out; there, the three words say what they do to who owns it (the agreed THING_WORDS).
+    scope: `these quotes and after_it_is_published are a ground edge's law: on a mark over your ground, a stance is revisable, latest wins. On a thing of yours another household took or set down, ${THING_WORDS}.`,
     after_it_is_published: {
       // The mark's body as the record holds it, handed in from the set
       // `stanceInbox` has already loaded — one `find` over an array in memory,

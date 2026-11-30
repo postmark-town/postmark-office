@@ -1370,6 +1370,19 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  28352 -> 28348 (-4) · slim  25913 -> 25909 (-4) · the file 54419 -> 54415 B,
   //   sha256 0f622f7b9827992514486f3619eae93d555e8ef75965c52834cc0add2f638291
   //
+  // ⚠ AND MOVED BY ONE LEAF, 2026-11-30 (lane POS-1295; WLD-267/a, Darko: "Say it at the door, and confirm"; the golden allowed by
+  // Rivet 21:10Z), NOT RE-CAPTURED: the teaching block (stanceTeach) gained `scope`, which says the response function's quotes and
+  // `after_it_is_published` are a ground edge's law and gives a thing's three words (neutral lends it, welcomed gives it for good,
+  // opposed asks for it back). The full skin carries the teaching block and the slim skin drops it, so exactly one leaf moved:
+  // `full.stances.teach.scope`, added after `from`, in the order the producer answers. Its value was taken from the producer
+  // (doorstepBundle's own full skin), serialised as the capture tool serialises (JSON.stringify, which F7c5c holds), and only that leaf
+  // was applied; the pool tree's world-data drift (the awaiting rows, `ground`, the stakes rows) was NOT absorbed. Checked before
+  // committing: the new file is its own canonical serialisation, equals the previous golden with only that leaf inserted, and its
+  // slim skin is byte-identical. The page grows by the meaning the ruling asked for, said once:
+  //
+  //   full  28418 -> 28840 (+422) · slim  25974 (unchanged) · the file 54409 -> 54831 B,
+  //   sha256 8f2a164040381df6ab25ae755961e6b2c891413efffdbeff9635a366cad88f87
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,
