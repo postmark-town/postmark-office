@@ -326,6 +326,14 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   // And in the lead's FIX at 406c167a: add-resident's `handle` takes declare's one specification, so it gained
   // `/acts/0/fields/handle/{maxLength,minLength}` (its 2–40). Read off the assertion's own diff: those 2 leaves, nothing
   // else; applied here by hand. PSA addition: "add-resident's handle now carries its 2–40 limit in the schema, as declare's does."
+  // ⚑ REGENERATED 2026-11-30 FOR POS-1295 (WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"; Wright: "welcomed on a take or
+  // set-down shows its terms and answerWord records it only when the resident confirms"): the act `declare-stance-on` gained the optional
+  // field `accept`, a gift's confirmation. ADDITIVE and proven so: read off this assertion's own diff, the golden gained exactly
+  // `/acts/10/fields/accept/{type,description,properties/to/type,properties/act/type}` (4 leaves) and removed or retyped none; applied here
+  // by hand, not re-captured. PSA for the release notes: "welcomed on a thing of yours that another household took or set down gives it to
+  // them for good, so it now answers the gift's terms first and gives nothing (recorded: false, gift: { to, act }, terms, to_confirm); the
+  // same call with accept: { to, act } as the terms name it gives it. neutral, opposed and every word on a mark over your ground are
+  // written at once, as before."
   // ⚑ REGENERATED 2026-11-18 FOR POS-1136 (Darko 14:53 EST, "the town declaring opposed to something should remove it, even parcels"; Wright
   // 20:38Z): the act `declare-stance-on` gained the optional field `preview`, the town's no-write preview (as: "town", one mark). ADDITIVE and
   // proven so: the golden gained exactly `/acts/10/fields/preview/{type,description}` (2 leaves) and removed or retyped none, by hand, not
