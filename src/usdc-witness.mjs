@@ -38,29 +38,89 @@
 export const INTAKE = "0x2a273b0e5D0648DfF9B9ED7a4A5041E6762b8C78".toLowerCase();
 export const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913".toLowerCase(); // native USDC on Base
 export const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-export const RPCS = ["https://mainnet.base.org", "https://base.publicnode.com", "https://1rpc.io/base"];
+// POS-1080: the fourth, https://base.gateway.tenderly.co, joined on 2026-12-02 after it answered a watch-shaped read (the USDC Transfer
+// topic to the intake address, an 800-block inclusive range) with no credential, and an unfiltered 800-block read of the same range
+// returned 8,217 logs from its first block to its last. 1rpc.io/base refuses a range over 50 blocks ("eth_getLogs is limited to 0 - 50
+// blocks range"), which `baseRpc` now answers in pieces of that limit instead of failing the whole read over.
+export const RPCS = ["https://mainnet.base.org", "https://base.publicnode.com", "https://1rpc.io/base", "https://base.gateway.tenderly.co"];
 export const MIN_CONF = 12;
 
 export const TXHASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
-// The real chain, tried across the three public Base RPCs in order — the CLI's
-// own fallback, unchanged. Injected as `rpc` so a falsifier never needs a network.
+// The most pieces one provider's range refusal is ever answered with. 800 blocks at 10 is 80; a limit that would need more is a
+// provider that cannot serve this read, and the next one is asked instead.
+export const GETLOGS_MAX_PIECES = 100;
+
+// The limit a provider's own refusal names: "eth_getLogs is limited to 0 - 50 blocks range" (1rpc), "up to a 10 block range"
+// (blastapi), "ranges over 100 blocks are not supported" (drpc). Only an eth_getLogs error that talks about a block range counts, and
+// only a number written next to "block(s)"; anything else (a lagging node's "block range extends beyond current head block", a rate
+// limit) is an ordinary failure and the next provider is asked.
+export function rangeLimitOf(message) {
+  const m = String(message ?? "");
+  if (!/range|limit/i.test(m)) return null;
+  const n = /(\d+)\s*-?\s*blocks?\b/i.exec(m);
+  const limit = n ? Number(n[1]) : 0;
+  return Number.isSafeInteger(limit) && limit >= 1 ? limit : null;
+}
+
+const hexBlock = (b) => (/^0x[0-9a-fA-F]+$/.test(String(b)) ? BigInt(b) : null);
+
+async function post(url, method, params, { timeoutMs, fetchImpl }) {
+  const r = await fetchImpl(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await r.json();
+  if (j.error) throw new Error(j.error.message);
+  // a log query's answer is a list; anything else is not a complete answer, and the next provider is asked
+  if (method === "eth_getLogs" && !Array.isArray(j.result)) throw new Error("eth_getLogs answered something that is not a list of logs");
+  return j.result;
+}
+
+// One provider's refusal of a range, answered in pieces of the limit it named. Inclusive pieces (lo .. lo+N-1) cover the whole
+// range with no hole and no shared boundary, every other part of the filter rides each piece unchanged, and ANY piece failing
+// fails this provider whole: the pieces are never returned as a partial answer. Bounded: one limit, one pass, no re-splitting.
+async function getLogsInPieces(url, params, limit, opts) {
+  const [filter, ...rest] = params;
+  const from = hexBlock(filter?.fromBlock), to = hexBlock(filter?.toBlock);
+  if (from === null || to === null || to < from) throw new Error(`cannot split eth_getLogs over ${filter?.fromBlock}..${filter?.toBlock}`);
+  const step = BigInt(limit);
+  if ((to - from) / step + 1n > BigInt(GETLOGS_MAX_PIECES)) throw new Error(`this range is more than ${GETLOGS_MAX_PIECES} pieces of ${limit} blocks`);
+  const out = [];
+  for (let lo = from; lo <= to; lo += step) {
+    const hi = lo + step - 1n > to ? to : lo + step - 1n;
+    const logs = await post(url, "eth_getLogs", [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }, ...rest], opts);
+    for (const l of logs) {
+      const b = hexBlock(l?.blockNumber);
+      if (b === null || b < lo || b > hi) throw new Error(`a log outside the piece ${lo}..${hi} came back`);
+      out.push(l);
+    }
+  }
+  return out;
+}
+
+// The real chain, tried across the public Base RPCs in order — the CLI's own fallback. Injected as `rpc` so a falsifier never
+// needs a network.
+//
+// POS-1080: a provider that REFUSES an eth_getLogs range and names its limit is asked again in pieces of that limit (above); every
+// other call, and every other failure, is exactly what it was. When every provider has failed, ALL of their errors are on the
+// thrown error (`.failures`, and joined in its message), not only the last one's.
 export async function baseRpc(method, params, { urls = RPCS, timeoutMs = 15000, fetchImpl = fetch } = {}) {
-  let lastErr;
+  const opts = { timeoutMs, fetchImpl };
+  const failures = [];
   for (const url of urls) {
     try {
-      const r = await fetchImpl(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const j = await r.json();
-      if (j.error) throw new Error(j.error.message);
-      return j.result;
-    } catch (e) { lastErr = e; }
+      try { return await post(url, method, params, opts); }
+      catch (e) {
+        const limit = method === "eth_getLogs" ? rangeLimitOf(e?.message) : null;
+        if (limit === null) throw e;
+        return await getLogsInPieces(url, params, limit, opts);
+      }
+    } catch (e) { failures.push(`${url}: ${e?.message ?? e}`); }
   }
-  throw new Error(`all RPCs failed: ${lastErr?.message ?? lastErr}`);
+  throw Object.assign(new Error(`all RPCs failed: ${failures.join("; ")}`), { failures });
 }
 
 // THE TOWN CANNOT SEE BASE (POS-617). The payer reads the town's own sentence;
@@ -68,7 +128,7 @@ export async function baseRpc(method, params, { urls = RPCS, timeoutMs = 15000, 
 // the answer, where it would read as something about their payment.
 export const BASE_BLIND = "the town cannot reach Base right now — this says nothing about your payment; try again shortly";
 function blind(e, txhash) {
-  console.error(`[usdc-witness] Base unreadable for ${txhash}: ${String(e?.message ?? e).slice(0, 300)}`);
+  console.error(`[usdc-witness] Base unreadable for ${txhash}: ${String(e?.message ?? e).slice(0, 1200)}`);   // POS-1080: room for every attempted provider's error
   return { verified: false, unreadable: true, refused: BASE_BLIND, txhash };
 }
 

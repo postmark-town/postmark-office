@@ -113,10 +113,10 @@ import { readJournal as readUsdcJournal, appendJournal as appendUsdcJournal } fr
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Public Base RPCs cap an eth_getLogs range; 800 blocks is well inside every
-// one of the three the witness falls back across, and Base's ~2s blocks make
-// that ~27 minutes of chain per call — comfortably more than the 10-minute
-// timer needs on an ordinary run.
+// Public Base RPCs cap an eth_getLogs range, and not at one number: 800 blocks is inside the caps of mainnet.base.org, publicnode and
+// tenderly, but 1rpc.io refuses anything over 50 (POS-1080). The witness's `baseRpc` answers such a refusal by re-reading that
+// provider's range in pieces of the limit it names, so this span stays the LOGICAL read: one 800-block scan, complete or failed.
+// Base's ~2s blocks make it ~27 minutes of chain per scan — comfortably more than the 10-minute timer needs on an ordinary run.
 export const MAX_SPAN = 800;
 // A cold start (or a box that was down) should catch up, not stampede: one run
 // reads at most ~24h of chain and leaves the rest for the next tick.
@@ -495,7 +495,7 @@ export async function watch({
   } catch (e) {
     // the cursor is the caller's and it is untouched: this throws before any of
     // it is computed, so a chain the town cannot reach costs it nothing but a tick
-    throw new Error(`the town cannot reach Base right now (${String(e.message ?? e).slice(0, 160)}) — nothing was read, and the cursor has not moved`);
+    throw new Error(`the town cannot reach Base right now (${String(e.message ?? e).slice(0, 1200)}) — nothing was read, and the cursor has not moved`);
   }
 
   // Only blocks buried at least minConf deep are ever crossed. The door refuses
