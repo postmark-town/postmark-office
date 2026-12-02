@@ -27,6 +27,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { openDynamic } from "../src/dynamic-store.mjs";
 import { markRecord } from "../src/mark-record.mjs";
@@ -103,6 +104,7 @@ export const ringToFile = (pts, origin) => pts.map((p) => [p[0] - (origin?.x ?? 
   g("config", "user.name", "seed");
   g("add", "-A");
   g("commit", "-qm", "canon");
+  pinFixtureWorld(repo);   // POS-1078: each stand-in World is one the office has pinned
   return { root, repo, dbPath, git: (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
 }
 

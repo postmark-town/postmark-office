@@ -147,14 +147,14 @@ test("the crossing PAYS AND SEALS the saved decisions through its docket before 
   const real = cross(b, { SEAL_PAID: "1" });
   assert.equal(real.res.status, 0, why(real));
   const [seal] = real.stubs.filter((l) => l.startsWith("settlement-seal "));
-  assert.match(seal, /^settlement-seal --through 213 --town-clone \S+ --town-returns$/);
+  assert.match(seal, /^settlement-seal --through 213 --town-clone \S+ --world-repo \S+ --town-returns$/, "the World clone its preflight rebuilds the verdict in (POS-1292)");
   assert.ok(real.stubs.indexOf(seal) < real.stubs.findIndex((l) => l.startsWith("settlement-printout print")), "sealed before it prints");
   assert.deepEqual(real.receipt.seal.sealed.map((s) => [s.window, s.settlement, s.town_return?.id]), [[213, 214, "town-return:S214"]], "the receipt names what it paid, under the town's once-only id");
   assert.match(real.res.stderr, /\[settlement-auto\] seal: S214 \(paid 2✦\)/);
   const zero = cross(b, { SETTLEMENT_DRY: "0" });
-  assert.match(zero.stubs.find((l) => l.startsWith("settlement-seal ")), /^settlement-seal --through 213 --town-clone \S+$/, "SETTLEMENT_DRY=0: no writer, the gate alone decides");
+  assert.match(zero.stubs.find((l) => l.startsWith("settlement-seal ")), /^settlement-seal --through 213 --town-clone \S+ --world-repo \S+$/, "SETTLEMENT_DRY=0: no writer, the gate alone decides");
   const dry = cross(b, { SETTLEMENT_DRY: "1" });
-  assert.match(dry.stubs.find((l) => l.startsWith("settlement-seal ")), /^settlement-seal --through 213 --town-clone \S+ --dry-run$/, "DRY: nothing paid or sealed");
+  assert.match(dry.stubs.find((l) => l.startsWith("settlement-seal ")), /^settlement-seal --through 213 --town-clone \S+ --world-repo \S+ --dry-run$/, "DRY: nothing paid or sealed");
   assert.equal(dry.receipt.seal.status, "dry");
 });
 

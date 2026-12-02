@@ -259,6 +259,26 @@ export const EMITS = Object.freeze({
 export const recordKindOf = (kind) => (kind === "predicated" || kind === "predicate" ? "predicate" : kind);
 
 /**
+ * WHICH KEYS OF A RECORD ARE AUTHORED FRONTMATTER — the one rule, asked by the writer below and by the
+ * amendment's loss warning (amendment-loss.mjs), so "what a replacement keeps" and "what a replacement
+ * would delete" cannot disagree about what an authored line is (POS-1284).
+ *
+ * `named` is `RECORD_FIELDS` in grammar order; `passed` is every other key that is not underscore-prefixed,
+ * not `DERIVED` and admitted by its `EMITS` rule, alphabetical. A key is present when it is not
+ * undefined, null or the empty string: `false` and `0` are present. The body is not a frontmatter key.
+ */
+export function authoredFields(record) {
+  const written = (k) => record[k] !== undefined && record[k] !== null && record[k] !== ""
+    && (!(k in EMITS) || EMITS[k](record[k], record));
+  const named = RECORD_FIELDS.filter(written);
+  const passed = Object.keys(record)
+    .filter((k) => !RECORD_FIELD_SET.has(k) && !k.startsWith("_") && !DERIVED_SET.has(k))
+    .filter(written)
+    .sort();
+  return { named, passed };
+}
+
+/**
  * A mark record's bytes: frontmatter, then the body, then one trailing newline.
  *
  * A field that is undefined, null or the empty string is OMITTED rather than
@@ -309,13 +329,7 @@ export const recordKindOf = (kind) => (kind === "predicated" || kind === "predic
  * one fewer stated property broken.
  */
 export function markRecord(record, body) {
-  const written = (k) => record[k] !== undefined && record[k] !== null && record[k] !== ""
-    && (!(k in EMITS) || EMITS[k](record[k], record));
-  const named = RECORD_FIELDS.filter(written);
-  const passed = Object.keys(record)
-    .filter((k) => !RECORD_FIELD_SET.has(k) && !k.startsWith("_") && !DERIVED_SET.has(k))
-    .filter(written)
-    .sort();
+  const { named, passed } = authoredFields(record);
   const last = named[named.length - 1] === "version" ? named.pop() : null;
   const fm = [...named, ...passed, ...(last ? [last] : [])]
     .map((k) => `${k}: ${fmtVal(record[k])}`).join("\n");

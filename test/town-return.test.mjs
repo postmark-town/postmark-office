@@ -36,6 +36,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { pinnedTown } from "./helpers/pinned-town.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, git } from "./helpers/settlement-seed.mjs";
@@ -101,7 +102,7 @@ test("THE BOX'S CALLERS: settlement-auto.sh passes the flag only with SETTLEMENT
   const guard = auto.split("\n").find((l) => l.includes('TOWN_RETURNS="--town-returns"'));
   assert.equal(guard?.trim(), 'if [ -z "${SETTLEMENT_DRY+set}" ]; then TOWN_RETURNS="--town-returns"; fi');
   // POS-1025/d: the writer's call is the seal step's, which pays each saved decision's returns before it seals it
-  assert.match(auto, /settlement-seal\.mjs" \\\n[^\n]*--town-clone "\$TOWN" \$SEAL_DRY_FLAG \$TOWN_RETURNS\)/, "the real call carries it");
+  assert.match(auto, /settlement-seal\.mjs" \\\n[^\n]*--town-clone "\$TOWN" --world-repo "\$CLONE" \$SEAL_DRY_FLAG \$TOWN_RETURNS\)/, "the real call carries it (and the World clone its preflight rebuilds the verdict in, POS-1292)");
   assert.ok(auto.indexOf("settlement-seal.mjs") < auto.indexOf("settlement-printout.mjs\" print"), "paid and sealed before anything prints");
   const seal = readFileSync(join(ROOT, "world2", "tools", "settlement-seal.mjs"), "utf8");
   assert.match(seal, /townReturnWrite\(\{ flag: process\.argv\.includes\("--town-returns"\), env: process\.env \}\)/, "and the tool asks the flag and the environment again");
@@ -196,6 +197,7 @@ git(ENGINE, "init", "-q");
 git(ENGINE, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
 git(ENGINE, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine: the town's return, WLD-203's shape");
 const LAW = git(ENGINE, "rev-parse", "HEAD");
+pinFixtureWorld(ENGINE);   // POS-1078: the stand-in engine is one the office has pinned (its law_sha runs its own code)
 
 // The scratch town: the office's pinned tools (the POS-1139 code), a test key.
 const SHED = "bo/shed", NAME = "bo/shed-name";

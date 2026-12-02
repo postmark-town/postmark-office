@@ -157,7 +157,8 @@ test("--verify over a settlement with a limit: the derivation applies the limit,
   const digest = await settle({ parcels });
   const verify = () => {
     const r = spawnSync(process.execPath, [join(WORLD, "..", "world2", "tools", "world-snapshot.mjs"), "--verify", "--window", "501", "--world-repo", WORLD],
-      { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api") } });
+      // WORLD_PINS_DIR: the World pins in force (POS-1078: the suite's own), handed to the verify as the box hands it the office's
+      { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api"), WORLD_PINS_DIR: process.env.WORLD_PINS_DIR } });
     return `${r.stdout}\n${r.stderr}`;
   };
   // A fold an office kept before this code: the cleared World, no limit applied.

@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 import { openDynamic } from "../src/dynamic-store.mjs";
 import {
@@ -606,6 +607,7 @@ test("the guards read the STORE — the live layer answers slug collision and ho
 // a worktree lease, two locks and a commit to write one.
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 
 // ── THE DOOR TESTS RUN AGAINST THE RECORD NOW (G1 / POS-156) ───────────────
 //

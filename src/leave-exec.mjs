@@ -31,7 +31,10 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
+import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
+import { amendmentLossAnswer, lossOf, recordTextOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, on this lane's answers too
 import { ensureDraftCheckout } from "./world-branches.mjs";
+import { importWorldToolAtHead, isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { isDroppedUnitMark } from "./world-stacks.mjs";
 import { extendsFromMarks, isSited } from "./world-grants.mjs"; // the kind rung (LOGOS v2, O1)
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
@@ -88,7 +91,18 @@ async function main() {
 
   const tools = join(CLONE, "tools");
   const tEngine = performance.now();
-  const foldMod = await import(pathToFileURL(join(tools, "marks-fold.mjs")));
+  // POS-1078 /a /c: the clone's working marks-fold (the code this door ran before) under the World pins' at rule at the
+  // clone's HEAD (src/world-tool.mjs § worldToolAtHead): the working files must be HEAD's; HEAD inside the pins' history (a
+  // parked draft cut before the pin, too) runs its own code as before; a later HEAD runs the pinned copy, or stops here by
+  // name, before any checkout or write: the door answers the office's own words under `503 world-pin-mismatch`, as the
+  // town's exec doors answer theirs, and the World's sentence goes to stderr (the office's log), never into the answer.
+  let foldMod;
+  try { foldMod = await importWorldToolAtHead(CLONE, "marks-fold.mjs"); }
+  catch (e) {
+    if (!isWorldPinStop(e)) throw e;
+    const a = worldPinStopAnswer(e);
+    return err(a.code, a.defect, a.hint);
+  }
   const { loadMarks, containmentParents, containmentParentOf, placementParent, worldRootOf,
           PARCEL_EXTENT_M,
           worldToFile, ringToFile, COORDS_FIELD, COORDS_RELATIVE } = foldMod;
@@ -350,8 +364,16 @@ async function main() {
     const framing = marks.find((m) => m._dir && resolve(m._dir) === resolve(parentDir));
     return framing?.at ?? null;
   };
+  // AN AMEND KEEPS A MARK'S ENTRY AND A DOOR'S FIELDS (POS-1238; door-class.mjs § keptDoorFields): what it does not send is
+  // the prior record's, so new words on a door never delete where it leads. The door law is the checkout's own, when it has one.
+  let kept = {};
+  if (amending) {
+    let law = null;
+    try { law = await import(pathToFileURL(join(CLONE, "tools", "door-law.mjs")).href); } catch { law = null; }
+    kept = keptDoorFields(p, priorRec, { law });
+  }
   // a new description writes `kind: predicate` (W2's rename, WLD-73 G10); the parent check above reads either form
-  const fileRec = { ...p, kind: recordKindOf(p.kind) };
+  const fileRec = { ...p, ...kept, kind: recordKindOf(p.kind) };
   if (relativeTree) {
     const origin = frameOrigin();
     if (origin) {
@@ -373,6 +395,13 @@ async function main() {
   // serialization is how two eras come to disagree about the same declaration
   // in a way that still parses.
   const record = markRecord(fileRec, p.body);
+
+  // POS-1284 — what this amendment deletes, named on the preview and the written answer alike: the prior
+  // mark.md's authored frontmatter and body against what `record` keeps. Unreadable prior text is `null`, not [].
+  const priorRecord = amending ? recordTextOf(oldRecord) : null;
+  const lossWords = amending
+    ? amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null)
+    : {};
 
   // ── PREVIEW (founder-ruled 2026-09-14, postmark#2692): every guard above has
   // run and the record is composed; a preview answers where it would nest, by
@@ -396,7 +425,7 @@ async function main() {
       : null;
     return answer({ preview: true, id, kind: p.kind, parent, ...(relations ?? {}), would: amending ? "amend" : "leave",
       dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), at: p.at ?? null, extent: p.extent ?? null, branch,
-      ...(amending ? { amended: true, moved: amendMoves } : {}),
+      ...(amending ? { amended: true, moved: amendMoves, ...lossWords } : {}),
       nothing_written: "a preview: no file, no commit, no push — leave the mark without preview: true to write it" });
   }
 
@@ -442,7 +471,7 @@ async function main() {
   // (issue #5 §1), and a resident reading the answer learns the same thing.
   answer({ id, dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), parent: parentId, ...(relations ?? {}), kind: p.kind,
            at: p.at ?? null, extent: p.extent ?? null, branch, commit, pushed, push_error,
-           ...(amending ? { amended: true, moved: amendMoves,
+           ...(amending ? { amended: true, moved: amendMoves, ...lossWords,
              superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next crossing" } : {}) });
 }
 

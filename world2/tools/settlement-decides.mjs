@@ -82,6 +82,8 @@ export async function worldRulesAt(worldRepo, lawSha) {
       || typeof kind.holdOnlyChange !== "function" || typeof standing.townOwned !== "function")
       return { rules: null, reason: `the law at ${lawSha.slice(0, 12)} lacks the unpublish rule (unpublish-verdict, mark-kind or mark-standing)` };
     return { rules: { unpublishVerdict: verdict.unpublishVerdict, rowClassOf: verdict.rowClassOf ?? ((c) => (c === "market" ? "commons" : c)),
+      // WLD-51 G2: a commons AND a home row are candidates and the walk decides; the rule's own list, read at the pinned law
+      isCandidateRow: verdict.isCandidateRow ?? ((e) => e?.class === "commons" || e?.class === "home"),
       isHeld: kind.isHeld, holdOnlyChange: kind.holdOnlyChange, townOwned: standing.townOwned }, reason: null };
   } catch (e) {
     return { rules: null, reason: `the unpublish rule at the pinned law ${lawSha.slice(0, 12)} could not be read from ${worldRepo}: ${String(e?.message ?? e).slice(0, 160)}` };
@@ -262,7 +264,10 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   // ── the commons unpublish: the world's rule, at the pinned law ──
   const unchecked = [];
   const unpublishSlugs = [];
-  const candidates = [...before.values()].filter((e) => e.class === "commons" && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  // POS-1293: the World's own candidate list (commons and home, WLD-51 G2), so a home row now walking market is asked the walk too;
+  // its standing, held state, backing and path still decide. Unread rules keep the commons-only list the receipt always named.
+  const isCandidate = rules?.isCandidateRow ?? ((e) => e.class === "commons");
+  const candidates = [...before.values()].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const escrow = candidates.length ? await escrowPresenceAt(q, { townSha }) : new Map();
   if (candidates.length) {
     const { rows: standingRows } = await q(
@@ -324,8 +329,10 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
       const handOff = prior ? rules.holdOnlyChange(recordOf(prior), recordOf(row)) : false;
       if (handOff) {
         // A HAND-OFF IS NOT A PUBLICATION (POS-688): the row stays what it was, and founding estate stays out
-        // of it. A DROP onto ground takes the class its new place walks (D4 step 3).
-        const dropped = rules.isHeld({ held_by: prior.data?.held_by ?? null }) && !rules.isHeld({ held_by: row.data?.held_by ?? null });
+        // of it. A DROP onto ground takes the class its new place walks (D4 step 3). A drop is a hand-off that ends unheld: from
+        // hands, or (POS-1293) between two unheld snapshots, where the take and the set-down both fell between them and what the
+        // rule saw is the owner that changed (holdOnlyChange asks it of two unheld records). A take alone ends held: not a drop.
+        const dropped = !rules.isHeld({ held_by: row.data?.held_by ?? null });
         registry.hand_offs.push(row.slug);
         if (!was || !dropped || was.class === cls) continue;
       } else if (was && was.class === cls && !was.stale) { registry.unchanged += 1; continue; }

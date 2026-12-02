@@ -775,7 +775,7 @@ export function markStanding(mark, byId) {
  * the set. So an `only` naming a slug that is not among `rows` throws here, where
  * the mistake is, instead of passing quietly through a gate.
  */
-export function computeStanding(rows, { only = null, containment = null, houseOf = null, classes = null } = {}) {
+export function computeStanding(rows, { only = null, containment = null, houseOf = null, classes = null, ownerHouseOf = null } = {}) {
   const records = rows.map(recordOf);
   // ── ONE HOUSE, WHICHEVER SPELLING ITS ROW WAS STORED UNDER (2026-09-30) ────
   //
@@ -790,6 +790,19 @@ export function computeStanding(rows, { only = null, containment = null, houseOf
   // the string walk it always was, which is what the checkout-side falsifier
   // compares against.
   if (typeof houseOf === "function") for (const r of records) r._cred = houseOf(r._cred) ?? r._cred;
+  // ── A THING OWNED APART FROM ITS MAKER STANDS IN ITS OWNER'S HOUSEHOLD (POS-688 D-O2; POS-1293) ──
+  //
+  // marks-fold.mjs § the preamble: `mk._cred = credHh(ownedBy(mk) ?? mk.household)` — "its ground is judged by whoever has the
+  // say". `marks.owner`/`household` stay the MAKER's (authorship and the amend's authority are the maker's); the recorded
+  // `data.owned_by` is the ground-standing credential and nothing else. `ownerHouseOf` is handle → live house key (materialize.mjs §
+  // recomputeStanding builds it from the current resolver, `solo:<handle>` for a handle no house holds, as the fold's credHh does);
+  // absent, the walk is the maker's, as it always was. The same slug and household as every other row of `rows`: no row is added.
+  if (typeof ownerHouseOf === "function") {
+    for (const [i, row] of rows.entries()) {
+      const owned = row.data?.owned_by;
+      if (typeof owned === "string" && owned.trim()) records[i]._cred = ownerHouseOf(owned.trim()) ?? records[i]._cred;
+    }
+  }
   const byId = new Map();
   for (const r of records) if (!byId.has(r.id)) byId.set(r.id, r);
 

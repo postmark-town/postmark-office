@@ -329,6 +329,48 @@ test("the house and needs-you answer through the store's index as they did over 
   }
 });
 
+test("#4759: date-only lists include the UTC midnight day in counts and pages", async (t) => {
+  if (skip) return t.skip(skip);
+  const base = offices.switched.base;
+  const cases = [
+    { route: "residents", field: "handle", day: "2026-07-01", offsetMidnight: "2026-06-30T19:00:00-05:00",
+      expected: ["illuminator", "wright"] },
+    { route: "letters", field: "id", day: "2026-07-02", offsetMidnight: "2026-07-01T19:00:00-05:00",
+      until: "2026-07-03", expected: ["limen-2026-07-03-to-wright-the-return", "wright-2026-07-02-to-limen-the-reading"] },
+  ];
+  for (const { route, field, day, offsetMidnight, until, expected } of cases) {
+    const params = new URLSearchParams({ limit: "1" });
+    if (until) params.set("until", until);
+    const get = () => fetch(`${base}/${route}?${params}`);
+    const page = async (offset) => {
+      params.set("offset", String(offset));
+      const response = await get();
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    for (const since of [day, `${day}T00:00:00Z`, offsetMidnight]) {
+      params.set("since", since);
+      const first = await page(0);
+      const second = await page(first.next_offset);
+      assert.deepEqual([first.total, first.next_offset, second.total, second.complete], [2, 1, 2, true], since);
+      assert.deepEqual([first[route][0][field], second[route][0][field]], expected, since);
+    }
+    params.set("since", `${day}T00:00:01Z`);
+    const later = await page(0);
+    assert.equal(later.total, 1);
+    assert.equal(later[route][0][field], expected[0]);
+    if (until) {
+      params.set("since", `${day}T00:00:00Z`);
+      params.set("until", day);
+      const inclusive = await page(0);
+      assert.equal(inclusive.total, 1);
+      assert.equal(inclusive[route][0][field], expected[1]);
+    }
+    params.set("since", "yesterday");
+    assert.equal((await get()).status, 422);
+  }
+});
+
 test("the roster memo follows the store's head: a new ingest's residents are on the roll", async (t) => {
   if (skip) return t.skip(skip);
   store.__resetRosterForTest();

@@ -32,6 +32,7 @@ import {
   // draftDeltaForKey is reached through world2-guards' guardedDraftsForKey, which unions it with the record (POS-5 slice 1; the sqlite draftsForKey went with dynamic.db, POS-269)
   draftBranch,
   engineDirAt,
+  importBlessedWorldTool,
   importEngineAt,
   mainRef,
   publishedSkeleton,
@@ -39,12 +40,14 @@ import {
   readAtRef,
   resolvedWorldHousehold,
 } from "./world-branches.mjs";
+import { WORLD_MODULES, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
 import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
-import { guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentLossAnswer, journalLoss } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
@@ -147,7 +150,14 @@ function engineDir() {
   return engineDirAt(WORLD_CLONE);
 }
 
-const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", file)));
+// THE TWO NEXT TO THE STORE, UNDER THE WORLD PINS (POS-1078 /a, Darko 2026-11-16: "Only the store ones"; /c, 2026-11-30).
+// marks-fold.mjs and consent.mjs load from the blessing under the at rule (world-branches.mjs § importBlessedWorldTool): a
+// blessing inside the pins' history runs its own code as before, a later one runs the pinned copy, and one whose copy differs
+// stops by name (WORLD_PIN_MISMATCH), which a caller never reads as "an older engine". The other modules load from the
+// blessing as before (accepted as they are, POS-1078 /a).
+const engineImport = (file) => WORLD_MODULES.includes(file)
+  ? importBlessedWorldTool(WORLD_CLONE, file)
+  : import(pathToFileURL(join(engineDir(), "tools", file)));
 
 // IS THIS A SPARK? THE WORLD'S ANSWER, NEVER THE OFFICE'S (POS-1035, placement A; World #391 at 3dee06d4). The World owns the
 // spark class and its place rules: `tools/mark-kind.mjs § isSparkIn` over the class index of the marks in hand. An engine that
@@ -155,9 +165,9 @@ const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", f
 // never placed by a rule this office made up. `sparkWorld()` hands back the engine's spark helpers too, or null.
 async function sparkWorld() {
   try {
-    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch(() => ({}))]);
+    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch((e) => { if (isWorldPinStop(e)) throw e; return {}; })]);
     return typeof mk.isSparkIn === "function" ? { mk, sp, fold } : null;
-  } catch { return null; }
+  } catch (e) { if (isWorldPinStop(e)) throw e; return null; }   // POS-1078: a pin stop stops, it is never "no spark class here"
 }
 /**
  * ONE ROOM'S PLACE, THE WORLD'S ONE RULE (POS-1035; WLD-173-v1, tools/spark.mjs § roomsPlace): `[bounds]` of exactly one room →
@@ -200,6 +210,26 @@ async function sparkByWorld(m, marks) {
   const w = await sparkWorld();
   if (!w) return false;
   try { return w.mk.isSparkIn(m, typeof w.mk.kindIndexOf === "function" ? w.mk.kindIndexOf(marks ?? []) : null) === true; } catch { return false; }
+}
+
+/**
+ * IS THIS CLASS A SPARK, AS THREE ANSWERS (POS-1216): `true` (the World's selector says spark), `false` (CONFIRMED not a spark: the class's own
+ * node is in the canonical class index the chain is read from, or it is one of the World's standing words), or `null` (NOT READ: the engine
+ * or its selector could not be loaded, or the roster's class has no node in the class data in hand, so its chain cannot answer and the
+ * selector's fallback would call it non-spark by its place alone). `sparkByWorld` above keeps its two answers for every other asker, which
+ * is the only place unread has always meant "no"; a guard that must never admit a spark asks THIS. The World stays the authority: nothing
+ * here lists a class or classifies one itself. `world` is injectable for the tests only.
+ */
+export async function sparkClassAnswer(klass, marks, { world = sparkWorld } = {}) {
+  let w;
+  try { w = await world(); } catch { return null; }
+  if (!w?.mk || typeof w.mk.isSparkIn !== "function") return null;
+  try {
+    const idx = typeof w.mk.kindIndexOf === "function" ? w.mk.kindIndexOf(marks ?? []) : null;
+    if (w.mk.isSparkIn({ kind: String(klass) }, idx) === true) return true;
+    if (w.mk.STANDING_WORDS instanceof Set && w.mk.STANDING_WORDS.has(String(klass))) return false;
+    return idx?.byName instanceof Map && idx.byName.has(String(klass)) ? false : null;
+  } catch { return null; }
 }
 
 async function mods() {
@@ -404,8 +434,9 @@ export function sightedWorld(w, { verbs, handle = null, stack = [], key = null, 
 //      inside with the lens or without it, which is no stranger's view (the review of 9726ffb1, finding A). A
 //      household that owns a closed place, or has a resident inside one, is told nothing though the lens moved
 //      nothing for it.
-// "Closed place", not "door": `entry` (how a mark is entered, a door's `into` included) is a property of every
-// mark (the-town/mark-entry) and hides nothing; only the dungeon class closes a place, and only an admin
+// "Closed place", not "door": `entry` (how a mark is received: its word and its terms) is a property of every
+// mark (the-town/mark-entry), and a door's `into`, `lands_at` and `requires` are door's own (the-town/door,
+// WLD-253); none of them hides anything. Only the dungeon class closes a place, and only an admin
 // household may make one (LOGOS/classes.md § Admin households may make the passage classes). So the line
 // points nowhere: an entry added to an open place does not make the lens matter.
 // The wording is one constant, so a ruling that changes it changes it here and in its test. It speaks of what
@@ -924,8 +955,19 @@ async function projectedPresenceRows(atMs) {
   const snap = await positionProjection.snapshot();
   const departures = snap.departures.filter((d) => d.handle !== VESSEL_HANDLE);
   const placed = placedAt("presence", snap.epoch);
+  // POS-1269: THE RIDERS' FRAMES ARE READ AT THE INSTANT ASKED, not held from the one the grid was built at. The cached grid's key notices who rides, the fold and the
+  // walk epoch, none of which moves when only the HULL does, so a grid kept across a sailing re-asked its drifting (carried) riders through frames from the build
+  // instant: they stood where the hull WAS, and a say from aboard, a minute on, found no fellow rider within earshot. The instant a question is asked at is the
+  // grid's own `at`; the build-time read answers that one instant and nothing later, and a re-read that cannot be made keeps what was held (as before).
+  const framesAt = async (at) => {
+    if (!frames || at === atMs) return frames;
+    try {
+      const { withVehicleRiders } = await import("./dynamic-presence.mjs");
+      return (await withVehicleRiders(null, { world: w, repo: WORLD_CLONE, atMs: at })) ?? frames;
+    } catch { return frames; }
+  };
   const rowsFor = async (handles, at) => {
-    const rows = withFrames(placed({ world: w, departures, at: clock.fractionalCrossing(at), where }), frames);
+    const rows = withFrames(placed({ world: w, departures, at: clock.fractionalCrossing(at), where }), await framesAt(at));
     if (!handles) return rows;
     const want = new Set(handles);
     return rows.filter((r) => want.has(r.handle));
@@ -4424,7 +4466,8 @@ export async function witnessStampAt(handle, here, known = null) {
 
 /** The clone's own dials, read at the engine ref rather than out of whatever branch the tree is parked on. */
 async function foldConstants() {
-  try { return await engineImport("marks-fold.mjs"); } catch { return {}; }
+  // POS-1078: a pin stop is thrown, never read as an engine with no dials (which would fold with the defaults)
+  try { return await engineImport("marks-fold.mjs"); } catch (e) { if (isWorldPinStop(e)) throw e; return {}; }
 }
 
 // THE SWEEP'S UNPUBLISH RULE, from the engine at the blessed ref (postmark#3757):
@@ -4435,6 +4478,21 @@ export async function engineUnpublishVerdict() {
   try {
     const mod = await engineImport("unpublish-verdict.mjs");
     return typeof mod.unpublishVerdict === "function" ? mod.unpublishVerdict : null;
+  } catch { return null; }
+}
+// WLD-252: the same file's spelling of a mark with NO registry row, or null when the engine predates it (its sweep never takes such a mark).
+export async function engineUnregisteredEntry() {
+  try {
+    const mod = await engineImport("unpublish-verdict.mjs");
+    return typeof mod.unregisteredEntry === "function" ? mod.unregisteredEntry : null;
+  } catch { return null; }
+}
+// WLD-252: where the sweep finds a mark with no row: the engine's own filing index (settlement-sweep.mjs § filingIndexAt) over `repo` at `ref`,
+// `(id) => path | null` (null for no filing, or two). Null when the engine has none: such a mark's filing then reads unread, never safe.
+export async function engineFilingIndexAt(repo, ref) {
+  try {
+    const mod = await engineImport("settlement-sweep.mjs");
+    return typeof mod.filingIndexAt === "function" ? mod.filingIndexAt(repo, ref) : null;
   } catch { return null; }
 }
 
@@ -4772,6 +4830,13 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const priorCanon = canon.byId.get(id) ?? null;
     const exists = Boolean(priorLive || priorCanon);
     const amending = exists && clean.amend === true;
+    // AN AMEND KEEPS A MARK'S ENTRY AND A DOOR'S FIELDS (POS-1238; door-class.mjs § keptDoorFields). An amend supersedes the
+    // whole declaration, and this door has no road to write either, so new words on a door used to file a record with no
+    // entry and no `into`: the next crossing deleted where it leads. What the amend does not send is the prior record's.
+    if (amending) {
+      const dc = await import("./door-class.mjs");
+      Object.assign(clean, dc.keptDoorFields(clean, priorLive ?? priorCanon, { law: await dc.doorLaw() }));
+    }
 
     // ── slug collision, as a lookup ──────────────────────────────────────────
     if (exists && !amending)
@@ -4990,6 +5055,19 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
     const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
+    // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn") ──
+    // An amendment replaces the whole mark, so an authored field the declaration leaves out is deleted when it
+    // publishes. The door still accepts the change; the preview and the written answer both NAME the fields,
+    // from ONE list computed here, before the fork, against the actual declaration that will be persisted. The
+    // before-record is the authored one (the settled `marks` row and the author's own live claim, with body),
+    // never `priorLive`/`priorCanon`, which are folded rows. Not read is `null`, never an empty list, and it
+    // refuses nothing: this read informs a sentence, it does not guard the write.
+    let lossWords = {};
+    if (amending) {
+      let read = null;
+      try { read = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { read = null; }
+      lossWords = amendmentLossAnswer(journalLoss({ read, hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) }, declaration));
+    }
     // WHERE IT NESTS, asked ONCE, for the preview and the write alike (POS-413).
     // The write used to echo `parent_id`, which a sited or parcel mark never
     // carries, so wildcat's previewed parcel answered "the Gloaming" and the same
@@ -5023,7 +5101,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         at: clean.at ?? null, extent: clean.extent ?? null,
         dir: landing ? String(landing).replace(/^WORLD[/]marks[/]/, "").replace(/[/]mark[.]md$/, "") : null,
         branch: draftBranch(household), put_forward: putForward,
-        ...(amending ? { amended: true, moved: false, _verdict: verdict } : {}),
+        ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
         ...(carries ? { carries } : {}),
         _ground_min: groundMin,
         _ground_own: groundOwn,
@@ -5127,7 +5205,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         // than from a second question to a second door. Underscored and deleted
         // rather than published, because a hotfix is no place to add a word to
         // the door's grammar.
-        _verdict: verdict } : {}),
+        _verdict: verdict, ...lossWords } : {}),
       // INTERNAL the same way: the ground's minimum this act was ruled on, so
       // the publish note says what the act did (POS-406, § disclosePublishing).
       _ground_min: groundMin,
@@ -5556,6 +5634,38 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     kind = "sited";
   }
 
+  // THE ACT'S HOUSEHOLD. A placement on a resident's behalf lands under the
+  // RESIDENT'S household, never the placer's (POS-233): it is their act, their
+  // live layer, their sketchbook and their cap, and their own amend must find it.
+  const household = operator ? operator.household : onBehalf ? onBehalf.household : String(key?.household ?? "").trim();
+  // ── A DOOR IS THE TOWN'S (POS-1238; WLD-253, CORE-129 layer 1) ────────────
+  // Asked of the World's own verdict (door-class.mjs § doorWriteRefusal) over the WHOLE record before and the record this
+  // write asks for, before any field is picked: the class's own fields and properties are carried below and everything
+  // else is dropped, so a door field judged after that would be hidden by the drop instead of refused by name. An amend's
+  // record as it stands is the live layer's, else canon's: the order the journal pass reads it in. A live layer that
+  // cannot be read is the record unreachable (503), never a mark with no draft: canon answers only after a lookup that
+  // read the live layer and found nothing there. The town is the operator acting as the town, and no one else.
+  let doorAmend = false;
+  {
+    let before = null;
+    if (payload.amend === true) {
+      const id = `${by}/${slug}`;
+      if (singleLogEnabled() && household) {
+        let live;
+        try { live = await guardedLiveMarks(null, { household, actor: by }); } catch (e) {
+          if (e?.code) throw e; // GuardsUnreachableError: the record's own 503, its words
+          throw bounce(503, "the office could not read your household's drafts, so it cannot tell what this amend supersedes",
+            `nothing was written; try again shortly (${plainReason(e, "record", "the live layer, for an amend's record as it stands")})`);
+        }
+        before = live.find((m) => m.id === id) ?? null;
+      }
+      before ??= canonForGuards()?.byId?.get(id) ?? null;
+    }
+    const door = await (await import("./door-class.mjs")).doorWriteRefusal({ payload, before, klass, kind, id: `${by}/${slug}`, by, town: operator?.asTown === true });
+    if (door.refusal) throw bounce(door.refusal.code, door.refusal.defect, door.refusal.hint);
+    doorAmend = door.doorAmend;
+  }
+
   // ── THE RING IS THE TRUTH OF THE SHAPE (POS-322, Keemin 2026-10-02) ───────
   //
   // "extent should just be derived from the ring." With `points:`, a sited
@@ -5601,10 +5711,33 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // A SPARK, as the World answers it (sparkByWorld above: its mark-kind.mjs § isSparkIn over the canon's class index) — asked once
   // Asked only of a class this door does not pick by hand, and never able to change another mark's answer: an unreadable canon or
   // engine is "not a spark" here, and every refusal it would have caused is left to the door's own later checks, in their order.
-  let isSpark = false;
+  let isSpark = false, sparkUnread = false;
   if (klass !== undefined && !HAND_PICKED_CLASSES.includes(String(klass))) {
-    try { isSpark = await sparkByWorld({ kind: String(klass) }, canonForGuards()?.marks ?? []); } catch { isSpark = false; }
+    // three answers (POS-1216): a class answer that could not be READ is not "not a spark" for a leave that names a parent (below)
+    // a canon that cannot be read is an unread class answer too (as it always swallowed to "not a spark" before, for every other asker)
+    let canonMarks = null;
+    try { canonMarks = canonForGuards()?.marks ?? []; } catch { canonMarks = null; }
+    const answer = canonMarks === null ? null : await sparkClassAnswer(String(klass), canonMarks);
+    isSpark = answer === true;
+    sparkUnread = answer === null;
   }
+  // A SPARK NAMES NO STRUCTURAL PARENT, AND THE DOOR SAYS SO (POS-1216; Darko 2026-11-24 07:59 EST on POS-1212; Wright 2026-11-27 05:26Z). The World's law
+  // (LOGOS/classes.md, Spark): "Its place is the moment's: neither sited nor anchored" and "It is not `parent:`, which is the predicate's edge: a spark is
+  // never anchored." A caller-supplied `parent_id` on a spark used to ride on to the store and the write-down, where it nested, held, or (on main, #1214) was
+  // filed at the spark's own id: an illegal input accepted and then worked around. It is refused here, by name and with the reason, BEFORE any claim, journal
+  // row, stake or write-down, in a preview and a real leave alike, whether or not the parent would resolve. Only a spark is asked: every other mark's
+  // parent_id (a predicated or naming mark's, an amend's own declared parent) is judged where it always was, and the spark's own lawful link to another
+  // spark is `properties.parent` (stored as parent_spark, never a place).
+  const namesParent = parent_id != null && parent_id !== "";
+  // …and an UNREAD class answer is not a confirmed non-spark: a class-bearing leave that names a parent while the World's classification of its class
+  // cannot be read (the engine, or the class's node in the canonical class data) is held, by name, before any mutation (a 503 for an unavailable read,
+  // never a claim that the class is a spark): nothing later checks a parent against the spark law before the append, and the crossing's lint is after the store.
+  if (namesParent && sparkUnread)
+    throw bounce(503, `whether class "${String(klass).slice(0, 60)}" may carry a parent_id could not be checked just now`,
+      "a spark never carries one, and the World's answer for this class could not be read, so the door will not guess; nothing was written — ask again shortly, or leave parent_id off");
+  if (isSpark && namesParent)
+    throw bounce(422, `a spark carries no parent_id (got ${JSON.stringify(String(parent_id)).slice(0, 120)}): a spark is never anchored under a mark`,
+      "its place is the moment's, neither sited nor anchored (the World's spark class, LOGOS/classes.md). Leave parent_id off. To link it to another spark, send properties: { parent: \"<by>/<slug>\" } (stored as parent_spark; it never places the spark). Nothing was written.");
   if (kind === "sited" || kind === "parcel") {
     if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
     // A SPARK'S FRAME MAY BE A POINT OR A LINE (POS-1035 frozen frame; Bevel 16:25:14Z): a real single-point room keeps its explicit
@@ -5700,7 +5833,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // three passage classes exactly (the world's admin-makers.mjs), asked only
     // after makers said no; the refusal's words for everyone else are unchanged (G6).
     // An operator repairing a town mark AS THE TOWN (POS-1025/b) is the town's pen, the one road a town-only class arrives by.
-    if (!droppedUnit && !makers.may && !operator?.asTown && !(await (await import("./admin-role.mjs")).adminMakes(klass, by)))
+    // A DOOR'S OWN AMEND (POS-1238): door answers makers: false for its door fields, and the World's verdict above already
+    // said this amend leaves every one of them as it was (moving or withdrawing a door stays its maker's, WLD-253); a
+    // door that would change, or a new door, was refused there by name.
+    if (!droppedUnit && !makers.may && !operator?.asTown && !doorAmend && !(await (await import("./admin-role.mjs")).adminMakes(klass, by)))
       throw bounce(422, `class "${klass}" is town-only`,
         makers.read
           ? `its makers is false (set on ${makers.from}): a resident may make an instance unless it would give them control over something that mints or confers standing (the-town/nothing-you-control-mints), so this class is the town's to make — world { explain: "${klass}" } says who makes what`
@@ -5758,7 +5894,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (payload.capacity !== undefined) chestFields.capacity = capacityOf(payload.capacity, dials); // throws the 422 naming the range
     if (payload.portable !== undefined) {
       if (typeof payload.portable !== "boolean") throw bounce(422, "portable is true or false", "a fixed chest — a bowl — is portable: false; leave it off to be carried");
-      chestFields.portable = payload.portable;
+      chestFields.portable = payload.portable ? "true" : "false"; // POS-1260: the input stays strictly Boolean; the record says canon's word
     }
     if (payload.welcome !== undefined) {
       if (!WELCOMES.includes(String(payload.welcome))) throw bounce(422, `welcome is ${WELCOMES.join(" or ")}`, "open (the default) lets anyone take from it; closed keeps it to your household");
@@ -5838,10 +5974,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     throw bounce(422, "stamps must be a whole number, 0 or more",
       "stamps: 1 stakes your new mark in the same act — escrow is what publishes a commons mark; 0 or omitted keeps it a personal draft");
 
-  // THE ACT'S HOUSEHOLD. A placement on a resident's behalf lands under the
-  // RESIDENT'S household, never the placer's (POS-233): it is their act, their
-  // live layer, their sketchbook and their cap, and their own amend must find it.
-  const household = operator ? operator.household : onBehalf ? onBehalf.household : String(key?.household ?? "").trim();
+  // THE ACT'S HOUSEHOLD, read above (before the door's question, POS-1238).
   if (!household) throw bounce(403, "this credential has no resident household", "sign in as a resident household before leaving a mark");
 
   // THE INLINE STAKE'S CALLER, ASKED BEFORE THE ACT IS WRITTEN (office #226).
@@ -7804,14 +7937,14 @@ export const WORLD_TOOLS = [
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
-      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next crossing. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name." },
+      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next crossing. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word
       holder: { type: "boolean", description: "a thing only: whether it holds other things (sovereign on thing, default false) — a bag, a bowl, a crate" },
       capacity: { type: "number", description: "a holder only: how many it holds, a whole number within its class's bounds (thing: 1–120, default 30); out of bounds is refused, never clamped" },
       open: { type: "boolean", description: "a holder only: whether other households may give into and take from it (default true)" },
       portable: { type: "boolean", description: "a thing only: whether it can be taken and carried (default true)" },
       // POS-1035 (WLD-173's office half): a class the World declares carries its own properties by name
-      properties: { type: "object", description: "a class's own properties, by name — each one the class declares as a property in the town's law (lists as lists). A name the class does not declare is refused. For a spark, parent: \"<by>/<slug>\" is your spark's own link to another spark (stored as parent_spark); it never places it." },
+      properties: { type: "object", description: "a class's own properties, by name — each one the class declares as a property in the town's law (lists as lists). A name the class does not declare is refused. For a spark, parent: \"<by>/<slug>\" is your spark's own link to another spark (stored as parent_spark); it never places it. A door's into, lands_at and requires are door's alone and the town's to write: on any other class, or on a door that is not the town's to change, they are refused by name, in any spelling and wherever they are sent (the-town/door, WLD-253)." },
     }, required: ["kind"], additionalProperties: false } },
   { name: "world_note",
     description: "Leave a private note to your returning self. The office keeps it in its own record, readable only by your household's keys, and never writes it to any repository; it is one current note, not a journal. Read it back with world { read: \"note-to-self\" }: it answers the acting resident's note as `note` (null if none). The body may be at most 2000 characters. A one-resident key defaults to its resident; a multi-resident key must choose with handle:.",

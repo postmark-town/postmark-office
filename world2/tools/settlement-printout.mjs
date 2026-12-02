@@ -134,7 +134,11 @@ export async function printoutPair(q, { window, sinceWindow = null, dryRun = fal
 /** A window's saved decision (095 § 4) in a header's shape, `saved: true` and no id: what its seal will say, for a dry rehearsal. */
 async function savedHeaderOf(q, window) {
   const { rows: [d] } = await q("SELECT window_id, settlement, header, decided_at FROM settlement_decisions WHERE window_id = $1", [window]);
-  if (!d) return null;
+  return d ? savedHeader(d) : null;
+}
+
+/** A saved decision row (window_id, settlement, header, decided_at) as the header the dry printout rehearses and its seal will copy. PURE. Also the settlement preflight's frozen header (POS-1292). */
+export function savedHeader(d) {
   const h = typeof d.header === "string" ? JSON.parse(d.header) : d.header;
   return { ...h, id: null, window_id: Number(d.window_id), sealed_settlement: Number(d.settlement), taken_at: d.decided_at,
     stance_through: h.stance_through == null ? null : String(h.stance_through), printout_sha: null, saved: true };
@@ -283,6 +287,21 @@ export function publishedPathReader(world, head) {
  * THE PRINTOUT. Renders S over main (P's printout) in the clone's working tree and commits it there.
  * Answers the receipt; throws PrintoutRefusal with the tree left for the caller to discard.
  */
+/**
+ * THE WORLD'S OWN VERBS FOR THE PRINTOUT, UNDER THE WORLD PINS (POS-1078 /c, Darko 2026-11-30: "Pin it, and the World waits";
+ * Truey's F3 on #1281). `tools/reparent-keep-world.mjs` stays the World's (Bevel's seam), but it imports the World's
+ * `./marks-fold.mjs`, and this printout writes onto world main with it. So before it loads, marks-fold's closure in `world` is
+ * put under the at rule at the clone's HEAD (src/world-tool.mjs § worldToolAtHead): inside the pins' history the commit's own
+ * bytes (held to git's blobs), after it byte-equal to the pins, or a stop by name that stops the printout before any write.
+ * Either way the marks-fold reparent-keep-world imports is reviewed bytes. This printout's later fold child (the World's
+ * marks-fold CLI over this same clone, POS-1078 4a) runs only after this check has passed on the same tools/.
+ */
+export async function worldVerbsForPrintout(world) {
+  const { worldToolAtHeadSaid } = await import("../../src/world-tool.mjs");
+  worldToolAtHeadSaid(world, "marks-fold.mjs");
+  return import(pathToFileURL(join(world, "tools", "reparent-keep-world.mjs")).href);
+}
+
 export async function printSettlement(q, { world, window, sinceWindow = null, dryRun = false, stakes = null }) {
   world = resolve(world);
   const head = git(world, ["rev-parse", "HEAD"]).trim();
@@ -338,8 +357,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
-  // the world's own verbs, from this clone (Bevel's seam: they stay in the World)
-  const keep = await import(pathToFileURL(join(world, "tools", "reparent-keep-world.mjs")).href);
+  // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
+  const keep = await worldVerbsForPrintout(world);
   const marksDir = join(world, MARKS_REL);
   const worldBefore = keep.snapshotWorld(marksDir);
 

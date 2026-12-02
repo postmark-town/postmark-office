@@ -29,12 +29,18 @@ S=/srv/uat-stubs
 
 seed() { # <name> <github url> <ref>
   local name="$1" url="$2" ref="$3" bare="$S/$1.git"
-  if [ -d "$bare" ]; then uat_say "$name: stub exists, left as it is"; return; fi
+  # The stub's HEAD names main, on a new stub and on one that exists. A plain `git init --bare` names master, which
+  # the stub never has, and then `git ls-remote <stub>` lists no HEAD and npm's git fetch crashes ("Cannot read
+  # properties of undefined (reading 'sha')"), so the site refresh's WORLD_PACKAGE install fails (CORE-205, 2026-11-30:
+  # town-rig's stubs, both HEAD -> master). Idempotent, so a re-run repairs a box seeded before this line.
+  head_main() { sudo -u uat git -C "$bare" symbolic-ref HEAD refs/heads/main; }
+  if [ -d "$bare" ]; then head_main; uat_say "$name: stub exists, left as it is (HEAD names main)"; return; fi
   uat_say "$name: seeding a bare stub from $url at $ref"
   sudo -u uat git init -q --bare "$bare"
   sudo -u uat git -C "$bare" fetch -q --tags "$url" "+refs/heads/*:refs/heads/*"
+  head_main
   sudo -u uat git -C "$bare" rev-parse -q --verify "$ref^{commit}" >/dev/null || uat_die "$name: $ref is not in $url"
-  # the stub's default branch stays main; the ref is what the clone below checks out
+  # the ref is what the clone below checks out
 }
 
 seed postmark https://github.com/postmark-town/postmark.git "$TOWN_REF"
@@ -46,7 +52,8 @@ seed postmark-world https://github.com/postmark-town/postmark-world.git "$WORLD_
 clone() { # <stub> <path> <ref>
   local stub="$S/$1.git" path="$2" ref="$3"
   if [ -d "$path/.git" ]; then
-    local o; o="$(git -C "$path" remote get-url origin)"
+    # as uat, who owns the clone: root's git refuses a uat-owned repo ("dubious ownership") and answers nothing
+    local o; o="$(sudo -u uat git -C "$path" remote get-url origin)" || uat_die "$path: cannot read its origin"
     [ "$o" = "$stub" ] || uat_die "$path exists with origin $o, not the stub $stub. Never point a UAT clone at GitHub."
     uat_say "$path: already cloned from its stub"; return
   fi
@@ -57,8 +64,39 @@ clone() { # <stub> <path> <ref>
 clone postmark /srv/postmark-office/town-clone "$TOWN_REF"
 clone postmark-world /srv/postmark-office/world-clone "$WORLD_REF"
 
-# The last guard: neither pushed clone may reach GitHub, by any remote.
-for p in /srv/postmark-office/town-clone /srv/postmark-office/world-clone; do
-  if git -C "$p" remote -v | grep -q 'github\.com'; then uat_die "$p has a GitHub remote. UAT's pushed clones point only at /srv/uat-stubs."; fi
+# The store's ingest checkouts (CORE-165, 2026-11-28). The clearing, the law poll and the town index read these,
+# and on 11-28 all four still had prod's GitHub origin: UAT's clearing ingested prod's live town, and its stamp
+# ingest failed on a sha UAT's town never had. They are derived (every run fetches origin, resets hard, cleans),
+# so pointing an existing one at its stub loses nothing. One not yet there is cloned on its first run from
+# W2_TOWN_URL / W2_WORLD_URL, which units.sh's uat.conf drop-in sets to these same stubs.
+INGEST=/srv/world2-lab/ingest-clones
+SITE_TOWN=/srv/postmark-site-refresh/town
+repoint() { # <checkout path> <stub>
+  local path="$1" stub="$S/$2.git" o
+  [ -d "$path/.git" ] || { uat_say "$path: not cloned yet (its first run clones from $stub)"; return; }
+  o="$(sudo -u uat git -C "$path" remote get-url origin)" || uat_die "$path: cannot read its origin"
+  if [ "$o" = "$stub" ]; then uat_say "$path: origin is its stub"; return; fi
+  sudo -u uat git -C "$path" remote set-url origin "$stub"
+  uat_say "$path: origin was $o, now $stub"
+}
+repoint "$INGEST/town" postmark
+repoint "$INGEST/town-index" postmark
+repoint "$INGEST/world" postmark-world
+repoint "$INGEST/world-blessed" postmark-world
+# The site refresh's town checkout (CORE-165, 2026-11-28, Wright: "UAT's site should show UAT's town and world, or
+# a tester who leaves a mark on UAT never sees it on UAT's site"). It fetches origin and checks out origin/main, so
+# the same repoint holds; a first clone takes TOWN_REMOTE, which units.sh sets for the site refresh. Its site
+# checkout stays GitHub's postmark-site (the frozen release's code). The world it installs is still GitHub's: the
+# npm install in site-refresh.sh has no override yet (CORE-165).
+repoint "$SITE_TOWN" postmark
+
+# The last guard: no UAT clone may reach GitHub, by any remote: the pushed clones, and the ingest checkouts that
+# exist. Read as uat, and a remote list that cannot be read is a refusal: a git that errors prints no github.com,
+# so a guard reading root's refused answer ("dubious ownership") passed everything (seen 11-28, on the box).
+for p in /srv/postmark-office/town-clone /srv/postmark-office/world-clone \
+         "$INGEST/town" "$INGEST/town-index" "$INGEST/world" "$INGEST/world-blessed" "$SITE_TOWN"; do
+  case "$p" in "$INGEST"/*|"$SITE_TOWN") [ -d "$p/.git" ] || continue ;; esac
+  r="$(sudo -u uat git -C "$p" remote -v)" || uat_die "$p: cannot read its remotes"
+  if printf '%s\n' "$r" | grep -q 'github\.com'; then uat_die "$p has a GitHub remote. UAT's clones point only at /srv/uat-stubs."; fi
 done
 uat_say "stubs ready under $S"

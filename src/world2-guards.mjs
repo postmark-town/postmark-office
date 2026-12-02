@@ -290,6 +290,19 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 }
 
 /**
+ * The authored before-record an amendment would replace (POS-1284), as `{ settled, live }`, each a plain
+ * record or null (guard-reads.mjs § pgAmendmentBefore), under the same household scope as the live read.
+ *
+ * ⚑ NOT A GUARD AND NOT WRAPPED IN `refusing`. This read only informs a warning: when it cannot be made the
+ * caller says "unread", it never refuses a request that succeeds today. A refusal here would be a new
+ * rejection, and a swallowed one a silent empty list — the caller owns telling those apart.
+ */
+export async function amendmentBeforeRecord(id, { household = undefined, actor = undefined } = {}) {
+  return scoped(actor ? { actor, household } : household ?? null, async (client, key, keys) =>
+    port.pgAmendmentBefore(client, id, { keys: key == null ? [] : keys }));
+}
+
+/**
  * 1.0's `liveChildrenOf(db, id, {household})` — withdraw's stranding check.
  *
  * The port filters in JS rather than pushing `data->>'parent_id' = $n` into SQL,

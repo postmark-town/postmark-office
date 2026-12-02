@@ -192,6 +192,26 @@ export async function withTownAtSha(townClone, sha, fn, root = TOWN_ROOT) {
 }
 
 /**
+ * THE ENGINE AT A LAW, PINNED (POS-1078 /c, Darko 2026-11-30: "Pin it, and the World waits"): `{ engine, consent }`, the
+ * World's marks-fold.mjs and consent.mjs at <lawSha>, under the World pins' at rule (src/world-tool.mjs). A law inside the
+ * pins' history folds with its own code, held to git's blobs at that sha, exactly as before; a later law folds with the
+ * pinned copy when its closure is byte-equal (the same bytes, the same fold); one whose closure differs THROWS
+ * WorldPinMismatch, so the fold that needed it stops by name. Never a changed result. `consent` is null for a law with no
+ * consent.mjs (folded as before), never for a pin stop. The settlement's fold, the snapshot's verify
+ * (world2/tools/world-snapshot.mjs) and the backfill (world2/tools/snapshot-backfill.mjs) all read the engine here.
+ */
+export async function lawEngineAt(worldRepo, lawSha) {
+  const { materializeAtRef } = await import("./world-branches.mjs");
+  const { importWorldToolAt, isWorldPinStop } = await import("./world-tool.mjs");
+  const tools = materializeAtRef(worldRepo, lawSha, "tools");
+  const engine = await importWorldToolAt(tools, lawSha, "marks-fold.mjs", { gitRepo: worldRepo });
+  let consent = null;
+  try { consent = await importWorldToolAt(tools, lawSha, "consent.mjs", { gitRepo: worldRepo }); }
+  catch (e) { if (isWorldPinStop(e)) throw e; consent = null; }
+  return { engine, consent };
+}
+
+/**
  * Everything a settlement's fold reads, from its sources: the engine at
  * law_sha and `fold`'s arguments. Kept in memory per digest (a few), so a new
  * opposition re-folds without re-reading the sources.
@@ -201,12 +221,8 @@ export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
   const hit = ARGS.get(header.digest);
   if (hit) return hit;
   if (!header.law_sha) throw new Error(`snapshot ${header.id} names no law sha, so there is no engine to fold it with`);
-  const { materializeAtRef } = await import("./world-branches.mjs");
   const { filingAt } = await import("./world-filing-order.mjs");
-  const tools = materializeAtRef(worldRepo, header.law_sha, "tools");
-  const engine = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
-  let consent = null;
-  try { consent = await import(pathToFileURL(join(tools, "tools", "consent.mjs")).href); } catch { consent = null; }
+  const { engine, consent } = await lawEngineAt(worldRepo, header.law_sha);
   // The town is read where the register needs it: the households at the seal
   // come from the register rows through the town's own resolver at the ledger
   // position, and the stakes are replayed from that same checkout. A snapshot
@@ -1028,14 +1044,16 @@ async function overlapsAt(worldRepo, sha) {
 // law predates it (or it cannot be read): that fold read the whole-mark order,
 // and so does the label.
 const FIRST_COVER = new Map();
-async function firstCoverAt(worldRepo, sha) {
+export async function firstCoverAt(worldRepo, sha) {
   if (!FIRST_COVER.has(sha)) {
     let order = null;
+    const { isWorldPinStop, importWorldToolAt } = await import("./world-tool.mjs");
     try {
       const { materializeAtRef } = await import("./world-branches.mjs");
-      const c = await import(pathToFileURL(join(materializeAtRef(worldRepo, sha, "tools"), "tools", "consent.mjs")).href);
+      // POS-1078 /c: consent at the settlement's own sha, under the World pins' at rule (src/world-tool.mjs)
+      const c = await importWorldToolAt(materializeAtRef(worldRepo, sha, "tools"), sha, "consent.mjs", { gitRepo: worldRepo });
       order = typeof c.firstCoverOrder === "function" ? c.firstCoverOrder : null;
-    } catch { order = null; }
+    } catch (e) { if (isWorldPinStop(e)) throw e; order = null; }   // a pin stop is never "a law that predates it"
     FIRST_COVER.set(sha, order);
   }
   return FIRST_COVER.get(sha);

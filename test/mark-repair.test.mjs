@@ -17,6 +17,7 @@
 //   node --test test/mark-repair.test.mjs
 
 import test, { after } from "node:test";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -108,6 +109,7 @@ const PINS = {
 };
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.TOWN_CLONE = town;
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_DYNAMIC_DB = join(scratch, "dynamic.db");

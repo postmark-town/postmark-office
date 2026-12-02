@@ -59,3 +59,11 @@ export function dateFilterDefect(opts, names = ["since", "until"], door = "http"
   }
   return null;
 }
+
+
+// These lists store whole days. For their inclusive lower bound, compare a
+// normalized UTC midnight as the day itself so rows on that day are included.
+export function dayListSince(since) {
+  const bound = String(since);
+  return /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(bound) ? bound.slice(0, 10) : bound;
+}

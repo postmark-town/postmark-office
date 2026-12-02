@@ -100,10 +100,14 @@ export async function limitsAtClearing(q, { worldRepo = null, townRepo = null, c
   const lawSha = head?.sha ?? null;
   if (!lawSha) return { checked: false, reason: "the store pins no world-law sha", opposed: [] };
   let engine;
+  const { importWorldToolAt, isWorldPinStop } = await import("../../src/world-tool.mjs");
   try {
     const { materializeAtRef } = await import("../../src/world-branches.mjs");
-    engine = await import(pathToFileURL(join(materializeAtRef(worldRepo, lawSha, "tools"), "tools", "marks-fold.mjs")).href);
+    // POS-1078 /c: the pinned law's engine under the World pins' at rule (src/world-tool.mjs)
+    engine = await importWorldToolAt(materializeAtRef(worldRepo, lawSha, "tools"), lawSha, "marks-fold.mjs", { gitRepo: worldRepo });
   } catch (e) {
+    // a pin stop stops the clearing's limit pass by name; it is never "the engine could not be read, so no limit is judged"
+    if (isWorldPinStop(e)) throw e;
     return { checked: false, reason: `the engine at the pinned law ${lawSha.slice(0, 12)} could not be read from ${worldRepo}: ${String(e?.message ?? e).slice(0, 160)}`, opposed: [] };
   }
   // LOUD (POS-364 delta review): the law pen pins forward only, from the newest
