@@ -456,7 +456,7 @@ test("POS-1295 · accept is a field of the act at the household door (not an unk
   // the household's own index line says the difference at the choice, and never "revisable forever" of every word
   const { capabilityIndex } = await import("../src/household-apex.mjs");
   const row = capabilityIndex().find((a) => a.act === ACTION_STANCE);
-  assert.equal(row.teaches, "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back (a set-down is never a gift). Read what waits with read: \"stances\".");
+  assert.equal(row.teaches, "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: \"stances\".");
   assert.equal("accept" in row.fields, false, "accept stays off the slim index, like preview: the gift's terms hand it over");
 });
 

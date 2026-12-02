@@ -157,7 +157,7 @@ const ACTS = {
   // widens who may speak, and `declareStanceViaOffice` remains the only thing
   // that decides it.
   [ACTION_STANCE]: { tool: "world_declare_stance", residue: "the-town/declare-stance-on",
-    inline: "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back (a set-down is never a gift). Read what waits with read: \"stances\"." },
+    inline: "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: \"stances\"." },
   // ── THE CALENDAR (POS-207, POS-208, 2026-09-24) ───────────────────────────
   //
   // HOUSEHOLD'S, NOT THE WORLD'S OR THE TOWN'S (Wright's shape, the brief § 5):

@@ -334,7 +334,7 @@ test("POS-1316 · A SET-DOWN IS NEVER A GIFT: welcomed on Ana's set-down is refu
   assert.equal(bare.refused, true, JSON.stringify(bare));
   assert.equal(bare.code, 422);
   assert.equal(bare.defect, "welcomed is not a word for a set-down");
-  assert.match(bare.hint, /was set down by ana, and a set-down is never a gift: say neutral to lend it \(still yours\) or opposed to ask for it back \(returns at the next settlement\)\. welcomed gives a thing away only on a take\. Nothing was written\.$/);
+  assert.match(bare.hint, /was set down by ana\. This set-down word does not record a gift\. To record one, its owner's household must hold it and use give\. Say neutral to lend it \(still yours\) or opposed to ask for it back \(returns at the next settlement\)\. Nothing was written\.$/);
   // the old confirmation path is no way round: the terms are never offered on a set-down, so there is nothing to accept
   const withAccept = await say({ stance: "welcomed", handle: "keith", accept: { to: "ana", act: String(drop.id) } }, KEITH);
   assert.equal(withAccept.defect, "welcomed is not a word for a set-down", JSON.stringify(withAccept));
