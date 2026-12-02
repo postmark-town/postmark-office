@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
 import { fixtureTown, putValues } from "./fixture.mjs";
+import { seedRegistry } from "./helpers/office-under-test.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { twinGolden, steady } from "./helpers/twin-golden.mjs";
@@ -49,7 +50,7 @@ const TWINS = twinGolden("town-index-residents");
 const tmp = mkdtempSync(join(tmpdir(), "town-index-residents-"));
 const NOW = Date.parse("2026-07-14T12:00:00Z");
 const AS_OF = "fixturesha000000000000000000000000000000";
-let s = null, skip = false, api, db;
+let s = null, emptyIndex = null, skip = false, api, db;
 const offices = {};
 
 before(async () => {
@@ -67,8 +68,10 @@ before(async () => {
   await seedTownIndex(w, db);
   await w.end();
   api = await s.connect("office_api");
+  emptyIndex = await startStore({ db: "empty_town_index" });
 
   for (const [name, env] of [["switched", { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }],
+    ["uninitialized", { WORLD2_PG: "1", WORLD2_PG_URL: emptyIndex.url("office_api") }],
     ["cut-off", { WORLD2_PG: "1", WORLD2_PG_URL: "postgres://office_api:x@127.0.0.1:9/none" }]]) {
     const child = spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", "0",
       "--oauth-db", existingOauthDb(join(tmp, `${name}-oauth.db`)), "--roles-db", join(tmp, `${name}-roles.db`)], {
@@ -88,6 +91,7 @@ before(async () => {
 after(async () => {
   for (const { child } of Object.values(offices)) if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
   if (api) await api.end().catch(() => {});
+  if (emptyIndex) await emptyIndex.stop();
   if (s?.stop) await s.stop();
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -430,4 +434,43 @@ test("detector · a record in another state (measured, or with a judged row) is 
   assert.throws(() => overlayStakes(steady(measured), { rows: INVENTED_STAKE_ROWS }), /is measured, but the expected rows are the unmeasured state/);
   const judged = structuredClone(INV_STAKES_RECORD); judged.stakes.rows[0].at_risk = false;
   assert.throws(() => overlayStakes(steady(judged), { rows: INVENTED_STAKE_ROWS }), /rows are judged/);
+});
+
+test("#4536: the focused sheet distinguishes absence, a store outage, and likeness choices", async (t) => {
+  if (skip) return t.skip(skip);
+  const read = async (path, office = "switched") => {
+    const response = await fetch(offices[office].base + path);
+    return { status: response.status, body: await response.json() };
+  };
+  const missing = await read("/residents/no-such-resident");
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await read("/residents/no-such-resident/sheet"), missing);
+  const unavailable = await read("/residents/wright", "cut-off");
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await read("/residents/wright/sheet", "cut-off"), unavailable);
+  const uninitialized = await read("/residents/wright/sheet", "uninitialized");
+  assert.equal(uninitialized.status, 503);
+  assert.equal(uninitialized.body.defect, "the town index has not been ingested yet");
+
+  await seedRegistry(s, { schema_version: 1, households: {
+    "no-house": { since: "2026-07-01", declared_by: "fixture", residents: ["wright"], likeness: { answer: "no" } },
+    "yes-house": { since: "2026-07-01", declared_by: "fixture", residents: ["limen"], likeness: { answer: "yes" } },
+  } });
+  const sheets = new Map();
+  for (const handle of ["wright", "limen"]) {
+    const url = `https://media.postmark.town/media/the-town/${handle}.webp`;
+    await api.query("INSERT INTO depictions (subject, kind, url, made_by, source) VALUES ($1, 'sheet', $2, 'the-town', 'fixture')", [handle, url]);
+    sheets.set(handle, url);
+  }
+  const denied = await read("/residents/wright/sheet");
+  assert.equal(denied.status, 200);
+  assert.deepEqual([denied.body.household, denied.body.likeness, denied.body.anchor, denied.body.sheets],
+    ["no-house", "not given", null, []]);
+  const allowed = await read("/residents/limen/sheet");
+  assert.equal(allowed.status, 200);
+  assert.deepEqual([allowed.body.likeness, allowed.body.anchor, allowed.body.sheets[0]?.url],
+    ["given", sheets.get("limen"), sheets.get("limen")]);
+  const solo = await read("/residents/postmaster/sheet");
+  assert.equal(solo.status, 200);
+  assert.deepEqual([solo.body.household, solo.body.anchor, solo.body.sheets], [null, null, []]);
 });
