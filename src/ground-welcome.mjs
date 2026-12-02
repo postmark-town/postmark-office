@@ -135,7 +135,15 @@ export function consentLines(welcomes, base) {
     if (!ground || ground.id === thing) continue;
     const holder = ground.declared_household ?? ground.household ?? ground.by ?? null;
     if (holder == null || holder === (mark.declared_household ?? mark.household ?? mark.by)) continue;   // the house's own mark is home already
-    if (!welcomes.welcomed(thing, holder, ground.id)) continue;
+    if (!welcomes.welcomed(thing, holder, ground.id)) {
+      // NEUTRAL IS THE ENTRY'S ABSENCE, never the literal word (the World's consent map holds welcomed | opposed only; WLD-268's fixture): the
+      // holder's standing neutral drops a welcome the ground's map carried, and is written as `null`, which withWelcomes removes
+      if (welcomes.spoken.get(thing)?.get(holder)?.stance === "neutral") {
+        if (!out.has(ground.id)) out.set(ground.id, {});
+        out.get(ground.id)[thing] = null;
+      }
+      continue;
+    }
     if (!out.has(ground.id)) out.set(ground.id, {});
     out.get(ground.id)[thing] = "welcomed";
   }
@@ -151,6 +159,8 @@ export function withWelcomes(marks, lines) {
     const prior = m.consent && typeof m.consent === "object" && !Array.isArray(m.consent) ? m.consent : {};
     // a word already on the ground's own map for the thing is the holder's own line: an opposed stays opposed
     const kept = Object.fromEntries(Object.entries(add).filter(([thing]) => prior[thing] !== "opposed"));
-    return { ...m, consent: { ...prior, ...kept } };
+    const next = { ...prior };
+    for (const [thing, word] of Object.entries(kept)) { if (word === null) delete next[thing]; else next[thing] = word; }   // null: neutral, the entry's absence
+    return { ...m, consent: next };
   });
 }

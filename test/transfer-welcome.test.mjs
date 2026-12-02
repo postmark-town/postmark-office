@@ -131,7 +131,7 @@ test("WHAT CONFERS NOTHING: a transfer on a third household's ground, on the com
 test("LATER GROUND WORDS OVERRIDE THE SEED, earlier ones do not: the giver's neutral or opposed after the transfer ends the welcome and ownership stays; a word before it is not about it", () => {
   const events = eventsOf(SEQUENCE, [OLD_GIFT]);
   const spoken = (stance, seq, at, ground = ["sol/tray"]) => ({ on: BOTTLE, by: "sol", stance, seq, at, ground });
-  const welcomed = (w) => consentLines(welcomesOf(events, { words: w }), published()).size === 1;
+  const welcomed = (w) => [...consentLines(welcomesOf(events, { words: w }), published()).values()].some((l) => l[BOTTLE] === "welcomed");
   assert.equal(welcomed([]), true, "the seed alone");
   assert.equal(welcomed([spoken("neutral", 20, "2026-12-02T00:00:00Z")]), false, "a later neutral: the conferral is gone");
   assert.equal(welcomed([spoken("welcomed", 20, "2026-12-02T00:00:00Z")]), true, "a later welcomed: the giver's own word holds it");
@@ -332,6 +332,53 @@ test("THE SERVED LABEL READS THE OWNER TOO: the served bottle awaits sol's house
   const { servedOwnerHouse } = await import("../src/world-settlement.mjs");   // the one closure labelsFor hands the label
   const byOwner = (await labelMarks(marks, { ...common, ownerHouse: servedOwnerHouse(houseOf) })).find((m) => m.id === BOTTLE);
   assert.deepEqual(households(byOwner), ["hh:sol"], "the owner's house is excluded, and sol awaits as the ground's holder");
+});
+
+// ── THE WORLD'S OUTPUT CONTRACT (WLD-268's seam, postmark-world c52b0c9f: tools/fixtures/wld-268-ground-welcome.mjs) ─────────────────────────────
+// The thing keeps its maker in `by` and carries `owned_by`; the welcome is a `consent` entry on the NEAREST qualifying ground, only welcomed or
+// opposed (neutral and a reopening are the entry's absence); outer, foreign and commons ground confer nothing. Each of the fixture's cases, with
+// the Office's own inputs (the acts, the words, the versions), the projection written onto the records, and the World's own walk (world-clone's
+// mark-standing) as the judge. The fixture is the World's: it is mirrored here by case, never copied.
+const WALK = join(process.env.WORLD_CLONE ?? new URL("../world-clone", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"), "tools", "mark-standing.mjs");
+const walkSkip = existsSync(WALK) ? false : "the world-clone's mark-standing.mjs is not at this tree";
+
+test("THE WORLD'S CONTRACT, case by case: the Office's projection gives the standing, and the owner, the fixture states", { skip: walkSkip }, async () => {
+  const { markStanding } = await import(pathToFileURL(WALK).href);
+  const G = "rig-giver", T = "rig-taker", X = "rig-third", ID = `${G}/a-bottle`, H = (h) => h;   // each handle is its own household
+  const parcel = (over = {}) => ({ id: `${G}/the-plot`, kind: "parcel", by: G, ...over });
+  const tray = (consent) => ({ id: `${G}/the-tray`, kind: "sited", by: G, sovereign: true, parent: `${G}/the-plot`, ...(consent ? { consent } : {}) });
+  const thing = (over = {}) => ({ id: ID, kind: "thing", by: G, owned_by: T, declared_household: T, date: "2026-12-01T12:00:00.000Z", parent: `${G}/the-tray`, ...over });
+  const hold = [{ seq: 10, actor: T, action: "take", object: ID, payload: { thing: ID, holder: T, previous_holder: null } }, { seq: 11, actor: T, action: "drop", object: ID, payload: { thing: ID, holder: null, previous: T } }];
+  const gift = [{ id: 12, actor: G, object: ID, at: "2026-12-01T10:00:00Z", payload: { stance: "welcomed", answers: "set-down", act: { act_id: "11", by: T } } }];
+  const run = (records, { events = eventsOf(hold, gift), words = [], versions = null } = {}) => {
+    const lines = consentLines(groundWelcomes({ ownerEvents: events, words, houseOf: H, versions }), { marks: records });
+    const out = withWelcomes(records, lines);
+    const byId = new Map(out.map((m) => [m.id, m]));
+    return { out, lines, standing: markStanding(byId.get(ID), byId), thing: byId.get(ID) };
+  };
+  const cases = [
+    ["transferred on the giver's nearest ground", [parcel(), tray(), thing()], {}, "home"],
+    ["the same transfer with no record of it (the consent removed)", [parcel(), tray(), thing()], { events: eventsOf(hold) }, "market"],
+    ["a nearer FOREIGN sovereign ground under the giver's parcel", [parcel(), { id: `${X}/the-stall`, kind: "sited", by: X, sovereign: true, parent: `${G}/the-plot` }, thing({ parent: `${X}/the-stall` })], {}, "market"],
+    ["set down on the commons (no ground)", [thing({ parent: undefined })], {}, "market"],
+    ["the holder later says neutral over a welcome the map carried", [parcel(), tray({ [ID]: "welcomed" }), thing()], { words: [{ on: ID, by: G, stance: "neutral", seq: 20, at: "2026-12-02T00:00:00Z", ground: [`${G}/the-tray`] }] }, "market"],
+    ["an amendment reopens the word", [parcel(), tray(), thing({ date: "2026-12-03T09:00:00.000Z", body: "amended" })],
+      { versions: new Map([[ID, { current: { id: "v2" }, claims: [{ id: "v1", submitted_at: "2026-11-01T00:00:00Z" }, { id: "v2", submitted_at: "2026-12-03T00:00:00Z" }] }]]) }, "market"],
+    ["the ground's holder says opposed", [parcel(), tray({ [ID]: "opposed" }), thing()], {}, "market"],
+  ];
+  for (const [name, records, opts, standing] of cases) {
+    const r = run(records, opts);
+    assert.equal(r.standing, standing, name);
+    assert.equal(r.thing.by, G, `${name}: the maker is untouched`);
+    assert.equal(r.thing.owned_by, T, `${name}: the transferred owner is untouched`);
+    assert.deepEqual(r.out.find((m) => m.id === ID), records.find((m) => m.id === ID), `${name}: nothing is ever written onto the thing`);
+    for (const m of r.out) for (const word of Object.values(m.consent ?? {})) assert.ok(["welcomed", "opposed"].includes(word), `${name}: a consent map holds welcomed or opposed only, got ${word}`);
+  }
+  // where the line goes: the nearest qualifying ground, never the outer parcel, and the neutral case's entry is GONE, not rewritten
+  assert.deepEqual([...run([parcel(), tray(), thing()]).lines], [[`${G}/the-tray`, { [ID]: "welcomed" }]]);
+  assert.equal(run([parcel(), tray(), thing()]).out.find((m) => m.id === `${G}/the-plot`).consent, undefined);
+  const gone = run([parcel(), tray({ [ID]: "welcomed" }), thing()], cases[4][2]);
+  assert.deepEqual(gone.out.find((m) => m.id === `${G}/the-tray`).consent, {}, "neutral drops the entry");
 });
 
 // ── the ground arm and the waiting list read the CURRENT owner, not the maker ───────────────────────────────

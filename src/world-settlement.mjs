@@ -474,7 +474,7 @@ export function foldWithWords(inputs, words, cleared = null) {
   const town = v?.town ?? [];
   const carriedNot = [...town, ...rules.map((r) => r.mark)];
   // a World folded with welcomes alone has no veto: its `vetoes` stays what it was, and the welcomes are said beside it
-  const welcomed = [...welcomeLines].flatMap(([ground, lines]) => Object.keys(lines).map((thing) => ({ ground, thing }))).sort((a, b) => (a.thing < b.thing ? -1 : 1));
+  const welcomed = [...welcomeLines].flatMap(([ground, lines]) => Object.keys(lines).filter((thing) => lines[thing] === "welcomed").map((thing) => ({ ground, thing }))).sort((a, b) => (a.thing < b.thing ? -1 : 1));
   if (!v && !rules.length) return { state, vetoes: found.length && !limitsApply ? { town: [], holders: [], ...notApplied } : null, welcomed };
   return {
     ...(welcomed.length ? { welcomed } : {}),
