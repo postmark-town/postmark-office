@@ -159,7 +159,7 @@ export function foldOwners(events = [], { houseOf = (h) => h, state = null, onTr
         const sameRecorded = giverHouse != null && takerHouse != null && giverHouse === takerHouse;
         const placed = last?.kind === ANSWERS_SET_DOWN && !sameRecorded;
         st.seed = placed
-          ? { from: giver, to: act.by, word: String(e.seq), act: act.act_id, drop: last.act_id, at: e.at ?? null, giverHouse, takerHouse }
+          ? { from: giver, to: act.by, word: String(e.seq), act: act.act_id, drop: last.act_id, dropAt: last.at ?? null, at: e.at ?? null, giverHouse, takerHouse }
           : null;
         if (placed) onTransfer?.({ thing: e.thing, ...st.seed });
         st.owner = act.by; st.outing = null;
@@ -196,7 +196,7 @@ export function foldOwners(events = [], { houseOf = (h) => h, state = null, onTr
       st.putIn = null;
       if (same(e.actor, st.owner)) { st.outing = null; continue; } // the owner's house set it down
       st.outing ??= { acts: [], word: null };
-      st.outing.acts.push({ act_id: String(e.seq), by: e.actor, kind: ANSWERS_SET_DOWN, household: e.household ?? null });
+      st.outing.acts.push({ act_id: String(e.seq), by: e.actor, kind: ANSWERS_SET_DOWN, household: e.household ?? null, at: e.at ?? null });
     }
   }
   return out;

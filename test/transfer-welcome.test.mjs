@@ -302,7 +302,7 @@ const standingRows = () => [
   row("t1", "sol/tray", "sited", "sol", "hh:sols-house", { x: 100, y: 100 }, { w: 4, h: 4 }, { tier: "home" }),
   row("b1", BOTTLE, "sited", "sol", "hh:sols-house", { x: 100, y: 100 }, { w: 0.4, h: 0.4 }, { tier: "market", owned_by: "dom" }),
 ];
-const actRow = (r) => ({ id: r.seq ?? r.id, at: new Date(r.at ?? "2026-12-01T09:00:00Z"), crossing: null, actor: r.actor, action: r.action ?? "declare-stance-on", object: r.object,
+const actRow = (r) => ({ id: r.seq ?? r.id, at: new Date(r.at ?? "2026-11-30T09:00:00Z"), crossing: null, actor: r.actor, action: r.action ?? "declare-stance-on", object: r.object,
   at_anchor: null, at_dx: null, at_dy: null, witnesses: null, class: r.class, payload: r.payload, effect: null, household: r.household ?? null });
 
 /** The retained sealed Worlds the stub store keeps, under their digests: S5 (published before the word) holds the bottle on sol's tray. */

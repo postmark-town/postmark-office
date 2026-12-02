@@ -23,9 +23,9 @@ const HOUSE = { sol: "hh:sol", dom: "hh:dom", ana: "hh:ana" };
 const houseOf = (h) => HOUSE[h] ?? h;
 
 // ── the record ───────────────────────────────────────────────────────────────────────────────────────────
-const take = (seq, actor, household = houseOf(actor), at = "2026-12-01T09:00:00Z", object = BOTTLE) =>
+const take = (seq, actor, household = houseOf(actor), at = "2026-11-30T09:00:00Z", object = BOTTLE) =>
   ({ seq, actor, action: "take", object, household, written_at: at, payload: { thing: object, holder: actor, previous_holder: null } });
-const drop = (seq, actor, household = houseOf(actor), at = "2026-12-01T09:30:00Z", object = BOTTLE) =>
+const drop = (seq, actor, household = houseOf(actor), at = "2026-11-30T09:30:00Z", object = BOTTLE) =>
   ({ seq, actor, action: "drop", object, household, written_at: at, payload: { thing: object, holder: null, previous: actor } });
 const word = (id, actor, stance, answers, actId, by, { at = "2026-12-01T10:00:00Z", household = houseOf(actor), object = BOTTLE } = {}) =>
   ({ id, actor, object, at, household, payload: { stance, by: actor, answers, act: { act_id: String(actId), by } } });
@@ -70,6 +70,25 @@ test("PROVED: sol's bottle, set down by dom and given by sol's welcomed, stood o
   const all = await resolve(record());
   assert.deepEqual([...all.proved.keys()], [BOTTLE]);
   assert.deepEqual(all.unprovable, []);
+});
+
+test("H1 · THE SEAL MUST CONTAIN THE ANSWERED SET-DOWN: a set-down written after the World in force was sealed is unprovable, before either ground outcome (giver's old ground, third household's old ground), with no welcome and on the named list", async () => {
+  // LAW §Rivet's FIX on #1296 (H1): "the retained seal must contain the answered set-down, else named unprovable before either ground outcome"
+  const late = { drop: [undefined, "2026-11-30T12:30:00Z"] };   // S5 was sealed 11:50; the set-down came 40 minutes later
+  for (const [name, world] of [["the giver's old ground", sealedWorld()], ["a third household's old ground", sealedWorld({ thing: { placementParent: "ana/den" } })]]) {
+    const all = await resolve(record(late), stubDb({ worlds: { d5: world } }));
+    assert.deepEqual([all.transfers[0].status, all.transfers[0].why], ["unprovable", UNPROVABLE.SET_DOWN_UNSEALED], name);
+    assert.match(all.transfers[0].detail, /after S5 was sealed/, name);
+    assert.equal(all.proved.size, 0, `${name}: no derived welcome`);
+    assert.deepEqual(all.unprovable.map((a) => a.thing), [BOTTLE], `${name}: on the named list`);
+  }
+  const noWorldRead = stubDb();
+  await resolve(record(late), noWorldRead);
+  assert.ok(!noWorldRead.asked.some((q) => /world_snapshot_folds|FROM claims/.test(q)), "answered from the record alone: no World and no claim is read for it");
+  // the boundary and the unread case
+  assert.equal((await only(record({ drop: [undefined, "2026-11-30T11:50:00Z"] }))).status, "proved", "written at the seal's own instant: contained");
+  const noInstant = await only(record({ drop: [undefined, null] }));
+  assert.deepEqual([noInstant.status, noInstant.why], ["unprovable", UNPROVABLE.SET_DOWN_UNSEALED], "an unread set-down instant is not proof either");
 });
 
 test("THE SETTLEMENT IN FORCE IS THE LAST PUBLISHED AT OR BEFORE THE WORD: before S5's publication it is S4, at its publication it is S5, and a snapshot that is merely nearby or unpublished is never the answer", async () => {
@@ -180,7 +199,7 @@ test("THE COUNT'S REPORT: the denominator, the three answers, the reasons and th
   const REPAIR = FIRST_REPAIR_CASE;
   const rows = ownershipEvents([
     take(10, "dom"), drop(11, "dom"),
-    take(20, "dom", undefined, "2026-12-01T09:00:00Z", REPAIR), drop(21, "dom", undefined, "2026-12-01T09:30:00Z", REPAIR),
+    take(20, "dom", undefined, "2026-11-30T09:00:00Z", REPAIR), drop(21, "dom", undefined, "2026-11-30T09:30:00Z", REPAIR),
   ], [word(12, "sol", "welcomed", "set-down", 11, "dom"), word(22, "sol-am-lichterfenster", "welcomed", "set-down", 21, "dom", { object: REPAIR, household: "hh:sol" })]);   // that thing's maker, and so its owner, is `sol-am-lichterfenster`
   const world = sealedWorld();
   world.marks.push({ id: REPAIR, kind: "sited", by: "sol", declared_household: "hh:sol", placementParent: "sol/tray" });

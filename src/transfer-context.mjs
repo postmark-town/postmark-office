@@ -15,6 +15,8 @@
 //     before that instant, with the next number (if any) published after it and no number missing between. Its World is the one KEPT
 //     under its snapshot's digest (world_snapshot_folds, the page's own answer), read as it was kept. A snapshot that is merely nearby, a
 //     settlement not yet published, or a World that is not kept is not proof.
+//   · THE SEAL MUST CONTAIN THE SET-DOWN: the answered set-down's own recorded instant must be at or before that seal's `taken_at`; a World
+//     sealed before it proves neither the ground nor its absence, so the transfer is unprovable before any ground outcome (H1).
 //   · THE VERSION is the thing's claim that stood at the word (the newest locked by that instant) and must be the one that stood at the
 //     seal, so the sealed World shows the thing the word was about (an amendment reopens every word, town-stance.mjs § versionsFromRows).
 //   · THE GROUND is the nearest sovereign ground above the thing in that sealed World, walked the way ground-welcome.mjs § consentLines
@@ -51,6 +53,7 @@ export const UNPROVABLE = Object.freeze({
   VERSION: "version-not-the-transfers",
   NO_GROUND: "no-sovereign-ground-in-sealed-world",
   GROUND_HOUSE: "ground-household-unread",
+  SET_DOWN_UNSEALED: "set-down-not-in-the-sealed-world",
   READ: "context-could-not-be-read",
 });
 
@@ -102,7 +105,7 @@ export function groundIn(world, thing) {
   return { mark, ground: null };
 }
 
-const headOf = (t) => ({ thing: t.thing, word: t.word, drop: t.drop, act: t.act, from: t.from, to: t.to, at: iso(t.at), live: t.live === true,
+const headOf = (t) => ({ thing: t.thing, word: t.word, drop: t.drop, dropAt: iso(t.dropAt), act: t.act, from: t.from, to: t.to, at: iso(t.at), live: t.live === true,
   giverHouse: t.giverHouse ?? null, takerHouse: t.takerHouse ?? null });
 const unprovable = (t, why, detail, extra = {}) => ({ ...headOf(t), status: "unprovable", why, detail, ...extra });
 const none = (t, why, detail, extra = {}) => ({ ...headOf(t), status: "none", why, detail, ...extra });
@@ -120,6 +123,13 @@ export function locate(t, timeline) {
   if (found.why) return { answer: unprovable(t, found.why, found.detail) };
   const s = found.settlement;
   if (s.digest == null) return { answer: unprovable(t, UNPROVABLE.NO_SNAPSHOT, `S${s.number} names no snapshot`, { settlement: s.number }) };
+  // THE SEAL MUST CONTAIN THE SET-DOWN (H1): a World sealed before the answered set-down was written shows where the thing stood before it, which
+  // proves neither its ground nor that it had none. The set-down's own recorded instant must be at or before the seal's `taken_at`; either unread is no proof.
+  const dropMs = ms(t.dropAt), sealMs = ms(s.taken_at);
+  if (!Number.isFinite(dropMs) || !Number.isFinite(sealMs))
+    return { answer: unprovable(t, UNPROVABLE.SET_DOWN_UNSEALED, `the answered set-down's instant (${iso(t.dropAt) ?? "unread"}) or S${s.number}'s seal time (${iso(s.taken_at) ?? "unread"}) is not recorded, so S${s.number} is not shown to contain the set-down`, { settlement: s.number, digest: s.digest }) };
+  if (dropMs > sealMs)
+    return { answer: unprovable(t, UNPROVABLE.SET_DOWN_UNSEALED, `the answered set-down was written ${iso(t.dropAt)}, after S${s.number} was sealed (${iso(s.taken_at)}): S${s.number} shows where the thing stood before it, which proves neither its ground nor that it had none`, { settlement: s.number, digest: s.digest }) };
   return { atMs, settlement: s };
 }
 
