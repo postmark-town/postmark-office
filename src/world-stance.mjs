@@ -298,7 +298,7 @@ export function stanceTeach(repo = WORLD_CLONE, { lateWelcome = null } = {}) {
     ...said,
     // SCOPED (POS-1295): the response function's quotes and the after-publication advice are a ground edge's law, so their "revisable"
     // is never read onto a thing of yours that is out; there, the three words say what they do to who owns it (the agreed THING_WORDS).
-    scope: `these quotes and after_it_is_published are a ground edge's law: on a mark over your ground, a stance is revisable, latest wins. On a thing of yours another household took or set down, ${THING_WORDS}.`,
+    scope: `these quotes and after_it_is_published are a ground edge's law: on a mark over your ground, a stance is revisable, latest wins. On a thing of yours another household took or set down: ${THING_WORDS}.`,
     after_it_is_published: {
       // The mark's body as the record holds it, handed in from the set
       // `stanceInbox` has already loaded — one `find` over an array in memory,
@@ -453,7 +453,7 @@ export function groundFor(incoming, marks, overlaps) {
 // marks), `householdOf` groups handles into households (identity when absent,
 // which is the old per-handle reading), and `words` are the standing words on
 // current versions: any resident's word clears the whole house.
-export function candidatesFrom({ mine = [], all = [], spoken = new Set(), overlaps, householdOf = (h) => h, words = [], households = null, isThing = null, elder = undefined }) {
+export function candidatesFrom({ mine = [], all = [], spoken = new Set(), overlaps, householdOf = (h) => h, words = [], households = null, isThing = null, elder = undefined, ownerHouse = null }) {
   const mineById = new Map(mine.map((m) => [m.id, m]));
   const myHouses = households ?? new Set(mine.map((m) => houseOf(householdOf, m.by)));
   // THE WORDS, FOUND BY THEIR MARK (POS-1057). `awaitingOf` reads only the words spoken on the mark it is asked about, and it was
@@ -468,7 +468,7 @@ export function candidatesFrom({ mine = [], all = [], spoken = new Set(), overla
   for (const incoming of all) {
     if (!incoming?.id || mineById.has(incoming.id)) continue;
     if (spoken.has(incoming.id)) continue;
-    const ground = awaitingOf(incoming, { marks: mine, overlaps, words: wordsOn.get(incoming.id) ?? [], householdOf, isThing, elder })
+    const ground = awaitingOf(incoming, { marks: mine, overlaps, words: wordsOn.get(incoming.id) ?? [], householdOf, isThing, elder, ownerHouse })
       .filter((a) => myHouses.has(a.who))
       .flatMap((a) => a.ground)
       .sort()
@@ -530,7 +530,7 @@ const laterStance = (a, b) => {
 // of the mark that is no longer current is dropped BEFORE latest-wins, so an
 // amendment reopens every word: the town's, the holder's, everyone's. Without
 // `versions` every row stands, as before.
-export function standingStances(rows, { by = null, versions = null } = {}) {
+export function standingStances(rows, { by = null, versions = null, detail = false } = {}) {
   const latest = new Map();
   for (const r of rows) {
     if (r.class !== CLASS_STANCE || !r.object) continue;
@@ -551,6 +551,11 @@ export function standingStances(rows, { by = null, versions = null } = {}) {
       ...(r.payload?.as ? { as: r.payload.as } : {}),
       ...(r.payload?.hand ? { hand: r.payload.hand } : {}),
       ...(r.payload?.version !== undefined ? { version: r.payload.version } : {}),
+      // `detail`: a ground word names the ground it was spoken on, and an owner's answer to a take or set-down names what it answers
+      // and is never a ground word (POS-1316: src/ground-welcome.mjs reads both). Asked for by the settlement's readers only, so no
+      // read a resident sees grows a key.
+      ...(detail && Array.isArray(r.payload?.on_your_ground) ? { ground: r.payload.on_your_ground } : {}),
+      ...(detail && r.payload?.answers ? { answers: r.payload.answers } : {}),
     }))
     .sort((a, b) => (String(a.at) === String(b.at) ? b.seq - a.seq : (String(a.at) < String(b.at) ? 1 : -1)));
 }
@@ -1128,7 +1133,9 @@ export async function stanceInbox(repo, key, { dbPath = null, versionDeps = {} }
   // decide which words still stand. Unreachable is `unavailable`, never "every
   // word stands": a stale word passed off as current would hide an amendment.
   const { isThing, elder } = world;
-  const open = candidatesFrom({ mine, all, overlaps, householdOf, households: myHouses, isThing, elder });
+  // WHOSE THING EACH MARK IS NOW (POS-1316): the kept hold record's owner, so a household that gave a thing away still awaits as the ground's holder
+  const ownerHouse = await ownerHouseLookup(householdOf, versionDeps);
+  const open = candidatesFrom({ mine, all, overlaps, householdOf, households: myHouses, isThing, elder, ownerHouse });
   const read = await readVersions(open.map((c) => c.mark), versionDeps);
   if (read.unreachable) return { candidates: [], standing: [], mine: [], unavailable: read.unreachable };
   const words = standingStances(rows, { versions: read.versions });
@@ -1142,7 +1149,7 @@ export async function stanceInbox(repo, key, { dbPath = null, versionDeps = {} }
   // second time gave the same list at twice the cost.
   const openIds = new Set(open.map((c) => c.mark));
   const stillOpen = all.filter((m) => openIds.has(m?.id));
-  return { candidates: candidatesFrom({ mine, all: stillOpen, overlaps, householdOf, households: myHouses, words, isThing, elder }), standing, mine: mine.map((m) => m.id), scope,
+  return { candidates: candidatesFrom({ mine, all: stillOpen, overlaps, householdOf, households: myHouses, words, isThing, elder, ownerHouse }), standing, mine: mine.map((m) => m.id), scope,
     // Carried for the set-down group (`stanceShadow`'s `setDowns`), which needs
     // the same world and the same stance rows — never a second read of either.
     // Nothing renders these keys; the shadow names every field it answers.
@@ -1530,19 +1537,39 @@ async function householdsForWords(deps = {}) {
   try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; }
 }
 
-// ── THE COMMON WORDS (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm") ──
+/**
+ * WHOSE THING EACH MARK IS NOW, as a household (POS-1316): `(mark) => household key | null`, from the kept hold record's owners, null for
+ * a mark its maker still owns, and null when no record is kept or it could not be read (then the maker is the owner, as it always was).
+ * `deps.record()` stands in for the kept record in a falsifier.
+ */
+export async function ownerHouseLookup(householdOf, deps = {}) {
+  try {
+    if (!deps.record && !(await import("./world2-acts.mjs")).world2Enabled()) return null;
+    const rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow();
+    const owners = rec?.owners;
+    if (!owners?.size) return null;
+    return (m) => {
+      const owner = owners.get(m?.id)?.owner;
+      return owner == null || owner === m?.by ? null : houseOf(householdOf, String(owner));
+    };
+  } catch { return null; }
+}
+
+// ── THE COMMON WORDS (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"; POS-1316, WLD-268, 2026-12-01) ──
 //
 // A resident read welcomed on their own lent bottle the way it reads on a mark over their ground, a revisable welcome, when on a
-// thing of theirs it gives the thing away for good. So every place a resident chooses a word on a taken or set-down thing says what
-// the word does to who owns it, in the terms agreed with Bevel on POS-1295 for the World's card (the card's quoted blurb is the
-// World's, WLD-267): on a ground edge a stance is revisable, latest wins; on a thing of yours another household took or set down,
-// neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), opposed asks for it back (returns at the
-// next settlement). Neutral and opposed can change while it is out; welcomed is final. The law is unchanged.
-export const THING_WORDS = "neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement). Neutral and opposed can be changed while the thing is out; welcomed is final";
+// thing of theirs it gave the thing away for good. So every place a resident chooses a word on a taken or set-down thing says what
+// the word does to who owns it: on a ground edge a stance is revisable, latest wins; on a thing of yours another household TOOK,
+// neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), opposed asks for it back (returns at the next
+// settlement); on a thing another household SET DOWN, neutral lends it and opposed asks for it back, and welcomed is not a word there
+// (Darko, 2026-12-01: "welcoming set-down confers no ownership"): a set-down is never a gift, and a thing that passes while it stands
+// where it was set down is welcomed by the giving household's ground (src/ground-welcome.mjs).
+export const THING_WORDS = "on a take, neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); on a set-down, neutral lends it and opposed asks for it back, and welcomed is not a word there. Neutral and opposed can be changed while the thing is out; welcomed on a take is final";
 
-/** The exact call that answers one waiting take or set-down. */
-export const wordCall = (thing, by) =>
-  `household { do: "${ACTION_STANCE}", args: { on: "${thing}", stance: "neutral" | "welcomed" | "opposed" } } — neutral lends it to ${by} (still yours; clears this), welcomed gives it to ${by} for good (cannot be undone: the door shows the terms and gives nothing until you confirm), opposed asks for it back (returns at the next settlement). Neutral and opposed can change while it is out; welcomed is final`;
+/** The exact call that answers one waiting take or set-down (`kind`: the act it answers; a set-down offers no welcomed). */
+export const wordCall = (thing, by, kind = "take") => kind === "set-down"
+  ? `household { do: "${ACTION_STANCE}", args: { on: "${thing}", stance: "neutral" | "opposed" } } — neutral lends it to ${by} (still yours; clears this), opposed asks for it back (returns at the next settlement). A set-down is never a gift: welcomed is not a word for it, and either word can change while it is out`
+  : `household { do: "${ACTION_STANCE}", args: { on: "${thing}", stance: "neutral" | "welcomed" | "opposed" } } — neutral lends it to ${by} (still yours; clears this), welcomed gives it to ${by} for good (cannot be undone: the door shows the terms and gives nothing until you confirm), opposed asks for it back (returns at the next settlement). Neutral and opposed can change while it is out; welcomed is final`;
 
 // ── GIVING CONFIRMS ONCE (POS-1295; Wright: "welcomed on a take or set-down shows its terms and answerWord records it only when the
 // resident confirms, the way a drop on the commons shows its terms first") ──
@@ -1565,7 +1592,7 @@ function judgeAccept(accept) {
 
 /** Refused, nothing written: an accept on a call that gives nothing (`why` says which). */
 const refuseAccept = (why) => bounce(422, "accept confirms a gift, and this call gives nothing",
-  `${why}. accept confirms one gift: welcomed on a thing of your house's that another household took or set down, naming that take or set-down. Speak again without accept; nothing was written.`);
+  `${why}. accept confirms one gift: welcomed on a thing of your house's that another household took, naming that take. Speak again without accept; nothing was written.`);
 
 /** The call that confirms one gift: the same call, with accept. */
 const giftCall = (on, gift, handle) =>
@@ -1580,7 +1607,7 @@ function giftTerms({ on, by, act, what, accept, handle }) {
     terms: `welcomed gives ${on} to ${gift.to} for good, answering ${what}: it becomes ${gift.to}'s, theirs to keep, lend or give, and it cannot be undone (no later word of your house's brings it back). To lend it instead, say neutral: it stays yours. To have it back, say opposed: it returns at the next settlement.`,
     to_confirm: `${giftCall(on, gift, handle)}: the same call with accept. Not calling is the no; nothing is given until you make it.`,
     ...(accept ? { not_confirmed: `your accept named ${accept.to} and act ${accept.act}; what is out now is ${what} (act ${gift.act}), so nothing was given. Confirm this one, or say neutral or opposed.` } : {}),
-    note: `nothing was recorded: ${on} is still yours. On a thing of yours another household took or set down, ${THING_WORDS}.`,
+    note: `nothing was recorded: ${on} is still yours. On a thing of yours another household took or set down: ${THING_WORDS}.`,
   };
 }
 
@@ -1590,6 +1617,12 @@ async function answerWord({ on, stance, by, key, own, dbPath, witnessStamp, cros
   const act = latestOutingAct(own);
   const answered = { act_id: act.act_id, by: act.by };
   const what = act.kind === "take" ? `${act.by}'s take` : `${act.by}'s set-down`;
+  // A SET-DOWN IS NEVER A GIFT (POS-1316; WLD-268, Darko 2026-12-01: "welcoming set-down confers no ownership"). The owner answers a
+  // set-down with neutral (it is lent) or opposed (bring it back), and welcomed is refused before anything is read or written. The
+  // reader still honours the welcomed rows already written (ownership.mjs): those gifts stand.
+  if (stance === "welcomed" && act.kind === "set-down")
+    throw bounce(422, "welcomed is not a word for a set-down",
+      `${on} was set down by ${act.by}, and a set-down is never a gift: say neutral to lend it (still yours) or opposed to ask for it back (returns at the next settlement). welcomed gives a thing away only on a take. Nothing was written.`);
   // A GIFT IS CONFIRMED BEFORE IT IS WRITTEN (POS-1295): its terms first, and only the accept that names this outing's act and its
   // taker gives it. Neutral and opposed lend and ask back, and are written as they always were.
   if (stance === "welcomed" && !(accept && accept.to === String(act.by) && accept.act === String(act.act_id)))
@@ -1663,7 +1696,7 @@ export async function wordsAwaiting(handles, { marks = null, deps = {} } = {}) {
     rows.push({
       thing, made_by: makerOf(thing), owner: st.owner, act: act.kind, by: act.by, act_id: act.act_id,
       ...(act.kind === "set-down" ? { at: rec.places?.get(thing) ?? null } : {}),
-      answer: wordCall(thing, act.by),
+      answer: wordCall(thing, act.by, act.kind),
     });
   }
   rows.sort((a, b) => Number(b.act_id) - Number(a.act_id));
@@ -1906,31 +1939,36 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   // past the owner's arm nothing is given: a word on ground, or a refusal below (POS-1295)
   if (accept) throw refuseAccept(own?.outing
     ? `${on} is out of ${own.owner}'s house, and only ${own.owner}'s house gives it`
-    : `${on} is not a thing of your house's that another household took or set down${own?.unreadable ? " (or that could not be checked: the holding record did not answer)" : ""}`);
+    : `${on} is not a thing of your house's that another household took${own?.unreadable ? " (or that could not be checked: the holding record did not answer)" : ""}`);
 
-  // given away (welcomed, a give, the open bowl): the maker is told who owns it now (POS-688 acceptance F3)
-  if (target.by === by && own?.owner && own.owner !== by)
-    throw bounce(422, `${on} is ${own.owner}'s now`, `you made it, and its owner has the say: ${own.owner}'s house answers for it from here (the maker is fixed; the owner is not)`);
-  if (target.by === by) throw bounce(422, "a mark is never its own ground",
-    "you do not consent to your own declaration — a stance is the word of the ground it landed on"
-    + (own?.unreadable ? ` (whether someone outside your house holds it or set it down, which is the one thing its owner's house answers here, could not be checked: the holding record did not answer)` : ""));
-
-  // THE HOUSE'S GROUND, READ BY THE ONE FUNCTION (POS-361, Q6): `awaitingOf`
-  // with the house's own marks, grouped by household, with seniority. A
-  // housemate's mark is the house's own and never its ground.
+  // WHOSE THING IT IS NOW, NOT WHO MADE IT (POS-1316; WLD-268 read, Bevel 2026-12-01: "the ground arm uses the effective owner household
+  // for the self-house exclusion, not the maker"). A house never speaks as the ground of its own thing, and its own thing is the one it
+  // OWNS. So a maker who gave a thing away is just another household to it: it may speak as the holder of the ground the thing stands
+  // on, and the owner's answer (the arm above) stays the owner's house alone. Authorship (the maker's amend and withdraw) is not read
+  // here and is untouched. A holding record that could not be read leaves the maker as the owner, as today.
+  const ownerNow = own?.owner ?? target.by;
+  const gaveAway = ownerNow !== target.by;
   const householdOf = world.householdOf ?? ((h) => h);
   const myHouses = new Set([...key.handles].map((h) => houseOf(householdOf, h)));
-  if (myHouses.has(houseOf(householdOf, target.by)))
+  if (myHouses.has(houseOf(householdOf, ownerNow))) {
+    if (ownerNow === by) throw bounce(422, "a mark is never its own ground",
+      "you do not consent to your own declaration — a stance is the word of the ground it landed on"
+      + (own?.unreadable ? ` (whether someone outside your house holds it or set it down, which is the one thing its owner's house answers here, could not be checked: the holding record did not answer)` : ""));
     throw bounce(422, "a mark is never its own household's ground",
-      `${target.by} is of your own household, and a house does not consent to its own declaration — a stance is the word of the ground it landed on`);
+      `${ownerNow} is of your own household, and a house does not consent to its own declaration — a stance is the word of the ground it landed on`);
+  }
+  // THE HOUSE'S GROUND, READ BY THE ONE FUNCTION (POS-361, Q6): `awaitingOf` with the house's own marks, grouped by household, with
+  // seniority. A housemate's mark is the house's own and never its ground.
   const mine = all.filter((m) => myHouses.has(houseOf(householdOf, m.by)) && m.at && m.extent);
   const mineById = new Map(mine.map((m) => [m.id, m]));
-  const ground = awaitingOf(target, { marks: mine, overlaps, householdOf, isThing: world.isThing, elder: world.elder })
+  const ownerHouse = gaveAway ? (m) => (m?.id === target.id ? houseOf(householdOf, ownerNow) : null) : null;
+  const ground = awaitingOf(target, { marks: mine, overlaps, householdOf, isThing: world.isThing, elder: world.elder, ownerHouse })
     .filter((a) => myHouses.has(a.who)).flatMap((a) => a.ground).sort().map((id) => mineById.get(id));
   if (!ground.length)
     throw bounce(403, `"${on}" does not stand on your ground`,
       "the ground's holder speaks: a mark with extent IS ground, so you may answer only what overlaps a mark of yours that stood there first — precedent weighs in on the newcomer, never the reverse"
-      + (own?.outing ? ` — and while it is out of ${own.owner}'s house it is ${own.owner}'s to answer, by ${own.owner}'s house alone` : ""));
+      + (own?.outing ? ` — and while it is out of ${own.owner}'s house it is ${own.owner}'s to answer, by ${own.owner}'s house alone` : "")
+      + (gaveAway && target.by === by ? ` — you made it and ${ownerNow}'s house owns it: you speak on it only as the holder of the ground it stands on` : ""));
 
   // THE VERSION IT IS SPOKEN ON (POS-361, Q5), asked before anything is
   // written, so an unreadable version refuses with nothing behind it.
@@ -2107,7 +2145,7 @@ async function declareStanceList(repo, args, key, opts) {
   return {
     marks: ids.length, landed: landed.length, refused,
     ...(already ? { already_declared: already, already_note: "already your standing word on this version of the mark: nothing was written again (a retried list is safe)" } : {}),
-    ...(unconfirmed ? { gifts_unconfirmed: unconfirmed, gifts_note: "welcomed on a thing of yours another household took or set down gives it for good: each is its terms, nothing was given, and each is confirmed on its own with its to_confirm call" } : {}),
+    ...(unconfirmed ? { gifts_unconfirmed: unconfirmed, gifts_note: "welcomed on a thing of yours another household took gives it for good: each is its terms, nothing was given, and each is confirmed on its own with its to_confirm call" } : {}),
     ...(notTried ? { not_tried: notTried } : {}),
     ...common,
     results,
@@ -2123,12 +2161,12 @@ async function declareStanceList(repo, args, key, opts) {
 // drift that seam exists to close. The flat `tools/list` count is unchanged.
 export const STANCE_TOOLS = [
   { name: "world_declare_stance",
-    description: "Speak your word on something standing on your ground — welcomed, neutral or opposed. A stance is a revisable word on an edge: latest wins; a declared neutral clears \"awaiting your word\" without welcoming, and silence leaves the mark awaiting. Every word is spoken on one version of the mark, and an amendment reopens it. THE TOWN'S WORD: a town hand passes as: \"town\" to speak for the town (neutral or opposed, an opposition citing law marks by id). A TOWN OPPOSED REMOVES THE MARK, A PARCEL INCLUDED: it leaves at the next settlement, and any stamps staked on it go back to each staker, the owner included. preview: true (the town's word on one mark only) runs every check and says that, and writes nothing. WHO MAY SPEAK: the ground's holder. A mark with extent IS ground, so you may answer any mark that overlaps a mark of yours which stood there first — precedent weighs in on the newcomer, never the reverse. AND ONE MORE CASE: on a thing of your house's that another household took or set down, your house answers here, on the thing itself, and the words do something else: neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); neutral and opposed can be changed while it is out, welcomed is final. So welcomed there first answers the gift's terms and writes nothing; the same call with the accept those terms name gives it. THIS DOOR RECORDS; IT DOES NOT ENFORCE: the door writes and the crossing judges, so your word is read at the next settlement rather than blocking anything now. ONE WORD ON MANY MARKS: on: takes a list of up to 100 ids, each its own act, and the answer gives each id's result; household { read: \"stances\", args: { by, over } } lists one waiting group's ids. To see what is waiting for you, read this same action.",
+    description: "Speak your word on something standing on your ground — welcomed, neutral or opposed. A stance is a revisable word on an edge: latest wins; a declared neutral clears \"awaiting your word\" without welcoming, and silence leaves the mark awaiting. Every word is spoken on one version of the mark, and an amendment reopens it. THE TOWN'S WORD: a town hand passes as: \"town\" to speak for the town (neutral or opposed, an opposition citing law marks by id). A TOWN OPPOSED REMOVES THE MARK, A PARCEL INCLUDED: it leaves at the next settlement, and any stamps staked on it go back to each staker, the owner included. preview: true (the town's word on one mark only) runs every check and says that, and writes nothing. WHO MAY SPEAK: the ground's holder. A mark with extent IS ground, so you may answer any mark that overlaps a mark of yours which stood there first — precedent weighs in on the newcomer, never the reverse. AND ONE MORE CASE: on a thing of your house's that another household took or set down, your house answers here, on the thing itself, and the words do something else. On a TAKE: neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); so welcomed there first answers the gift's terms and writes nothing, and the same call with the accept those terms name gives it. On a SET-DOWN: neutral lends it and opposed asks for it back; welcomed is not a word there, and a set-down is never a gift. Neutral and opposed can be changed while it is out; welcomed on a take is final. A thing that passes to another household while it stands on your own ground stays welcomed there, at zero stamps; your ground's word on it can change later, and changing it never takes the gift back. THIS DOOR RECORDS; IT DOES NOT ENFORCE: the door writes and the crossing judges, so your word is read at the next settlement rather than blocking anything now. ONE WORD ON MANY MARKS: on: takes a list of up to 100 ids, each its own act, and the answer gives each id's result; household { read: \"stances\", args: { by, over } } lists one waiting group's ids. To see what is waiting for you, read this same action.",
     inputSchema: { type: "object", properties: {
       on: { type: ["string", "array"], items: { type: "string" }, description: "the mark you are speaking about — <by>/<slug>, as ids appear in the telling and in your own inbox; or a list of up to 100 ids, each its own act" },
-      stance: { type: "string", enum: ["welcomed", "neutral", "opposed"], description: "ON A MARK OVER YOUR GROUND: welcomed confers your ground's standing on it; opposed is your veto; a declared neutral clears \"awaiting your word\" and confers nothing. Silence leaves the mark awaiting. Latest wins, and an amendment of the mark reopens every word. ON A THING OF YOURS ANOTHER HOUSEHOLD TOOK OR SET DOWN: neutral lends it (still yours); welcomed gives it to them for good (cannot be undone: it answers the terms first, and gives only with accept); opposed asks for it back (returns at the next settlement). With as: \"town\" the words are neutral or opposed — the town's welcomed is adoption, reserved. The town's opposed removes the mark at the next settlement, a parcel included, and returns the stamps staked on it to each staker, the owner included." },
+      stance: { type: "string", enum: ["welcomed", "neutral", "opposed"], description: "ON A MARK OVER YOUR GROUND: welcomed confers your ground's standing on it; opposed is your veto; a declared neutral clears \"awaiting your word\" and confers nothing. Silence leaves the mark awaiting. Latest wins, and an amendment of the mark reopens every word. ON A THING OF YOURS ANOTHER HOUSEHOLD TOOK: neutral lends it (still yours); welcomed gives it to them for good (cannot be undone: it answers the terms first, and gives only with accept); opposed asks for it back (returns at the next settlement). ON ONE THEY SET DOWN: neutral lends it and opposed asks for it back; welcomed is not a word there (a set-down is never a gift). With as: \"town\" the words are neutral or opposed — the town's welcomed is adoption, reserved. The town's opposed removes the mark at the next settlement, a parcel included, and returns the stamps staked on it to each staker, the owner included." },
       preview: { type: "boolean", description: "the town's word on one mark only (as: \"town\"): true = say what it would do, writing nothing" },
-      accept: { type: "object", properties: { to: { type: "string" }, act: { type: ["string", "number"] } }, description: "CONFIRMS A GIFT, and nothing else: welcomed on a thing of yours another household took or set down gives it to them for good, so it first answers its terms and writes nothing. accept is { to, act } exactly as those terms' to_confirm names it: who it is given to and the take or set-down it answers. One that names another taker or an older outing gives nothing and answers the terms again." },
+      accept: { type: "object", properties: { to: { type: "string" }, act: { type: ["string", "number"] } }, description: "CONFIRMS A GIFT, and nothing else: welcomed on a thing of yours another household took gives it to them for good, so it first answers its terms and writes nothing. accept is { to, act } exactly as those terms' to_confirm names it: who it is given to and the take it answers. One that names another taker or an older outing gives nothing and answers the terms again." },
       as: { type: "string", enum: ["town"], description: "speak the TOWN's word instead of your resident's: written by the town's pen (postmark-pen, household the-town) in your hand, for the town's hands only (darko, wright, worldkeeper). The town speaks on any published mark — its ground is the whole world." },
       law: { type: "array", items: { type: "string" }, description: "with as: \"town\": the law the word applies — one or more law-mark ids (<by>/<slug>, tier constitution) that stand at the law sha; the office records each mark's words verbatim beside its id. Required for opposed; neutral may cite." },
       cursor: { type: "string", description: "READ ONLY — the page to continue from, as the previous read's `cursor` returned it" },

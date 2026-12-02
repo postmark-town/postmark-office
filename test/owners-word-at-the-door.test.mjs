@@ -319,9 +319,42 @@ test("OPPOSED, THEN REVISED: the latest word wins, and the receipt names the wor
   assert.equal(ownershipOf(ownersNow(p), STOOL).outing.word.stance, "neutral");
 });
 
-test("WELCOMED IS FINAL: Keith's house gives the stool to Ana to keep, once it confirms; then it is Ana's, and Keith's house has nothing left to answer", async () => {
+// ── A SET-DOWN IS NEVER A GIFT (POS-1316; WLD-268, Darko 2026-12-01: "welcoming set-down confers no ownership") ──────────────────
+//
+// Until then the owner's welcomed answered a set-down as it answered a take, and the stool (or Sol's bottle) became the taker's with no
+// ground welcome behind it. Now the owner answers a SET-DOWN with neutral (it is lent) or opposed (bring it back); welcomed is refused
+// before anything is read or written. A welcomed on a TAKE still gives, for good, once confirmed (the tests below). Gifts already written
+// by the old writer stay given in the reader (test/transfer-welcome.test.mjs).
+
+test("POS-1316 · A SET-DOWN IS NEVER A GIFT: welcomed on Ana's set-down is refused with nothing written — with an accept, in a list, and by a housemate — while neutral and opposed answer it as ever", async () => {
   const p = await fresh();
   const drop = await anaDrops(p);
+  const before = p.rows().length;
+  const bare = await speak("welcomed", "keith", KEITH);
+  assert.equal(bare.refused, true, JSON.stringify(bare));
+  assert.equal(bare.code, 422);
+  assert.equal(bare.defect, "welcomed is not a word for a set-down");
+  assert.match(bare.hint, /was set down by ana, and a set-down is never a gift: say neutral to lend it \(still yours\) or opposed to ask for it back \(returns at the next settlement\)\. welcomed gives a thing away only on a take\. Nothing was written\.$/);
+  // the old confirmation path is no way round: the terms are never offered on a set-down, so there is nothing to accept
+  const withAccept = await say({ stance: "welcomed", handle: "keith", accept: { to: "ana", act: String(drop.id) } }, KEITH);
+  assert.equal(withAccept.defect, "welcomed is not a word for a set-down", JSON.stringify(withAccept));
+  const kin = await speak("welcomed", "kin", KEITH);
+  assert.equal(kin.defect, "welcomed is not a word for a set-down", "a housemate speaks for the house, and the house cannot give a set-down either");
+  const listed = await say({ on: [STOOL], stance: "welcomed", handle: "keith" }, KEITH);
+  assert.equal(listed.landed, 0, JSON.stringify(listed));
+  assert.equal(listed.results[0].refused.defect, "welcomed is not a word for a set-down", "in a list the entry is refused, never landed and never offered terms");
+  assert.equal(p.rows().length, before, "nothing written by any of them");
+  assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "keith", "still keith's");
+  // the two words a set-down does take
+  assert.ok((await speak("neutral", "keith", KEITH)).seq != null);
+  assert.ok((await speak("opposed", "kin", KEITH)).seq != null);
+  assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "keith");
+});
+
+test("WELCOMED ON A TAKE IS STILL FINAL: Keith's house gives the stool to Ana to keep, once it confirms; then it is Ana's, and Keith, who made it, has no owner's word left", async () => {
+  const p = await fresh();
+  hand("ana");
+  const take = p.rows().filter((a) => a.action === "take").pop();
   // POS-1295 (WLD-267/a, "Say it at the door, and confirm"): the gift's terms first, and nothing written
   const before = p.rows().length;
   const terms = await speak("welcomed", "keith", KEITH);
@@ -329,15 +362,23 @@ test("WELCOMED IS FINAL: Keith's house gives the stool to Ana to keep, once it c
   assert.equal(p.rows().length, before, "no stance act appended");
   assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "keith", "still keith's");
   const r = await say({ stance: "welcomed", handle: "keith", accept: terms.gift }, KEITH);
-  assert.deepEqual(terms.gift, { to: "ana", act: String(drop.id) });
+  assert.deepEqual(terms.gift, { to: "ana", act: String(take.id) });
   assert.match(r.effect, /is ana's now, to keep\. That is final/);
   assert.equal(p.rows().length, before + 1, "one row: the gift");
   assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "ana");
+  // THE GROUND'S HOLDER'S LATER WORD (POS-1316; Bevel's read: "the ground arm uses the effective owner household, not the maker"). Until then
+  // Keith was refused "is ana's now": the door excluded the MAKER's house from the ground. Now the stool stands in Keith's garage, and Keith
+  // speaks on it as the ground's holder — a ground word (it names the ground it was spoken on, and no owner's act) that changes nothing about who owns it.
   const again = await speak("opposed", "keith", KEITH);
-  assert.equal(again.refused, true, "the owner is ana now: keith's word is no owner's word");
-  // POS-688 acceptance F3: the refusal says who owns it now, not "a mark is never its own ground"
-  assert.match(again.defect, /is ana's now$/);
-  assert.match(again.hint, /ana's house answers for it from here/);
+  assert.ok(!again.refused, JSON.stringify(again));
+  assert.deepEqual(again.on_your_ground, ["keith/the-garage"], "the ground he speaks on");
+  assert.equal(again.answers, undefined, "no owner's act: a ground word names no take or set-down");
+  assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "ana", "the word on the ground never gives the thing back");
+  // and Ana, who owns it now, is never its ground's holder: the owner's house is the one the exclusion is for
+  const own = await speak("neutral", "ana", ANA);
+  assert.equal(own.refused, true, JSON.stringify(own));
+  assert.match(own.defect, /a mark is never its own ground/);
+  assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "ana");
 });
 
 // ── GIVING CONFIRMS ONCE (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm") ──────────
@@ -345,19 +386,20 @@ test("WELCOMED IS FINAL: Keith's house gives the stool to Ana to keep, once it c
 // Wright: "welcomed on a take or set-down shows its terms and answerWord records it only when the resident confirms, the way a drop
 // on the commons shows its terms first." The confirmation names the recipient and the outing's act; it is consent, not authority.
 
-const giveTerms = (id) => `welcomed gives ${STOOL} to ana for good, answering ana's set-down: it becomes ana's, theirs to keep, lend or give, and it cannot be undone (no later word of your house's brings it back). To lend it instead, say neutral: it stays yours. To have it back, say opposed: it returns at the next settlement.`;
+const giveTerms = (id) => `welcomed gives ${STOOL} to ana for good, answering ana's take: it becomes ana's, theirs to keep, lend or give, and it cannot be undone (no later word of your house's brings it back). To lend it instead, say neutral: it stays yours. To have it back, say opposed: it returns at the next settlement.`;
 const giveCall = (id) => `household { do: "declare-stance-on", args: { on: "${STOOL}", stance: "welcomed", accept: { to: "ana", act: "${id}" }, handle: "keith" } }: the same call with accept. Not calling is the no; nothing is given until you make it.`;
 
-test("POS-1295 · THE TERMS, EXACTLY: welcomed without accept answers what the gift does and the call that confirms it, appends nothing, and the stool stays keith's", async () => {
+test("POS-1295 · THE TERMS, EXACTLY: welcomed on a take without accept answers what the gift does and the call that confirms it, appends nothing, and the stool stays keith's", async () => {
   const p = await fresh();
-  const drop = await anaDrops(p);
+  hand("ana");
+  const drop = p.rows().filter((a) => a.action === "take").pop();   // the take the gift answers (POS-1316: a set-down is never a gift)
   const before = p.rows().length;
   const r = await speak("welcomed", "keith", KEITH);
   assert.equal(r.recorded, false);
   assert.deepEqual(r.gift, { to: "ana", act: String(drop.id) });
   assert.equal(r.terms, giveTerms(drop.id));
   assert.equal(r.to_confirm, giveCall(drop.id));
-  assert.equal(r.note, `nothing was recorded: ${STOOL} is still yours. On a thing of yours another household took or set down, neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement). Neutral and opposed can be changed while the thing is out; welcomed is final.`);
+  assert.equal(r.note, `nothing was recorded: ${STOOL} is still yours. On a thing of yours another household took or set down: on a take, neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); on a set-down, neutral lends it and opposed asks for it back, and welcomed is not a word there. Neutral and opposed can be changed while the thing is out; welcomed on a take is final.`);
   assert.equal(r.seq, undefined, "no act id: nothing was written");
   assert.equal(p.rows().length, before, "no stance act appended");
   assert.equal(ownershipOf(ownersNow(p), STOOL).owner, "keith");
@@ -368,15 +410,23 @@ test("POS-1295 · THE TERMS, EXACTLY: welcomed without accept answers what the g
 
 test("POS-1295 · A STALE OR WRONG CONFIRMATION GIVES NOTHING: another recipient, or an older outing's act, answers fresh terms and writes nothing; the matching one gives once", async () => {
   const p = await fresh();
-  const drop = await anaDrops(p);
+  hand("ana");
+  const drop = p.rows().filter((a) => a.action === "take").pop();   // the first take: what the first confirmation answers
   const old = (await speak("welcomed", "keith", KEITH)).gift;
   // the wrong recipient: the same act, given to someone the house did not confirm
   const before = p.rows().length;
   const wrong = await say({ stance: "welcomed", handle: "keith", accept: { to: "kin", act: String(drop.id) } }, KEITH);
   assert.equal(wrong.recorded, false, JSON.stringify(wrong));
-  assert.equal(wrong.not_confirmed, `your accept named kin and act ${drop.id}; what is out now is ana's set-down (act ${drop.id}), so nothing was given. Confirm this one, or say neutral or opposed.`);
+  assert.equal(wrong.not_confirmed, `your accept named kin and act ${drop.id}; what is out now is ana's take (act ${drop.id}), so nothing was given. Confirm this one, or say neutral or opposed.`);
   assert.equal(p.rows().length, before);
-  // the outing changes: Ana picks the stool up again, so the latest act is her take, and the old confirmation is stale
+  // the outing changes: Ana sets it down, so the latest act is a set-down and welcomed is no word at all; the old confirmation gives nothing
+  const down = await hold.callHoldTool("world_hold", { thing: STOOL, handle: "ana" }, ANA);
+  assert.equal(down.did, "drop", JSON.stringify(down).slice(0, 300));
+  const afterDrop = p.rows().length;
+  const refused = await say({ stance: "welcomed", handle: "keith", accept: old }, KEITH);
+  assert.equal(refused.defect, "welcomed is not a word for a set-down", JSON.stringify(refused));
+  assert.equal(p.rows().length, afterDrop, "nothing written");
+  // and Ana picks the stool up again, so the latest act is her SECOND take, and the old confirmation is stale
   hand("ana");
   const take = p.rows().filter((a) => a.action === "take").pop();
   const afterTake = p.rows().length;
@@ -398,9 +448,10 @@ test("POS-1295 · A STALE OR WRONG CONFIRMATION GIVES NOTHING: another recipient
   assert.equal(words(p).filter((w) => w.payload.stance === "welcomed").length, 1, "still one");
 });
 
-test("POS-1295 · THE ELIGIBILITY IS UNCHANGED: an accept is consent, not authority — Ana's own confirmation of her set-down is refused and nothing is written", async () => {
+test("POS-1295 · THE ELIGIBILITY IS UNCHANGED: an accept is consent, not authority — Ana's own confirmation of her take is refused and nothing is written", async () => {
   const p = await fresh();
-  const drop = await anaDrops(p);
+  hand("ana");
+  const drop = p.rows().filter((a) => a.action === "take").pop();
   const before = p.rows().length;
   const r = await say({ stance: "welcomed", handle: "ana", accept: { to: "ana", act: String(drop.id) } }, ANA);
   assert.equal(r.refused, true, JSON.stringify(r));
@@ -428,7 +479,8 @@ test("POS-1295 · NEUTRAL AND OPPOSED ARE UNCHANGED: each writes at once, no ter
 
 test("POS-1295 · NO OTHER ENTRY GIVES WITHOUT CONFIRMING: a list answers the gift's terms and lands nothing; an accept on a list, on the town's word, or malformed is refused first", async () => {
   const p = await fresh();
-  const drop = await anaDrops(p);
+  hand("ana");
+  const drop = p.rows().filter((a) => a.action === "take").pop();
   const before = p.rows().length;
   const listed = await say({ on: [STOOL], stance: "welcomed", handle: "keith" }, KEITH);
   assert.equal(listed.landed, 0, JSON.stringify(listed));
@@ -489,11 +541,13 @@ test("KEITH SEES IT: Ana's set-down of Keith's stool waits on his house's word, 
   const row = inbox.awaiting_your_word.find((x) => x.thing === STOOL);
   assert.ok(row, JSON.stringify(inbox.awaiting_your_word));
   assert.deepEqual([row.act, row.by, row.act_id, row.owner], ["set-down", "ana", String(drop.id), "keith"]);
-  assert.match(row.answer, /stance: "neutral" \| "welcomed" \| "opposed"/);
+  assert.match(row.answer, /stance: "neutral" \| "opposed"/);
+  assert.doesNotMatch(row.answer, /welcomed gives|"welcomed"/, "POS-1316: a set-down is answered with neutral or opposed, and the waiting line offers no welcomed");
   assert.equal(inbox.set_downs_awaiting[0].set_down_by, "ana", "the POS-138 name keeps working, as the set-down rows");
   hand("ana");
   const taken = (await inboxOf(["keith"], p)).awaiting_your_word.find((x) => x.thing === STOOL);
   assert.equal(taken.act, "take", "the latest of the outing: Ana picked it up again");
+  assert.match(taken.answer, /stance: "neutral" \| "welcomed" \| "opposed"/, "a take is answered with all three words");
 });
 
 test("PRIVACY: Ana's own read does not list her set-down of Keith's thing", async () => {

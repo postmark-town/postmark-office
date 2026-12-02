@@ -426,7 +426,42 @@ async function fileOne(q, c, { grain, amends, revives, windowId, where }) {
  * ground arriving, and ground arriving is what moves a neighbour's standing.
  * A ruling that skipped it would re-open finding 4 through the side door.
  */
-export async function recomputeStanding(q) {
+/**
+ * WHEN A GROUND WELCOMES A THING, as the store's standing walk asks it (POS-1316; src/ground-welcome.mjs is the one rule). Read from the
+ * record the clearing's own transaction sees: the hold acts, the stance acts and the versions, with each handle the record names resolved
+ * to its live house by the same resolver as every claimant. `{ welcomed(mark, ground) }`, or null when nothing in the record welcomes
+ * anything (the walk is then the authored word's alone). A read that fails THROWS: a clearing never walks a standing it could not read.
+ */
+export async function readStoreWelcomes(q) {
+  const [{ groundWelcomes }, { ownershipEvents, makerOf }, { stanceRows, standingStances }, { readVersions }, { STANCE_ACTS_SQL }, { pgHoldingRows }] = await Promise.all([
+    import("../../src/ground-welcome.mjs"), import("../../src/ownership.mjs"), import("../../src/world-stance.mjs"),
+    import("../../src/town-stance.mjs"), import("../../src/world-settlement.mjs"), import("./guard-reads.mjs"),
+  ]);
+  const { rows: acts } = await q(STANCE_ACTS_SQL, []);
+  const holding = await pgHoldingRows({ query: q }, {});
+  const ownerEvents = ownershipEvents(holding, acts);
+  const gave = ownerEvents.filter((e) => e.kind === "word" && e.stance === "welcomed").map((e) => e.thing);
+  const rows = await stanceRows({ acts });
+  const spoken = rows.filter((r) => r?.payload?.stance === "welcomed" && !r.payload?.answers);
+  if (!gave.length && !spoken.length) return null;
+  const read = await readVersions([...rows.map((r) => r.object), ...gave], { query: async (sql, args) => ({ rows: (await q(sql, args)).rows }) });
+  if (read.unreachable) throw new Error(`the marks' versions could not be read, so no ground's welcome could be told from a stale word: ${read.unreachable}`);
+  const words = standingStances(rows, { versions: read.versions, detail: true });
+  // every handle the record names, resolved once to its live house (a handle no house holds is its own, as the fold's credHh has it)
+  const handles = new Set(words.map((w) => w.by));
+  for (const e of ownerEvents) {
+    if (e.actor != null) handles.add(e.actor);
+    handles.add(makerOf(e.thing));
+    const into = e.payload?.holder, from = e.payload?.previous_holder;
+    for (const h of [into, from]) if (h != null && !String(h).includes("/")) handles.add(String(h));
+  }
+  const houses = new Map();
+  for (const h of handles) houses.set(h, h === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME : ((await houseKeyOfVia(queryableFor(q), h)) ?? `solo:${h}`));
+  const welcomes = groundWelcomes({ words, ownerEvents, houseOf: (h) => houses.get(h) ?? `solo:${h}`, versions: read.versions });
+  return welcomes.empty ? null : welcomes;
+}
+
+export async function recomputeStanding(q, { welcomes: given } = {}) {
   const { rows: standing } = await q(
     `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data
        FROM marks WHERE status = 'standing'`);
@@ -452,7 +487,12 @@ export async function recomputeStanding(q) {
     ownerKeys.set(handle, handle === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME
       : ((await houseKeyOfVia(queryableFor(q), handle)) ?? `solo:${handle}`));
   }
-  const tiers = computeStanding(standing, { containment, houseOf, classes, ...(ownerKeys.size ? { ownerHouseOf: (h) => ownerKeys.get(h) } : {}) });
+  // A GROUND'S WELCOME (POS-1316): a thing standing on a ground that welcomed it, by the holder's word or by a transfer's seed, is home at zero
+  // stamps; `welcomes` is injectable so a falsifier hands the walk a record without a store behind it
+  const welcomes = given !== undefined ? given : await readStoreWelcomes(q);
+  // (the walk's own records: `_cred` is the live house key after `houseOf`, `id` the slug)
+  const welcomed = welcomes ? (mark, ground) => welcomes.welcomed(mark.id, ground._cred, ground.id) : null;
+  const tiers = computeStanding(standing, { containment, houseOf, classes, ...(welcomed ? { welcomed } : {}), ...(ownerKeys.size ? { ownerHouseOf: (h) => ownerKeys.get(h) } : {}) });
   const moved = [];
   for (const m of standing) {
     const next = tiers.get(m.slug);

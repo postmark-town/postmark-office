@@ -13,6 +13,11 @@
 // revisable forever, the latest wins, and opposed returns it at the next
 // settlement (world2/tools/hold-through.mjs § the return).
 //
+// POS-1316 (Darko, 2026-12-01, WLD-268): "welcoming set-down confers no ownership." The WRITER no longer writes a welcomed that answers
+// a set-down (world-stance.mjs § answerWord); this fold still honours the ones already written, so those gifts stay given, and a welcomed
+// on a take still gives for good. A transfer that leaves the thing standing where it was set down also leaves a seed (§ THE TRANSFER'S
+// WELCOME, below).
+//
 // ── ONE RULE, FOLDED FROM THE RECORD ────────────────────────────────────────
 //
 // Nothing new is stored. The owner is a fold over `acts`: the holding acts
@@ -80,13 +85,32 @@ export function ownershipEvents(holding = [], stances = []) {
     const act = answeredAct(s?.payload);
     const seq = numOf(s?.seq ?? s?.id);
     if (!act || seq == null || !isMarkId(s.object)) continue;
-    out.push({ seq, kind: "word", thing: String(s.object), actor: String(s.actor), stance: s.payload.stance, act });
+    // `at` is the word's own instant (the acts row's `at`, or a reader's `written_at`): the version a transfer's welcome was given on is
+    // the one that stood then (§ THE TRANSFER'S WELCOME)
+    out.push({ seq, kind: "word", thing: String(s.object), actor: String(s.actor), stance: s.payload.stance, act, at: s.at ?? s.written_at ?? null });
   }
   return out.sort((a, b) => a.seq - b.seq);
 }
 
-const fresh = (thing) => ({ owner: makerOf(thing), outing: null, putIn: null });
-const copyOf = (st) => ({ owner: st.owner, putIn: st.putIn, outing: st.outing ? { acts: [...st.outing.acts], word: st.outing.word } : null });
+const fresh = (thing) => ({ owner: makerOf(thing), outing: null, putIn: null, seed: null });
+const copyOf = (st) => ({ owner: st.owner, putIn: st.putIn, seed: st.seed ?? null, outing: st.outing ? { acts: [...st.outing.acts], word: st.outing.word } : null });
+
+// ── THE TRANSFER'S WELCOME (POS-1316; WLD-268 rule 3, Darko 2026-12-01) ─────
+//
+// "Whenever a thing's ownership passes to another household while it stands on the giving household's ground, it is taken as
+// welcomed on that ground, with no second word." The fold names the transfer and nothing more: a SEED, `{ from, to, word, act, drop,
+// at }`: the giving owner's handle, the household it passed to, the word's own seq and instant (the version that stood then), and the
+// set-down it left the thing standing on. The fold has no geometry, so which ground that is, and whether it is the giving household's,
+// is the reader's (src/ground-welcome.mjs), asked of the world it reads.
+//
+// WHICH TRANSFERS STAND ON GROUND. An owner's give needs the thing in hand (world-hold.mjs § refuseGiveOfUnheld), a take out of an open
+// holder puts it into the taker's hands, and a welcomed on a take answers a thing that is in hand: none of those leaves a thing placed.
+// What does is an owner's welcomed answering a thing whose latest outing act is a SET-DOWN: the old set-down gift, and a welcomed on an
+// earlier take after a later drop. The writer no longer writes the first (world-stance.mjs § answerWord), and the reader keeps honouring
+// the rows already written, so the seed is derived for them too: no cutoff, no rewrite of the record.
+//
+// THE SEED LASTS UNTIL THE THING MOVES. Any later hold act on the thing (a take, a set-down, a give, a make, the town's return) ends it:
+// the thing is somewhere else, or in someone's hands, and a later set-down is an ordinary drop with its own terms.
 
 /**
  * THE FOLD. `events` from `ownershipEvents`, applied in order on top of `state`
@@ -113,12 +137,23 @@ export function foldOwners(events = [], { houseOf = (h) => h, state = null } = {
       if (!st.outing || !same(e.actor, st.owner)) continue;
       const act = st.outing.acts.find((a) => a.act_id === e.act.act_id);
       if (!act) continue;
-      if (e.stance === "welcomed") { st.owner = act.by; st.outing = null; continue; } // "keep it": final
+      if (e.stance === "welcomed") {
+        // "keep it": final. When the thing is PLACED (its outing's latest act is a set-down, so it stands where it was set down),
+        // the transfer leaves its seed for the ground's reader; a thing in the taker's hands stands on no ground
+        const last = st.outing.acts[st.outing.acts.length - 1];
+        const giver = st.owner;
+        st.seed = last?.kind === ANSWERS_SET_DOWN && !same(giver, act.by)
+          ? { from: giver, to: act.by, word: String(e.seq), act: act.act_id, drop: last.act_id, at: e.at ?? null }
+          : null;
+        st.owner = act.by; st.outing = null;
+        continue;
+      }
       if (e.stance === "opposed" || e.stance === "neutral")
         st.outing.word = { stance: e.stance, stance_act: String(e.seq), act_id: act.act_id };
       continue;
     }
     const p = e.payload ?? {};
+    st.seed = null; // any hold act on the thing ends a transfer's welcome (§ THE TRANSFER'S WELCOME)
     // THE TOWN'S RETURN closes the outing: the thing is back in the owner's hands or on their ground
     if (p.returned) { st.outing = null; st.putIn = null; continue; }
     const into = p.holder == null ? null : String(p.holder);
@@ -169,6 +204,13 @@ export const ownershipOf = (owners, thing) => {
   const st = owners?.get?.(String(thing));
   return st ? { owner: st.owner, outing: st.outing } : { owner: makerOf(thing), outing: null };
 };
+
+/** The transfers that left a welcome behind (§ THE TRANSFER'S WELCOME): `Map(thing → { from, to, word, act, drop, at })`. */
+export function transferSeeds(owners) {
+  const out = new Map();
+  for (const [thing, st] of owners ?? []) if (st?.seed) out.set(thing, st.seed);
+  return out;
+}
 
 /** The act a word would answer now: the latest take or set-down of the current outing, or null. */
 export const latestOutingAct = (st) => (st?.outing?.acts?.length ? st.outing.acts[st.outing.acts.length - 1] : null);

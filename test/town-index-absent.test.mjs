@@ -210,7 +210,7 @@ CHANGED["MCP household {}"].push(
 // stays off it, like preview). Nothing else in the answer moves.
 CHANGED["MCP household {}"].push(
   ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
-    "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took or set down, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first). Read what waits with read: "]);
+    "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back (a set-down is never a gift). Read what waits with read: "]);
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };

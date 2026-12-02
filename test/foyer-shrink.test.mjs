@@ -1383,6 +1383,16 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  28418 -> 28840 (+422) · slim  25974 (unchanged) · the file 54409 -> 54831 B,
   //   sha256 8f2a164040381df6ab25ae755961e6b2c891413efffdbeff9635a366cad88f87
   //
+  // ⚠ AND THAT LEAF MOVED AGAIN, 2026-12-02 (lane POS-1316; WLD-268, Darko 2026-12-01: "welcoming set-down confers no ownership"), the same
+  // way: one leaf, `full.stances.teach.scope`, whose thing's-words sentence now says a take and a set-down apart (on a take, neutral lends
+  // it, welcomed gives it for good, opposed asks for it back; on a set-down, neutral lends it and opposed asks for it back, and welcomed is
+  // not a word there). Applied by tools-free script (read the golden, assert it is its own canonical serialisation, replace that one leaf by
+  // the producer's own THING_WORDS, assert exactly one leaf moved and none was removed), NOT re-captured, so the pool tree's world-data drift
+  // was not absorbed. The slim skin is untouched:
+  //
+  //   full  28840 -> 28957 (+117) · slim  25974 (unchanged) · the file 54831 -> 54948 B,
+  //   sha256 8ab7e5bf5bd459b1dec83f86f544cfa9fe1dc68440bb3dd66484c04cdee0ad45
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,
