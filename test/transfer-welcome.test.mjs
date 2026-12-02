@@ -459,8 +459,12 @@ test("THE LIVE READ CARRIES THE PROVED TRANSFER (no cutoff on current reads, POS
   assert.deepEqual(transfersUnproved(unproved), { transfers_unproved: [{ thing: BOTTLE, word: "12", live: true, why: "sealed-world-not-retained", detail: unproved.transfers.unprovable[0].detail }] });
   assert.deepEqual(transfersUnproved({ ...unproved, welcomesApply: false }), {}, "a seal that recorded no welcomes names none");
   // the hold record is not read for a record with no owner's welcomed (F)
-  const never = { query: async () => { throw new Error("the hold record must not be read"); } };
-  assert.deepEqual(await ownerEventsOf(never, [{ id: 1, payload: { stance: "neutral", answers: "set-down" } }, { id: 2, payload: { stance: "welcomed" } }]), []);
+  const asked = [];
+  const quiet = { query: async (sql) => { asked.push(sql); return { rows: [] }; } };
+  assert.deepEqual(await ownerEventsOf(quiet, [{ id: 1, payload: { stance: "neutral", answers: "set-down" } }, { id: 2, payload: { stance: "welcomed" } }]), []);
+  assert.deepEqual(asked, [], "a neutral answer and a spoken welcomed are no owner's gift: the hold record was not read");
+  await ownerEventsOf(quiet, [{ id: 3, payload: { stance: "welcomed", answers: "set-down" } }]);
+  assert.equal(asked.length, 1, "control: an owner's welcomed on a set-down does read it");
 });
 
 test("A HOLD RECORD THAT CANNOT BE READ COSTS NO VETO: vetoesNow still answers the opposed words, takes no welcome from a transfer, and says so (never read as 'no transfer')", async () => {
