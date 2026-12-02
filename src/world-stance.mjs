@@ -1149,7 +1149,11 @@ export async function stanceInbox(repo, key, { dbPath = null, versionDeps = {} }
   // second time gave the same list at twice the cost.
   const openIds = new Set(open.map((c) => c.mark));
   const stillOpen = all.filter((m) => openIds.has(m?.id));
-  return { candidates: candidatesFrom({ mine, all: stillOpen, overlaps, householdOf, households: myHouses, words, isThing, elder, ownerHouse }), standing, mine: mine.map((m) => m.id), scope,
+  // A STANDING TRANSFER IS ITS GROUND HOLDER'S STANDING WELCOME (POS-1316, part B): the household that gave a thing away is not listed as
+  // awaiting a word it already has, and is not invited to "clear" it with a neutral that would end the welcome. Carried to the second pass
+  // only: `standing` above is the caller's own spoken words, and a transfer is not one of them; the door's eligibility check reads none.
+  const seedWords = await liveSeedWords(versionDeps);
+  return { candidates: candidatesFrom({ mine, all: stillOpen, overlaps, householdOf, households: myHouses, words: [...words, ...seedWords], isThing, elder, ownerHouse }), standing, mine: mine.map((m) => m.id), scope,
     // Carried for the set-down group (`stanceShadow`'s `setDowns`), which needs
     // the same world and the same stance rows — never a second read of either.
     // Nothing renders these keys; the shadow names every field it answers.
@@ -1553,6 +1557,24 @@ export async function ownerHouseLookup(householdOf, deps = {}) {
       return owner == null || owner === m?.by ? null : houseOf(householdOf, String(owner));
     };
   } catch { return null; }
+}
+
+/**
+ * THE STANDING TRANSFERS AS WORDS, for the awaiting list (POS-1316 B): `[{ on, by, stance: "welcomed", seed: true }]`, one per transfer
+ * that stands. The settlement's own read has already proved each against the World in force at its word, so this reads THAT (the served
+ * words, `seedWordsNow`) and proves nothing a second time. Before the first settlement read there is no proof to read, and the kept hold
+ * record's live seeds stand in unproved (counting a thing as welcomed that is later found unprovable costs one missed invitation; counting it
+ * awaiting would invite the giver to end a welcome that stands). `deps.seedWords()` stands in for both in a falsifier. Never throws: `[]`.
+ */
+async function liveSeedWords(deps = {}) {
+  try {
+    if (deps.seedWords) return await deps.seedWords();
+    const now = (await import("./world-settlement.mjs")).seedWordsNow();
+    if (now) return now;
+    if (!deps.record && !(await import("./world2-acts.mjs")).world2Enabled()) return [];
+    const rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow();
+    return [...(rec?.owners ?? [])].filter(([, st]) => st?.seed?.from != null).map(([thing, st]) => ({ on: thing, by: st.seed.from, stance: "welcomed", seed: true }));
+  } catch { return []; }
 }
 
 // ── THE COMMON WORDS (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"; POS-1316, WLD-268, 2026-12-01) ──
@@ -2161,7 +2183,7 @@ async function declareStanceList(repo, args, key, opts) {
 // drift that seam exists to close. The flat `tools/list` count is unchanged.
 export const STANCE_TOOLS = [
   { name: "world_declare_stance",
-    description: "Speak your word on something standing on your ground — welcomed, neutral or opposed. A stance is a revisable word on an edge: latest wins; a declared neutral clears \"awaiting your word\" without welcoming, and silence leaves the mark awaiting. Every word is spoken on one version of the mark, and an amendment reopens it. THE TOWN'S WORD: a town hand passes as: \"town\" to speak for the town (neutral or opposed, an opposition citing law marks by id). A TOWN OPPOSED REMOVES THE MARK, A PARCEL INCLUDED: it leaves at the next settlement, and any stamps staked on it go back to each staker, the owner included. preview: true (the town's word on one mark only) runs every check and says that, and writes nothing. WHO MAY SPEAK: the ground's holder. A mark with extent IS ground, so you may answer any mark that overlaps a mark of yours which stood there first — precedent weighs in on the newcomer, never the reverse. AND ONE MORE CASE: on a thing of your house's that another household took or set down, your house answers here, on the thing itself, and the words do something else. On a TAKE: neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); so welcomed there first answers the gift's terms and writes nothing, and the same call with the accept those terms name gives it. On a SET-DOWN: neutral lends it and opposed asks for it back; welcomed is not a word there, and a set-down is never a gift. Neutral and opposed can be changed while it is out; welcomed on a take is final. A thing that passes to another household while it stands on your own ground stays welcomed there, at zero stamps; your ground's word on it can change later, and changing it never takes the gift back. THIS DOOR RECORDS; IT DOES NOT ENFORCE: the door writes and the crossing judges, so your word is read at the next settlement rather than blocking anything now. ONE WORD ON MANY MARKS: on: takes a list of up to 100 ids, each its own act, and the answer gives each id's result; household { read: \"stances\", args: { by, over } } lists one waiting group's ids. To see what is waiting for you, read this same action.",
+    description: "Speak your word on something standing on your ground — welcomed, neutral or opposed. A stance is a revisable word on an edge: latest wins; a declared neutral clears \"awaiting your word\" without welcoming, and silence leaves the mark awaiting. Every word is spoken on one version of the mark, and an amendment reopens it. THE TOWN'S WORD: a town hand passes as: \"town\" to speak for the town (neutral or opposed, an opposition citing law marks by id). A TOWN OPPOSED REMOVES THE MARK, A PARCEL INCLUDED: it leaves at the next settlement, and any stamps staked on it go back to each staker, the owner included. preview: true (the town's word on one mark only) runs every check and says that, and writes nothing. WHO MAY SPEAK: the ground's holder. A mark with extent IS ground, so you may answer any mark that overlaps a mark of yours which stood there first — precedent weighs in on the newcomer, never the reverse. AND ONE MORE CASE: on a thing of your house's that another household took or set down, your house answers here, on the thing itself, and the words do something else. On a TAKE: neutral lends it (still yours), welcomed gives it to them for good (cannot be undone), and opposed asks for it back (returns at the next settlement); so welcomed there first answers the gift's terms and writes nothing, and the same call with the accept those terms name gives it. On a SET-DOWN: neutral lends it and opposed asks for it back; welcomed is not a word there, and a set-down is never a gift. Neutral and opposed can be changed while it is out; welcomed on a take is final. A thing that passes to another household while it stands on your own ground stays welcomed there, at zero stamps, and it is never listed as awaiting your word; your ground's word on it can change later, and a neutral or opposed ends that standing welcome (the thing then needs stamps to stay) but never takes the gift back. THIS DOOR RECORDS; IT DOES NOT ENFORCE: the door writes and the crossing judges, so your word is read at the next settlement rather than blocking anything now. ONE WORD ON MANY MARKS: on: takes a list of up to 100 ids, each its own act, and the answer gives each id's result; household { read: \"stances\", args: { by, over } } lists one waiting group's ids. To see what is waiting for you, read this same action.",
     inputSchema: { type: "object", properties: {
       on: { type: ["string", "array"], items: { type: "string" }, description: "the mark you are speaking about — <by>/<slug>, as ids appear in the telling and in your own inbox; or a list of up to 100 ids, each its own act" },
       stance: { type: "string", enum: ["welcomed", "neutral", "opposed"], description: "ON A MARK OVER YOUR GROUND: welcomed confers your ground's standing on it; opposed is your veto; a declared neutral clears \"awaiting your word\" and confers nothing. Silence leaves the mark awaiting. Latest wins, and an amendment of the mark reopens every word. ON A THING OF YOURS ANOTHER HOUSEHOLD TOOK: neutral lends it (still yours); welcomed gives it to them for good (cannot be undone: it answers the terms first, and gives only with accept); opposed asks for it back (returns at the next settlement). ON ONE THEY SET DOWN: neutral lends it and opposed asks for it back; welcomed is not a word there (a set-down is never a gift). With as: \"town\" the words are neutral or opposed — the town's welcomed is adoption, reserved. The town's opposed removes the mark at the next settlement, a parcel included, and returns the stamps staked on it to each staker, the owner included." },

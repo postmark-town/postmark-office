@@ -544,6 +544,9 @@ export function groundVerdict(ground, mark, house, welcomed = null) {
   const map = ground?.consent;
   const word = map != null && typeof map === "object" && !Array.isArray(map) ? map[mark.id] : undefined;
   if (mark.id != null && word === "welcomed") return "home";
+  // THE AUTHORED OPPOSED OUTRANKS ANY WELCOME (POS-1316, part D/E): the settlement keeps an authored `opposed` over every welcome it writes
+  // (src/ground-welcome.mjs § withWelcomes), so the store's walk answers the same here, before it asks for a welcome at all.
+  if (mark.id != null && word === "opposed") return "market";
   // A WELCOME THE GROUND SPOKE OR A TRANSFER LEFT (POS-1316): the authored map is not the only place a ground's welcome lives.
   // `welcomed(mark, ground)` is src/ground-welcome.mjs's answer for this thing on this nearest sovereign ground; absent, the verdict is
   // the authored word's alone, as it was.

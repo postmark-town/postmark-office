@@ -318,6 +318,21 @@ test("A DECLARED NEUTRAL IS A WORD — it is stored, it clears the inbox, and it
   assert.equal(pen.rows().length, 1, "one word written; every refused one left nothing behind");
 });
 
+test("A STANDING TRANSFER IS ITS GROUND HOLDER'S STANDING WELCOME IN THE INBOX (POS-1316 part B): the awaiting list does not invite the giver to clear a thing with a neutral that would end its welcome, and the caller's own spoken words never include it", async () => {
+  // beta's cairn awaits alpha's word on alpha's ground; a transfer that stands says alpha already has its welcome there (the settlement's own
+  // read proved it, § seedWordsNow; a falsifier hands it in)
+  const before = await stanceInbox(repo, houseA, { dbPath });
+  assert.ok(before.candidates.some((c) => c.mark === "beta/on-alphas-edge"), "control: with no standing transfer the cairn awaits alpha's word");
+  const seed = { on: "beta/on-alphas-edge", by: "alpha", stance: "welcomed", seed: true };
+  const after = await stanceInbox(repo, houseA, { dbPath, versionDeps: { seedWords: async () => [seed] } });
+  assert.equal(after.candidates.some((c) => c.mark === "beta/on-alphas-edge"), false, "a standing welcome is a word: nothing awaits");
+  assert.ok(after.candidates.some((c) => c.mark === "gamma/well-inside"), "and only the thing it is about: the other mark still awaits");
+  assert.deepEqual(after.standing, before.standing, "the transfer is not a word alpha spoke: it never joins the caller's standing words");
+  // never throws: a provider that fails is no word, and the list is the old one
+  const failed = await stanceInbox(repo, houseA, { dbPath, versionDeps: { seedWords: async () => { throw new Error("no"); } } });
+  assert.deepEqual(failed.candidates, before.candidates);
+});
+
 test("a mark with no word from you is simply absent from your standing stances", async () => {
   await speak({ on: "gamma/well-inside", stance: "welcomed" });
   const inbox = await stanceInbox(repo, houseA, { dbPath });
