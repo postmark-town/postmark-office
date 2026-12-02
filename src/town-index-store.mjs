@@ -731,6 +731,11 @@ async function cardRow(q, handle) {
   return (await q.query("SELECT json FROM town_residents WHERE handle = $1", [handle])).rows[0];
 }
 
+/** Whether the town index holds the same resident row the card reads. */
+export async function residentExists(q, handle) {
+  return Boolean(await cardRow(q, handle));
+}
+
 /** The freshness context for a row the STORE answered: dated by the store's head (home's rule). */
 async function storeFresh(q, handle, fresh) {
   return freshnessFor(handle, { ...fresh, asOf: await townIndexAsOf(q) });
