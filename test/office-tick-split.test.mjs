@@ -25,8 +25,10 @@ const KEEPING = [
   ['git -C "$TOWN_CLONE" pull --ff-only', "the town pull"],
   ['git -C "$WORLD_CLONE" fetch --prune', "the world fetch (it carries the keeper's tag)"],
   // POS-341: both branches of the STAMP_LINES switch: the town's own --append unset, the store's runner set
-  ['town-tool.mjs run stamp-mint.mjs --clone "$TOWN_CLONE" -- --append', "the mint catch-up (STAMP_LINES unset), the office's pinned copy of the town's mint (POS-994)"],
-  ["stamp-mint-run.mjs --append", "the mint catch-up (STAMP_LINES=store, POS-341)"],
+  // POS-1166: the mint runs on the plan's own snapshot of the arrival commit (off the town lock), never in the shared clone
+  ['town-tool.mjs run stamp-mint.mjs --clone "$KEEP_WORK" -- --append', "the mint catch-up (STAMP_LINES unset), the office's pinned copy of the town's mint (POS-994)"],
+  ["stamp-mint-run.mjs --prepare", "the store mint's plan, off the lock (STAMP_LINES=store, POS-341, POS-1166)"],
+  ["stamp-mint-run.mjs --land", "the store mint's landing, under the lock (STAMP_LINES=store, POS-341, POS-1166)"],
   ["[ \"${STAMP_LINES:-}\" = store ]", "the STAMP_LINES switch"],
   ["deploy/welcome-pass.mjs", "the welcome pass"],
   ["deploy/invite-pass.mjs", "the invite pass (POS-816: Bring a neighbour, paid by rule)"],

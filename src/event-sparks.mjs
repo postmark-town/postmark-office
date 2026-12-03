@@ -849,7 +849,7 @@ async function freeSparkSlugs(q, by, base, k) {
  * `planLeave` is the mark road's planner (world.mjs § planSparkLeave) and `roomsPlace` the World's one-room place (world.mjs §
  * sparkRoomsPlace, tools/spark.mjs § roomsPlace); a test hands its own of each where the World pin lacks the class.
  */
-export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null }) {
+export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null, arrival = null }) {
   const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
   try {
     // a free event signs nothing: its sparks are its host's drafts, and the ledger is not its business
@@ -858,7 +858,15 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     if (Date.parse(row.ends) > now) return held("not ended");
     // 0 · NEVER ONTO A RED LEDGER (Rivet 20:11Z): before anything is read for it or signed, the ledger as it stands under the lock
     //     is judged by the mint's own arrival predicate. Here, at the one boundary every caller passes, so no entry bypasses it.
-    if (ledgerArrivalRed(clone, { registry }))
+    //     THE KEEP TICK'S VERDICT (POS-1166): a caller that already ran this predicate OFF the town lock, on a snapshot of one exact
+    //     commit, hands `arrival(clone)`, asked here under the lock: "verified" only when the clone is that clean commit (the same
+    //     whole town view, so the same verdict), "red" when that verdict was red, "unverified" otherwise. Unverified is never
+    //     verified here: the completion waits for a tick whose verdict is this commit's, so no full verify runs under the lock.
+    const told = typeof arrival === "function" ? arrival(clone) : null;
+    if (told === "unverified")
+      return { error: { code: 409, reason: "unverified-head", defect: "the town clone is not the commit the keep tick verified, so no completion signs onto it in this tick",
+        hint: "nothing was written; the next tick verifies its own head and asks again" } };
+    if (told === "red" || (told !== "verified" && ledgerArrivalRed(clone, { registry })))
       return { error: { code: 409, reason: "ledger-red", defect: "the stamp ledger is red (the town's verifier names the line in the journal), so no completion signs onto it",
         hint: "nothing was written; the mint refuses it too — the next tick asks again once the ledger is green" } };
     const pen = await import("./world2-pen.mjs");

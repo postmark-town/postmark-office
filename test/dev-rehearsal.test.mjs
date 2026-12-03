@@ -183,9 +183,11 @@ test("the seal job skips, naming the uninstalled socket, and runs once the socke
   }
 });
 
-test("the rehearsal's tick runs every job the keep tick runs under its lock, and no other", () => {
+// POS-1166: the tick's mint is three parts now, the arrival (locked), the plan (off the lock) and the landing (locked again);
+// the census spans all three, from the first lock to the landing's own failure line, so a job moved off the lock still counts.
+test("the rehearsal's tick runs every job the keep tick runs from its arrival through its landing, and no other", () => {
   const keep = boxFile("deploy/office-keep.sh");
-  const from = keep.indexOf("flock -w 300 9"), to = keep.indexOf("mint catch-up FAILED");
+  const from = keep.indexOf("flock -w 300 9"), to = keep.indexOf("the town clone holds nothing of it");
   assert.ok(from > 0 && to > from, "the keep tick's locked section moved: re-anchor this census");
   const box = jobsIn(keep.slice(from, to));
   const mine = crossingJobs("keep");

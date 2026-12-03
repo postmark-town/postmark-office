@@ -465,16 +465,17 @@ const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "u
 const ledgerText = (dir) => readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
 const verifies = (dir) => spawnSync(process.execPath, [join(dir, "tools", "stamp-verify.mjs"), "--repo", dir], { encoding: "utf8" });
 let townN = 0;
-function townInABottle() {
+function townInABottle({ rich = false } = {}) {
   const dir = join(bottle, `town-${++townN}`);
   mkdirSync(join(dir, "tools"), { recursive: true });
   mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
   copyTownTools(TOWN_SRC, dir);
   writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
   writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ wright: { login: "w", id: 7 }, ada: { login: "a", id: 9 } }));
-  // wright earns 25 stamps (five days of five letters), ada 10
+  // wright earns 25 stamps (five days of five letters), ada 10; a rich bottle gives wright 50, enough to host two staked events at once
   const lines = [];
   const days = { wright: ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"], ada: ["2026-06-07", "2026-06-08"] };
+  if (rich) days.wright.push("2026-06-09", "2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13");
   for (const [who, dates] of Object.entries(days))
     for (const date of dates) for (let i = 1; i <= 5; i++) lines.push(`- ${date} · ${who}-${date}-${i} · ${who} → pen-pal-${i} · thread: new`);
   writeFileSync(join(dir, "WHITE_PAGES", "mail-ledger.md"), `# ledger\n\n${lines.join("\n")}\n`);
@@ -617,10 +618,11 @@ async function lightTheCandle() {
 const keyPem = () => readFileSync(KEY_FILE, "utf8");
 const completionEnv = (dir) => ({ ...stakeEnv(dir), WORLD2_CANDLE: "1", STAMP_LINES: "store" });
 /** A staked event posted in the bottle, read back as the store holds it, and the instant after it ended. */
-async function endedEvent(dir, title, { at = null } = {}) {
+async function endedEvent(dir, title, { at = null, fresh = true } = {}) {
   await lightTheCandle();
   // each bottle is its own town with its own ledger: the store's copy of the lines starts empty for it, as at a town's genesis
-  await owner.query("TRUNCATE stamp_lines");
+  // (a second event posted into the same bottle keeps the first's lines: fresh: false)
+  if (fresh) await owner.query("TRUNCATE stamp_lines");
   const posted = await postAtTown({ ...eventArgs(title), ...(at ? { place: { at } } : {}) }, keyOf("wright"), { env: completionEnv(dir) });
   // posting needs a window ahead; completing it must not need a FUTURE clock: the pen files a row by the real crossing
   // (world2-pen § lateCrossingGuard), so an act stamped at "now + 2h" fails whenever a crossing boundary falls in between.
@@ -974,6 +976,78 @@ test("completion never signs onto a RED ledger: the mint's own arrival predicate
   assert.equal(S.ledgerArrivalRed(townInABottle()), false, "a green ledger passes the same predicate");
 });
 
+// POS-1166: the keep tick verifies its arrival commit OFF the town lock and hands the verdict in; under the lock a completion
+// asks only whether the clone IS that clean commit, and never runs the whole-ledger verify there.
+test("POS-1166 · the keep tick's verdict: verified only on the very commit it read, clean; red as handed; anything else unverified", async () => {
+  const { arrivalOf } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  assert.equal(arrivalOf(head)(dir), "verified");
+  assert.equal(arrivalOf("red")(dir), "red");
+  for (const v of ["unverified", "", "HEAD", head.slice(0, 12), undefined]) assert.equal(arrivalOf(v)(dir), "unverified", String(v));
+  writeFileSync(join(dir, "a-resident-draft.md"), "untracked: in no commit, never landed\n");
+  assert.equal(arrivalOf(head)(dir), "verified", "an untracked file is not the commit's view");
+  appendFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "- uncommitted\n");
+  assert.equal(arrivalOf(head)(dir), "unverified", "a tracked change nobody committed is not the view that was verified");
+  git(dir, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qam", "another writer's commit");
+  assert.equal(arrivalOf(head)(dir), "unverified", "a moved head is not the verified commit");
+  assert.equal(arrivalOf(head)(join(dir, "no-such-clone")), "unverified", "a clone that cannot be read is never verified");
+});
+
+test("POS-1166 · a completion told `unverified` waits (unverified-head) and one told `red` refuses (ledger-red): nothing planned, signed, committed or claimed", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Sorbet on a moved head");
+  const lines = ledgerText(dir), head = git(dir, "rev-parse", "HEAD").trim();
+  const calls = plannerCalls.length;
+  const waited = await complete(dir, row, now, { arrival: () => "unverified" });
+  assert.equal(waited.error?.reason, "unverified-head", JSON.stringify(waited));
+  const refused = await complete(dir, row, now, { arrival: () => "red" });
+  assert.equal(refused.error?.reason, "ledger-red", JSON.stringify(refused));
+  assert.equal(ledgerText(dir), lines, "no line signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  assert.equal(plannerCalls.length, calls, "not even planned");
+  assert.equal((await claimOf(`wright/${row.id.split("/").slice(1).join("/")}`)).length, 0, "no spark claim");
+  assert.equal((await postRow(row.id)).fields.completed, undefined, "no receipt: the event is still due");
+  // the same event, told the verdict of the commit the clone IS: it completes, the town's own verifier green after it
+  const done = await complete(dir, row, now, { arrival: (await import("../deploy/event-sparks-pass.mjs")).arrivalOf(head) });
+  assert.equal(done.completed, true, JSON.stringify(done));
+  assert.equal(verifies(dir).status, 0);
+});
+
+// POS-1166 FIX (Rivet 16:35Z): two staked events due in one tick. The first completion moves the head, so the second meets a
+// head the tick's verdict was not about and waits, nothing written; the tick's sparks round verifies the NEW head whole (off
+// the lock: the same predicate) and hands that verdict in, and the second completes on it. Both in the tick, neither unverified.
+test("POS-1166 · two staked events due together: the first completes, the second waits on the moved head, then completes on that head's own verdict", async () => {
+  const { arrivalOf } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle({ rich: true });
+  const first = await endedEvent(dir, "Sorbet, the first of two");
+  const second = await endedEvent(dir, "Sorbet, the second of two", { fresh: false });
+  const now = second.after;
+  const arrived = git(dir, "rev-parse", "HEAD").trim();
+  const a = await complete(dir, first.row, now, { arrival: arrivalOf(arrived) });
+  assert.equal(a.completed, true, JSON.stringify(a));
+  const moved = git(dir, "rev-parse", "HEAD").trim();
+  assert.notEqual(moved, arrived, "the first completion landed its own commit");
+
+  const lines = ledgerText(dir);
+  const calls = plannerCalls.length;
+  const waited = await complete(dir, second.row, now, { arrival: arrivalOf(arrived) });
+  assert.equal(waited.error?.reason, "unverified-head", "the arrival's verdict is not about the moved head");
+  assert.equal(ledgerText(dir), lines, "nothing signed onto the head nobody verified");
+  assert.equal(plannerCalls.length, calls, "not even planned");
+  assert.equal((await postRow(second.row.id)).fields.completed, undefined, "still due");
+
+  // the sparks round: the moved head, verified whole (the same predicate as src/event-sparks.mjs § ledgerArrivalRed) ...
+  assert.equal(S.ledgerArrivalRed(dir), false, "the moved head is green to the arrival predicate");
+  // ... and its verdict handed in: the second completes, onto exactly that head
+  const b = await complete(dir, second.row, now, { arrival: arrivalOf(moved) });
+  assert.equal(b.completed, true, JSON.stringify(b));
+  assert.deepEqual([(await postRow(first.row.id)).fields.completed?.act != null, (await postRow(second.row.id)).fields.completed?.act != null], [true, true]);
+  const v = verifies(dir);
+  assert.equal(v.status, 0, `both batches verify: ${v.stdout}${v.stderr}`);
+  assert.deepEqual((await storeVerifies(dir)).problems, [], "the store's copy of the lines matches the ledger");
+});
+
 test("completion never adopts or guesses: a return that is not its batch is refused, a ledger's spark id already held is refused, and a fresh id taken is suffixed", async () => {
   // a foreign return: the stake came home without its backing — not this completion's batch
   const dir = townInABottle();
@@ -1102,4 +1176,55 @@ test("POS-1204 (the falsifier): an ENDED event with zero rooms still reads its s
   const lost = (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(6000)] })).event.evidence;
   assert.equal(lost.room_history, "unavailable");
   assert.equal(lost.gallery, null, "rooms that cannot be told: the gallery is unknown, not none");
+});
+
+test("POS-1166 · the pass, handed the keep tick's verdict: a clone that is not the verified commit waits (exit 5), a red verdict refuses (exit 4); nothing signed", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  const lines = ledgerText(dir);
+  // the earlier test's event is still due (it waits for a green ledger); this town is green
+  assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined);
+  const quiet = [console.error, console.log]; console.error = () => {}; console.log = () => {};
+  try {
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "f".repeat(40)], ENV), 5, "another commit's verdict: wait a tick");
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "unverified"], ENV), 5, "no verdict: wait a tick");
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "red"], ENV), 4);
+  } finally { [console.error, console.log] = quiet; }
+  assert.equal(ledgerText(dir), lines, "nothing signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined, "still due");
+});
+
+test("POS-1166 FIX · the pass goes on past a staked wait: every staked event due waits, a free event due is still taken in the same pass, then exit 5", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const lines = ledgerText(dir), head = git(dir, "rev-parse", "HEAD").trim();
+  const ended = new Date(Date.now() - 3_600_000), opened = new Date(Date.now() - 7_200_000);
+  const post = (id, title, fields) => owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', $2, '', 'wright', 'wright-house', NULL, 10, 20, $3, $4, 'announced', $5, 0, 1, 1)`, [id, title, opened, ended, JSON.stringify(fields)]);
+  // two staked events due, then a free one (the due order is the ends' order, and the free one ends last)
+  await post("wright/staked-one-of-two", "Staked one of two", { doors_open: opened.toISOString(), stake: { n: 20, by: "wright" } });
+  await post("wright/staked-two-of-two", "Staked two of two", { doors_open: opened.toISOString(), stake: { n: 20, by: "wright" } });
+  await owner.query("UPDATE posts SET ends = ends + interval '1 second' WHERE id = 'wright/staked-two-of-two'");
+  await post("wright/free-after-the-staked", "Free, after the staked", { doors_open: opened.toISOString() });
+  await owner.query("UPDATE posts SET ends = ends + interval '2 seconds' WHERE id = 'wright/free-after-the-staked'");
+  const said = [], told = [];
+  const quiet = [console.error, console.log]; console.error = (s) => said.push(String(s)); console.log = (s) => told.push(String(s));
+  let rc;
+  try {
+    rc = await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "f".repeat(40), "--drafts-from", opened.toISOString()], ENV);
+  } finally { [console.error, console.log] = quiet; }
+  assert.equal(rc, 5, said.join("\n"));
+  const outs = told.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  // the pass printed one line per due row: both staked ones (and any earlier test's still-due staked event) waited
+  assert.ok(outs.filter((o) => o.error?.reason === "unverified-head").length >= 2, `both staked events waited: ${told.join("\n")}`);
+  // and the free one after them was still taken (completed or held by its own rules, with its id), never stopped by the wait
+  const free = outs.find((o) => o.event === "wright/free-after-the-staked");
+  assert.ok(free, `the free event after the staked waits was still taken in this pass: ${told.join("\n")}`);
+  assert.equal(free.error, undefined, JSON.stringify(free));
+  assert.ok(said.some((s) => /staked completion\(s\) wait for a verified head/.test(s)), said.join("\n"));
+  assert.equal(ledgerText(dir), lines, "nothing signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  for (const id of ["wright/staked-one-of-two", "wright/staked-two-of-two"]) assert.equal((await postRow(id)).fields.completed, undefined, `${id} still due`);
 });
