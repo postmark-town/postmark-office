@@ -271,17 +271,25 @@ test("the day comes from the town's clock, not the box's", () => {
 // already there. Nothing in a unit test can observe a shell script's order.
 test("the tick runs the welcome pass after the append and before the verify", () => {
   const sh = readFileSync(new URL("../deploy/office-keep.sh", import.meta.url), "utf8");
-  const append = sh.indexOf("stamp-mint-run.mjs --append"); // POS-341: the mint pass decides from the store
-  const pass = sh.indexOf("deploy/welcome-pass.mjs");
-  // POS-295: the tick now verifies TWICE, once on arrival (before anything is
-  // written) and once after the pass. The pin is on the one after the pass.
-  const check = sh.indexOf("stamp-verify.mjs");
-  const verify = sh.indexOf("stamp-verify.mjs", pass);
-  assert.ok(append !== -1 && pass !== -1 && verify !== -1,
+  // POS-1166: the append, the pass and the strict verify all run in the PLAN, on the tick's snapshot ($KEEP_WORK), and only
+  // the landing after them touches the shared clone. Each is found by its command line, never by a comment that names it.
+  // POS-341: with the switch on, the store's mint appends on the snapshot (--prepare); off, the town's own --append does.
+  const store = sh.indexOf("world2/tools/stamp-mint-run.mjs --prepare");
+  const town = sh.indexOf(`run stamp-mint.mjs --clone "$KEEP_WORK" -- --append`);
+  const pass = sh.indexOf("node /srv/postmark-office/deploy/welcome-pass.mjs");
+  const onSnapshot = sh.indexOf(`--town "$KEEP_WORK"`, pass);
+  // POS-295: the tick verifies TWICE, once on arrival (before anything is written, the owed-tolerant check) and once after
+  // the pass (the town's plain verify). They are told apart by their own tools, and the pin is on the one after the pass.
+  const check = sh.indexOf("node /srv/postmark-office/tools/stamp-verify-owed.mjs");
+  const verify = sh.indexOf(`run stamp-verify.mjs --clone "$KEEP_WORK" -- --registry`, pass);
+  const land = sh.indexOf("world2/tools/stamp-mint-run.mjs --land", verify);
+  assert.ok(store !== -1 && town !== -1 && pass !== -1 && verify !== -1,
     "the tick must run all three: the mint append, the welcome pass, the verify");
-  assert.ok(check < append, "the arrival check comes before the first write: a red ledger gets nothing appended");
-  assert.ok(append < pass, "the welcome pass onto an unsettled tail is refused by the town — the append comes first");
+  assert.ok(check !== -1 && check < store && check < town, "the arrival check comes before the first write: a red ledger gets nothing appended");
+  assert.ok(store < pass && town < pass, "the welcome pass onto an unsettled tail is refused by the town — the append comes first, in both stamp modes");
+  assert.ok(onSnapshot !== -1 && onSnapshot < verify, "the welcome pass writes the plan's snapshot, which the strict verify reads");
   assert.ok(pass < verify, "a welcome row written after the verify would sit unsealed until the next tick");
+  assert.ok(land !== -1 && verify < land, "nothing lands before the strict verify has read the plan's bytes");
 });
 
 test("a refused bundle cannot strand the mint pass's own rows", () => {

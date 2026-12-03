@@ -49,7 +49,7 @@ function which(name) {
   }
   return null;
 }
-const REAL = ["git", "mktemp", "date", "cp", "cmp", "rm", "grep", "cat", "tail", "cut", "sleep"];
+const REAL = ["git", "mktemp", "date", "cp", "cmp", "rm", "grep", "cat", "tail", "cut", "sleep", "chmod"];
 const SH = which("dash") ?? which("sh");
 const missing = REAL.filter((n) => !which(n));
 const skip = process.platform === "win32" ? "the PATH-only seam needs symlinks and a POSIX shell (CI runs it)"
@@ -81,11 +81,32 @@ const TOWN_TOOLS = {
   "tools/stamp-pubkey.pem": "a stub public key\n",
   // POS-994: the tick's verify passes --registry, which the office's runner hands to the pinned
   // registry-source (in stamp-verify's closure, as in the town's)
-  "tools/registry-source.mjs": `export async function registryFromArgv() { return { registry: null }; }\n`,
+  // (POS-1166: it records the registry file each verify was handed through the loader, so a test can prove the carriage)
+  "tools/registry-source.mjs": `import { appendFileSync } from "node:fs";
+export async function registryFromArgv(argv) {
+  const i = argv.indexOf("--registry");
+  if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS + ".registry", (i === -1 ? "none" : argv[i + 1]) + "\\n");
+  return { registry: null };
+}
+`,
   "tools/stamp-verify.mjs": `${PRELUDE}
 import { readFileSync } from "node:fs";
 import "./registry-source.mjs";
 trail("verify");
+// POS-1166 FIX: the commit each verify read (its cwd is the snapshot it verifies), so a test can hold every completion to a verified head
+{ const { execFileSync } = await import("node:child_process");
+  try { appendFileSync(process.env.STUB_CALLS + ".verified", execFileSync(${JSON.stringify(which("git") ?? "git")}, ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() + "\\n"); } catch {} }
+// POS-1166 FIX-c205: the checkouts SNAP holds while this verify runs ("<this one>:<every checkout beside it>"), for the peak
+{ const { readdirSync, existsSync } = await import("node:fs"); const { dirname, basename, join } = await import("node:path");
+  try { const up = dirname(process.cwd()); appendFileSync(process.env.STUB_CALLS + ".checkouts", basename(process.cwd()) + ":" + readdirSync(up).filter((d) => existsSync(join(up, d, ".git"))).sort().join(",") + "\\n"); } catch {} }
+// POS-1166: the deliberately slow full verifier (STUB_VERIFY_MS); STUB_VERIFY_MARK says it has begun
+if (process.env.STUB_VERIFY_MS) { appendFileSync(process.env.STUB_VERIFY_MARK, "x"); await new Promise((r) => setTimeout(r, Number(process.env.STUB_VERIFY_MS))); }
+// POS-1166 FIX: a verify that never finishes (an OOM kill), only for the repo whose path holds the given text. "parent:" kills
+// the owed tool above this verifier as well (the dry pass's own child), "self:" only this one (the owed tool then answers a bare 1)
+if (process.env.STUB_VERIFY_KILL) {
+  const [who, where] = [process.env.STUB_VERIFY_KILL.split(":")[0], process.env.STUB_VERIFY_KILL.slice(process.env.STUB_VERIFY_KILL.indexOf(":") + 1)];
+  if (process.cwd().includes(where)) { if (who === "parent") process.kill(process.ppid, "SIGKILL"); process.kill(process.pid, "SIGKILL"); }
+}
 const lines = readFileSync(${JSON.stringify(LEDGER)}, "utf8").split("\\n");
 const bad = lines.findIndex((l) => l.includes("RED"));
 if (bad !== -1) { console.log("stamp-ledger verification FAILED: line " + (bad + 1)); process.exit(1); }
@@ -115,6 +136,8 @@ const OFFICE_FILES = {
   // POS-341: the arrival check is the office's owed-tolerant verify, the REAL
   // tool, over the town's stub verify above (which records "verify" in the trail)
   "tools/stamp-verify-owed.mjs": readFileSync(join(OFFICE, "tools", "stamp-verify-owed.mjs"), "utf8"),
+  // POS-1166: the operator's read-only dry pass, the REAL tool, over the same stub verify
+  "tools/keep-dry-pass.mjs": readFileSync(join(OFFICE, "tools", "keep-dry-pass.mjs"), "utf8"),
   "deploy/registry-file.mjs": plain("registry", `
 import { writeFileSync } from "node:fs";
 writeFileSync(process.argv[2], "{}\\n");`),
@@ -149,24 +172,68 @@ if (process.env.STUB_OTHER_WRITER) {
   "tools/ballots-backfill.mjs": plain("ballots"),
   // The event-sparks pass (POS-1035), after the mint's commit and before the snapshot. Its one guard is the real pass's: a stamp
   // ledger holding lines nobody committed is not touched (exit 3, the next tick asks again). Otherwise nothing is due here.
+  // POS-1166: it records the verdict it was handed (--verified-head) beside the trail, one line per call.
   "deploy/event-sparks-pass.mjs": plain("sparks", `
 import { execFileSync } from "node:child_process";
 const town = process.argv[process.argv.indexOf("--town") + 1];
+appendFileSync(process.env.STUB_CALLS + ".verdict", process.argv[process.argv.indexOf("--verified-head") + 1] + "\\n");
 const dirty = execFileSync(${JSON.stringify(which("git") ?? "git")}, ["-C", town, "status", "--porcelain", "--", ${JSON.stringify(LEDGER)}], { encoding: "utf8" }).trim();
 if (dirty) { console.error("[event-sparks] the stamp ledger holds lines nobody committed — stub"); process.exit(3); }
-if (process.env.STUB_SPARKS_RC) process.exit(Number(process.env.STUB_SPARKS_RC)); // the pass's own exit, as the shell maps it`),
+if (process.env.STUB_SPARKS_RC) process.exit(Number(process.env.STUB_SPARKS_RC)); // the pass's own exit, as the shell maps it
+// POS-1166 FIX: the due batch, as the real pass takes it. STUB_SPARKS_DUE names staked events in due order; each not yet in the
+// ledger completes (a chained "spark <name>" line, committed and pushed by itself) only while HEAD is the verdict handed in,
+// else it waits; the pass goes on, and every STUB_SPARKS_FREE event is taken (once, recorded) in the same call. Exit 5 if a
+// staked one waited, 4 on a red verdict. STUB_SPARKS_STUCK answers 5 every call, landing nothing (a clone kept moving).
+if (process.env.STUB_SPARKS_STUCK) process.exit(5);
+if (process.env.STUB_SPARKS_DUE || process.env.STUB_SPARKS_FREE) {
+  const { readFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const g = (...a) => execFileSync(${JSON.stringify(which("git") ?? "git")}, ["-C", town, ...a], { encoding: "utf8" }).trim();
+  const verified = process.argv[process.argv.indexOf("--verified-head") + 1];
+  const log = process.env.STUB_CALLS + ".sparked";
+  const done = existsSync(log) ? readFileSync(log, "utf8") : "";
+  for (const f of (process.env.STUB_SPARKS_FREE || "").split("|").filter(Boolean)) if (!done.includes("free " + f + " ")) appendFileSync(log, "free " + f + " " + g("rev-parse", "HEAD") + "\\n");
+  let waited = 0;
+  for (const name of (process.env.STUB_SPARKS_DUE || "").split("|").filter(Boolean)) {
+    const held = readFileSync(join(town, ${JSON.stringify(LEDGER)}), "utf8").split("\\n").filter(Boolean);
+    if (held.some((l) => l.startsWith("spark " + name + " after:"))) continue;
+    if (verified === "red") process.exit(4);
+    const head = g("rev-parse", "HEAD");
+    if (verified !== head) { waited += 1; continue; }
+    appendFileSync(join(town, ${JSON.stringify(LEDGER)}), "spark " + name + " after:" + held[held.length - 1] + "\\n");
+    g("commit", "-qam", "spark: " + name);
+    g("push", "-q");
+    appendFileSync(log, "staked " + name + " " + head + "\\n");
+  }
+  process.exit(waited ? 5 : 0);
+}`),
   // The Hearth joins (STAR-237), right after the sparks and before the snapshot: its own exit, as the shell maps it (0 ok, 4 ok and owed, else refused)
   "deploy/hearth-joins.mjs": plain("hearth_joins", `
 if (process.env.STUB_HEARTH_RC) process.exit(Number(process.env.STUB_HEARTH_RC));`),
-  // STAMP_LINES=store: the store's mint pass appends and commits its own lines
+  // STAMP_LINES=store (POS-1166): the store's mint PLANS on the tick's snapshot (--prepare: appends its lines there and writes the
+  // plan; STUB_FAIL=mint-run refuses it) and LANDS under the lock (--land: commits and pushes what the shell put in the shared
+  // clone; STUB_HANG=land hangs it, STUB_STORE_MOVED=1 answers 4, the chain's head moved, nothing landed)
   "world2/tools/stamp-mint-run.mjs": plain("mint-run", `
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-const clone = process.argv[process.argv.indexOf("--clone") + 1];
-if (process.env.STUB_APPEND && !(process.env.STUB_FAIL || "").split(",").includes("mint-run")) {
-  for (const r of process.env.STUB_APPEND.split("|")) appendFileSync(join(clone, ${JSON.stringify(LEDGER)}), r + "\\n");
+const a = process.argv;
+const clone = a[a.indexOf("--clone") + 1];
+if (a.includes("--prepare")) {
+  const rows = process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
+  if (!(process.env.STUB_FAIL || "").split(",").includes("mint-run")) {
+    for (const r of rows) appendFileSync(join(clone, ${JSON.stringify(LEDGER)}), r + "\\n");
+    writeFileSync(a[a.indexOf("--prepare") + 1], JSON.stringify({ appended: rows.length }) + "\\n");
+  }
+}
+if (a.includes("--land")) {
+  trail("land");
+  await outcome("land");
+  if (process.env.STUB_STORE_MOVED) { console.error("FATAL: the stamp chain's head moved since the plan was decided"); process.exit(4); }
   execFileSync("git", ["-C", clone, "commit", "-qam", "mint: store pass"]);
-  execFileSync("git", ["-C", clone, "push", "-q"]);
+  // a push that loses its race is the pen's: the commit is unmade, the store rolls back, and the plan is overtaken (exit 4)
+  try { execFileSync("git", ["-C", clone, "push", "-q"], { stdio: "ignore" }); }
+  catch { execFileSync("git", ["-C", clone, "reset", "-q", "--keep", "HEAD~1"]); console.error("FATAL: the plan's push lost a race"); process.exit(4); }
 }`),
   "world2/tools/stamp-lines.mjs": plain("sync"),
   // The run prints its four soft steps' lines, as the real tool does (POS-612,
@@ -210,9 +277,12 @@ console.log(process.env.STUB_ENDINGS_FAIL ? "endings: NOT ended (non-fatal) — 
     "",
   ].join("\n"),
   "deploy/publish-windows.mjs": plain("publish", `
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { join, dirname, basename } from "node:path";
 const out = process.argv[process.argv.indexOf("--out") + 1];
+// POS-1166 FIX-c205: the checkouts SNAP holds while the panes publish (the panes' own, and any scratch left behind)
+{ const t = process.argv[process.argv.indexOf("--town") + 1], up = dirname(t);
+  try { appendFileSync(process.env.STUB_CALLS + ".checkouts", basename(t) + ":" + readdirSync(up).filter((d) => existsSync(join(up, d, ".git"))).sort().join(",") + "\\n"); } catch {} }
 if (!(process.env.STUB_FAIL || "").split(",").includes("publish")) { mkdirSync(out, { recursive: true }); writeFileSync(join(out, "published"), "yes\\n"); }`),
 };
 
@@ -256,7 +326,9 @@ function fixture(ledger = ["row 1", "row 2"], { realFlock = false } = {}) {
   g("-C", fx.town, "config", "user.name", "pen");
   // the box's refusals, on demand: the origin refuses a push, the clone a commit
   write(fx.origin, { "hooks/pre-receive": `#!/bin/sh\n[ -z "$STUB_REJECT_PUSH" ]\n` }, 0o755);
-  write(fx.town, { ".git/hooks/pre-commit": `#!/bin/sh\n[ -z "$STUB_REJECT_COMMIT" ]\n` }, 0o755);
+  // STUB_FREEZE_LEDGER (POS-1166): the landing's commit is refused AND the ledger's directory is left unwritable, so the
+  // landing's roll-back cannot put the arrival bytes back (the roll-back failure, which only the landing can have now)
+  write(fx.town, { ".git/hooks/pre-commit": `#!/bin/sh\nif [ -n "$STUB_FREEZE_LEDGER" ]; then chmod a-w WHITE_PAGES; exit 1; fi\n[ -z "$STUB_REJECT_COMMIT" ]\n` }, 0o755);
   write(fx.office, OFFICE_FILES);
   // POS-904: the projected script's credential file (the seam moves /etc/postmark-bsky.env here): fixture values only
   writeFileSync(join(root, "postmark-bsky.env"), "BSKY_IDENTIFIER=fixture.test\nBSKY_APP_PASSWORD=not-a-password\n");
@@ -307,7 +379,7 @@ function envFor(fx, extra = {}) {
     TOWN_CLONE: fx.town, WORLD_CLONE: fx.town, TOWN_LOCK: join(fx.root, "town.lock"),
     OFFICE_KEEP_LOG: join(fx.harbor, "office-keep.jsonl"),
     HOUSEHOLD_KEYS_LOG: join(fx.harbor, "household-keys.jsonl"),
-    STUB_CALLS: join(fx.root, "calls.txt"), STUB_HANG_MARK: join(fx.root, "hanging"),
+    STUB_CALLS: join(fx.root, "calls.txt"), STUB_HANG_MARK: join(fx.root, "hanging"), STUB_VERIFY_MARK: join(fx.root, "verifying"),
     STUB_ORIGIN: fx.origin, STUB_PUSHED_MARK: join(fx.root, "pushed"),
     ...extra,
   };
@@ -341,6 +413,8 @@ function receipt(fx) {
   return r;
 }
 const calls = (fx) => (existsSync(join(fx.root, "calls.txt")) ? readFileSync(join(fx.root, "calls.txt"), "utf8").trim().split("\n") : []);
+/** What each sparks call was told of the tick's verdict (POS-1166: --verified-head). */
+const verdicts = (fx) => (existsSync(join(fx.root, "calls.txt.verdict")) ? readFileSync(join(fx.root, "calls.txt.verdict"), "utf8").trim().split("\n") : []);
 const status = (fx) => fx.g("-C", fx.town, "status", "--porcelain", "--untracked-files=all").trim();
 const published = (fx) => existsSync(join(fx.panes, "live", "published"));
 /** No SNAP and no HOLD directory left behind: the cleanup ran after the receipt. */
@@ -462,16 +536,17 @@ test("mint · a ledger that arrives red: mint refused ledger-red (exit 0 is not 
   });
   // POS-1035: the sparks pass runs (nothing is due here, so it judges no ledger; with an event due it refuses a red one, exit 4)
   assert.deepEqual(calls(fx).slice(0, 8), ["registry", "settle", "standing", "gangway", "verify", "sparks", "hearth_joins", "settlements"]);
+  assert.deepEqual(verdicts(fx), ["red"], "the sparks hear the plan's red verdict, and verify nothing again under the lock");
   assert.ok(published(fx));
 });
 
-test("mint · the pass cannot make its arrival copy (HOLD): mint refused prep-failed, nothing written, the tick goes on", { skip }, () => {
+test("mint · the plan cannot make its snapshot of the arrival commit: mint refused prep-failed, nothing written, the tick goes on", { skip }, () => {
   const fx = fixture();
-  // mktemp refuses ONLY the mint pass's HOLD template; every other call is the real one
-  unlinkSync(join(fx.bin, "mktemp"));
-  write(fx.bin, { mktemp: `#!/bin/sh\ncase "$*" in *postmark-tick-hold*) [ -n "$STUB_HOLD_FAIL" ] && exit 1;; esac\nexec ${which("mktemp")} "$@"\n` }, 0o755);
+  // git refuses ONLY the plan's snapshot clone (POS-1166: SNAP/work); every other call is the real one
+  unlinkSync(join(fx.bin, "git"));
+  write(fx.bin, { git: `#!/bin/sh\nif [ "$1" = clone ] && [ -n "$STUB_SNAPSHOT_FAIL" ]; then for a in "$@"; do last="$a"; done; case "$last" in */work) exit 1;; esac; fi\nexec ${which("git")} "$@"\n` }, 0o755);
   const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
-  const r = run(fx, { ...OWED, STUB_HOLD_FAIL: "1" });
+  const r = run(fx, { ...OWED, STUB_SNAPSHOT_FAIL: "1" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
     ...GREEN, mint: "refused:prep-failed", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
@@ -483,15 +558,17 @@ test("mint · the pass cannot make its arrival copy (HOLD): mint refused prep-fa
   assert.ok(published(fx));
 });
 
-test("mint · the mint itself fails: mint-failed, the roll-back runs, nothing after it in the pass", { skip }, () => {
+test("mint · the mint itself fails: mint-failed, nothing after it in the pass, and the shared clone never held its row (POS-1166)", { skip }, () => {
   const fx = fixture();
+  const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
   const r = run(fx, { ...OWED, STUB_FAIL: "mint" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
     ...GREEN, mint: "refused:mint-failed", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
-    verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:rolled-back",
+    verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
-  assert.equal(status(fx), "", "the appended row was put back");
+  assert.equal(status(fx), "", "the appended row was only ever in the plan's snapshot");
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD"), head);
   assert.ok(published(fx));
 });
 
@@ -560,31 +637,36 @@ test("mint · POS-994: the office's pins carry no public key: the arrival check 
   assert.equal(calls(fx).includes("verify"), false, "the town's verifier never ran");
 });
 
-test("mint · the verify after the write is red: verify-red, rolled back, nothing committed", { skip }, () => {
+test("mint · the verify after the write is red: verify-red, nothing landed, and the shared clone never held it (POS-1166)", { skip }, () => {
   const fx = fixture();
   const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
   const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome the verify refuses: RED" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, verify: "refused:verify-red", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:rolled-back",
+    ...GREEN, verify: "refused:verify-red", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD"), head);
   assert.equal(status(fx), "");
-  assert.match(r.stderr, /mint catch-up ROLLED BACK/);
+  assert.doesNotMatch(r.stderr, /mint catch-up ROLLED BACK/, "nothing to roll back: the red bytes were only in the plan's snapshot");
+  // the sparks keep the ARRIVAL's green verdict: the arrival commit was verified whole, and the rejected bytes never landed on it
+  assert.deepEqual(verdicts(fx), [head.trim()]);
 });
 
-test("mint · the roll-back itself fails: rollback refused rollback-failed, and the tick still finishes", { skip }, () => {
+test("mint · the landing's roll-back itself fails: rollback refused rollback-failed, and the tick still finishes", { skip }, () => {
   const fx = fixture();
-  const r = run(fx, { ...OWED, STUB_WELCOME: "RED", STUB_LOCK_INDEX: "1" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, verify: "refused:verify-red", commit: "notrun", push: "notrun", sync: "notrun", rollback: "refused:rollback-failed",
-  });
-  assert.match(r.stderr, /ROLL-BACK FAILED/);
-  assert.ok(published(fx));
+  try {
+    const r = run(fx, { ...OWED, STUB_FREEZE_LEDGER: "1" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(steps(receipt(fx)), {
+      ...GREEN, commit: "refused:commit-failed", push: "notrun", sync: "notrun", rollback: "refused:rollback-failed",
+      sparks: "skip:prereq:clean_ledger", // the ledger was left holding lines nobody committed: no completion signs onto it
+    });
+    assert.match(r.stderr, /ROLL-BACK FAILED/);
+    assert.ok(published(fx));
+  } finally { execFileSync(which("chmod"), ["-R", "u+w", join(fx.town, "WHITE_PAGES")]); }
 });
 
-test("mint · the commit is refused: commit-failed, rolled back, push and sync notrun", { skip }, () => {
+test("mint · the commit is refused: commit-failed, the landing rolled back, push and sync notrun", { skip }, () => {
   const fx = fixture();
   const r = run(fx, { ...OWED, STUB_REJECT_COMMIT: "1" });
   assert.equal(r.status, 0, r.stderr);
@@ -774,14 +856,16 @@ test("POS-1030 · another writer's commit on top of the unlanded one is never ta
   assert.match(r2.stderr, /could not be settled \(moved\): it is KEPT/);
 });
 
-test("POS-1030 · STAMP_LINES=store: only the shell's commit is unmade; the runner's landed mint and its rows stand", { skip }, () => {
+test("POS-1030 · STAMP_LINES=store: a landing that loses its push race lands nothing; its commit is unmade and the clone is back where it arrived (POS-1166)", { skip }, () => {
   const fx = fixture();
+  const arrived = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
   const r = run(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3", STUB_WELCOME: "welcome row 4", STUB_OTHER_WRITER: "the bug catcher's line" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(divergence(fx), { ahead: 0, behind: 1 });
-  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, push: "refused:push-failed", sync: "notrun", rollback: "ok:unmade" });
-  assert.equal(fx.g("-C", fx.town, "log", "-1", "--format=%s").trim(), "mint: store pass", "the clone stands at the runner's commit, the earlier owned stage");
-  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "store row 3", "the bug catcher's line after:store row 3"], "the runner's row landed and stays; the welcome row re-derives next tick");
+  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, commit: "refused:moved", push: "notrun", sync: "notrun", rollback: "ok:rolled-back" });
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD").trim(), arrived, "unmade: the clone stands where it arrived");
+  assert.equal(status(fx), "", "and clean");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "the bug catcher's line after:row 2"], "the other writer's line stands, and nothing of the tick's: its rows re-derive next tick");
   assert.equal(calls(fx).includes("sync"), false, "the store is not told of lines main does not hold");
 });
 
@@ -846,16 +930,30 @@ test("TERM while a step runs: one receipt, exit 143, signal TERM, the step and e
   assert.deepEqual(tmpLeft(fx), [], "SNAP removed after the receipt");
 });
 
-test("TERM while the mint pass is armed: the roll-back is never reported as not needed", { skip }, async () => {
+test("TERM while the landing is armed: the roll-back is never reported as not needed, and the clone is put back", { skip }, async () => {
   const fx = fixture();
-  const r = await runStopped(fx, { ...OWED, STUB_HANG: "welcome", STUB_WELCOME: "welcome row 4" });
+  const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
+  const r = await runStopped(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3", STUB_HANG: "land", STUB_WELCOME: "welcome row 4" });
   assert.equal(r.code, 143, r.stderr);
   const s = steps(receipt(fx));
   assert.equal(s.mint, "ok");
   assert.ok(["ok:rolled-back", "notrun"].includes(s.rollback), `rollback reads ${s.rollback}`);
-  // the subshell's own trap puts the clone back (POS-295), whatever the receipt caught of it
+  // the landing's own trap puts the clone back (POS-295), whatever the receipt caught of it
   for (let i = 0; i < 100 && status(fx) !== ""; i++) await new Promise((ok) => setTimeout(ok, 50));
   assert.equal(status(fx), "");
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD"), head);
+});
+
+test("POS-1166 · TERM during the plan (off the lock) leaves the shared clone exactly as it arrived: nothing armed, nothing to put back", { skip }, async () => {
+  const fx = fixture();
+  const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
+  const r = await runStopped(fx, { ...OWED, STUB_HANG: "welcome", STUB_WELCOME: "welcome row 4" });
+  assert.equal(r.code, 143, r.stderr);
+  const s = steps(receipt(fx));
+  assert.equal(s.mint, "ok");
+  assert.equal(s.rollback, "ok:not-needed", "the plan never writes the shared clone");
+  assert.equal(status(fx), "");
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD"), head);
 });
 
 test("receipt failures are loud and change nothing: the receipt lock not free, its directory missing, the log unwritable", { skip }, () => {
@@ -897,6 +995,328 @@ test("overlapping finishers (the real flock): six ticks finishing at once into o
   assert.deepEqual(results, [0, 0, 0, 0, 0, 0]);
   const lines = readFileSync(shared, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   assert.deepEqual(lines.map((l) => l.run).sort(), [...ids].sort(), "every run's receipt, once");
+});
+
+// ── POS-1166: A RESIDENT'S WRITE NEVER WAITS ON A WHOLE-LEDGER VERIFY ────────
+//
+// Rei's supper-walk request timed out behind the keep tick, which held town.lock through two full verifies (57–70 s on the
+// box). The tick now verifies its own snapshot of the arrival commit off the lock and retakes the lock only to land that exact
+// candidate on an unchanged view. Each test below runs the REAL flock with a deliberately slow verifier (STUB_VERIFY_MS) and a
+// competitor taking the town lock the way a resident's write does, `flock -w 1`, while the verifier runs.
+// KEEP_BASELINE_REF=a802d6a6 (main before this change) is the control: the old script verifies inside the lock, and the
+// competitor's flock refuses (the first assertion each test makes).
+const SLOW_MS = 3000;
+const flockSkip = skip || (!which("flock") && "no flock here");
+/** The tick's two hold lines, in ms: { arrival, landing }. */
+function holds(stderr) {
+  const at = (n) => Number(stderr.match(new RegExp(`town lock held (\\d+) ms \\(${n}\\)`))?.[1] ?? NaN);
+  return { arrival: at("arrival"), landing: at("landing") };
+}
+/** Every hold line the tick printed, raw, for an assertion's evidence (POS-1166): a missing line, a `?` (unmeasured) and a negative figure read differently here. */
+const holdLines = (stderr) => String(stderr).split("\n").filter((l) => /town lock held/.test(l)).join("\n") || "(no hold line was captured)";
+/** Start the tick with the slow verifier, wait for the verifier to begin, then run `script` under `flock -w 1` on the town lock. */
+async function whileVerifying(fx, extra, script) {
+  const child = spawn(SH, [projected(fx)], { cwd: fx.office, env: envFor(fx, { STUB_VERIFY_MS: String(SLOW_MS), ...extra }), stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  let finished = false;
+  child.stderr.on("data", (d) => { stderr += d; });
+  // `close`, not `exit`: the child's stderr pipe can still hold lines when it has exited, and the hold lines the assertions read are on it
+  const done = new Promise((ok) => child.on("close", (code) => { finished = true; ok(code); }));
+  for (let i = 0; i < 1500 && !existsSync(join(fx.root, "verifying")); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(existsSync(join(fx.root, "verifying")), "the tick's verifier never began");
+  // elapsed time here is monotonic (performance.now), never the calendar: a stepped wall clock must not move a waited or during-verify figure
+  const began = performance.now();
+  const c = spawnSync(which("flock"), ["-w", "1", join(fx.root, "town.lock"), SH, "-c", script], {
+    env: { ...process.env, ...GIT_ENV, TOWN: fx.town }, encoding: "utf8",
+  });
+  const waited = Math.round(performance.now() - began);
+  const competitor = { status: c.status, stderr: c.stderr, waited, duringVerify: !finished && waited < SLOW_MS };
+  return { code: await done, stderr, competitor };
+}
+// A resident-style write: a letter committed to the shared clone and pushed, under the town lock.
+const RESIDENT_WRITE = `cd "$TOWN" && mkdir -p WHITE_PAGES/a-room && echo "a supper-walk letter" > WHITE_PAGES/a-room/letter.md && git add -A && git commit -qm "a resident's letter" && git push -q`;
+
+test("POS-1166 · a slow full verifier runs while a resident's lock user proceeds; both holds stay under the verify time, and the verified head is the sparks'", { skip: flockSkip }, async (t) => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const r = await whileVerifying(fx, { ...OWED, STUB_WELCOME: "welcome row 4" }, "true");
+  assert.equal(r.competitor.status, 0, `the competitor's flock -w 1 was refused while the tick verified: ${r.competitor.stderr}`);
+  assert.ok(r.competitor.duringVerify, `the competitor had the lock within ${r.competitor.waited} ms, while the verifier ran`);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), GREEN, "both verifies ran in full, and the tick landed as any green tick");
+  assert.equal(calls(fx).filter((c) => c === "verify").length, 2, "the arrival verify and the strict verify after the write, both off the lock");
+  // the store's registry, carried: both verifies, run from the plan's snapshot through the office's pinned loader, were handed
+  // the one registry file the arrival wrote under the lock
+  const registries = readFileSync(join(fx.root, "calls.txt.registry"), "utf8").trim().split("\n");
+  assert.equal(registries.length, 2, registries.join("\n"));
+  for (const r of registries) assert.match(r, new RegExp(`^${fx.tmp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/postmark-tick\\.[^/]+/registry\\.json$`));
+  const h = holds(r.stderr);
+  t.diagnostic(`competitor waited ${r.competitor.waited} ms; town lock held ${h.arrival} ms (arrival), ${h.landing} ms (landing); each verify ${SLOW_MS} ms`);
+  assert.ok(Number.isFinite(h.arrival) && Number.isFinite(h.landing), `both holds were measured and printed:\n${holdLines(r.stderr)}`);
+  assert.ok(h.arrival < SLOW_MS && h.landing < SLOW_MS, `no hold spans a verify: ${JSON.stringify(h)}\n${holdLines(r.stderr)}`);
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "mint row 3", "welcome row 4"]);
+  assert.deepEqual(verdicts(fx), [fx.g("-C", fx.town, "rev-parse", "HEAD").trim()], "the sparks are told the landed head, which the plan verified whole");
+  assert.equal(status(fx), "");
+});
+
+// ── POS-1166, the hold-duration instrument ───────────────────────────────────────────────────────────────────────────────
+// The repeated own-test reds were a hold line the test could not parse (a negative figure, or no line). The instrument is the
+// kernel's monotonic uptime now, so a wall clock stepping BACKWARDS cannot corrupt a hold, and a hold that cannot be measured says
+// `?`, which is never zero and never a refusal. Invented fixtures; no real clock is changed and nothing is run on a box.
+
+/** A `date` that runs backwards: each millisecond read is 5 s EARLIER than the last (an NTP step per call), the calendar forms real. */
+function steppedBackDate(fx) {
+  unlinkSync(join(fx.bin, "date"));
+  write(fx.bin, { date: `#!/bin/sh\ncase "$*" in\n*%s%3N*) n=$(cat "${join(fx.root, "date.counter")}" 2>/dev/null || echo 2000000000000); echo $((n - 5000)) > "${join(fx.root, "date.counter")}"; echo "$n" ;;\n*) exec ${which("date")} "$@" ;;\nesac\n` }, 0o755);
+}
+
+test("POS-1166 · a wall clock stepping BACKWARDS cannot corrupt a hold: every hold line is a plausible non-negative figure, and the tick is otherwise unchanged", { skip }, () => {
+  const fx = fixture(["row 1", "row 2"]);
+  steppedBackDate(fx);
+  const r = run(fx, { ...OWED, STUB_WELCOME: "welcome row 4" });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = holdLines(r.stderr).split("\n");
+  assert.ok(lines.length >= 2, `an arrival hold and a landing hold were printed:\n${holdLines(r.stderr)}`);
+  for (const l of lines) {
+    const m = /town lock held (\d+) ms \(([^)]+)\)$/.exec(l);
+    assert.ok(m, `a hold line the journal's reader can parse, with no negative figure and no ?: ${l}\n${holdLines(r.stderr)}`);
+    assert.ok(Number(m[1]) < 120_000, `a plausible hold, not the clock's step: ${l}`);
+  }
+  assert.equal(existsSync(join(fx.root, "date.counter")), false, "the hold no longer reads the calendar at all");
+  assert.deepEqual(steps(receipts(fx)[0]), GREEN, "the receipt and every ledger step are as on any green tick");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "mint row 3", "welcome row 4"]);
+
+  // THE CONTROL: the same stepped clock under the script as it stood before this change (main 13b167bc, `date` for holds) prints a
+  // negative figure, the line the old test could not parse. Skipped only where that commit is not in this checkout.
+  const BEFORE = "13b167bc36c761d31ac82ca2b44e5e9f7d039888";
+  let old = null;
+  try { old = execFileSync(which("git"), ["-C", OFFICE, "show", `${BEFORE}:deploy/office-keep.sh`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { /* shallow checkout */ }
+  if (old) {
+    const fy = fixture(["row 1", "row 2"]);
+    steppedBackDate(fy);
+    const prev = process.env.KEEP_BASELINE_REF;
+    process.env.KEEP_BASELINE_REF = BEFORE;
+    let ro;
+    try { ro = run(fy, { ...OWED, STUB_WELCOME: "welcome row 4" }); } finally { if (prev === undefined) delete process.env.KEEP_BASELINE_REF; else process.env.KEEP_BASELINE_REF = prev; }
+    assert.match(ro.stderr, /town lock held -\d+ ms/, `the old instrument goes negative under a stepped clock:\n${holdLines(ro.stderr)}`);
+  }
+});
+
+test("POS-1166 · a hold that cannot be measured prints ? (never 0, never a negative) and is not a refusal; a measured one is whole milliseconds", { skip }, () => {
+  const text = readFileSync(join(OFFICE, "deploy", "office-keep.sh"), "utf8");
+  const body = (name) => new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}$`, "m").exec(text)?.[0];
+  assert.ok(body("keep_now_ms") && body("keep_held"), "the two helpers are in the script");
+  const drive = (uptimeFile) => {
+    const script = `${body("keep_now_ms").replaceAll("/proc/uptime", uptimeFile)}\n${body("keep_held")}\na="$(keep_now_ms)"\nkeep_held probe "$a"\nkeep_held direct x\necho "now=$(keep_now_ms)"\n`;
+    return spawnSync(SH, ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  };
+  const gone = drive("/nonexistent/uptime");
+  assert.equal(gone.status, 0, "an unreadable clock is not a failure of the tick");
+  assert.match(gone.stderr, /town lock held \? ms \(probe\)/, `an unreadable clock is named unmeasured:\n${gone.stderr}`);
+  assert.match(gone.stderr, /town lock held \? ms \(direct\)/);
+  assert.match(gone.stdout, /now=x/);
+  assert.doesNotMatch(gone.stderr, /held (0|-\d+) ms/, "unknown is never zero and never negative");
+  const real = drive("/proc/uptime");
+  assert.equal(real.status, 0);
+  assert.match(real.stderr, /town lock held (\d+) ms \(probe\)/, `a readable clock measures:\n${real.stderr}`);
+  assert.match(real.stderr, /town lock held \? ms \(direct\)/, "an unread START is unmeasured too");
+});
+
+test("POS-1166 · the hold-line evidence helper keeps raw lines, and says so when none was captured", () => {
+  assert.equal(holdLines("x\n[office-keep] town lock held -5000 ms (arrival)\ny\n[office-keep] town lock held ? ms (landing)\n"),
+    "[office-keep] town lock held -5000 ms (arrival)\n[office-keep] town lock held ? ms (landing)", "a negative figure and a ? are both visible in a failure message");
+  assert.equal(holdLines("no holds here"), "(no hold line was captured)");
+});
+
+test("POS-1166 · another writer lands during the plan: commit refused moved, its commit kept, nothing restored over it, and the next tick mints each payment once", { skip: flockSkip }, async () => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const arrived = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
+  const r = await whileVerifying(fx, PAYMENTS, RESIDENT_WRITE);
+  assert.equal(r.competitor.status, 0, `the resident's write was refused while the tick verified: ${r.competitor.stderr}`);
+  assert.ok(r.competitor.duringVerify);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(steps(receipts(fx)[0]), { ...GREEN, commit: "refused:moved", push: "notrun", sync: "notrun" });
+  assert.match(r.stderr, /mint catch-up NOT LANDED — the town clone moved since this tick's arrival/);
+  const theirs = fx.g("-C", fx.origin, "rev-parse", "main").trim();
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD").trim(), theirs, "the resident's commit is the clone's head, untouched");
+  assert.equal(fx.g("-C", fx.town, "log", "-1", "--format=%s").trim(), "a resident's letter");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"], "the stale plan's lines never landed");
+  assert.equal(readFileSync(join(fx.town, "WHITE_PAGES", "a-room", "letter.md"), "utf8"), "a supper-walk letter\n");
+  assert.equal(status(fx), "");
+  assert.deepEqual(verdicts(fx), [arrived], "the sparks hear the arrival's verdict, which the moved clone no longer is: a due completion waits");
+
+  const r2 = run(fx, PAYMENTS);
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.deepEqual(steps(receipts(fx)[1]), GREEN);
+  assert.deepEqual(ORIGIN_LEDGER(fx), [
+    "row 1", "row 2",
+    "2 → little-bird after:row 2",
+    "3 → wayward-archivist after:2 → little-bird after:row 2",
+  ], "each owed payment once, decided again from the new head");
+  assert.equal(fx.g("-C", fx.origin, "show", "main:WHITE_PAGES/a-room/letter.md").trim(), "a supper-walk letter", "the resident's letter stands on main");
+  assert.deepEqual(divergence(fx), { ahead: 0, behind: 0 });
+});
+
+test("POS-1166 · STAMP_LINES=store: another writer lands during the plan: the landing refuses moved, the store lands nothing", { skip: flockSkip }, async () => {
+  const fx = fixture(["row 1", "row 2"], { realFlock: true });
+  const r = await whileVerifying(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3" }, RESIDENT_WRITE);
+  assert.equal(r.competitor.status, 0, r.competitor.stderr);
+  assert.equal(r.code, 0, r.stderr);
+  // the store's plan ran the full verify over its own signed lines (--prepare), so the strict verify had no new bytes to read
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun" });
+  assert.equal(calls(fx).includes("land"), false, "the store's landing never ran against a moved clone");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
+  assert.equal(status(fx), "");
+});
+
+test("POS-1166 · a clone holding changes nobody committed at arrival: mint refused prereq:clean_clone, nothing verified against it, the change left as it was", { skip }, () => {
+  const fx = fixture();
+  write(fx.town, { "WHITE_PAGES/ADDRESS.md": "the town's addresses\n" });
+  fx.g("-C", fx.town, "add", "-A");
+  fx.g("-C", fx.town, "commit", "-qm", "addresses");
+  fx.g("-C", fx.town, "push", "-q");
+  write(fx.town, { "WHITE_PAGES/ADDRESS.md": "the town's addresses, half-edited by hand\n" });
+  const head = fx.g("-C", fx.town, "rev-parse", "HEAD");
+  const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), {
+    ...GREEN, mint: "refused:prereq:clean_clone", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
+  });
+  assert.match(r.stderr, /changes nobody committed at arrival/);
+  assert.equal(calls(fx).includes("verify"), false, "no verdict about a view that is not a commit");
+  assert.deepEqual(verdicts(fx), ["unverified"]);
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD"), head);
+  assert.equal(status(fx), "M WHITE_PAGES/ADDRESS.md", "the hand's change is not the tick's to undo");
+});
+
+// ── POS-1166 FIX (Rivet 16:35Z): THE DUE BATCH STAYS IN ONE TICK ─────────────
+// b649 let a tick complete one staked event: the first completion moved the head, and every later one waited for the next tick.
+// The sparks rounds verify each new head off the lock and hand the pass that verdict, so the batch completes in the tick, and
+// each staked completion signs onto a head a full verify read (the old per-completion arrival check, moved off the lock).
+const lines = (fx, name) => (existsSync(join(fx.root, `calls.txt.${name}`)) ? readFileSync(join(fx.root, `calls.txt.${name}`), "utf8").trim().split("\n") : []);
+const DUE = { STUB_SPARKS_DUE: "a|b|c", STUB_SPARKS_FREE: "f" };
+
+test("POS-1166 FIX · three staked events and a free one due: all complete in ONE tick, each staked one on a head verified whole, the free one in the first pass", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { ...OWED, ...DUE });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), GREEN, "the batch is done: sparks ok, then the Hearth joins in the last hold");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "mint row 3", "spark a after:mint row 3", "spark b after:spark a after:mint row 3",
+    "spark c after:spark b after:spark a after:mint row 3"], "each staked event once, in due order, in this tick");
+  const sparked = lines(fx, "sparked");
+  assert.equal(sparked[0].split(" ").slice(0, 2).join(" "), "free f", "the free event is taken in the first pass, before any round");
+  const staked = sparked.filter((l) => l.startsWith("staked ")).map((l) => { const [, name, head] = l.split(" "); return { name, head }; });
+  assert.deepEqual(staked.map((s) => s.name), ["a", "b", "c"]);
+  // a signed onto the landed mint commit (the plan verified its exact tree); b and c each onto a head a round's full verify read
+  const verified = lines(fx, "verified");
+  for (const s of staked.slice(1)) assert.ok(verified.includes(s.head), `${s.name} signed onto ${s.head}, which a full verify read: ${verified.join(", ")}`);
+  assert.equal(calls(fx).filter((c) => c === "verify").length, 4, "the plan's two verifies, then one per round (two rounds), never one under the lock");
+  assert.equal(calls(fx).filter((c) => c === "sparks").length, 3, "the landing's pass and one per round");
+  const order = calls(fx).filter((c) => ["sparks", "hearth_joins"].includes(c));
+  assert.deepEqual(order, ["sparks", "sparks", "sparks", "hearth_joins"], "the Hearth joins once, in the last hold, after every completion");
+  assert.match(r.stderr, /town lock held \d+ ms \(sparks round 1\)/, `round 1's hold:\n${holdLines(r.stderr)}`);
+  assert.match(r.stderr, /town lock held \d+ ms \(sparks round 2\)/, `round 2's hold:\n${holdLines(r.stderr)}`);
+  assert.doesNotMatch(r.stderr, /sparks round 3/);
+  assert.equal(status(fx), "");
+  // THE PEAK (FIX-c205): one scratch checkout at a time. Each verify runs with only its own checkout in SNAP (the plan's is let
+  // go before the rounds, each round's before the next), and the panes publish beside no scratch at all.
+  assert.deepEqual(lines(fx, "checkouts"), ["work:work", "work:work", "sparks-1:sparks-1", "sparks-2:sparks-2", "town:town"]);
+});
+
+test("POS-1166 FIX · a completion that leaves the ledger red: the round's verify finds it, the next staked event refuses (ledger-red), nothing signs onto it", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { ...OWED, STUB_SPARKS_DUE: "a RED|b" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, sparks: "refused:ledger-red" });
+  assert.deepEqual(lines(fx, "sparked").map((l) => l.split(" ")[1]), ["a"], "b never signed");
+  assert.equal(ORIGIN_LEDGER(fx).some((l) => l.startsWith("spark b")), false);
+  assert.equal(calls(fx).filter((c) => c === "hearth_joins").length, 1, "the tick still closes: the Hearth joins in its last hold");
+});
+
+test("POS-1166 FIX · rounds that land nothing (the clone kept moving) stop after two: what waits is asked on the next tick, and the tick closes", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { ...OWED, STUB_SPARKS_STUCK: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, sparks: "skip:prereq:verified_head" });
+  assert.equal(calls(fx).filter((c) => c === "sparks").length, 3, "the landing's pass and two idle rounds, then no more");
+  assert.equal(calls(fx).filter((c) => c === "hearth_joins").length, 1);
+  assert.ok(published(fx));
+});
+
+test("POS-1166 FIX · a clone dirty at arrival: no round is tried (no verdict could stand for it), and the tick closes", { skip }, () => {
+  const fx = fixture();
+  write(fx.town, { "WHITE_PAGES/ADDRESS.md": "addresses\n" });
+  fx.g("-C", fx.town, "add", "-A");
+  fx.g("-C", fx.town, "commit", "-qm", "addresses");
+  fx.g("-C", fx.town, "push", "-q");
+  write(fx.town, { "WHITE_PAGES/ADDRESS.md": "addresses, half-edited by hand\n" });
+  const r = run(fx, { ...DUE });
+  assert.equal(r.status, 0, r.stderr);
+  const s = steps(receipt(fx));
+  assert.deepEqual([s.mint, s.sparks, s.hearth_joins], ["refused:prereq:clean_clone", "skip:prereq:verified_head", "ok"]);
+  assert.equal(calls(fx).includes("verify"), false, "nothing verified against a view that is not a commit");
+  assert.match(r.stderr, /no verdict could stand for it/);
+  assert.deepEqual(lines(fx, "sparked").map((l) => l.split(" ").slice(0, 2).join(" ")), ["free f"], "the free event is still taken; no staked one signs");
+});
+
+// The operator's read-only dry pass over prod's real clone (tools/keep-dry-pass.mjs): the old view's verdict against the
+// snapshot's, what the snapshot cannot see, and its cost; the clone itself is never written.
+test("POS-1166 · the dry pass: the same verdict on a clean clone; an untracked room is counted as unseen; a tracked change nobody committed is named, and a verdict it alone made differs", { skip }, () => {
+  const fx = fixture();
+  // the tick's own env (envFor): the fixture office's pins, and none of the suite's (CI loads its pins helper into every
+  // child through NODE_OPTIONS, which would point the loader at the suite's town instead of this one)
+  const dry = (extra = {}) => spawnSync(process.execPath, [join(fx.office, "tools", "keep-dry-pass.mjs"), "--town", fx.town, "--json"],
+    { encoding: "utf8", env: envFor(fx, { TMPDIR: fx.tmp, ...extra }) });
+  const head = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
+  const clean = dry();
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+  const c = JSON.parse(clean.stdout);
+  assert.equal(c.head, head);
+  assert.equal(c.plan, "runs");
+  assert.deepEqual([c.same_verdict, c.same_output, c.old_view.rc, c.snapshot_view.rc, c.unseen_by_snapshot, c.moved], [true, true, 0, 0, 0, false], clean.stdout);
+  assert.ok(c.snapshot_ms >= 0 && c.checkout_kib > 0);
+
+  // A VERIFY THAT DID NOT FINISH IS NO VERDICT (the FIX of b649): two killed verifies were "SAME VERDICT", exit 0; one killed
+  // against a finished one was "DIFFERENT VERDICT". Each is exit 2 now, naming what each side did.
+  const both = dry({ STUB_VERIFY_KILL: "parent:/" });
+  assert.equal(both.status, 2, both.stdout + both.stderr);
+  const b = JSON.parse(both.stdout);
+  assert.deepEqual([b.same_verdict, b.old_view.rc, b.old_view.signal, b.snapshot_view.rc, b.snapshot_view.signal], [null, null, "SIGKILL", null, "SIGKILL"], both.stdout);
+  assert.match(b.error, /^no verdict to compare: the working tree's the verify was killed by SIGKILL; the snapshot's the verify was killed by SIGKILL$/);
+  const one = dry({ STUB_VERIFY_KILL: "parent:pos1166-dry-" }); // the snapshot's verify alone never finishes
+  assert.equal(one.status, 2, one.stdout + one.stderr);
+  const o = JSON.parse(one.stdout);
+  assert.deepEqual([o.same_verdict, o.old_view.rc, o.old_view.incomplete, o.snapshot_view.signal], [null, 0, undefined, "SIGKILL"], one.stdout);
+  assert.match(o.error, /^no verdict to compare: the snapshot's the verify was killed by SIGKILL$/);
+  // the owed tool answers a bare 1 when its own verifier child is killed: no FAILED words, so not a red verdict either
+  const bare = JSON.parse(dry({ STUB_VERIFY_KILL: "self:/" }).stdout);
+  assert.deepEqual([bare.exit, bare.same_verdict, bare.old_view.rc, bare.snapshot_view.rc], [2, null, 1, 1], JSON.stringify(bare));
+  assert.match(bare.snapshot_view.incomplete, /exit 1 without the verifier's FAILED words/);
+  assert.deepEqual(tmpLeft(fx), [], "each pass's snapshot is gone, finished or not");
+
+  write(fx.town, { "WHITE_PAGES/a-room/letter.md": "a room nobody committed\n" });
+  const room = JSON.parse(dry().stdout);
+  assert.deepEqual([room.plan, room.unseen_by_snapshot, room.unseen_paths, room.same_verdict], ["runs", 1, ["WHITE_PAGES/a-room/letter.md"], true]);
+
+  write(fx.town, { [LEDGER]: "row 1\nrow 2\na hand's line, RED\n" });
+  const before = status(fx);
+  const dirty = dry();
+  assert.equal(dirty.status, 1, "the working tree is red, the commit the snapshot holds is green: the verdicts differ");
+  const d = JSON.parse(dirty.stdout);
+  assert.deepEqual([d.plan, d.tracked_changes, d.tracked_paths, d.old_view.rc, d.snapshot_view.rc], ["refused prereq:clean_clone", 1, [` M ${LEDGER}`], 1, 0]);
+  assert.equal(status(fx), before, "read-only: the clone is exactly as it was");
+  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD").trim(), head);
+  assert.deepEqual(tmpLeft(fx), [], "the snapshot is the pass's own, and gone");
+  assert.equal(spawnSync(process.execPath, [join(fx.office, "tools", "keep-dry-pass.mjs")], { encoding: "utf8", env: envFor(fx) }).status, 2, "usage");
+
+  // a pin stop on both sides (the town's verifier is not the office's pinned copy) is no verdict either, never "the same"
+  const pin = fixture();
+  unreviewed(pin, "tools/stamp-verify.mjs");
+  const stop = spawnSync(process.execPath, [join(pin.office, "tools", "keep-dry-pass.mjs"), "--town", pin.town, "--json"], { encoding: "utf8", env: envFor(pin, { TMPDIR: pin.tmp }) });
+  assert.equal(stop.status, 2, stop.stdout + stop.stderr);
+  const p = JSON.parse(stop.stdout);
+  assert.deepEqual([p.same_verdict, p.old_view.rc, p.snapshot_view.rc], [null, 3, 3]);
+  assert.match(p.error, /a pin stop/);
 });
 
 // ── THE WORLD STEP: A RECEIPT, AND THE ONLY CHILD WITH A STORE PASSWORD (review-593 a, c) ──

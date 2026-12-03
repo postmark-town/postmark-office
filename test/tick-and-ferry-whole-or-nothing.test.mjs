@@ -239,8 +239,44 @@ import { join } from "node:path";
 const a = process.argv;
 const clone = a[a.indexOf("--clone") + 1];
 const msg = a.includes("--message") ? a[a.indexOf("--message") + 1] : "mint: crossing pass";
-if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --append\\n");
 const ledger = join(clone, "${LEDGER}");
+// POS-1166, the keep tick's two halves. --prepare <plan>: on the tick's snapshot, append the owed rows and verify them (a red one
+// leaves the snapshot as it arrived, exit 1), then write the plan. --land <plan>: in the shared clone, under the lock, commit and
+// push the candidate the shell put there; STUB_RUN_LOST_RACE makes the push lose to another writer (the clone ends at the remote's
+// tip, nothing of the tick's landed, exit 4: overtaken).
+if (a.includes("--prepare")) {
+  if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --prepare\\n");
+  const plan = a[a.indexOf("--prepare") + 1];
+  const rows = process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
+  const arrived = readFileSync(ledger, "utf8");
+  for (const r of rows) appendFileSync(ledger, r + "\\n");
+  if (readFileSync(ledger, "utf8").split("\\n").some((l) => l.includes("RED"))) {
+    writeFileSync(ledger, arrived);
+    console.error("FATAL: stamp-verify is red over the appended ledger; nothing committed");
+    process.exit(1);
+  }
+  writeFileSync(plan, JSON.stringify({ appended: rows.length }) + "\\n");
+  process.exit(0);
+}
+if (a.includes("--land")) {
+  if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --land\\n");
+  if (process.env.STUB_RUN_LOST_RACE) {
+    const w = clone + ".other";
+    execFileSync("git", ["clone", "-q", execFileSync("git", ["-C", clone, "remote", "get-url", "origin"], { encoding: "utf8" }).trim(), w]);
+    appendFileSync(join(w, "${LEDGER}"), process.env.STUB_RUN_LOST_RACE + "\\n");
+    execFileSync("git", ["-C", w, "commit", "-qam", "mint: the other writer's pass"]);
+    execFileSync("git", ["-C", w, "push", "-q"]);
+    execFileSync("git", ["-C", clone, "checkout", "-q", "HEAD", "--", "${LEDGER}"]);
+    execFileSync("git", ["-C", clone, "pull", "-q", "--ff-only"]);
+    console.error("FATAL: the plan's push lost a race (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head");
+    process.exit(4);
+  }
+  execFileSync("git", ["-C", clone, "add", "${LEDGER}"]);
+  execFileSync("git", ["-C", clone, "commit", "-qm", msg]);
+  execFileSync("git", ["-C", clone, "push", "-q"]);
+  process.exit(0);
+}
+if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --append\\n");
 // POS-447: a pass that lost its push race to another writer and then refused
 // (its last re-decide) leaves the clone at the remote's tip, clean, and exits 1.
 // The other writer's row reaches origin here, and the clone follows it.
@@ -488,18 +524,20 @@ test("tick · a verify that fails after the write restores the ledger and remove
     "an untracked file that was there before the pass is left alone");
   assert.equal(head(fx), at, "no commit");
   assert.equal(originHead(fx), pushed, "no push");
-  assert.match(r.stderr, /mint catch-up ROLLED BACK/);
-  assert.match(r.stderr, /mint catch-up FAILED \(non-fatal\)/);
+  // POS-1166: the pass wrote only its own snapshot, never the shared clone, so there is nothing to roll back there
+  assert.doesNotMatch(r.stderr, /mint catch-up ROLLED BACK/);
+  assert.match(r.stderr, /mint catch-up FAILED \(non-fatal\) — the plan's lines above name why; nothing reached the town clone/);
 });
 
-test("tick · a tick killed during the post-write verify restores the ledger too", { skip }, () => {
+test("tick · a tick killed during the post-write verify leaves the shared clone exactly as it arrived (POS-1166: the verify runs on the plan's snapshot)", { skip }, () => {
   const fx = fixture(["row 1", "row 2"]);
   const before = ledgerAt(fx);
+  const at = head(fx);
   const r = runKilled(fx, [tickScript(fx)], { STUB_APPEND: "mint row 3", STUB_WELCOME: "welcome row 4", STUB_VERIFY_HANG: "2" });
   assert.ok(existsSync(join(fx.root, "hanging")), `the kill never happened: ${r.stdout} ${r.stderr}`);
   assert.match(r.stdout, /rc=(143|130|129)/, `the tick died of the signal: ${r.stdout}`);
-  assert.equal(ledgerAt(fx), before, `the killed tick's rows are gone: ${r.stdout} ${r.stderr}`);
-  assert.match(r.stderr, /mint catch-up ROLLED BACK/, "the trap says what it did");
+  assert.equal(ledgerAt(fx), before, `the killed tick's rows never reached the shared clone: ${r.stdout} ${r.stderr}`);
+  assert.equal(head(fx), at, "no commit");
   assert.equal(status(fx), "", "and the clone is clean");
 });
 
@@ -665,32 +703,34 @@ test("ferry · a crossing stopped mid-pass restores too", { skip: fskip }, () =>
 // commit carries only what the welcome and stage passes wrote.
 const STORE = { STAMP_LINES: "store" };
 
-test("tick · STAMP_LINES=store: the store's runner commits the mint rows, the shell commits the welcome's", { skip }, () => {
+test("tick · STAMP_LINES=store: the store's plan is made off the lock and lands under it, the mint's rows and the welcome's in its one transaction's commit", { skip }, () => {
   const fx = fixture(["row 1", "row 2"]);
   const r = run(fx, [tickScript(fx)], { ...STORE, STUB_APPEND: "mint row 3", STUB_WELCOME: "welcome row 4" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(status(fx), "", "the clone ends clean");
   assert.match(fx.g("-C", fx.origin, "show", `main:${LEDGER}`), /mint row 3\nwelcome row 4\n$/, "both rows reached origin");
-  assert.deepEqual(calls(fx), ["settle", "verify", "mint-run --append", "welcome", "verify"], "the switch took the runner, not the town's --append");
-  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-2").trim().split("\n"), ["mint: tick pass (welcome, bug stages)", "mint: tick catch-up pass"]);
+  assert.deepEqual(calls(fx), ["settle", "verify", "mint-run --prepare", "welcome", "verify", "mint-run --land"], "the switch took the runner, not the town's --append");
+  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-1").trim(), "mint: tick catch-up pass", "one commit, the store's landing, carries both");
 });
 
-test("tick · STAMP_LINES=store: a verify that fails after the welcome pass restores what it wrote and keeps the mint's committed rows", { skip }, () => {
+test("tick · STAMP_LINES=store: a verify that fails after the welcome pass lands nothing, the plan's mint rows included: the shared clone was never written", { skip }, () => {
   const fx = fixture(["row 1", "row 2"]);
   const before = ledgerAt(fx);
   const at = head(fx);
   const r = run(fx, [tickScript(fx)], { ...STORE, STUB_APPEND: "mint row 3", STUB_WELCOME: "a welcome the verify refuses: RED" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(tracked(fx), "");
-  assert.equal(ledgerAt(fx), before + "mint row 3\n", "the welcome's row is gone, the mint's committed row stays");
-  assert.equal(fx.g("-C", fx.town, "rev-parse", "HEAD~1").trim(), at, "one commit: the runner's");
-  assert.equal(originHead(fx), head(fx), "and it reached origin, nothing past it");
-  assert.match(r.stderr, /mint catch-up ROLLED BACK/);
+  assert.equal(ledgerAt(fx), before, "the candidate is whole or nothing: its mint rows re-derive on the next tick");
+  assert.equal(head(fx), at, "no commit");
+  assert.equal(originHead(fx), at, "nothing reached origin");
+  assert.equal(calls(fx).includes("mint-run --land"), false, "nothing red is landed");
+  assert.match(r.stderr, /mint catch-up FAILED \(non-fatal\)/);
 });
 
 test("tick · STAMP_LINES=store: a runner that lost its push race and refused leaves the clone at the remote's tip, never the arrival bytes over it (POS-447)", { skip }, () => {
   const fx = fixture(["row 1", "row 2"]);
-  const r = run(fx, [tickScript(fx)], { ...STORE, STUB_RUN_LOST_RACE: "the other writer's row 3", STUB_WELCOME: "welcome row 4" });
+  // POS-1166: the race is lost at the landing (the plan has a mint row, so the store's own transaction lands it)
+  const r = run(fx, [tickScript(fx)], { ...STORE, STUB_APPEND: "mint row 3", STUB_RUN_LOST_RACE: "the other writer's row 3", STUB_WELCOME: "welcome row 4" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(head(fx), originHead(fx), "the clone is at the remote's tip");
   assert.equal(tracked(fx), "", "and clean: the ledger is HEAD's, the other writer's row in it");

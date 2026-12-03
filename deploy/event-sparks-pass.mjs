@@ -31,8 +31,19 @@
 // completion's own boundary, so neither this pass nor any other caller of completeEvent can bypass it. A red ledger is the mint's
 // refusal too: the pass stops at the first one (exit 4). With nothing due no completion runs, so a quiet tick costs no verify.
 //
+// ── THE KEEP TICK'S VERDICT (POS-1166) ───────────────────────────────────────
+//
+// Wright, POS-1166: "a resident's write never waits on a whole-ledger verify". The keep tick runs that predicate OFF the town lock,
+// on a snapshot of one commit, and hands it here as --verified-head <sha> (green there) or --verified-head red. Each completion then
+// asks, under the lock, whether the clone IS that clean commit: if so the verdict stands for it (the same whole town view), if not
+// the completion waits (exit 5) rather than verify under the lock. A completion's own landing moves the head, so the staked ones
+// after it wait; the pass still takes every free, held or refused row, and the keep tick then verifies the NEW head off the lock
+// and runs the pass again with that verdict, until nothing waits (office-keep.sh § the sparks rounds): each staked completion
+// signs onto a head verified whole, as the old per-completion arrival check did, and the due batch is taken in the same tick.
+// Without --verified-head the pass asks the predicate itself, as before (a hand run).
+//
 // Exit: 0 every due event completed or held; 1 a completion was refused (non-fatal, the tick goes on); 2 usage; 3 a dirty ledger;
-// 4 a red ledger.
+// 4 a red ledger; 5 a staked completion waits for a verdict on this head (every other due row was still taken).
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -69,6 +80,22 @@ export async function completionEdges(world, createHearingWindow) {
 }
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; }
+
+/**
+ * The keep tick's verdict as completeEvent asks it, under the lock (POS-1166): "red" as handed; "verified" only while the clone's
+ * HEAD is the handed commit and nothing tracked differs from it (the whole town view the verdict read); else "unverified".
+ */
+export function arrivalOf(verifiedHead, { gitBin = "git" } = {}) {
+  return (clone) => {
+    if (verifiedHead === "red") return "red";
+    if (!/^[0-9a-f]{40}$/.test(String(verifiedHead))) return "unverified";
+    try {
+      const head = execFileSync(gitBin, ["-C", clone, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+      const dirty = execFileSync(gitBin, ["-C", clone, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).trim();
+      return head === verifiedHead && !dirty ? "verified" : "unverified";
+    } catch { return "unverified"; }
+  };
+}
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const town = arg(argv, "--town");
@@ -109,16 +136,26 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const world = arg(argv, "--world") ?? env.WORLD_CLONE ?? resolve(HERE, "..", "world-clone");
   const edges = await completionEdges(world, createHearingWindow);
   const keyPem = readFileSync(keyPath, "utf8");
+  const verifiedHead = arg(argv, "--verified-head");
+  const arrival = verifiedHead == null ? null : arrivalOf(verifiedHead);
   let refused = 0;
+  let waited = 0;
   for (const row of due) {
-    const out = await penTransaction(town, () => completeEvent(row, { clone: town, keyPem, env, now, date: townDay(), edges, registry, draftsFrom }));
+    const out = await penTransaction(town, () => completeEvent(row, { clone: town, keyPem, env, now, date: townDay(), edges, registry, draftsFrom, arrival }));
     // a free event's drafts are its host's private ones: the tick's log names none of them
     console.log(JSON.stringify(out?.free ? { event: out.event, completed: out.completed, free: true, act_id: out.act_id } : out));
     if (out?.error?.reason === "ledger-red") {
       console.error(`[event-sparks] the stamp ledger is red — ${due.length} due event(s) wait; no completion signs onto it`);
       return 4;
     }
+    // POS-1166: a staked completion that meets a head nobody verified waits, and the pass goes on: every free event, every
+    // held or refused row is still taken this pass. The keep tick verifies the new head off the lock and asks again (exit 5).
+    if (out?.error?.reason === "unverified-head") { waited += 1; continue; }
     if (out?.error) refused += 1;
+  }
+  if (waited) {
+    console.error(`[event-sparks] ${waited} staked completion(s) wait for a verified head — the town clone is no longer the commit the keep tick verified (a completion this pass landed moves it); the tick verifies the new head off the lock and asks again`);
+    return 5;
   }
   return refused || misconfigured ? 1 : 0;
 }
