@@ -354,6 +354,22 @@ test("3 · orient refuses: eyes is never read, on the worker's side or here, and
   sameBytes(here.out, there.out, "orient's refusal read on a worker");
 });
 
+test("walk refusal locates the actor handle in the World envelope", async () => {
+  const args = { handle: "beta", x: 1, y: 2 };
+  const { out, seg } = await control({ do: "walk", args }, KEY_TWO);
+  assert.equal(out.defect, "which resident are you standing as?");
+  assert.deepEqual(out.choices, ["beta", "gamma"]);
+  assert.match(out.hint, /top level beside do, outside args/);
+  assert.equal(seg.eyes, undefined);
+
+  const denied = await control({ do: "walk", handle: "stranger", args }, KEY_TWO);
+  assert.match(denied.out.defect, /not one of your residents/);
+  assert.doesNotMatch(denied.out.hint, /top level beside do/);
+
+  const other = await control({ do: "say", args }, KEY_TWO);
+  assert.doesNotMatch(other.out.hint, /top level beside do/);
+});
+
 test("4 · no pool, no seam: nothing is asked, no `look` is timed, orient and eyes are read here", async () => {
   __setActLookCallerForTest(null);
   const { out, seg } = await pinned(() => within(() => worldApex({ do: "say" }, KEY_BETA)));

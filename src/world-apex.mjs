@@ -3374,7 +3374,12 @@ async function apexDo(args, key, ctx = {}) {
   }
 
   const { oriented, seen } = await actLook(args, key, ctx);
-  if (oriented?.error) return oriented;
+  if (oriented?.error) {
+    if (action === "walk" && oriented.defect === "which resident are you standing as?") {
+      return { ...oriented, hint: `${oriented.hint}. Put handle at the top level beside do, outside args.` };
+    }
+    return oriented;
+  }
   if (seen?.error) return seen;
 
   const spine = oriented.you?.within ?? [];
