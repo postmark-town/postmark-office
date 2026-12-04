@@ -757,11 +757,15 @@ export function latestDrop(rows, thingId) {
 export const COMMONS_MIN_STAKE = 1;
 
 /** The docket's amend filed from THIS drop (pending or locked), or null. PURE. */
-export function setDownAmendOf(amends, thingId, dropSeq) {
+function findSetDownAmend(amends, thingId, dropSeq) {
   if (!Array.isArray(amends) || dropSeq == null) return null;
-  const hit = amends.find((a) => (a.thing == null || String(a.thing) === String(thingId))
-    && String(a.act_id) === String(dropSeq) && (a.status === "pending" || a.status === "locked"));
-  return hit ? { act_id: String(hit.act_id), status: hit.status } : null;
+  return amends.find((a) => (a.thing == null || String(a.thing) === String(thingId))
+    && String(a.act_id) === String(dropSeq) && (a.status === "pending" || a.status === "locked")) ?? null;
+}
+
+export function setDownAmendOf(amends, thingId, dropSeq) {
+  const row = findSetDownAmend(amends, thingId, dropSeq);
+  return row ? { act_id: String(row.act_id), status: row.status } : null;
 }
 
 /** The author's one call that moves a set-down mark to where it stands, as a preview. PURE. */
@@ -782,14 +786,16 @@ export function amendCallFor(thingId, at) {
  * `declareHolding` takes for `rows`, and for the same reason.
  *
  * `amends` are the docket's set-down amends (`world2-guards.mjs §
- * standsRowsFromStore`): `{ thing, act_id, status }`, pending or locked.
+ * setDownAmendRows`): `{ thing, act_id, status, window_id }`, pending or locked.
  * Null is "not read", and the read then promises no move (POS-451).
+ * The ground read supplies `acceptedAmendsOf` to look up only cross-house
+ * accepted drops. `settledWindowOf` is needed only for a locked amend.
  * `escrowOf(id)` answers the escrow behind a mark (the stake read), asked only
  * for an accepted stranger's set-down with no amend on the docket.
  */
 export async function whereThingStands(thingId, {
   attachments = null, journal = null, fold = null, standpointOf = null, centreOf = null, householdOf = null, stances = [],
-  amends = null, escrowOf = null,
+  amends = null, acceptedAmendsOf = null, settledWindowOf = null, escrowOf = null,
 } = {}) {
   const id = String(thingId);
   if (attachments == null) return { where: null, source: "unreadable", says: "the office could not read the holding record — this is not an answer about where it stands" };
@@ -874,17 +880,30 @@ export async function whereThingStands(thingId, {
           // author's household's an amend with no escrow behind it is the
           // author's PRIVATE DRAFT, and a draft never publishes until it is put
           // forward. Wildcat's two charms read "canon follows" for days at ✦0.
-          // So the promise rides an amend from this drop on the docket (pending
-          // or locked); without one the read says where canon stays and what
+          // The promise needs a pending amend or a locked amend whose window
+          // is still open. Without a filing the read says where canon stays and what
           // puts a draft forward: a stake on the mark (`promoteDraftOnStake`).
           // It never says a draft exists: the amend door may have refused.
           const accepted = { ...base, accepted: true, accepted_by: answer.by, canon_at: foldAt };
-          const filed = setDownAmendOf(amends, id, drop.seq);
-          if (filed)
-            return { ...accepted, amend: filed,
-              says: `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house; canon follows when ${madeBy}'s amend publishes at a crossing` };
           const lead = `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house`;
-          if (amends == null)
+          const docket = acceptedAmendsOf ? await acceptedAmendsOf(id) : amends;
+          const row = findSetDownAmend(docket, id, drop.seq);
+          if (row) {
+            const amend = { act_id: String(row.act_id), status: row.status };
+            if (row.status === "locked") {
+              const settledWindow = await settledWindowOf?.();
+              if (settledWindow == null || !Number.isFinite(Number(settledWindow))
+                  || row.window_id == null || !Number.isFinite(Number(row.window_id)))
+                return { ...accepted, amend,
+                  says: `${lead}; whether the amend has printed could not be read here` };
+              if (Number(row.window_id) <= Number(settledWindow))
+                return { ...accepted, amend,
+                  says: `${lead}; the amend has printed, canon has it at ${canonText}, and it stands at ${placeText(at)}` };
+            }
+            return { ...accepted, amend,
+              says: `${lead}; canon follows when ${madeBy}'s amend publishes at a crossing` };
+          }
+          if (docket == null)
             return { ...accepted, amend: null,
               says: `${lead}; the docket could not be read here, so whether ${madeBy}'s amend can publish is not known — canon has it at ${canonText}` };
           const escrow = typeof escrowOf === "function" ? await Promise.resolve(escrowOf(id)).catch(() => null) : null;

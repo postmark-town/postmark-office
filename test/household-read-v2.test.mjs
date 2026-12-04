@@ -212,7 +212,14 @@ test("D7 · mail carries one count to act on, to_answer (the 14 days its key nam
   const g = glanceV2(partsFor(STARFORGE), { nowMs: NOW });
   const { key, ...counts } = g.mail;
   assert.deepEqual(counts, { to_answer: 37, bounced: 1, on_the_next_boat: 2 });
-  assert.match(key, /^to_answer: last 14 days, no reply/, "round 4 (Darko 15:51): the window is the default, named once in the key");
+  assert.match(key, /^to_answer: household-wide, last 14 days, no reply/, "the key names the scope and default window");
+  const zero = glanceV2({ ...partsFor(STARFORGE), mail: { unanswered: 0 } }, { nowMs: NOW }).mail;
+  const unread = glanceV2({ ...partsFor(STARFORGE), mail: { unanswered: null, notesUnavailable: "notes unreadable" } }, { nowMs: NOW }).mail;
+  assert.equal(zero.to_answer, 0);
+  assert.equal(unread.to_answer, null);
+  assert.equal(unread.notes_unavailable, "notes unreadable");
+  assert.equal(zero.key, key);
+  assert.equal(unread.key, key);
   assert.ok(!("new_inbound" in g.mail), "eval round 2: one actionable count in the glance; any-age threads are read mail");
   assert.match(key, /boat: next crossing/, "every count says what it is");
   assert.match(key, /list: read "mail", view "awaiting" \(what you owe\)/, "eval round 3: the count's name meets the view's");

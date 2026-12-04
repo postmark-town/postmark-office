@@ -1124,7 +1124,7 @@ export async function pgHoldingRowsFor(client, thingId) {
  */
 export async function pgSetDownAmends(client, { thing = null } = {}) {
   const args = [];
-  let sql = `SELECT slug, data->'_set_down'->>'act_id' AS act_id, status
+  let sql = `SELECT slug, data->'_set_down'->>'act_id' AS act_id, status, window_id
                FROM claims
               WHERE data ? '_set_down' AND status IN ('pending', 'locked')`;
   if (thing != null) {
@@ -1132,7 +1132,7 @@ export async function pgSetDownAmends(client, { thing = null } = {}) {
     sql += ` AND slug = $${args.length}`;
   }
   const { rows } = await client.query(sql, args);
-  return rows.map((r) => ({ thing: String(r.slug), act_id: r.act_id == null ? null : String(r.act_id), status: String(r.status) }));
+  return rows.map((r) => ({ thing: String(r.slug), act_id: r.act_id == null ? null : String(r.act_id), status: String(r.status), window_id: r.window_id ?? null }));
 }
 
 /** The class name `readJournal` is asked for — 1.0's own constant, restated here because the port imports nothing from `src/`. */

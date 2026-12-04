@@ -1,3 +1,4 @@
+import { RSVP_HINT } from "./events.mjs";
 // world-apex.mjs — Stage 3: the apex verb `world`, v0. One door that answers
 // where you are AND what can be done from there, with the law that binds the
 // act delivered at the moment of the act.
@@ -1777,6 +1778,8 @@ export async function groundWithinReach(oriented, key = null) {
 
     // One read of the store's registry for the whole ground (POS-342).
     const householdOf = await householdLookup();
+    const { setDownAmendRows, setDownSettledWindow } = await import("./world2-guards.mjs");
+    let settledWindow;
     const out = [];
     for (const r of rows) {
       const mark = marks.find((m) => m.id === r.id);
@@ -1787,7 +1790,11 @@ export async function groundWithinReach(oriented, key = null) {
       // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
-        : await hold.whereThingStands(r.id, { attachments, journal, fold: mark.at, centreOf, householdOf, stances });
+        : await hold.whereThingStands(r.id, {
+          attachments, journal, fold: mark.at, centreOf, householdOf, stances,
+          acceptedAmendsOf: (id) => setDownAmendRows(id).catch(() => null),
+          settledWindowOf: () => settledWindow ??= setDownSettledWindow().catch(() => null),
+        });
       if (!stands?.where) continue; // a thing whose place cannot be derived is not "underfoot"
       // The reach is asked of the thing WHERE IT ACTUALLY STANDS, not where the
       // fold last put it: a top set down at the track is at the track, and
@@ -3339,6 +3346,9 @@ async function apexDo(args, key, ctx = {}) {
   // name, before anything is computed. The MCP and REST doors refuse it first
   // (harbor-gate.mjs § visitorGated); this is the same answer for any caller.
   if (isBerthHandle(standingHandle(args, key)) && !VISITOR_ACTS.includes(action)) return VISITOR_REFUSED(action);
+
+  if (action === "rsvp")
+    return bounce(422, '"rsvp" belongs to the household door', RSVP_HINT, { affordable_at: [] });
 
   // The mail asymmetry, refused before anything else is computed — the answer
   // does not depend on where the caller stands, and saying so plainly is the
