@@ -6520,10 +6520,11 @@ async function discloseYourGround(result, clean) {
 // it. What the household holds is its standing parcels and its residents' open
 // parcel claims, this one aside: the set the clearing will count. A courtesy:
 // it reads, never refuses, and never fails the act it rides on.
+// POS-1355: a claimant who already holds a parcel hears one-per-resident and the amend route first, and no buy_room.
 const PARCELS_HELD_SQL = `
-  SELECT slug FROM marks WHERE kind = 'parcel' AND status = 'standing' AND owner = ANY($1)
+  SELECT slug, owner AS who FROM marks WHERE kind = 'parcel' AND status = 'standing' AND owner = ANY($1)
   UNION
-  SELECT slug FROM claims WHERE class = 'parcel' AND status IN ('draft', 'pending', 'held_review') AND claimant = ANY($1)`;
+  SELECT slug, claimant AS who FROM claims WHERE class = 'parcel' AND status IN ('draft', 'pending', 'held_review') AND claimant = ANY($1)`;
 async function discloseParcelRoom(result, by, clean = null) {
   try {
     if ((result?.kind ?? clean?.kind) !== "parcel" || !result?.id || result.amended || clean?.amend === true) return;
@@ -6533,11 +6534,11 @@ async function discloseParcelRoom(result, by, clean = null) {
     const { actsQuery } = await import("./world2-acts.mjs");
     const rows = await actsQuery(PARCELS_HELD_SQL, [house.residents]);
     if (rows === null) return;
-    const held = new Set(rows.map((r) => r.slug).filter((s) => s && s !== result.id)).size;
-    const { houseFactsNow, parcelRoomNoteOf } = await import("./parcel-room.mjs");
+    const { houseFactsNow, parcelRoomNoteOf, parcelsHeldFrom } = await import("./parcel-room.mjs");
+    const { held, own } = parcelsHeldFrom(rows, by, result.id); // POS-1355: who holds what, so a resident's own parcel is named, never guessed from the count
     const facts = await houseFactsNow({ townClone: process.env.TOWN_CLONE ?? join(HERE, "..", "town-clone") });
-    if (facts === null) return;
-    const note = parcelRoomNoteOf({ kind: "parcel", held, fact: facts[house.key], engine: await foldConstants(), by });
+    if (facts === null && !own.length) return;               // the room note needs the facts; the one-per-resident advice does not
+    const note = parcelRoomNoteOf({ kind: "parcel", held, fact: facts === null ? null : facts[house.key], engine: await foldConstants(), by, own });
     if (note) result.parcel_room = note;
   } catch (e) {
     console.error(`[world] the parcel-room note tripped (${String(e?.message ?? e).slice(0, 160)}) — the claim stands`);
