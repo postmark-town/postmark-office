@@ -653,6 +653,38 @@ test("THE GLANCE (POS-633): household { read_shape: \"v2\" } answers the house's
   assert.deepEqual(unexplained("household", s, 2), []);
 });
 
+test("#4800: the house glance labels its aggregate independently of the selected resident", async () => {
+  const key = { household: "fixture", handles: new Set(["r000", "r001"]) };
+  const glance = (handle) => householdApex({ read_shape: "v2", handle }, key, ctx());
+  const zero = await glance("r000");
+  assert.equal(zero.mail.to_answer, 0);
+  assert.match(zero.mail.key, /^to_answer: household-wide, last 14 days, no reply/);
+
+  const owner = await IX.store.connect("world2_owner");
+  try {
+    const delivered = new Date(NOW).toISOString();
+    for (const [i, to] of ["r000", "r001", "r001"].entries()) {
+      const id = `scope-4800-${i}`;
+      await owner.query("INSERT INTO town_letters (id, from_h, to_h, date, json, delivered_at, digest) VALUES ($1, 'r-stranger', $2, $3, $4, $5, 'd')",
+        [id, to, delivered.slice(0, 10), JSON.stringify({ id, from: "r-stranger", to }), delivered]);
+    }
+    for (const handle of key.handles) {
+      const g = await glance(handle);
+      assert.equal(g.house.you, handle);
+      assert.equal(g.mail.to_answer, 3);
+      assert.equal(g.mail.key, zero.mail.key);
+      assert.match(g.mail.key, /read "mail", view "awaiting" \(what you owe\)/);
+      const awaiting = await householdApex({ read: "mail", view: "awaiting", handle }, key, ctx());
+      assert.equal(awaiting.handle, handle);
+      assert.equal(awaiting.view, "awaiting");
+      assert.equal(awaiting.unplaced_bounces?.length ?? 0, handle === "r000" ? 1 : 0);
+    }
+  } finally {
+    await owner.query("DELETE FROM town_letters WHERE id LIKE 'scope-4800-%'");
+    await owner.end();
+  }
+});
+
 test("THE DEEP READS (POS-633 part 2): closer, happened and stamps' went answer typed rows for a key that holds the house", async () => {
   const key = { household: "fixture", handles: new Set(["r000", "r001"]) };
   const ctxD = { clone: scratch, asOf: AS_OF, odb: null, strictFields: true };

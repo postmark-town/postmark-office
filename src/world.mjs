@@ -3609,7 +3609,7 @@ export async function thingStandsBlock(id, w, r) {
       return { where: p.at, source: "set-down", set_down_by: setter, act_seq: drop?.seq ?? null,
         says: `${setter ?? "somebody"} set it down here, and it stands where they stood; the settlement prints it here` };
     // THE POS-138 ERA, its words untouched: the one set-down, read from the one record
-    const { setDownAmendRows } = await import("./world2-guards.mjs");
+    const { setDownAmendRows, setDownSettledWindow } = await import("./world2-guards.mjs");
     return await hold.whereThingStands(id, {
       attachments: [...view.last.values()].filter((a) => a.target === String(id)),
       journal: drop ? [drop] : [],
@@ -3628,6 +3628,7 @@ export async function thingStandsBlock(id, w, r) {
       // …and whether an amend from the latest drop is on the docket (POS-451):
       // the re-site is promised over a filed amend, never over the drop.
       amends: await setDownAmendRows(id).catch(() => null),
+      settledWindowOf: () => setDownSettledWindow().catch(() => null),
       // …and, for an accepted stranger's set-down with no amend on the docket,
       // the escrow behind the mark (the stake read), which says what puts the
       // author's draft forward. Asked only in that branch.

@@ -702,3 +702,12 @@ export async function setDownAmendRows(thingId) {
   if (!world2Enabled()) return null;
   return reading(async (client) => port.pgSetDownAmends(client, { thing: String(thingId) }));
 }
+
+/** Read the closed-window boundary used by the amendment receipt. */
+export async function setDownSettledWindow() {
+  if (!world2Enabled()) return null;
+  return reading(async (client) => {
+    const { rows } = await client.query("SELECT max(window_id) AS window_id FROM settlements");
+    return rows[0]?.window_id ?? null;
+  });
+}
