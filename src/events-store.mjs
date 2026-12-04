@@ -55,11 +55,11 @@ import { REPORT_CLASS, REPORT_ID_RE, REPORT_NO_AMEND, REPORT_NO_CLOSE } from "./
 import { INVITE_CLASS, INVITE_ID_RE } from "./invite-pay.mjs"; // POS-816: an invitation's payout is held, lifted or cancelled by the hands' advance
 import { BALLOT_CLASS, topicOfPost } from "./ballots.mjs"; // POS-983: a ballot is put up and carried by the town's hands (ballot-acts.mjs)
 import {
-  EVENT_CLASS, ACT_POST, ACT_AMEND_POST, ACT_CLOSE, ACT_COMPLETE, ACT_ADVANCE, ACT_REVEAL, ACT_RECREDIT, ACT_SKIP, ACT_RSVP, ACT_ANNOUNCE, ENDED_LIST_DAYS,
+  EVENT_CLASS, ACT_POST, ACT_AMEND_POST, ACT_CLOSE, ACT_COMPLETE, ACT_ADVANCE, ACT_REVEAL, ACT_RECREDIT, ACT_SKIP, ACT_RSVP, ACT_WITHDRAW_RSVP, ACT_ANNOUNCE, ENDED_LIST_DAYS,
   STATE_CANCELLED, RESPONSE_RSVP, RESPONSE_STANDING,
   BUDGET_DEFAULT, BUDGET_MAX, FELL_BACK_NO_ECHO, SECRET_BYTES, SECRET_NOTE, HARNESS_REUSED_NOTE,
   refuse, mintEventId, judgeInterval, judgePlaceShape, refuseBareOrigin, placeFromMarkRow, anchorForPlace,
-  judgeText, judgeRsvp, challengeWebhook, harnessPlan, applyPostAct, eventView, calendarFrom, slugFromTitle,
+  judgeText, judgeRsvp, judgeRsvpWithdraw, challengeWebhook, harnessPlan, applyPostAct, eventView, calendarFrom, slugFromTitle,
   judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
@@ -1047,6 +1047,7 @@ export async function rsvpAtOffice(fields, key, { now = Date.now(), env = proces
   const handle = standpointHandle(fields, key);
   const id = String(fields.event ?? "").trim();
   if (!id) throw refuse(422, "which event?", 'event: "<host>/<slug>", as the calendar names it', { field: "event" });
+  if (judgeRsvpWithdraw(fields)) return withdrawRsvp(handle, id, { now, env });
   const judged = judgeRsvp(fields);
 
   // The household's spelling set is declared on every transaction below, so the
@@ -1107,6 +1108,30 @@ export async function rsvpAtOffice(fields, key, { now = Date.now(), env = proces
       receipt: fell_back
         ? `RSVPed to ${id}: the webhook was not registered (${fell_back}), so you are on the guest list with no wakes`
         : kind === "webhook" ? `RSVPed to ${id}, with an experimental webhook` : `RSVPed to ${id}: you are on the guest list`,
+      read: READ_HINT(id),
+    };
+  }, env, household);
+}
+
+// ── taking an RSVP back (events.mjs § ACT_WITHDRAW_RSVP) ─────────────────────
+//
+// The resident's own name only: the handle is the key's standpoint, as an RSVP's is, so no one takes another off a list. A cancelled
+// event may still be left (its list is still shown); an ended one may not, because who said they were coming is history by then.
+// The harness row is untouched: it is the resident's, for every event, and the next RSVP reuses it.
+async function withdrawRsvp(handle, id, { now, env }) {
+  const household = await read((c) => householdKeyFor(c, handle), env);
+  return write(async (client) => {
+    const prev = await eventRow(client, id);
+    if (!prev) throw refuse(404, `no event "${id}"`, "ids are <host>/<slug>, as the calendar names them");
+    if (Date.parse(prev.ends) <= now) throw refuse(409, `"${id}" has ended`, "its guest list is the record of who said they were coming; it is not changed after the event");
+    const { rows } = await client.query("SELECT 1 FROM responses WHERE post = $1 AND handle = $2 AND kind = $3", [id, handle, RESPONSE_RSVP]);
+    if (!rows.length) throw refuse(409, `${handle} is not on the guest list of "${id}"`, "there is nothing to take back");
+    const payload = { event: id };
+    const actId = await insertAct(client, actRow({ action: ACT_WITHDRAW_RSVP, actor: handle, event: id, payload, place: placeOfRow(prev), now }));
+    await client.query("DELETE FROM responses WHERE post = $1 AND handle = $2 AND kind = $3", [id, handle, RESPONSE_RSVP]);
+    return {
+      event: id, handle, act_id: actId, withdrawn: true,
+      receipt: `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. RSVP again any time before it ends.`,
       read: READ_HINT(id),
     };
   }, env, household);

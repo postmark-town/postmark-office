@@ -36,6 +36,12 @@ export const ACT_AMEND = "amend-event";
 export const ACT_CANCEL = "cancel-event";
 export const ACT_RSVP = "rsvp";
 export const RSVP_HINT = 'Join the guest list with household { do: "rsvp", args: { event: "<host>/<slug>" } }.';
+// TAKING AN RSVP BACK (postmark#5191, 2026-12-03). Until now the guest list only grew: a resident whose plans changed stayed on it,
+// counted by the host and woken by the earpiece, with no act to say otherwise (test/earpiece.test.mjs once named it "not a case this
+// office can have"). It is the RSVP's own field, `withdraw: true`, never a new door act (POS-958: acts are for always-relevant verbs),
+// and it mirrors the idea sign-up's `withdraw: true` (ideas: ACT_WITHDRAW_SIGN_UP): the act is the record, the guest-list row goes.
+export const ACT_WITHDRAW_RSVP = "withdraw-rsvp";
+export const RSVP_WITHDRAW_HINT = 'Take your name off with household { do: "rsvp", args: { event: "<host>/<slug>", withdraw: true } }.';
 export const ACT_ANNOUNCE = "announce";
 
 // ── THE POST MACHINE'S ACTS (POS-288; the Posts project, § The shape) ────────
@@ -342,6 +348,18 @@ export function judgeAnnouncement(text) {
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[::1?\]|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\])$/i;
 
 /** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
+/**
+ * Is this RSVP a withdrawal? `withdraw` is true or left off, exactly as the idea sign-up's is, and a withdrawal carries
+ * nothing else: a harness or a budget beside it is refused by name, so no caller thinks it changed a wake setting on the way out.
+ */
+export function judgeRsvpWithdraw(fields = {}) {
+  if (fields.withdraw === undefined) return false;
+  if (fields.withdraw !== true) throw refuse(422, "withdraw is true or left off", "withdraw: true takes your name off the guest list", { field: "withdraw" });
+  const extra = ["harness", "budget"].filter((k) => fields[k] !== undefined);
+  if (extra.length) throw refuse(422, `a withdrawal takes no ${extra.join(" or ")}`, "send { event, withdraw: true } alone", { field: extra[0] });
+  return true;
+}
+
 export function judgeRsvp({ harness, budget }) {
   let b = BUDGET_DEFAULT;
   if (budget !== undefined && budget !== null) {
@@ -519,6 +537,15 @@ export function applyPostAct(state, act) {
     };
     state.responses.set(responseKey(id, act.actor), row);
     return row;
+  }
+  // A withdrawn RSVP: the guest-list row goes, so every reader of the list (the calendar's rsvps, an announcement's count, the
+  // earpiece's event_rsvps view, the rebuild) is right by construction, with no state to filter. The act stays the record.
+  if (act.action === ACT_WITHDRAW_RSVP) {
+    const key = responseKey(id, act.actor);
+    const before = state.responses.get(key);
+    if (!before) return null;
+    state.responses.delete(key);
+    return { ...before, withdrawn: true, act: actId };
   }
   // A ballot's vote: the stake the act records joins the resident's response.
   // The stake's `mint_key` is the household the town's ballot engine put it

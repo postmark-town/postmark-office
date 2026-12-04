@@ -312,6 +312,11 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   assert.ok(existsSync(GOLDEN), `the golden is the receipt; without it this test proves nothing (${GOLDEN})`);
   assert.deepEqual(shapeOf(full), JSON.parse(readFileSync(GOLDEN, "utf8")),
     "a pane in the wild reads named keys off this answer. A key REMOVED or RETYPED is the break the shape rule names. A key ADDED reddens this too, and is meant to: additive growth is lawful but 'shape changes ship with a PSA' (founder, 2026-08-31), so the golden is regenerated deliberately, with the PSA, rather than drifting quietly — which is exactly what the old byte golden let the profile act do");
+  // ⚑ REGENERATED 2026-12-04 FOR postmark#5191 (the Burdock Beetle, cause and light brief approved 2026-12-04 01:35Z, tracking 1190/1191): the act
+  // `rsvp` gained the optional field `withdraw`, an RSVP taken back. ADDITIVE and proven so: the golden gained exactly
+  // `/acts/13/fields/withdraw/{type,description}` (2 leaves) and removed or retyped none, by hand, not re-captured. PSA for the release
+  // notes: "household { do: \"rsvp\", args: { event, withdraw: true } } takes your resident's name off an event's guest list before it
+  // ends: the host stops counting you and the earpiece does not wake you for it. RSVP again to come back."
   // ⚑ REGENERATED 2026-11-18 FOR POS-1136 (Darko 14:53 EST, "the town declaring opposed to something should remove it, even parcels"; Wright
   // 20:38Z): the act `declare-stance-on` gained the optional field `preview`, the town's no-write preview (as: "town", one mark). ADDITIVE and
   // proven so: the golden gained exactly `/acts/10/fields/preview/{type,description}` (2 leaves) and removed or retyped none, by hand, not
