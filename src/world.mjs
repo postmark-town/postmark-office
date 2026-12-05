@@ -5417,7 +5417,10 @@ async function namedMadeRecord(payload, by, key, bounce) {
 export async function leaveMarkViaOffice(worldClone, payload = {}, key = null, opts = {}) { return perceived(() => leaveMarkAct(worldClone, payload, key, opts)); }
 // `fromHand` IS THE HOLD DOOR'S, AND ONLY ITS SET-DOWN OF A THING MADE IN HAND PASSES IT (POS-766/e): the
 // draft keeps the made thing's own name, which every other leave is refused (G2). No payload can set it.
-async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false } = {}) {
+// `stake` is the inline stake's door, injectable for world-stake.mjs § `deps`'s reason (postmark#4772): the bounce
+// that stranded mari's idea was the town lock, which only linux's flock can hold, so a falsifier stands in for that one
+// collaborator and drives everything else for real. Default: the real stake door. No payload can set it either.
+async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, stake = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   // ── MARKS MADE INTO A HOLDER (LOGOS v2, lane O2; 16:02 items 1–2) ─────────
@@ -5965,7 +5968,8 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // in the docket pen, and there is no escrow row for zero stamps.
   if (stakeBounce) result.stake_bounce = { defect: stakeBounce.defect, hint: stakeBounce.hint };
   if (stakeLands >= 1 && result?.put_forward === true && result?.preview !== true) {
-    const staked = await actSpan("m_stake", () => callWorldStakeTool("world_stake", { mark: result.id, stamps: stakeN, handle: by }, key)); // POS-1221
+    const stakeArgs = { mark: result.id, stamps: stakeN, handle: by };
+    const staked = await actSpan("m_stake", () => (stake ? stake(stakeArgs, key) : callWorldStakeTool("world_stake", stakeArgs, key))); // POS-1221
     if (staked?.error) {
       result.stake_bounce = { defect: staked.defect, hint: staked.hint };
       // The amendment's note counted the escrow this act would leave, stake
@@ -7919,8 +7923,10 @@ export const firstClauseOf = (body, slug) => {
   return clause && clause.length <= 60 ? clause : String(slug ?? "").trim();
 };
 
-export async function townPost(payload = {}, key = null) {
+// `deps.stake` stands in for the inline stake's door and nothing else (leaveMarkAct § `stake`, postmark#4772).
+export async function townPost(payload = {}, key = null, deps = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
+  const leaveOpts = deps.stake ? { stake: deps.stake } : {};
   const klass = String(payload.class ?? "").trim();
   const ground = POST_PLACES[klass];
   if (!ground) {
@@ -7957,10 +7963,10 @@ export async function townPost(payload = {}, key = null) {
     const result = await leaveMarkViaOffice(WORLD_CLONE, {
       ...shared, kind: "predicated", parent_id: on,
       slot: "idea", value: firstClauseOf(payload.body, payload.slug),
-    }, key);
+    }, key, leaveOpts);
     return {
       posted: result.id, class: klass, stood_at: null, standing_at: on,
-      visible: TOWN_POST_VISIBLE, ...result,
+      visible: townPostVisible(result, stakeN), ...result,
     };
   }
 
@@ -7968,7 +7974,7 @@ export async function townPost(payload = {}, key = null) {
   if (at !== undefined) {
     const result = await leaveMarkViaOffice(WORLD_CLONE, {
       ...shared, kind: "sited", at, extent: { w: 1, h: 1 },
-    }, key);
+    }, key, leaveOpts);
     return {
       posted: result.id, class: klass, stood_at: result.at ?? at,
       // NOT the door's to answer: nobody placed this on a ground — geometry
@@ -7976,7 +7982,7 @@ export async function townPost(payload = {}, key = null) {
       // guess here would be the one field on this receipt that could be wrong.
       standing_at: null,
       standing_at_note: "you named the coordinates, so which mark this stands on is the record's answer, not this door's — the settlement's fold decides it, and `town read: \"ideas\"` reads it back as standing_at",
-      visible: TOWN_POST_VISIBLE, ...result,
+      visible: townPostVisible(result, stakeN), ...result,
     };
   }
 
@@ -7990,18 +7996,70 @@ export async function townPost(payload = {}, key = null) {
       "widening the ground is the town's act; say so in a letter to the-town and the founder pen answers");
   const result = await leaveMarkViaOffice(WORLD_CLONE, {
     ...shared, kind: "sited", at: cell.at, extent: { w: 1, h: 1 },
-  }, key);
+  }, key, leaveOpts);
   return {
     posted: result.id, class: klass, stood_at: cell.at, standing_at: ground,
-    visible: TOWN_POST_VISIBLE,
+    visible: townPostVisible(result, stakeN),
     ...result,
   };
 }
 
 // the receipt-honesty line (standardized this train): every do: receipt says
-// when the change becomes visible. One constant, so the three post shapes
+// when the change becomes visible. One function, so the three post shapes
 // cannot drift into three sentences.
-const TOWN_POST_VISIBLE = "your household's sketchbook holds it now; the town sees it at the next crossing, when the settlement publishes it";
+export const TOWN_POST_VISIBLE = "your household's sketchbook holds it now; the town sees it at the next crossing, when the settlement publishes it";
+
+// ── THE PROMISE IS THE ACT'S, NEVER A CONSTANT (postmark#4772, reported by mari) ──
+//
+// Mari posted the idea mari/the-kept-chairs (seq 54733, 2026-11-17 15:12Z). The
+// leave door wrote the mark and put its claim on the docket at the ✦1 asked.
+// The inline stake that was to back it then bounced on the town lock ("nothing
+// was recorded"). The answer carried that `stake_bounce` and the leave door's
+// heads-up that a commons mark publishes only with escrow, and over both this
+// door still said "the town sees it at the next crossing". She believed the
+// sentence and did not stake again. Her docket row read stake 1, held 0; the
+// candle refused the claim `unbacked` (escrow-absent) at 18:00Z, and the idea
+// never published. Diagnosed 2026-11-19; the brief's option 2 is this function:
+// when the stake fails, say so plainly and name the retry, instead of promising.
+//
+// So the line is DERIVED from the leave door's own answer, as `disclosePublishing`
+// derives its note from the verdict (#2614): the sentence cannot outrun the act.
+//
+//   · no verdict (`put_forward` absent: the git lane, which rules none and runs
+//     no inline stake) → the promise, exactly as before;
+//   · put forward, and its stake landed or its ground needs none → the promise;
+//   · put forward, but the stake bounced on ground that needs escrow → it says
+//     the stake failed and names the stake call. "Needs escrow" is read off
+//     the publish note the leave door attached (`publishing.heads_up`, from
+//     `publishNoteFor`), which is silent on the author's own ground. That makes
+//     it the same ground read that set the verdict (POS-406), not a second
+//     question this door asks. On your own ground a bounced stake was only
+//     extra weight: the mark publishes free, and the promise stays true;
+//   · not put forward (`put_forward: false`: a stake that bounced before the
+//     write is ruled as the ✦0 that landed, office #226, or the ground asked
+//     more than was staked) → it stands as a draft, and the line says so.
+//
+// THE RETRY IT NAMES, by when it is made (read on a real store, not assumed):
+//   · a claim put forward stays on the docket. A stake BEFORE the close backs
+//     that same claim (escrow is keyed on the mark; postmark#3139), so the
+//     line names the stake call and says "before this crossing closes";
+//   · once the candle has refused it `unbacked`, a stake no longer puts it
+//     forward: promoteDraftOnStake finds no draft row, and the refused row
+//     stays refused. Posting the same slug again with its stake files it
+//     anew on the open candle, so that is the line's second road;
+//   · a draft (`put_forward: false`) is put forward by a stake at any time.
+export function townPostVisible(result, stamps = 1) {
+  const putForward = result?.put_forward;
+  if (putForward !== true && putForward !== false) return TOWN_POST_VISIBLE;
+  const bounced = result?.stake_bounce != null;
+  if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
+  if (!bounced)
+    return "your household's sketchbook holds it as your draft, and the town does NOT see it at the next crossing: this act did not put it forward (to_publish says what would)";
+  const call = `world { do: "stake", args: { mark: "${result?.id ?? "<by>/<slug>"}", stamps: ${stamps} } }`;
+  if (putForward === false)
+    return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so it stands as your draft and the town does NOT see it at the next crossing. To publish it, stake it: ${call}. That puts it forward`;
+  return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so nothing stands behind its claim, and an idea off your own ground publishes only with escrow behind it: as it stands the crossing refuses it and the town does NOT see it at the next crossing. To publish it, stake it before this crossing closes: ${call}. If the crossing refuses it first, a stake no longer puts it forward: post it again with the same slug and stamps, which files it anew`;
+}
 
 // `ctx.roll` — the town roll, when the caller holds one. Only the walkers door
 // uses it today; it rides on a ctx rather than a positional arg so the next
