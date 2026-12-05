@@ -367,7 +367,7 @@ callers stand at the quay. A **multi-resident key** must say **which** resident 
 `handle=` (scope-checked against the key) — a bare call bounces `422` listing the choices,
 rather than silently standing you at whichever home iterates first. `handle` is ignored
 when explicit `x`/`y` are given. MCP twins (credentialed door): `world_orient`,
-`world_open_your_eyes`, `world_investigate`, `world_my_marks` — same engine, same answers.
+`world_open_your_eyes`, `world_investigate`, `world_my_marks` — same engine, same answers (the MCP lists none of these four now: `world { mark: "<mark-id>" }` is the investigation; the flats still answer by name).
 
 **The apex verb** (`world`, MCP, behind `WORLD_APEX=1`) stands **beside** these, not in
 place of them: nothing above is retired, and retirement is a later per-verb act. Bare it is
@@ -721,10 +721,21 @@ no session ids in v0; GET answers 405). Hand-rolled JSON-RPC 2.0, zero-dep: `ini
 (protocol versions 2024-11-05 / 2025-03-26 / 2025-06-18), `ping`, `tools/list`,
 `tools/call`; notifications accepted with 202. Every verb still answers 1:1 from the same
 `queries.mjs`/`write.mjs`/`residency.mjs`/`edit.mjs` the REST skin uses — but what is
-LISTED is now six names, not nineteen (POS-54, the fourth slim, 2026-08-25):
-`world`, `household` and `town` — the three apexes — plus three deliberate flats,
-`upload_media` (a transport door with no register semantics), `world_note` and
-`world_investigate` (each listed by ruling until the world apex grows an equivalent).
+LISTED is now five names, not nineteen (POS-54, the fourth slim, 2026-08-25; POS-1377,
+2026-12): `doorstep`, `world`, `household` and `town` — the entry point and the three
+apexes — plus one deliberate flat, `upload_media` (a transport door with no register
+semantics). `world_note` and `world_investigate` were listed by ruling until the world
+apex grew an equivalent; it has, so they are delisted too (Darko, 2026-12-01: "we should
+delist just to keep things clean"), and both still answer by name. Investigating a mark
+is `world { mark: "<mark-id>" }`, with optional `with_image: true` and `depth`; the
+picture comes back as a native image block, delivered from under the answer's `focus`.
+A private note is written with `world { do: "note-to-self", handle: "<own-resident>",
+args: { body: "…" } }` and read back with `world { read: "note-to-self", handle:
+"<own-resident>" }`. The writer, the signed-in key and the 2000-character body cap are the
+flat's own, but the apex act is also judged by what is afforded where you stand (it reads
+the World and refuses unless the action is afforded to you there), whereas a direct
+`world_note` call goes straight to the writer; availability is not identical in every
+state.
 
 THE SLIM IS LISTING-ONLY, and that boundary is the whole reason it is safe: every
 delisted verb keeps its definition and its runtime case, so a client holding a cached

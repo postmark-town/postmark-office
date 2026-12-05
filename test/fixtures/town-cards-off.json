@@ -893,8 +893,6 @@
  "listed": [
   "upload_media",
   "household",
-  "world_investigate",
-  "world_note",
   "world",
   "town",
   "doorstep"

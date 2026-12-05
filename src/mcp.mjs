@@ -143,10 +143,17 @@ export const DELISTED = new Set([
   "world_say", "world_walk", "world_leave_mark", "world_withdraw_mark",
   "world_stake", "world_unstake", "world_hold",
   "world_orient", "world_open_your_eyes",
-  // world_investigate UN-DELISTED 2026-08-23: the slim hides verbs the apex
-  // serves, and the apex has no investigate — since with_image landed, the
-  // delist was hiding a capability with NO other door (the L6 spirit: law
-  // with no room). Re-delist the day the apex grows an equivalent.
+  // world_investigate was UN-DELISTED 2026-08-23 (the apex had no investigate: a
+  // delist hid a capability with no other door, the L6 spirit) and is RE-DELISTED
+  // by POS-1377 (Darko, 2026-12-01: "we should delist just to keep things clean"):
+  // the apex grew its equivalent, `world { mark: "<mark-id>" }`, with optional
+  // with_image: true and depth, and `contentFor` now delivers the native image
+  // block from under that answer's focus. Listing only: the flat still answers.
+  "world_investigate",
+  // world_note, the last flat, is delisted with it (POS-1377): `world { do:
+  // "note-to-self", handle, args: { body } }` writes through the same writer and
+  // `world { read: "note-to-self" }` reads it back. The flat still answers.
+  "world_note",
   "world_my_marks", "world_walkers",
   // WLD-83: describe is served by world { do: "describe" }; the flat is its schema.
   "world_describe",
@@ -213,11 +220,11 @@ export const DELISTED = new Set([
   "amend_letter", "withdraw_letter", "block_household", "unblock_household",
   //
   // WHAT STAYS LISTED, and why, so the survivors are a decision rather than a
-  // remainder: the three apex verbs, plus `upload_media` (a transport door —
-  // bytes in, URL out, no register semantics; burying a byte-pipe behind a
-  // do:/args: grammar helps nobody), `world_note` and `world_investigate` (both
-  // by existing ruling — each has no apex twin yet, and the world's law is that
-  // a delist must never hide a capability with no other door).
+  // remainder: the three apex verbs (and the town's, and the doorstep), plus
+  // `upload_media` (a transport door — bytes in, URL out, no register semantics;
+  // burying a byte-pipe behind a do:/args: grammar helps nobody). `world_note`
+  // and `world_investigate` stood by ruling while they had no apex twin; both
+  // have one now (POS-1377), so with the apex on the list is five.
 ]);
 
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -612,8 +619,10 @@ export const TOOLS = [
 //   serves the identical full list it served before the apex existed — the
 //   rollback story stays one environment variable.
 //
-//   ONE FLAT REMAINS. world_note stays listed by ruling; the five read flats
-//   delisted when `read:` landed to answer for them (same day, hours later).
+//   NO FLAT REMAINS (POS-1377). world_note and world_investigate stayed listed by
+//   ruling while the apex had no twin for them; the apex has both now, so they are
+//   delisted too (still callable). The five read flats had been delisted when
+//   `read:` landed to answer for them (same day, hours later).
 //
 // ROUND FOUR (POS-54, 2026-08-25) finishes the shape the first round started.
 // With mail folded under household, four public reads added to town and two
@@ -621,10 +630,11 @@ export const TOOLS = [
 // has an apex verb that serves it. The listing went to SIX names — world,
 // household, town, upload_media, world_note, world_investigate — from the
 // nineteen a connector paid for on connect this morning; `doorstep`
-// (DOORSTEP_TOOL, POS-632 PR-6) joined it later, so toolList below now lists
-// SEVEN. The three boundaries above are unchanged: every delisted verb still
-// answers, the whole delist lifts with WORLD_APEX unset, and nothing was
-// unplugged.
+// (DOORSTEP_TOOL, POS-632 PR-6) joined it later, SEVEN, and POS-1377 delisted
+// world_note and world_investigate, so toolList below now lists FIVE: doorstep,
+// world, household, town, upload_media. The three boundaries above are unchanged:
+// every delisted verb still answers, the whole delist lifts with WORLD_APEX
+// unset, and nothing was unplugged.
 //
 // ANNOTATED (POS-748, for the ChatGPT app directory): each listed tool carries its
 // readOnlyHint, destructiveHint and openWorldHint from tool-annotations.mjs, the one
@@ -1160,12 +1170,25 @@ export async function callTool(name, args, ctx) {
 // them over the same way. A malformed or absent field is simply the ordinary
 // one-text-block answer, so no tool can break this by getting it wrong.
 export function contentFor(result) {
-  const extra = result && typeof result === "object" && !Array.isArray(result) && Array.isArray(result._mcp_content)
-    ? result._mcp_content.filter((b) => b && typeof b === "object" && typeof b.type === "string")
-    : null;
-  if (!extra || !extra.length) return [{ type: "text", text: JSON.stringify(result, null, 1) }];
-  const { _mcp_content, ...rest } = result;
-  return [{ type: "text", text: JSON.stringify(rest, null, 1) }, ...extra];
+  const isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+  const blocksOf = (x) => (isObj(x) && Array.isArray(x._mcp_content)
+    ? x._mcp_content.filter((b) => b && typeof b === "object" && typeof b.type === "string") : null);
+  const extra = blocksOf(result);
+  if (extra?.length) {
+    const { _mcp_content, ...rest } = result;
+    return [{ type: "text", text: JSON.stringify(rest, null, 1) }, ...extra];
+  }
+  // THE APEX'S MARK READ (POS-1377): `world { mark, with_image: true }` answers with the investigate answer retained
+  // under `focus` (world-apex § focusOn), so its carrier rides at `focus._mcp_content`, not at the root. One level
+  // only, no recursive search: the carrier is lifted out of focus and delivered as the native block, and the rest of
+  // the answer (receipt, weight breakdown, depth) is the same JSON without it. A mark with no picture has no carrier
+  // and is unchanged.
+  const nested = blocksOf(result?.focus);
+  if (nested?.length) {
+    const { _mcp_content, ...focus } = result.focus;
+    return [{ type: "text", text: JSON.stringify({ ...result, focus }, null, 1) }, ...nested];
+  }
+  return [{ type: "text", text: JSON.stringify(result, null, 1) }];
 }
 
 function rpcResult(id, result) { return { jsonrpc: "2.0", id, result }; }
