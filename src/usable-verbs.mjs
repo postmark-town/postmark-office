@@ -22,7 +22,7 @@ import { standsWithin, withinArmsLength, EARSHOT_M } from "./reach.mjs";
 import { totalOf, kindEdgesOf, stolenClassRefusal } from "./world-stacks.mjs";
 import { sameHousehold } from "./world-hold.mjs";
 import { lineageOf, markClassOf } from "./world-grants.mjs";
-import { holderLawOf, roomIn, affordedActions, portableMark, isHolderMark, holdersCarriedOf, RULED_HOLDERS } from "./kind-holding.mjs";
+import { holderLawOf, roomIn, affordedActions, portableMark, isHolderMark, holdersCarriedOf, mayHold, RULED_HOLDERS } from "./kind-holding.mjs";
 import { liveHolders, wholeLoadOf } from "./holder-tree.mjs";
 
 /** The verbs this calculus decides; every other act keeps its own grant. */
@@ -119,7 +119,10 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     if (!m?.id || seen.has(m.id)) continue;
     seen.add(m.id);
     const className = markClassOf(m);
-    if (className == null || !lineageOf(className, view.extendsOf).includes("thing")) continue;
+    // A THING is offered whole and for its contents; a DOOR that holds (WLD-253, POS-1361) is offered its contents only: it is
+    // no thing to pick up, so the whole-mark take and the class's afforded actions stay with a thing.
+    const isThing = className != null && lineageOf(className, view.extendsOf).includes("thing");
+    if (!isThing && !mayHold(className, view)) continue;
     const heldBy = heldByOf(m.id);
     if (heldBy != null && heldBy.includes("/")) continue; // inside a holder: it is taken out through its holder
     const inHand = heldBy === me;
@@ -129,7 +132,7 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     const atIt = inHand || ground;                                       // take's reach
     const toIt = atIt || (heldBy != null && !inHand && beside(heldBy));  // give's: another's hands, at arm's length
     // take the thing itself: portable, on the ground, in reach, with a slot
-    if (ground && portableOf(m, view) && slots(me) > 0 && takeable(m.id) && movable(m.id)) add("take", m.id);
+    if (ground && isThing && portableOf(m, view) && slots(me) > 0 && takeable(m.id) && movable(m.id)) add("take", m.id);
     const law = holderLawOf({ holder: m.id, mark: m, view });
     // a holder whose own capacity is refused, or unread, takes and gives nothing until it is set (the door refuses alike)
     if (!law.holder || law.capacity_refused || !Number.isInteger(law.capacity)) continue;
@@ -146,7 +149,7 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     // give into it: something in your hands besides the holder itself
     if (welcome && toIt && room > 0 && (carryingKinds || carriedThings.some((t) => t !== m.id && movable(t)))) add("give", m.id);
     // its class's own afforded actions (the Candy Bowl's refill): its maker, within reach, with room
-    for (const a of affordedActions(className, view))
+    if (isThing) for (const a of affordedActions(className, view))
       // refill is a make: at it or carrying it, never into another's hands (the lead's settlement)
       if (a.action === "refill" && (a.who !== "maker" || String(m.by ?? "") === me) && atIt && room > 0) add("refill", m.id);
   }
