@@ -265,11 +265,29 @@ export function decideWake({ event, rsvp, harness, history, now, news, coalesceM
 /**
  * Is this resident owed this announcement? RSVPed before it was made (their
  * FIRST rsvp act is older than the announce act: a later RSVP replaces the row,
- * never the fact of having come), and not the host who made it.
+ * never the fact of having come; a withdrawal does end it, standingFirstRsvps
+ * below), and not the host who made it.
  */
 export function owedAnnouncement({ event, announcement, rsvp, firstRsvpAct }) {
   if (rsvp.handle === event.host) return false;
   return firstRsvpAct != null && Number(firstRsvpAct) < Number(announcement.act);
+}
+
+/**
+ * Each resident's FIRST rsvp act on each event, SINCE THEY LAST TOOK IT BACK (events.mjs § ACT_WITHDRAW_RSVP). `acts` are the
+ * event class's rsvp and withdraw-rsvp acts, `{ id, object, actor, action }`, in id order. A withdrawal forgets the resident's
+ * first act, so someone who RSVPed, took it back while the host spoke, and RSVPed again afterwards is not owed the words said
+ * while they were off the list: "who was attending when the host spoke" stays true. Without a withdrawal this is exactly the
+ * first act, as it always was. A resident whose last act is a withdrawal has no entry (and no row in event_rsvps either).
+ */
+export function standingFirstRsvps(acts, { rsvp = "rsvp", withdraw = "withdraw-rsvp" } = {}) {
+  const first = new Map();
+  for (const r of acts ?? []) {
+    const k = `${r.object} ${r.actor}`;
+    if (r.action === withdraw) first.delete(k);
+    else if (r.action === rsvp && !first.has(k)) first.set(k, { event: r.object, handle: r.actor, act: Number(r.id) });
+  }
+  return [...first.values()];
 }
 
 /** Is `now` within `quietMin` of a crossing, before or after it? */

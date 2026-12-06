@@ -137,6 +137,15 @@ function eventTables() {
       const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1]).map((r) => ({ handle: r.handle })).sort((a, b) => a.handle.localeCompare(b.handle));
       return { rows, rowCount: rows.length };
     }],
+    // Taking an RSVP back (events-store.mjs § withdrawRsvp): is the resident on the list, and the row's removal.
+    [/^SELECT 1 FROM responses WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
+      const hit = responses.has(`${p[0]} ${p[1]} ${p[2]}`);
+      return { rows: hit ? [{ "?column?": 1 }] : [], rowCount: hit ? 1 : 0 };
+    }],
+    [/^DELETE FROM responses WHERE post = \$1 AND handle = \$2 AND kind = \$3$/i, (q, p) => {
+      const n = responses.delete(`${p[0]} ${p[1]} ${p[2]}`) ? 1 : 0;
+      return { rows: [], rowCount: n };
+    }],
     [/FROM responses WHERE post = ANY\(\$1\) AND kind = \$2/i, (q, p) => {
       const rows = [...responses.values()].filter((r) => p[0].includes(r.post) && r.kind === p[1]).map((r) => ({ post: r.post, handle: r.handle }));
       return { rows, rowCount: rows.length };
@@ -1116,4 +1125,102 @@ test("POS-1133 · the refusal lives in the creation rule alone: judgePlaceShape 
     assert.equal(isBareOrigin(p), false, JSON.stringify(p));
   assert.equal(refuseBareOrigin({ at: { x: 4, y: 0 } }).at.x, 4, "a real point passes through");
   assert.throws(() => refuseBareOrigin({ at: { x: 0, y: 0 } }), (e) => e.defect === ORIGIN_SENTENCE);
+});
+
+
+// ── TAKING AN RSVP BACK (postmark#5191) ──────────────────────────────────────
+//
+// Until this, the guest list only grew: no act took a name off it. These tests name the act, its refusals, and that the projection
+// and the rebuild agree once a name has come off and gone back on.
+
+test("rsvp withdraw · withdraw: true takes the resident's own name off the list; the act is the record; the calendar stops counting them", async () => {
+  const { pen, rsvps } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT);
+  await rsvpAtOffice({ event: event.id }, ERRANT, { now });
+  assert.deepEqual((await calendarAtOffice({ event: event.id }, { now })).event.rsvps, { total: 1, residents: ["errant"] });
+  const r = await rsvpAtOffice({ event: event.id, withdraw: true }, ERRANT, { now: now + 60_000 });
+  assert.equal(r.withdrawn, true); assert.equal(r.handle, "errant"); assert.equal(r.event, event.id);
+  assert.match(r.receipt, /^withdrawn: errant is off the guest list of /);
+  assert.equal(rsvps.get(`${event.id} errant`), undefined, "the guest-list row is gone");
+  const act = pen.rows().at(-1);
+  assert.equal(act.class, "event"); assert.equal(act.action, "withdraw-rsvp");
+  assert.equal(act.actor, "errant"); assert.equal(act.object, event.id);
+  assert.deepEqual((await calendarAtOffice({ event: event.id }, { now })).event.rsvps, { total: 0, residents: [] });
+});
+
+test("rsvp withdraw · refusals by name, nothing written: not on the list, withdraw not true, a harness or budget beside it, an unknown event, an ended event", async () => {
+  const { pen, rsvps } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT);
+  const before = pen.rows().length;
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: true }, ERRANT, { now }), 409, /errant is not on the guest list/);
+  await rsvpAtOffice({ event: event.id }, ERRANT, { now });
+  const after = pen.rows().length;
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: "yes" }, ERRANT, { now }), 422, /withdraw is true or left off/);
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: false }, ERRANT, { now }), 422, /withdraw is true or left off/);
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: true, budget: 3 }, ERRANT, { now }), 422, /a withdrawal takes no budget/);
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: true, harness: { kind: "mail" } }, ERRANT, { now }), 422, /a withdrawal takes no harness/);
+  await refusedWith(rsvpAtOffice({ event: "wright/no-such-thing", withdraw: true }, ERRANT, { now }), 404, /no event/);
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: true }, ERRANT, { now: now + 4 * H }), 409, /has ended/);
+  assert.equal(pen.rows().length, after, "a refused withdrawal wrote an act");
+  assert.equal(after, before + 1);
+  assert.ok(rsvps.get(`${event.id} errant`), "a refused withdrawal took the name off");
+});
+
+test("rsvp withdraw · only your own name: the handle is the key's, so another household's resident cannot be taken off", async () => {
+  const { rsvps } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT);
+  await rsvpAtOffice({ event: event.id }, ERRANT, { now });
+  await refusedWith(rsvpAtOffice({ event: event.id, withdraw: true, handle: "errant" }, WRIGHT, { now }), 403);
+  assert.ok(rsvps.get(`${event.id} errant`));
+});
+
+test("rsvp withdraw · a cancelled event may still be left (its list is still shown); RSVPing again after a withdrawal puts the name back", async () => {
+  const { rsvps } = setup();
+  const now = Date.now();
+  const a = await hostAtOffice(HOST(now), WRIGHT);
+  const b = await hostAtOffice({ ...HOST(now), title: "Reading by the lamp" }, WRIGHT);
+  await rsvpAtOffice({ event: a.event.id }, ERRANT, { now });
+  await rsvpAtOffice({ event: b.event.id }, ERRANT, { now });
+  await cancelAtOffice({ event: b.event.id }, WRIGHT);
+  const left = await rsvpAtOffice({ event: b.event.id, withdraw: true }, ERRANT, { now });
+  assert.equal(left.withdrawn, true);
+  assert.equal(/RSVP again/.test(left.receipt), false, "a cancelled event's receipt offers no RSVP it would refuse (Rivet, #1311)");
+  await assert.rejects(rsvpAtOffice({ event: b.event.id }, ERRANT, { now }), (e) => e.code === 409 && /was cancelled/.test(e.defect));
+  assert.equal(rsvps.get(`${b.event.id} errant`), undefined);
+  await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
+  const back = await rsvpAtOffice({ event: a.event.id, budget: 4 }, ERRANT, { now });
+  assert.match(back.receipt, /you are on the guest list/);
+  assert.equal(rsvps.get(`${a.event.id} errant`).budget, 4);
+});
+
+test("rsvp withdraw · rebuild: the tables still equal what the act log alone derives after a name comes off, and after it goes back on", async () => {
+  const { pen, posts, responses } = setup();
+  const now = Date.now();
+  const a = await hostAtOffice(HOST(now), WRIGHT);
+  await rsvpAtOffice({ event: a.event.id }, ERRANT, { now });
+  await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
+  const stored = () => ({ posts: [...posts.values()], responses: [...responses.values()] });
+  let out = compareRebuild(stored(), await eventActs(pen));
+  assert.deepEqual(out.drift, []); assert.equal(out.counts.responses, 0);
+  await rsvpAtOffice({ event: a.event.id, budget: 2 }, ERRANT, { now });
+  out = compareRebuild(stored(), await eventActs(pen));
+  assert.deepEqual(out.drift, []); assert.equal(out.counts.responses, 1);
+  // and a row left behind by hand after a withdrawal is drift the rebuild names
+  await rsvpAtOffice({ event: a.event.id, withdraw: true }, ERRANT, { now });
+  responses.set(`${a.event.id} errant rsvp`, { post: a.event.id, handle: "errant", household: "errant", kind: "rsvp", state: "standing", fields: { harness: "mail", budget: 6 }, act: 1 });
+  out = compareRebuild(stored(), await eventActs(pen));
+  assert.equal(out.equal, false);
+});
+
+test("rsvp withdraw · the household door takes withdraw on rsvp (it bounced as an unknown field before), and still bounces a field rsvp does not take", async () => {
+  const { APEX_ONLY_FIELDS } = await import("../src/household-apex.mjs");
+  const { judgeActFields } = await import("../src/one-contract.mjs");
+  const ok = judgeActFields({ tool: "rsvp", declared: APEX_ONLY_FIELDS.rsvp.properties, fields: { event: "wright/x", withdraw: true } });
+  assert.equal(ok.bounce ?? null, null, JSON.stringify(ok.bounce));
+  assert.equal(APEX_ONLY_FIELDS.rsvp.properties.withdraw.type, "boolean");
+  const bad = judgeActFields({ tool: "rsvp", declared: APEX_ONLY_FIELDS.rsvp.properties, fields: { event: "wright/x", leave: true } });
+  assert.equal(bad.bounce.defect, "rsvp does not take: leave");
 });

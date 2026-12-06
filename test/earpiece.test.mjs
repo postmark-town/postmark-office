@@ -660,7 +660,7 @@ test("an announcement is never charged: budget 1, the announcement delivered, an
   assert.deepEqual(news.map((w) => [w.wake_n, w.status, w.budget_left]), [[1, "delivered", 0]]);
 });
 
-test("a second announcement is one more wake each; a resident who un-RSVPs — there is no such act — is not a case this office can have", async () => {
+test("a second announcement is one more wake each; a resident who RSVPed between the two is owed only the second (one who took their RSVP back: rsvp-take-back.test.mjs)", async () => {
   const { store } = announcing();
   const letters = [];
   const fetchImpl = async () => ({ status: 200 });

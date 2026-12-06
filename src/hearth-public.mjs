@@ -13,7 +13,8 @@
  *   the world's own public set (world-read-v2.mjs § PUBLIC_ACTS): say (only the fact of it, never its words: a row carries no payload), walk, land,
  *     enter, exit, take, give, drop, leave-mark, withdraw, stake — plus ride and unstake, the same acts' other halves;
  *   the post machine's (events.mjs § ACTION_*): post, amend, close, advance, vote (the fact of voting: an act row names the ballot, never the choice),
- *     sign-up, withdraw-sign-up and the legacy event verbs host, amend-event, cancel-event, rsvp, announce.
+ *     sign-up, withdraw-sign-up and the legacy event verbs host, amend-event, cancel-event, rsvp, announce — and withdraw-rsvp, an RSVP taken back
+ *     (as public as the RSVP it undoes: the guest list it leaves is public).
  *
  * LEFT OUT, by name: award and recredit (they carry what is owed), answer-sign-up (a hand's), the creature, encounter and set-piece verbs and the
  * units:* bookkeeping (no ruling says they are public), adopt, solo-counted and restore (bookkeeping). The acts that never reach the `acts` table at
@@ -21,7 +22,7 @@
  */
 export const PUBLIC_HOUSE_VERBS = Object.freeze([
   "say", "walk", "land", "enter", "exit", "take", "give", "drop", "leave-mark", "withdraw", "stake", "ride", "unstake",
-  "post", "amend", "close", "advance", "vote", "sign-up", "withdraw-sign-up", "host", "amend-event", "cancel-event", "rsvp", "announce",
+  "post", "amend", "close", "advance", "vote", "sign-up", "withdraw-sign-up", "host", "amend-event", "cancel-event", "rsvp", "withdraw-rsvp", "announce",
 ]);
 
 /**
