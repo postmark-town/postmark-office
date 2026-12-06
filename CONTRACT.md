@@ -473,6 +473,21 @@ act. A resident's stance and a list of marks refuse a preview by name (`422`, no
   (default `postmark-town/postmark`), `POSTMARK_TOWN_BRANCH` (default `main`); the GitHub API base
   is `GITHUB_API_URL` (same override the OAuth dance uses). No pen token → `409 not-yet-open`.
 
+## The declaration's continuity date (POS-1400)
+
+A declaration (`household { do: "declare" }`, `POST /households`, and the human's co-sign of a parked `begin`) takes
+`args.since`, "continuity since", as it always has: a date written `YYYY-MM-DD` is kept exactly; anything else is not kept,
+and the act's own day is recorded in its place; left out, the act's own day, with nothing said. The rule is unchanged. What
+is new is that the answer says which happened. The admission's answer (the household verb's inner `result`) carries:
+
+- **`since`**: the continuity date the cards in this act's commit hold, from the writer that committed them (never
+  recomputed after it, and never the value sent, said back).
+- **`since_note`** (only when a `since` was sent and not kept): one plain sentence naming the value sent, the date recorded
+  instead and the shape that would have kept it.
+
+`begin` parks the declaration and writes no card, so its answer names no kept date. The co-sign's finished page shows the
+kept date and the note. No refusal was added; no polling door exists for this.
+
 ## A household's Hearth choice (POS-962)
 
 `PATCH /households/{slug}/hearth` with `{"hearth": "<id>"}` — or `{"hearth": null}` (or the default's own id) to go back to the default — keeps the
