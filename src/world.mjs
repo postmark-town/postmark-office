@@ -5577,7 +5577,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     try { isSpark = await sparkByWorld({ kind: String(klass) }, canonForGuards()?.marks ?? []); } catch { isSpark = false; }
   }
   if (kind === "sited" || kind === "parcel") {
-    if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
+    // a spark is neither sited nor a parcel (WLD-173 call 22): its at is its frame's centre, and the words say so
+    if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw isSpark
+      ? bounce(422, "a spark needs at {x,y}, its frame's centre", "the room's centre, or the place you name with no conversation; amending a spark you made: send its at, extent and properties back as they stand (an amendment replaces the whole mark)")
+      : bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
     // A SPARK'S FRAME MAY BE A POINT OR A LINE (POS-1035 frozen frame; Bevel 16:25:14Z): a real single-point room keeps its explicit
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
