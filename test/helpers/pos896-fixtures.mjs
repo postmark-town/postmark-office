@@ -199,6 +199,37 @@ export function overlayCardBody(expectedText, { handle, body }) {
 }
 
 /**
+ * Every top-level scalar of a markdown file's front matter, in file order, each as frontMatterScalar reads it (a one-line plain, single- or double-quoted value).
+ * POS-1401: the profile bubble is the whole front matter of WHITE_PAGES/<handle>/PROFILE.md, and the pinned town's file has moved from the recorded one
+ * (`avatar: avatar.jpg` became `avatar_url: https://…`).
+ */
+export function frontMatterScalars(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  assert.ok(m, "pos896-fixtures: no front matter");
+  const out = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z0-9_-]+):(.*)$/.exec(line);
+    if (!kv) continue;
+    out[kv[1]] = frontMatterScalar(text, kv[1]);
+  }
+  return out;
+}
+
+/** Put `profile` (the pristine PROFILE.md's scalars) on every `profile` of an object whose `handle` is `handle`, wherever the answer nests it, and only where the record already carries one. */
+export function overlayProfile(expectedText, { handle, profile }) {
+  let root;
+  try { root = JSON.parse(expectedText); } catch { return expectedText; }
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isObj(node)) return node;
+    const out = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+    if (out.handle === handle && isObj(out.profile)) out.profile = { ...profile };
+    return out;
+  };
+  return JSON.stringify(walk(root));
+}
+
+/**
  * The card's `homeImages`, spelled from the PRISTINE town's own files (never from what the store or `read_resident` answers): the image files directly under
  * WHITE_PAGES/<handle>/HOME/ (png, jpg, jpeg, webp, gif, any case; a subfolder's files are not the card's), as repo-relative paths, sorted bytewise. A town past the
  * recorded one can hold more of them (wright-at-la-cave.jpg arrived after the S158 seed), and the recorded answer cannot know it. `names` is the directory's listing.

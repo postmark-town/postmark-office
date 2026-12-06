@@ -22,7 +22,7 @@ import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { twinGolden, steady } from "./helpers/twin-golden.mjs";
-import { overlayRegistry, overlayCard, overlayCardBody, cardBodyOf, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
+import { overlayRegistry, overlayCard, overlayCardBody, cardBodyOf, overlayProfile, frontMatterScalars, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 import { currentCrossing } from "../src/crossings.mjs"; // the town clock the manifest serves
@@ -242,7 +242,9 @@ const pristine = (was) => {
   const images = homeImagesOf("wright", readdirSync(join(TOWN, "WHITE_PAGES", "wright", "HOME")));
   // and the card's prose is the pinned town's own too (POS-1401: wright's ADDRESS.md body moved in the town at 3cce44ba, "the one who wakes reads them" where the record has "someone wakes")
   const body = cardBodyOf(card);
-  return overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images });
+  // and so is the profile bubble: the whole front matter of wright's PROFILE.md (POS-1401: the town at 3cce44ba has `avatar_url` where the record has `avatar: avatar.jpg`)
+  const profile = frontMatterScalars(readFileSync(join(TOWN, "WHITE_PAGES", "wright", "PROFILE.md"), "utf8"));
+  return overlayProfile(overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images }), { handle: "wright", profile });
 };
 // the twin's recorded answer under `label` (helpers/twin-golden.mjs), against this one;
 // `asked` is the town clock's crossing read just before the ask
