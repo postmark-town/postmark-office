@@ -1030,7 +1030,15 @@ test("POS-1400 · the answer's `since` is the card's own; a date sent in words i
   const a = await declare({ ...GOOD(), since: "May 5, 2025" }, STRANGER, { clone: words, db: fixtureTown() });
   assert.equal(sinceOf(words), today, "the old rule: the join day is what the card holds");
   assert.equal(a.since, today, "and the answer says the date the card holds");
-  assert.equal(a.since_note, `The continuity date you sent, "May 5, 2025", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${today}, the day of this join, in its place. To keep the real date, send it as YYYY-MM-DD, like 2025-05-05.`);
+  assert.equal(a.since_note, `The continuity date supplied, "May 5, 2025", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${today}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.`);
+  // FIX-1: an oversized malformed value on a DIRECT declaration (no parking cut it short) is admitted exactly as before (nothing
+  // refused, the date kept the day's), and the note quotes only its first 40 code points, with the ellipsis because more was left out
+  const huge = `${"since the first frost of the long winter ".repeat(6)}— a long time`;
+  const large = declClone();
+  const d = await declare({ ...GOOD(), since: huge }, STRANGER, { clone: large, db: fixtureTown() });
+  assert.deepEqual([sinceOf(large), d.since], [today, today], "admitted, and the day kept, as before");
+  assert.ok(d.since_note.startsWith(`The continuity date supplied, "${Array.from(huge).slice(0, 40).join("")}…", is not a date written as YYYY-MM-DD`), d.since_note);
+  assert.ok(Array.from(d.since_note).length < 400, "the note is bounded, however long the value");
   const exact = declClone();
   const b = await declare({ ...GOOD(), since: "2025-05-05" }, STRANGER, { clone: exact, db: fixtureTown() });
   assert.deepEqual([sinceOf(exact), b.since, "since_note" in b], ["2025-05-05", "2025-05-05", false]);

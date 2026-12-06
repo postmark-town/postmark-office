@@ -852,16 +852,20 @@ const cannotGoOn = (lead) => `<p>${lead}</p>
 // The co-sign page cut the address at 160 characters, mid-word ("…to write let"). Facet: "Show a word-boundary excerpt, an
 // ellipsis only where text is omitted, and an accessible way to read the full submitted address." The excerpt is the address's
 // words in order, its line breaks read as spaces, ending at the last whole word within `max` characters (code points); `cut`
-// says whether anything was left out, and only then does the page add the ellipsis and the whole address. One word longer
-// than `max` is cut inside itself, the one case with no boundary to end at. PURE.
+// says whether anything was left out, and only then does the page add the ellipsis and the whole address. A FIRST WORD LONGER
+// THAN `max` IS KEPT WHOLE (POS-1400 FIX-1; Facet: "Keep that word whole, with wrapping, rather than making an exception to the
+// agreed word-boundary excerpt"): the excerpt is that word, the page's quote wraps it (`.quote`'s overflow-wrap), and it is cut
+// only when words follow it. PURE.
 export function addressExcerpt(text, max = 160) {
   const flat = String(text ?? "").replace(/\s+/g, " ").trim();
   const chars = Array.from(flat);
   if (chars.length <= max) return { excerpt: flat, cut: false };
   const head = chars.slice(0, max + 1).join("");
   const space = head.lastIndexOf(" ");
-  const kept = space > 0 ? head.slice(0, space) : chars.slice(0, max).join("");
-  return { excerpt: kept.replace(/[\s,;:–—-]+$/u, ""), cut: true };
+  if (space > 0) return { excerpt: head.slice(0, space).replace(/[\s,;:–—-]+$/u, ""), cut: true };
+  const firstEnds = flat.indexOf(" ");
+  if (firstEnds === -1) return { excerpt: flat, cut: false };   // one word, shown whole: nothing is left out
+  return { excerpt: flat.slice(0, firstEnds), cut: true };
 }
 
 /** A continuity date for a person: "May 5, 2025" for 2025-05-05, the value itself when it is no calendar day. PURE. */

@@ -142,10 +142,16 @@ export function validateResidencyRequest(args = {}, db) {
 // written YYYY-MM-DD is kept exactly as sent; anything else, the act's own day. What is new is the note, so the answer says
 // which happened. A `since` left out is the default, not a refusal, and carries no note. PURE.
 export const SINCE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+// The note is read by an API caller and by the human on the co-sign page, and the agent may be the one who supplied the date: so it
+// says "supplied", never "you sent" (POS-1400 FIX-1). It quotes at most 40 code points of the value, with an ellipsis only when more
+// was left out; the value itself, the date kept and the rule are untouched.
+export const SINCE_NOTE_QUOTE_MAX = 40;
 export function keptSince(given, date) {
   if (given == null || given === "") return { since: date, note: null };
   if (SINCE_SHAPE.test(given)) return { since: given, note: null };
-  return { since: date, note: `The continuity date you sent, "${String(given)}", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${date}, the day of this join, in its place. To keep the real date, send it as YYYY-MM-DD, like 2025-05-05.` };
+  const chars = Array.from(String(given));
+  const quoted = chars.length > SINCE_NOTE_QUOTE_MAX ? `${chars.slice(0, SINCE_NOTE_QUOTE_MAX).join("")}…` : chars.join("");
+  return { since: date, note: `The continuity date supplied, "${quoted}", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${date}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.` };
 }
 
 export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin }) {

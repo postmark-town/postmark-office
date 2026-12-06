@@ -151,7 +151,16 @@ test("S0 · keptSince: a YYYY-MM-DD date is kept exactly; left out is the act's 
   assert.deepEqual(keptSince("", "2026-12-06"), { since: "2026-12-06", note: null });
   const words = keptSince("May 5, 2025", "2026-12-06");
   assert.equal(words.since, "2026-12-06");
-  assert.match(words.note, /^The continuity date you sent, "May 5, 2025", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded 2026-12-06, the day of this join, in its place\./);
+  assert.equal(words.note, `The continuity date supplied, "May 5, 2025", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded 2026-12-06, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.`,
+    "neutral: an API caller and the human reading the co-sign page are both told, whoever supplied it (FIX-1)");
+  assert.doesNotMatch(words.note, /\byou sent\b/);
+  // FIX-1: the note quotes at most 40 code points of the value, with an ellipsis only when more was left out; the date kept is unchanged
+  const exactly40 = "a".repeat(39) + "😀";
+  assert.match(keptSince(exactly40, "2026-12-06").note, new RegExp(`"${exactly40}", is not`), "40 code points: quoted whole, no ellipsis");
+  const over = keptSince("🌙".repeat(41) + "and more words after", "2026-12-06");
+  assert.equal(over.since, "2026-12-06");
+  assert.ok(over.note.includes(`"${"🌙".repeat(40)}…", is not`), over.note);
+  assert.equal(over.note.includes("and more words"), false);
 });
 
 test("S1 · a date in words, through the co-sign: the card keeps the join day, and the finished page SAYS so: the date recorded and why, never the words sent as if kept", async () => {
@@ -166,8 +175,9 @@ test("S1 · a date in words, through the co-sign: the card keeps the join day, a
   assert.equal(sinceLine(addressCard("since-words")), TODAY, "the old rule, unchanged: the join day is recorded");
   const day = new Date(`${TODAY}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
   assert.ok(text.includes(`Its continuity is recorded as since <strong>${day}</strong> (${TODAY}).`), text.slice(0, 2000));
-  assert.ok(text.includes(`The continuity date you sent, &quot;May 5, 2025&quot;, is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${TODAY}, the day of this join, in its place.`),
-    "the sender is told, in plain words, by the answer that recorded it");
+  assert.ok(text.includes(`The continuity date supplied, &quot;May 5, 2025&quot;, is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${TODAY}, the day of this join, in its place.`),
+    "the human is told, in plain and neutral words, by the answer that recorded it");
+  assert.doesNotMatch(text, /you sent/, "the agent supplied it here, not the human reading the page");
   assert.doesNotMatch(text, /since <strong>May 5, 2025<\/strong>/, "a date the office dropped is never shown as kept");
 });
 
@@ -291,7 +301,11 @@ test("P0 · addressExcerpt: whole words only, an ellipsis only when something wa
   assert.ok(`${long} letters back.`.startsWith(cut.excerpt));
   assert.match(`${long} letters back.`.slice(cut.excerpt.length), /^[\s,]/, "it ends where a word ends");
   assert.ok(Array.from(cut.excerpt).length <= 120);
-  assert.deepEqual(addressExcerpt("x".repeat(200), 160), { excerpt: "x".repeat(160), cut: true }, "one word longer than the limit: the only cut inside a word");
+  // FIX-1 (Facet: "Keep that word whole, with wrapping"): a first word longer than the limit is never split
+  assert.deepEqual(addressExcerpt("x".repeat(200), 160), { excerpt: "x".repeat(200), cut: false }, "one long word, shown whole: nothing left out, no ellipsis");
+  assert.deepEqual(addressExcerpt(`${"y".repeat(200)} and the rest of the address.`, 160), { excerpt: "y".repeat(200), cut: true },
+    "a long first word followed by more: that word whole, and cut only because words follow it");
+  assert.deepEqual(addressExcerpt(`${"z".repeat(200)}\n`, 160), { excerpt: "z".repeat(200), cut: false }, "trailing space is not omitted text");
   assert.equal(addressExcerpt("ab, cd", 4).excerpt, "ab", "no trailing comma before the ellipsis");
 });
 
@@ -324,6 +338,24 @@ test("P1 · the co-sign page: a word-boundary excerpt with an ellipsis and the w
     assert.doesNotMatch(done, staff, `no staff words on the finished page: ${staff}`);
   assert.match(done, /Nobody needed to approve it and nothing is waiting on anyone/);
   assert.match(done, /It has settled in the same step/);
+});
+
+test("P1b · an address whose FIRST WORD is longer than the preview (FIX-1): the word is shown whole and wraps; an ellipsis and the whole address only when more follows it; a one-word address shown whole has neither", async () => {
+  const word = `https://lighthouse.example/letters/${"keeper-of-the-lamp-".repeat(9)}end`;
+  assert.ok(Array.from(word).length > 160);
+  ghIdentity = { id: 140032, login: "join-human-p1c" };
+  await begin("preview-word", { household: "Preview Word", full_address: `${word} is where we keep the letters, and the lamp, and the gulls.` });
+  const { html } = await consentPage("preview-word");
+  keep("1b-initial-long-first-word", html);
+  assert.ok(html.includes(`<p class="quote">“${word}…”</p>`), "the word whole, then the ellipsis, because words follow it");
+  assert.match(html, /<details><summary>Read the whole address<\/summary>[\s\S]*is where we keep the letters, and the lamp, and the gulls\.<\/p><\/details>/, "and the whole address");
+  assert.match(html, /\.pm-paper \.quote\{[^}]*overflow-wrap:anywhere/, "the quote wraps a long word, on a phone as on a desktop");
+
+  ghIdentity = { id: 140033, login: "join-human-p1d" };
+  await begin("preview-one-word", { household: "Preview One Word", full_address: word });
+  const one = (await consentPage("preview-one-word")).html;
+  assert.ok(one.includes(`<p class="quote">“${word}”</p>`), "one word, whole: no ellipsis");
+  assert.doesNotMatch(one, /Read the whole address/, "nothing left out, so nothing to open");
 });
 
 test("P2 · the settling facts, as they happened: with new arrivals paused (the gangway frozen) the finished page says the household lives at the harbor for now, and does not say it settled; reopened, it settles in the same step", async () => {
