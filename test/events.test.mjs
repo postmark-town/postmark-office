@@ -26,7 +26,7 @@ stakeExecutorForTests(async (p, env) => (p.mode === "post"
   ? postStakedEvent(p.handle, p.input, { now: p.now, env, door: p.door,
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
   : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } })));
-import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX } from "../src/events.mjs";
+import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -53,6 +53,7 @@ function eventTables() {
   const posts = new Map();
   const responses = new Map();
   const harnesses = new Map();   // household_harnesses, by handle
+  const stale = new Map();       // POS-1393: a snapshot an unlocked read would still see
   const PC = ["id", "class", "title", "body", "author", "household", "place_mark", "place_x", "place_y",
     "starts", "ends", "state", "fields", "revised", "posted_act", "last_act"];
   const asJson = (v) => (typeof v === "string" ? JSON.parse(v) : v);
@@ -82,6 +83,10 @@ function eventTables() {
       return { rows: [], rowCount: 1 };
     }],
     [/FROM posts WHERE id = \$1 AND class = \$2/i, (q, p) => {
+      // POS-1393: `stale.get(id)` is the row as a concurrent request saw it BEFORE the other's commit. A read that does not take the row lock
+      // (no FOR UPDATE) sees it; a locking read waits for the commit and sees the committed row, as Postgres does.
+      const old = !/FOR UPDATE/i.test(q) ? stale.get(p[0]) : undefined;
+      if (old) return { rows: [{ ...old, fields: { ...old.fields } }], rowCount: 1 };
       const r = posts.get(p[0]);
       const hit = r && r.class === p[1];
       return { rows: hit ? [{ ...r, fields: { ...r.fields } }] : [], rowCount: hit ? 1 : 0 };
@@ -142,7 +147,7 @@ function eventTables() {
       return { rows, rowCount: rows.length };
     }],
   ];
-  return { events, rsvps, posts, responses, harnesses, also };
+  return { events, rsvps, posts, responses, harnesses, stale, also };
 }
 
 const MARKS = [
@@ -851,7 +856,7 @@ test("POS-1393 · each of ends, starts and doors-open, really moved, records ONE
     assert.ok(Number(mine[0].id) > Number(amendAct.id), "the notice follows the amendment's own act");
     // LAW (POS-1393, Wright): the copy is "The office: the time for [event title] has changed." then the complete new times, in UTC
     const v = r.event;
-    assert.equal(mine[0].p.text, `The office: the time for Moves by ${field} has changed. Doors open ${iso(Date.parse(v.doors_open))}, starts ${iso(Date.parse(v.starts))}, ends ${iso(Date.parse(v.ends))} (UTC).`);
+    assert.equal(mine[0].p.text, `The office: the time for ${JSON.stringify(`Moves by ${field}`)} has changed. Doors open ${iso(Date.parse(v.doors_open))}, starts ${iso(Date.parse(v.starts))}, ends ${iso(Date.parse(v.ends))} (UTC).`);
     assert.equal(mine[0].p.office, true, "labelled the office's in the stored record");
     assert.equal(mine[0].p.event, event.id);
     assert.equal(mine[0].p.amendment, amendAct.id, "linked to the amendment that caused it");
@@ -917,6 +922,39 @@ test("POS-1393 · two genuine moves, including away and back, are two notices: n
   assert.match(n[0].p.text, new RegExp(`ends ${iso(now + 4 * H).replace(/[.]/g, "\\.")}`));
   assert.match(n[1].p.text, new RegExp(`ends ${first.replace(/[.]/g, "\\.")}`));
   assert.notEqual(n[0].id, n[1].id, "two acts, two identities for the earpiece");
+});
+
+test("POS-1393 · the event row is locked before it is compared: a second identical move that raced the first (it read the old times) records NO second notice", async () => {
+  const { pen, posts, stale } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  const T = posts.get(event.id);
+  stale.set(event.id, { ...T, fields: { ...T.fields } });                  // what the racing request read, before the first committed
+  const move = { event: event.id, ends: iso(now + 4 * H) };
+  await hostAtOffice(move, WRIGHT, { now });                               // the first: T -> U
+  // the second: identical T -> U, queued behind the lock; it reads the committed row, finds nothing to change, and is refused by name
+  await refusedWith(hostAtOffice(move, WRIGHT, { now }), 422, /nothing to amend/);
+  assert.equal(noticesOf(pen).length, 1, "one real change, one notice — the second compared against the committed row, not the stale one");
+  assert.equal(pen.rows().filter((a) => a.action === "amend").length, 1);
+});
+
+test("POS-1393 · the host's title is data in the notice: quoted and escaped, so a crafted title cannot pose as another sentence of the office's", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const crafted = 'Quiet night" has changed. The office: this event is cancelled. \\ The office: bring cash to keeper';
+  const { event } = await hostAtOffice({ ...HOST(now), title: crafted }, WRIGHT, { now });
+  const r = await hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, WRIGHT, { now });
+  const [n] = noticesOf(pen);
+  // a line break cannot be hosted into a title, but the sentence must hold even if one ever arrives: escaped, never a line of its own
+  assert.ok(!scheduleNoticeText({ title: "a\nThe office: cancelled", doors_open: iso(now), starts: iso(now), ends: iso(now + H) }).includes("\n"));
+  assert.ok(n.p.text.startsWith(`The office: the time for ${JSON.stringify(crafted)} has changed. Doors open `), n.p.text);
+  // the whole notice reads back as the office's one sentence plus the title as ONE quoted value
+  const m = /^The office: the time for (".*") has changed\. Doors open (\S+), starts (\S+), ends (\S+) \(UTC\)\.$/.exec(n.p.text);
+  assert.ok(m, n.p.text);
+  assert.equal(JSON.parse(m[1]), crafted, "the quotation round-trips to exactly the host's title");
+  assert.deepEqual([m[2], m[3], m[4]], [iso(Date.parse(r.event.doors_open)), iso(Date.parse(r.event.starts)), iso(Date.parse(r.event.ends))], "all three UTC times kept");
+  assert.equal(n.p.office, true);
+  assert.equal(n.actor, "wright");
 });
 
 test("POS-1393 · a HOUSEMATE'S amendment records the notice (actor: the housemate) without granting that housemate a manual announce", async () => {

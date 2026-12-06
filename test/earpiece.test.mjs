@@ -777,13 +777,13 @@ test("POS-1393 · the office's notice wakes each RSVPed resident exactly once, l
     assert.equal(body.from, OFFICE_VOICE);
     assert.equal(body.announcement.by, "office");
     assert.equal(body.announcement.text, NOTICE.text);
-    assert.match(body.announcement.text, /^The office: the time for The Reading has changed\. Doors open 2026-.*Z, starts .*Z, ends .*Z \(UTC\)\.$/);
+    assert.match(body.announcement.text, /^The office: the time for "The Reading" has changed\. Doors open 2026-.*Z, starts .*Z, ends .*Z \(UTC\)\.$/);
     assert.equal(hook.got[0].headers["x-postmark-kind"], "announcement");
     assert.ok(verifySignature("bo-secret", hook.got[0].body, hook.got[0].headers["x-postmark-signature"]));
     assert.deepEqual(letters.map((l) => [l.to, l.title]), [["ana", "The Reading (the office's notice 1)"]]);
     assert.doesNotMatch(letters[0].body, /keeper, who hosts|keeper announced/, "the letter never speaks as the host");
     assert.doesNotMatch(letters[0].body, /announced to everyone/);
-    assert.match(letters[0].body, /^The office noticed that the time for The Reading changed/);
+    assert.match(letters[0].body, /^The office noticed that the time for "The Reading" changed/);
     assert.match(letters[0].body, /the office's own notice, not the host's words/);
     // replay: a second and a third run send nothing
     await runEarpiece({ now: now + MIN, env: ON, store: s2, withinFn: withinRect, sendMail: keptMail(letters), sleep: noSleep });

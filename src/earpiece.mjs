@@ -368,7 +368,7 @@ export function announcementLetterFor(envelope) {
   const office = e.announcement.by === "office";
   const lines = [
     office
-      ? `The office noticed that the time for ${e.event.title} changed, and tells everyone who RSVPed, at ${e.announcement.at}. This is the office's own notice, not the host's words:`
+      ? `The office noticed that the time for ${JSON.stringify(String(e.event.title))} changed, and tells everyone who RSVPed, at ${e.announcement.at}. This is the office's own notice, not the host's words:`
       : `${e.from}, who hosts ${e.event.title}, announced to everyone who RSVPed, at ${e.announcement.at}:`,
     "",
     ...e.announcement.text.split("\n").map((l) => `> ${l}`),

@@ -334,10 +334,11 @@ export function judgeText({ title, body }, { partial = false, bodyField = "invit
 // host's: the record carries `office: true` and the delivered envelope and letter say whose it is. Only these three fields trigger it.
 export const TIME_FIELDS = Object.freeze(["doors_open", "starts", "ends"]);
 
-/** The notice's words: the office's own sentence, then the complete new times in UTC. */
+/** The notice's words: the office's own sentence, then the complete new times in UTC. The title is the host's content, so it is set in the sentence
+ *  as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that could pose as the office's. */
 export function scheduleNoticeText({ title, doors_open, starts, ends }) {
   const utc = (v) => new Date(v).toISOString();
-  return `The office: the time for ${title} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
+  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
 }
 
 /** Judge an announcement's text. Returns it trimmed; throws the refusal by name. */
@@ -630,9 +631,9 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
     rsvps: { total: residents.length, residents },
     revised: Number(row.revised ?? 0),
     cancelled: row.state === STATE_CANCELLED,
-    // The host's announcements, oldest first. Resident text in its own field,
-    // never folded into a sentence of the office's (the reading law).
-    // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393); the host's carry no such key.
+    // The announcements, oldest first. The host's are resident text in their own field, nothing of the office's folded in (the reading law).
+    // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393): the office's sentence, with the host's
+    // title in it only as a quoted, escaped value (never bare words); the host's own announcements carry no such key.
     announcements: announcements.map((a) => ({ at: iso(a.at), text: a.text, ...(a.office ? { office: true } : {}) })),
     // The post's own names for the same record (POS-288).
     class: row.class ?? EVENT_CLASS,

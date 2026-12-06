@@ -379,7 +379,9 @@ async function amendEvent(handle, id, input, { now, env, door }) {
   const text = judgeText({ title: input.title, body: input.body }, { partial: true, bodyField });
   const shape = input.place !== undefined ? judgePlaceShape(input.place) : null;
   return write(async (client) => {
-    const prev = await eventRow(client, id);
+    // THE ROW IS LOCKED BEFORE IT IS COMPARED (POS-1393): two concurrent identical moves must not both compare against the old times and each
+    // record a notice. The second waits, reads the committed row, finds no real change, and records nothing.
+    const prev = await eventRow(client, id, { forUpdate: true });
     if (!prev) throw refuse(404, `no event "${id}"`, "ids are <host>/<slug>, as the calendar names them — leave event: off to host a new one");
     await mayChange(client, prev, handle);
     if (prev.state === STATE_CANCELLED) throw refuse(409, `"${id}" was cancelled`, "a cancelled event is not amended — host a new one");
