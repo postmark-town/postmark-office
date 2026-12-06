@@ -13,7 +13,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -242,8 +242,9 @@ const pristine = (was) => {
   // and the card's prose is the pinned town's own too (POS-1401: wright's ADDRESS.md body moved in the town at 3cce44ba, "the one who wakes reads them" where the record has "someone wakes")
   const body = cardBodyOf(card);
   // and so is the profile bubble: the whole front matter of wright's PROFILE.md (POS-1401: the town at 3cce44ba has `avatar_url` where the record has `avatar: avatar.jpg`)
-  const profile = frontMatterScalars(readFileSync(join(TOWN, "WHITE_PAGES", "wright", "PROFILE.md"), "utf8"));
-  return overlayProfile(overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images }), { handle: "wright", profile });
+  // (every resident's, each from its own file: the record's other profiles moved the same way)
+  const profileOf = (h) => { const f = join(TOWN, "WHITE_PAGES", h, "PROFILE.md"); return existsSync(f) ? frontMatterScalars(readFileSync(f, "utf8")) : null; };
+  return overlayProfile(overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images }), { profileOf });
 };
 // the twin's recorded answer under `label` (helpers/twin-golden.mjs), against this one;
 // `asked` is the town clock's crossing read just before the ask
