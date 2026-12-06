@@ -59,7 +59,7 @@ const FRAME = "the-town/let-there-be-light";
 const MARKS = [
   { id: FRAME, by: "the-town", kind: "sited", tier: "constitution", at: { x: 0, y: 0 }, extent: { w: 100000, h: 100000 }, body: "Let there be light." },
   { id: "the-town/sound", by: "the-town", kind: "sited", tier: "constitution", at: { x: -900, y: -760 }, extent: { w: 200, h: 200 }, body: "A voice carries sixty metres and is heard for five minutes.",
-    props: { class: "sound", class_version: 1, ambient: true, dials: { radius_m: 60, hearing_ttl_min: 5, flood_cap: 20 }, actions: [{ action: "say", residue: "the-town/sound" }] } },
+    props: { class: "sound", class_version: 1, ambient: true, dials: { radius_m: 60, hearing_ttl_min: 5, flood_cap: 20 }, actions: [{ action: "say", residue: "the-town/sound" }, { action: "walk", residue: "the-town/sound" }] } },   // POS-1360: the ambient mark also affords walk, so a walk reaches the apex's handler
 ];
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: MARKS, parcels: [], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }));
@@ -140,7 +140,7 @@ const { SCHEMA } = await import("../src/world-store.mjs");
 }
 const W = await import("./helpers/world-rows.mjs");
 W.publishWorld(join(repo, "apex-world.db"));
-const { worldApex, __setActLookCallerForTest, __actLookReadForTest } = await import("../src/world-apex.mjs");
+const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest } = await import("../src/world-apex.mjs");
 const { workerCallable } = await import("../src/read-workers.mjs");
 process.env.WORLD_APEX = "1";
 after(() => { delete process.env.WORLD_APEX; __setActLookCallerForTest(null); });
@@ -352,6 +352,67 @@ test("3 · orient refuses: eyes is never read, on the worker's side or here, and
   __setActLookCallerForTest(null);
   assert.equal(asked.length, 1);
   sameBytes(here.out, there.out, "orient's refusal read on a worker");
+});
+
+test("walk refusal locates the actor handle in the World envelope", async () => {
+  const args = { handle: "beta", x: 1, y: 2 };
+  const { out, seg } = await control({ do: "walk", args }, KEY_TWO);
+  assert.equal(out.defect, "which resident are you standing as?");
+  assert.deepEqual(out.choices, ["beta", "gamma"]);
+  assert.match(out.hint, /top level beside do, outside args/);
+  assert.equal(seg.eyes, undefined);
+
+  const denied = await control({ do: "walk", handle: "stranger", args }, KEY_TWO);
+  assert.match(denied.out.defect, /not one of your residents/);
+  assert.doesNotMatch(denied.out.hint, /top level beside do/);
+
+  const other = await control({ do: "say", args }, KEY_TWO);
+  assert.doesNotMatch(other.out.hint, /top level beside do/);
+});
+
+// POS-1360 · the walk's handler, observed. `__setWalkHandlerForTest` is a module-level export that only a test's own import can call (no request,
+// argument, environment or key reaches it; null in every real process, where the apex calls walkViaOffice exactly as before). It is reset in
+// `finally` here and after the file. What the handler is handed is what the real walk door would read: its `handle` is its actor. A stub
+// bypasses the door's own backend checks, so these assert what the apex HANDS OVER, not that the walk was authorised.
+const walkSeen = async (args, key) => {
+  const got = [];
+  __setWalkHandlerForTest(async (fields, k) => { got.push({ fields: structuredClone(fields), key: k }); return { walked: true, acted_by: fields.handle }; });
+  try {
+    const out = await pinned(() => { __setActLookCallerForTest(async () => null); return worldApex(args, key); });
+    return { out, got };
+  } finally { __setWalkHandlerForTest(null); __setActLookCallerForTest(null); }
+};
+after(() => __setWalkHandlerForTest(null));
+
+test("POS-1360 · a walk with the allowed handle at the top level beside do is handed to the walk door as THAT resident, to THAT destination", async () => {
+  const { out, got } = await walkSeen({ do: "walk", handle: "beta", args: { x: 40010, y: 40020 } }, KEY_TWO);
+  assert.equal(got.length, 1, `the walk door was called once (${JSON.stringify(out).slice(0, 200)})`);
+  assert.equal(got[0].fields.handle, "beta", "the actor the door was handed");
+  assert.deepEqual([got[0].fields.x, got[0].fields.y], [40010, 40020], "the destination the door was handed");
+  assert.equal(got[0].key, KEY_TWO, "under the caller's own key");
+  assert.equal(out.did, "walk");
+  assert.equal(out.dispatched_to, "world_walk");
+  assert.ok(!out.error, `no refusal (${JSON.stringify(out).slice(0, 200)})`);
+  // the other resident of the key, the same way
+  const g = await walkSeen({ do: "walk", handle: "gamma", args: { x: -870, y: -740 } }, KEY_TWO);
+  assert.equal(g.got[0].fields.handle, "gamma");
+  assert.deepEqual([g.got[0].fields.x, g.got[0].fields.y], [-870, -740]);
+});
+
+test("POS-1360 · same key, a different resident at the top level and in args: what the apex does today (current behaviour pinned, not a policy)", async () => {
+  const args = { do: "walk", handle: "beta", args: { handle: "gamma", x: 5, y: 6 } };
+  const { out, got } = await walkSeen(args, KEY_TWO);
+  const orientedAs = await pinned(() => __actLookReadForTest({ args, key: KEY_TWO, roll: [] }));
+  // WHO THE ACT ORIENTS AS (the standpoint's position is the resident's home in this fixture: beta 40000,40000; gamma -880,-750)
+  assert.deepEqual(orientedAs.oriented?.you?.at, { x: 40000, y: 40000 }, "oriented as the top-level handle (beta)");
+  // WHO THE WALK DOOR IS HANDED
+  assert.equal(got.length, 1, JSON.stringify(out).slice(0, 200));
+  // TODAY the args' handle wins at the walk door: the envelope is flattened over the top level (`{ ...rest, ...envelope }`), so the door is handed
+  // the NESTED resident while the act oriented as the top-level one. Pinned as observed; whether it should be so is Wright's shipping decision
+  // (POS-1360), not this test's. The stub bypasses the door's own checks: this is what the apex hands over, not proof of authorisation.
+  assert.equal(got[0].fields.handle, "gamma", "the walk door is handed the args' resident");
+  assert.deepEqual([got[0].fields.x, got[0].fields.y], [5, 6]);
+  assert.ok(!out.error && out.did === "walk");
 });
 
 test("4 · no pool, no seam: nothing is asked, no `look` is timed, orient and eyes are read here", async () => {

@@ -820,9 +820,14 @@ export function standingDoorHint(action) {
 // already exists and already has its own schema on the flat tool list, and the
 // entry carries that tool's name so a caller who wants the field grammar knows
 // exactly where to read it.
+// POS-1360: a test's own import may stand in for the walk door to observe what the apex hands it (the actor and the destination). Null
+// in every real process: only `__setWalkHandlerForTest` sets it, nothing a request, an argument, the environment or the key can reach,
+// and with it null the call below is exactly `walkViaOffice(WORLD_CLONE, args, key)`.
+let walkHandlerForTest = null;
+export const __setWalkHandlerForTest = (fn) => { walkHandlerForTest = typeof fn === "function" ? fn : null; };
 const DISPATCH = {
   say: { tool: "world_say", run: (args, key) => worldSay(args, key) },
-  walk: { tool: "world_walk", run: (args, key) => walkViaOffice(WORLD_CLONE, args, key) },
+  walk: { tool: "world_walk", run: (args, key) => walkHandlerForTest ? walkHandlerForTest(args, key) : walkViaOffice(WORLD_CLONE, args, key) },
   "leave-mark": { tool: "world_leave_mark", run: (args, key) => leaveMarkViaOffice(WORLD_CLONE, args, key) },
   // The revision family's second verb (founder-ruled 2026-08-19). Amend needs
   // no row of its own: it IS leave-mark with amend: true — a newer declaration
@@ -3374,7 +3379,12 @@ async function apexDo(args, key, ctx = {}) {
   }
 
   const { oriented, seen } = await actLook(args, key, ctx);
-  if (oriented?.error) return oriented;
+  if (oriented?.error) {
+    if (action === "walk" && oriented.defect === "which resident are you standing as?") {
+      return { ...oriented, hint: `${oriented.hint}. Put handle at the top level beside do, outside args.` };
+    }
+    return oriented;
+  }
   if (seen?.error) return seen;
 
   const spine = oriented.you?.within ?? [];
