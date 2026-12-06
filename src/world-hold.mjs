@@ -64,11 +64,11 @@ import { worldFreezeBounce } from "./freeze.mjs";
 import { readAttachments, declareAttachment } from "./dynamic-entities.mjs";
 import { holdEdgeOnActs } from "./hold-edge.mjs";
 import { IN_READ_WORKER } from "./read-workers.mjs";
-import { classDials, classProperty } from "./world-classes.mjs";
+import { classDials, classProperty, classExtendsOf } from "./world-classes.mjs";
 import { holdingOf } from "./holding-law.mjs"; // the resident's capacity, read from the class tree (LOGOS v2, O1)
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
-import { markClassOf, kindFieldOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
+import { markClassOf, kindFieldOf, lineageOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { heldBy } from "./held.mjs"; // POS-688: a held thing is published but unplaced
 
 /** The thing class's own params, read from the record every time (never cached here). */
@@ -1714,6 +1714,14 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       // "classless"; only the sited kind, only the take, before any holding act is written. Classed things (portable or not) and other kinds are untouched.
       if (m && kindFieldOf(m) === "sited" && markClassOf(m) == null)
         throw bounce(409, `${args.thing} is a fixed piece, not a thing`, "a sited mark with no class is part of what its maker built, so it stays where it stands and stays theirs: it is not taken. Nothing was recorded.");
+      // A DOOR IS NOT PICKED UP (POS-1364; Darko, POS-1364/b: "Yes, the Office refusal"; Wright: "the Office's pick-up act refuses to take a door
+      // whole, whatever its record says, read by declared class (a door subclass included) and naming no id"). LOGOS gives carrying to a thing
+      // (`portable` is thing's sovereign property, default true) and declares none on door, a sibling of thing under sited; the World's own
+      // lint holds only a thing (mark-lint § carriable). This executor read a door's absent `portable` as the thing default and took it whole. The veto
+      // is by the declared class's lineage, before the `portable` read, so no record can say otherwise; it takes no holder's contents (that is the
+      // `from:` route, untouched) and a classless or classed non-door mark is as it was.
+      if (m && markClassOf(m) != null && lineageOf(markClassOf(m), classExtendsOf()).includes("door"))
+        throw bounce(409, `${args.thing} is a door, not a thing`, "a door is part of what its maker built, so it stays where it stands: it is not picked up or carried; if it holds things, take from it instead: world { do: \"take\", args: { from: \"" + args.thing + "\" } }. Nothing was recorded.");
       // FROM THE thing/portable PROPERTY (sovereign, default true), for any thing (LOGOS v2, O2; review-610 B2)
       if (m && !(await import("./kind-holding.mjs")).portableMark(m, classProperty))
         throw bounce(409, `${args.thing} is fixed where it stands`, "its maker made it portable: false, so it is not carried; if it holds things, take from it instead: world { do: \"take\", args: { from: \"" + args.thing + "\" } }. Nothing was recorded.");
