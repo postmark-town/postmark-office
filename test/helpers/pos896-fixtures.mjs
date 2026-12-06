@@ -215,15 +215,18 @@ export function frontMatterScalars(text) {
   return out;
 }
 
-/** Put `profile` (the pristine PROFILE.md's scalars) on every `profile` of an object whose `handle` is `handle`, wherever the answer nests it, and only where the record already carries one. */
-export function overlayProfile(expectedText, { handle, profile }) {
+/**
+ * Put each resident's pristine profile on every `profile` of an object whose `handle` it is, wherever the answer nests it, and only where the record already
+ * carries one. `profileOf(handle)` is that resident's PROFILE.md scalars (frontMatterScalars), or null where the pinned town holds no such file (the record stands).
+ */
+export function overlayProfile(expectedText, { profileOf }) {
   let root;
   try { root = JSON.parse(expectedText); } catch { return expectedText; }
   const walk = (node) => {
     if (Array.isArray(node)) return node.map(walk);
     if (!isObj(node)) return node;
     const out = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
-    if (out.handle === handle && isObj(out.profile)) out.profile = { ...profile };
+    if (typeof out.handle === "string" && isObj(out.profile)) { const p = profileOf(out.handle); if (p) out.profile = { ...p }; }
     return out;
   };
   return JSON.stringify(walk(root));
