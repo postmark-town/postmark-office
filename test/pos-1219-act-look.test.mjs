@@ -140,7 +140,7 @@ const { SCHEMA } = await import("../src/world-store.mjs");
 }
 const W = await import("./helpers/world-rows.mjs");
 W.publishWorld(join(repo, "apex-world.db"));
-const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest } = await import("../src/world-apex.mjs");
+const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest, twoResidentsRefusal, dispatchCreatureVerb } = await import("../src/world-apex.mjs");
 const { workerCallable } = await import("../src/read-workers.mjs");
 process.env.WORLD_APEX = "1";
 after(() => { delete process.env.WORLD_APEX; __setActLookCallerForTest(null); });
@@ -399,20 +399,98 @@ test("POS-1360 · a walk with the allowed handle at the top level beside do is h
   assert.deepEqual([g.got[0].fields.x, g.got[0].fields.y], [-870, -740]);
 });
 
-test("POS-1360 · same key, a different resident at the top level and in args: what the apex does today (current behaviour pinned, not a policy)", async () => {
+// POS-1394 (Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix"). Until this, the test here pinned THE QUIRK as observed: a
+// walk naming one resident beside do and another inside args oriented as the first and handed the walk door the second (the envelope is flattened over
+// the top level). It is now the refusal's witness: the call is refused before anything dispatches, naming both residents and where the handle belongs, and
+// the walk door is never called. LAW (the issue's ask): "A call that names two different residents is refused, in plain words that say which two it named
+// and where the handle belongs (beside do), and nothing is walked", and "a call naming the same resident in both places is not refused".
+const TWO = /this call names two different residents: "beta" beside do and "gamma" inside args/;
+test("POS-1394 · same key, a different resident at the top level and in args: refused by name, the handle's place said, and the walk door is never called", async () => {
   const args = { do: "walk", handle: "beta", args: { handle: "gamma", x: 5, y: 6 } };
   const { out, got } = await walkSeen(args, KEY_TWO);
-  const orientedAs = await pinned(() => __actLookReadForTest({ args, key: KEY_TWO, roll: [] }));
-  // WHO THE ACT ORIENTS AS (the standpoint's position is the resident's home in this fixture: beta 40000,40000; gamma -880,-750)
-  assert.deepEqual(orientedAs.oriented?.you?.at, { x: 40000, y: 40000 }, "oriented as the top-level handle (beta)");
-  // WHO THE WALK DOOR IS HANDED
-  assert.equal(got.length, 1, JSON.stringify(out).slice(0, 200));
-  // TODAY the args' handle wins at the walk door: the envelope is flattened over the top level (`{ ...rest, ...envelope }`), so the door is handed
-  // the NESTED resident while the act oriented as the top-level one. Pinned as observed; whether it should be so is Wright's shipping decision
-  // (POS-1360), not this test's. The stub bypasses the door's own checks: this is what the apex hands over, not proof of authorisation.
-  assert.equal(got[0].fields.handle, "gamma", "the walk door is handed the args' resident");
-  assert.deepEqual([got[0].fields.x, got[0].fields.y], [5, 6]);
-  assert.ok(!out.error && out.did === "walk");
+  assert.equal(got.length, 0, `NOTHING is walked: the walk door was not handed either resident (${JSON.stringify(got).slice(0, 200)})`);
+  assert.equal(out.code, 422, JSON.stringify(out).slice(0, 300));
+  assert.match(out.defect, TWO, "it says which two it named");
+  assert.match(out.hint, /handle beside do and outside args/, "and where the handle belongs");
+  assert.match(out.hint, /Nothing was done/);
+  assert.deepEqual(out.handles, ["beta", "gamma"]);
+  assert.ok(out.did === undefined && out.walked === undefined, "no act answer rides on a refusal");
+  // the order is the other way round: the same refusal, the names swapped
+  const swapped = await walkSeen({ do: "walk", handle: "gamma", args: { handle: "beta", x: 5, y: 6 } }, KEY_TWO);
+  assert.equal(swapped.got.length, 0);
+  assert.match(swapped.out.defect, /"gamma" beside do and "beta" inside args/);
+});
+
+test("POS-1394 · the refusal is at the shared act boundary: say, take, give and enter naming two residents are refused the same way, before any dispatch", async () => {
+  // THROUGH THE DOOR for the act the fixture affords at a standpoint: gamma stands at the sound mark, so say is afforded there and reaches the common
+  // boundary; the refusal is the same sentence as the walk's. (take, give and enter are afforded where a thing, a holder or a portal is, which this
+  // two-resident fixture has none of: a call for them bounces earlier, "afforded nowhere", exactly as before this change.)
+  const say = await control({ do: "say", handle: "gamma", args: { handle: "beta", text: "hello" } }, KEY_TWO);
+  assert.equal(say.out.code, 422, JSON.stringify(say.out).slice(0, 300));
+  assert.match(say.out.defect, /this call names two different residents: "gamma" beside do and "beta" inside args/);
+  assert.match(say.out.hint, /handle beside do and outside args/);
+  // THE BOUNDARY ITSELF, for all five named acts: the one function every act's dispatch calls (apexDo, after the existing name/type/held-resident
+  // checks and the envelope's unknown-field check, before dispatch), so take, give and enter are refused identically without a fixture for each
+  for (const act of ["walk", "say", "take", "give", "enter"]) {
+    const refused = twoResidentsRefusal({ action: act, args: { handle: "beta" }, envelope: { handle: "gamma" } });
+    assert.equal(refused?.code, 422, act);
+    assert.match(refused.defect, TWO, `${act}: names both`);
+    assert.match(refused.hint, new RegExp(`world \\{ do: "${act}", handle: "beta" \\(or "gamma"\\)`), `${act}: and where the handle belongs, for that act`);
+    assert.deepEqual(refused.handles, ["beta", "gamma"]);
+    // the controls at the same boundary: the same resident, no nested handle, no top-level handle, a human-companioned act: none refused
+    assert.equal(twoResidentsRefusal({ action: act, args: { handle: "beta" }, envelope: { handle: "beta" } }), null, `${act}: same resident`);
+    assert.equal(twoResidentsRefusal({ action: act, args: { handle: "beta" }, envelope: { x: 1 } }), null, `${act}: no nested handle`);
+    assert.equal(twoResidentsRefusal({ action: act, args: {}, envelope: { handle: "gamma" } }), null, `${act}: nested only (the existing refusals own it)`);
+    assert.equal(twoResidentsRefusal({ action: act, args: { handle: "beta" }, envelope: { handle: "gamma" }, actor: { kind: "human" } }), null, `${act}: a human-companioned act binds its own actor`);
+  }
+});
+
+test("POS-1394 · the early creature dispatcher uses the same refusal: two residents named is the named 422 with zero door calls; the same resident at both levels still calls the door once", async () => {
+  // dispatchCreatureVerb's own injected `door` seam (no live creature call, no fixture): it flattens the envelope over the top level like the ordinary path
+  const calls = [];
+  const door = async (fields, k) => { calls.push({ fields: structuredClone(fields), key: k }); return { ok: true, acted_by: fields.handle }; };
+  const refused = await dispatchCreatureVerb("shoo", { do: "shoo", handle: "beta", args: { handle: "gamma", creature: "wolf-1" } }, KEY_TWO, { door });
+  assert.equal(calls.length, 0, "the door was never called");
+  assert.equal(refused.code, 422, JSON.stringify(refused).slice(0, 300));
+  assert.match(refused.defect, TWO);
+  assert.match(refused.hint, /handle beside do and outside args/);
+  assert.deepEqual(refused.handles, ["beta", "gamma"]);
+  const same = await dispatchCreatureVerb("shoo", { do: "shoo", handle: "beta", args: { handle: "beta", creature: "wolf-1" } }, KEY_TWO, { door });
+  assert.equal(calls.length, 1, `the same resident reaches the door once: ${JSON.stringify(same).slice(0, 200)}`);
+  assert.equal(calls[0].fields.handle, "beta");
+  assert.equal(calls[0].fields.act, "shoo");
+  assert.ok(!same.error);
+});
+
+test("POS-1394 · CONTROLS: the same resident in both places is not refused and reaches the dispatcher as that resident; top-level only and nested only are as before", async () => {
+  const same = await walkSeen({ do: "walk", handle: "beta", args: { handle: "beta", x: 40010, y: 40020 } }, KEY_TWO);
+  assert.equal(same.got.length, 1, `the walk door was called once: ${JSON.stringify(same.out).slice(0, 200)}`);
+  assert.equal(same.got[0].fields.handle, "beta");
+  assert.deepEqual([same.got[0].fields.x, same.got[0].fields.y], [40010, 40020]);
+  assert.ok(!same.out.error && same.out.did === "walk");
+  // the spelling is trimmed, not re-cased: the same resident with stray space is the same resident
+  const spaced = await walkSeen({ do: "walk", handle: "beta", args: { handle: " beta ", x: 1, y: 2 } }, KEY_TWO);
+  assert.doesNotMatch(String(spaced.out.defect ?? ""), /this call names two different residents/, "padding does not make a second resident: no conflict refusal of any pair");
+  // top-level only: already pinned above (the allowed handle beside do). Nested only, on a two-resident key: the existing refusal and its hint, unchanged
+  const nestedOnly = await control({ do: "walk", args: { handle: "beta", x: 1, y: 2 } }, KEY_TWO);
+  assert.equal(nestedOnly.out.defect, "which resident are you standing as?");
+  assert.match(nestedOnly.out.hint, /top level beside do, outside args/);
+  assert.doesNotMatch(String(nestedOnly.out.defect), /two different residents/);
+});
+
+test("POS-1394 · CONTROLS: a handle that is not the key's still gets its OWN refusal (not this one); a single-resident key and a non-walk act are unchanged", async () => {
+  // a foreign handle at the top level: orientation's own refusal, as before, wins
+  const foreign = await control({ do: "walk", handle: "stranger", args: { handle: "gamma", x: 1, y: 2 } }, KEY_TWO);
+  assert.match(foreign.out.defect, /not one of your residents/);
+  assert.doesNotMatch(String(foreign.out.defect), /two different residents/);
+  // a call with no handle in args at all is not a conflict
+  const plain = await walkSeen({ do: "walk", handle: "gamma", args: { x: -870, y: -740 } }, KEY_TWO);
+  assert.equal(plain.got.length, 1);
+  assert.equal(plain.got[0].fields.handle, "gamma");
+  // a single-resident key naming its one resident beside do and in args is the same resident
+  const one = await pinned(() => { __setActLookCallerForTest(async () => null); return worldApex({ do: "say", handle: "beta", args: { handle: "beta" } }, KEY_BETA); });
+  __setActLookCallerForTest(null);
+  assert.doesNotMatch(String(one.defect ?? ""), /two different residents/);
 });
 
 test("4 · no pool, no seam: nothing is asked, no `look` is timed, orient and eyes are read here", async () => {
