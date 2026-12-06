@@ -55,7 +55,8 @@
 // ── WHAT DECIDES A ROW (one per piece of qualifying feedback) ───────────────
 //
 //   already paid   the household already holds its quest:<id> line (the town's
-//                  law: one line per quest and household, ever).
+//                  law: one line per quest and household, ever), under any key
+//                  the registry says is that same house (POS-1398, paidHouseOf).
 //   rejected       a hand read it and named it in --reject: not feedback.
 //   no file        the ledger delivered a marked letter, but the inbox holds no
 //                  file for a hand to read (Q4 cannot be met): "no letter on file".
@@ -103,6 +104,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy, checked against the clone
+import { houseKeysOf } from "../src/household-deriver.mjs"; // POS-1398: the one alias mechanism (formerly, accounts), never a second parser
 
 import { townDate } from "./bug-stage-plan.mjs";
 import { verifyArgv, lockedArgv, scheduled } from "./post-award-plan.mjs";
@@ -218,10 +220,13 @@ export function housesFromRoll(households, { keyOf, hasRoom, date }) {
  * they are read in day order, comments before letters on the same day, each
  * source in its own order. `houseOf(item)` → { household (the town's key),
  * handles (first first) } or null; `isMeep(handle, date)`; `paid` a Map
- * household → { handle, date } already in the ledger for this quest;
+ * household → { handle, date, household? } already in the ledger for this quest;
  * `lineOf(row)` the town's builder; `rejected` a Set of refs a hand named.
+ * `sameHouse(key)` is the key households are compared by (POS-1398: the engine's,
+ * paidHouseOf; `paid` is keyed by it): "already paid" and "the household's other
+ * entry in this plan" are each a question about the house, not the spelling.
  */
-export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set() }) {
+export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), sameHouse = (k) => k }) {
   const rows = [];
   const held = new Map(); // household -> the ref that holds it in this plan, across both sources (Q1)
   // An item with no day (a Hearth entry whose merge was not read) sorts first, so the order stays total.
@@ -251,16 +256,18 @@ export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new
     // author, when the author line names a resident (housesFromRoll puts it first).
     const handle = d.source === "letter" ? d.sender : d.source === "hearth" ? (house.handles.find((h) => !isMeep(h, date)) ?? house.handles[0]) : recipientOf(d, house);
     const at = { household: house.household, handle };
-    const was = paid.get(house.household);
-    if (was) { rows.push({ ...base, ...at, n: terms.amount, owed: false, why: `already paid: ${was.handle} on ${was.date}` }); continue; }
-    if (held.has(house.household)) { nothing(`duplicate: the household's ${held.get(house.household)} is the one paid`, at); continue; }
+    const one = sameHouse(house.household);
+    const was = paid.get(one);
+    // the payment as the ledger holds it: its resident, its day, and the key it was made under when that is another spelling of the house
+    if (was) { rows.push({ ...base, ...at, n: terms.amount, owed: false, why: `already paid: ${was.handle} on ${was.date}${was.household && was.household !== house.household ? ` under ${was.household}` : ""}` }); continue; }
+    if (held.has(one)) { nothing(`duplicate: the household's ${held.get(one)} is the one paid`, at); continue; }
     // A row that pays nothing (a meep, a line the town refuses) never holds the
     // house: the household's next piece of feedback is still the one paid.
     if (isMeep(handle, date)) { nothing("meep: a meep never receives stamps", at); continue; }
     let line;
     try { line = lineOf({ date, handle, quest, household: house.household }); }
     catch (e) { nothing(`refused: ${String(e?.message ?? e).split(/\r?\n/)[0]}`, at); continue; }
-    held.set(house.household, d.ref);
+    held.set(one, d.ref);
     rows.push({ ...base, ...at, n: terms.amount, why: "owed", owed: true, line });
   }
   return rows;
@@ -339,6 +346,39 @@ export function planDiffers(parsed, rows, date) {
 
 // ── the town's engine, and the facts ────────────────────────────────────────
 
+/**
+ * WHICH HOUSEHOLD A QUEST LINE WAS PAID TO, AS ONE HOUSE (POS-1398). `registry` is the town's tools/households.json; the answer is
+ * `key → the key the plan compares by`. PURE.
+ *
+ * The 6 December round found kai's Hearth entry planned again: paid on 22 November as `quest:hearth-entry/gh:316808893`, and
+ * planned under `hh:the-window-household`, the key the 5 December `registry:` line moved kai to. The ledger's key is dated on
+ * purpose (a payment keeps the key it was made under) and the plan's is today's, so the plan compared two spellings of one
+ * household and saw two. Now both sides are compared as the house the registry says each spelling IS, through
+ * household-deriver.mjs § houseKeysOf, the one alias reader: a house's live `hh:<slug>`, its `formerly` slugs, and its account's
+ * `gh:<id>` all answer that house's live key. A key no house claims answers itself, as it always did.
+ *
+ * ONLY WHAT NAMES THE HOUSE ITSELF IS JOINED. Two spellings houseKeysOf also lists are left as their own households, because
+ * joining them would be a rule about one household succeeding another, which no one has ruled (the POS-1398 brief: "do not
+ * infer that every historical payment follows its payee into whatever house they hold today"):
+ *   · `solo:<handle>`: a resident's own household from before they joined this one;
+ *   · `gh:<id>` of a house that lists more than one account: each was one human's household in the gh: era, and the house is
+ *     their merger. (On 6 December every quest line paid under `gh:` names a house with exactly one account.)
+ * A payment under one of those is not "already paid" here; its row is owed, for the hand who reads every owed row.
+ */
+export function paidHouseOf(registry) {
+  const houses = registry?.households ?? registry ?? {};
+  const live = new Map();
+  for (const slug of Object.keys(houses)) {
+    const keys = houseKeysOf(`hh:${slug}`, registry);
+    const accounts = keys.filter((k) => k.startsWith("gh:"));
+    for (const k of keys) {
+      if (k.startsWith("solo:") || (k.startsWith("gh:") && accounts.length !== 1)) continue;
+      if (!live.has(k)) live.set(k, keys[0]); // the first house to claim a spelling keeps it (liveHouseOf's own rule)
+    }
+  }
+  return (key) => live.get(key) ?? key;
+}
+
 /** The town's QUEST_PAY, classifier, meep law, household keys and line builder, and its mail-ledger reader, from its own clone. */
 export async function townEngine(town, quest) {
   if (!existsSync(join(town, "tools", "stamp-mint.mjs"))) throw new Error(`quest-pay-plan: no tools/stamp-mint.mjs in ${town} — --town names the town clone`);
@@ -362,12 +402,17 @@ export async function townEngine(town, quest) {
     const base = rooms.get(h);
     return base ? base.key : `solo:${h}`;
   };
+  // the quest's lines, by the HOUSE each was paid to (POS-1398: paidHouseOf), each keeping the key, resident and day it was paid under
+  let registry = {};
+  try { registry = JSON.parse(readFileSync(join(town, "tools", "households.json"), "utf8")); } catch { /* no roll: every key is its own house, as before */ }
+  const sameHouse = paidHouseOf(registry);
   const paid = new Map();
   for (const e of entries) {
     const c = engine.classifyEntry(e.canonical);
-    if (c.kind === "quest-pay" && c.quest === quest) paid.set(c.household, { handle: c.handle, date: c.date });
+    if (c.kind === "quest-pay" && c.quest === quest && !paid.has(sameHouse(c.household)))
+      paid.set(sameHouse(c.household), { handle: c.handle, date: c.date, household: c.household });
   }
-  return { terms, isMeep: (h, d) => meep(h, d), paid, hasRoom: (h) => rooms.has(h), keyOf, lineOf: engine.questPayLine, parseMailLedger: mail.parseLedger };
+  return { terms, isMeep: (h, d) => meep(h, d), paid, sameHouse, hasRoom: (h) => rooms.has(h), keyOf, lineOf: engine.questPayLine, parseMailLedger: mail.parseLedger };
 }
 
 /**
@@ -563,7 +608,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
       ? housesFromRoll(got.households, { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date })
       : housesFrom(got.bindings, { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date });
     const items = hearth ? hearthItems(got.entries, { source }) : [...commentItems(got.comments, { discussion }), ...letterItems(got.letters, { source })];
-    const rows = planQuestPays({ items, quest, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, lineOf: engine.lineOf, date, rejected });
+    const rows = planQuestPays({ items, quest, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date, rejected });
     const digest = planDigest(rows);
     const text = printed(renderPlan(rows, { date, quest }));
     log(text.trimEnd());
