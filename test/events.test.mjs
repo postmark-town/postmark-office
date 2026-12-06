@@ -257,7 +257,8 @@ test("the interval · the year's-end album (13 December to 6 January, 24 days) i
   assert.deepEqual(moved.amended, ["ends"]);
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
   await refusedWith(hostAtOffice({ ...long, title: "Thirty-one days and a minute", ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
-  assert.equal(pen.rows().length, 2, "post and amend; the refusals wrote nothing");
+  // until POS-1393 this asserted 2 (post, amend); a time amendment now also records the office's notice, so post, amend, notice; the refusals wrote nothing
+  assert.equal(pen.rows().length, 3, "post, amend and the office's schedule notice; the refusals wrote nothing");
 });
 
 test("a point place: the payload keeps the absolute point, the act anchors to the world with the point as its offset", async () => {
@@ -294,11 +295,12 @@ test("amend · host with event: changes only what was sent, counts the revision,
   assert.deepEqual(r.amended, ["ends"]);
   assert.equal(r.event.revised, 1);
   assert.equal(r.event.title, "The Snug Harbour Grand Opening");
-  assert.deepEqual(pen.rows().map((a) => a.action), ["post", "amend"]);
+  // until POS-1393: ["post", "amend"]. Moving the end is a time amendment, so the office's own notice follows the amend act (the amend act itself is unchanged)
+  assert.deepEqual(pen.rows().map((a) => a.action), ["post", "amend", "announce"]);
   assert.deepEqual(Object.keys(JSON.parse(pen.rows()[1].payload)).sort(), ["changed", "ends", "post"], "the amend act carries only the field that changed");
   // someone else's event is not theirs to change
   await refusedWith(hostAtOffice({ event: event.id, title: "mine now" }, ERRANT), 403, /not yours to change/);
-  assert.equal(pen.rows().length, 2);
+  assert.equal(pen.rows().length, 3);
 });
 
 test("cancel · stays on the calendar marked cancelled; its id is not reused — the same title mints -2", async () => {
@@ -822,6 +824,150 @@ test("the household door dispatches announce", async () => {
   assert.equal(no.code, 403);
 });
 
+// ── THE OFFICE'S SCHEDULE-CHANGE NOTICE (POS-1393) ─────────────────────────────────────────────────────────────────────────────
+//
+// Darko, 2026-12-05, POS-1390/a: "The office tells them." Wright's shape: "one public, Office-authored schedule-change notice in the event's
+// announcements for each genuine time amendment, delivered by the existing earpiece. Labelled as the Office's notice in the stored record and in
+// what is delivered, never as the host's words, and nobody's manual announce permission widens." Only doors-open, start and end trigger it;
+// "two genuine moves, two notices. No debounce." The delivery half (audience, replay, labels) is in test/earpiece.test.mjs.
+const noticesOf = (pen) => pen.rows().filter((a) => a.action === "announce").map((a) => ({ ...a, p: JSON.parse(a.payload) }));
+const TIME_AMENDS = [
+  ["ends", (now) => ({ ends: iso(now + 4 * H) })],
+  ["starts", (now) => ({ starts: iso(now + 1.5 * H), doors_open: iso(now + 1.5 * H) })],
+  ["doors_open", (now) => ({ doors_open: iso(now + 0.5 * H) })],
+];
+
+test("POS-1393 · each of ends, starts and doors-open, really moved, records ONE office notice in the same transaction: the office's words, then the complete new times in UTC", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  for (const [field, patch] of TIME_AMENDS) {
+    const { event } = await hostAtOffice({ ...HOST(now), title: `Moves by ${field}` }, WRIGHT, { now });
+    const before = noticesOf(pen).length;
+    const r = await hostAtOffice({ event: event.id, ...patch(now) }, WRIGHT, { now });
+    assert.ok(r.amended.includes(field), `${field}: ${JSON.stringify(r.amended)}`);
+    const mine = noticesOf(pen).slice(before);
+    assert.equal(mine.length, 1, `${field}: exactly one notice`);
+    const amendAct = pen.rows().findLast((a) => a.action === "amend");
+    assert.ok(Number(mine[0].id) > Number(amendAct.id), "the notice follows the amendment's own act");
+    // LAW (POS-1393, Wright): the copy is "The office: the time for [event title] has changed." then the complete new times, in UTC
+    const v = r.event;
+    assert.equal(mine[0].p.text, `The office: the time for Moves by ${field} has changed. Doors open ${iso(Date.parse(v.doors_open))}, starts ${iso(Date.parse(v.starts))}, ends ${iso(Date.parse(v.ends))} (UTC).`);
+    assert.equal(mine[0].p.office, true, "labelled the office's in the stored record");
+    assert.equal(mine[0].p.event, event.id);
+    assert.equal(mine[0].p.amendment, amendAct.id, "linked to the amendment that caused it");
+    assert.equal(mine[0].actor, "wright", "the real amendment actor is kept");
+    assert.ok(mine[0].p.changed.includes(field));
+    // and it is on the public read, marked the office's; the host's own announcements carry no such mark
+    const cal = await calendarAtOffice({}, { now });
+    const shown = [...cal.now, ...cal.coming].find((e) => e.id === event.id).announcements;
+    assert.deepEqual(shown.map((a) => [a.text === mine[0].p.text, a.office === true]), [[true, true]]);
+  }
+});
+
+test("POS-1393 · the town's amend door and the household door share the one pen: both record the notice (the web page's POST /household is the household door)", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  await postAtTown(TOWN_EVENT(now), WRIGHT, { now });
+  const t = await amendAtTown({ post: "wright/office-hours", ends: iso(now + 5 * H) }, WRIGHT, { now });
+  assert.deepEqual(t.amended, ["ends"]);
+  const a = noticesOf(pen);
+  assert.equal(a.length, 1);
+  assert.equal(a[0].p.office, true);
+  assert.match(a[0].p.text, /^The office: the time for .* has changed\. Doors open \d{4}-/);
+  // the household door as the HTTP route reaches it: householdApex { do: "host", args } for a host who moves their own event
+  const { event } = await hostAtOffice({ ...HOST(now), title: "Through the apex" }, WRIGHT, { now });
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const out = await householdApex({ do: "host", args: { event: event.id, ends: iso(now + 5 * H) } }, WRIGHT, {});
+  assert.ok(!out.error && !out.code, JSON.stringify(out).slice(0, 300));
+  assert.equal(noticesOf(pen).length, 2, "the apex's host call recorded its own notice");
+});
+
+test("POS-1393 · NO notice for: a title, an invitation or a place edit; an equivalent instant (the same moment spelled in another zone); a no-op; a refusal", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  const none = () => assert.deepEqual(noticesOf(pen), [], "no notice");
+  await hostAtOffice({ event: event.id, title: "A better title" }, WRIGHT, { now });
+  await hostAtOffice({ event: event.id, invitation: "Different words." }, WRIGHT, { now });
+  await hostAtOffice({ event: event.id, place: { at: { x: 50, y: 60 } } }, WRIGHT, { now });
+  none();
+  // the same instant, spelled with another offset (the moment HOST ends at, +3h, written two hours ahead with a +02:00 zone): normalized equal, so
+  // nothing to amend: no amend act, no notice
+  const spelled = `${new Date(now + 3 * H + 2 * H).toISOString().slice(0, 23)}+02:00`;
+  assert.equal(Date.parse(spelled), Date.parse(iso(now + 3 * H)), "control: the same instant");
+  const rows = pen.rows().length;
+  await refusedWith(hostAtOffice({ event: event.id, ends: spelled }, WRIGHT, { now }), 422, /nothing to amend/);
+  assert.equal(pen.rows().length, rows, "the equivalent instant wrote nothing at all");
+  // a refusal (not the host's household; ended; cancelled) writes no amend and no notice
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, ERRANT, { now }), 403, /not yours to change/);
+  await cancelAtOffice({ event: event.id }, WRIGHT, { now });
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 5 * H) }, WRIGHT, { now }), 409, /was cancelled/);
+  none();
+});
+
+test("POS-1393 · two genuine moves, including away and back, are two notices: no debounce", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  const first = iso(now + 3 * H);   // where it stands (HOST ends at +3h)
+  await hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, WRIGHT, { now });
+  await hostAtOffice({ event: event.id, ends: first }, WRIGHT, { now });     // back to where it began, in the same minute
+  const n = noticesOf(pen);
+  assert.equal(n.length, 2);
+  assert.match(n[0].p.text, new RegExp(`ends ${iso(now + 4 * H).replace(/[.]/g, "\\.")}`));
+  assert.match(n[1].p.text, new RegExp(`ends ${first.replace(/[.]/g, "\\.")}`));
+  assert.notEqual(n[0].id, n[1].id, "two acts, two identities for the earpiece");
+});
+
+test("POS-1393 · a HOUSEMATE'S amendment records the notice (actor: the housemate) without granting that housemate a manual announce", async () => {
+  const HARVEY = { slug: "house-of-harvey", ord: 0, name: "house-of-harvey", human: null,
+    accounts: [{ login: "generalroam-boop", id: 273009068 }], residents: ["amia-semper", "scout"],
+    since: "2026-08-29", member_of: null, declared_by: "t", formerly: null, provisional: null };
+  const { pen } = setup({ households: [HARVEY] });
+  const now = Date.now();
+  const AMIA = { household: "generalroam-boop", handles: new Set(["amia-semper"]) };
+  const SCOUT = { household: "generalroam-boop", handles: new Set(["scout"]) };
+  const { event } = await hostAtOffice(HOST(now), AMIA, { now });
+  await hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, SCOUT, { now });
+  const n = noticesOf(pen);
+  assert.equal(n.length, 1);
+  assert.equal(n[0].actor, "scout", "the real amender, not the host");
+  assert.equal(n[0].p.office, true);
+  // and nobody's manual announce widened: the housemate still may not announce, the host still may
+  await refusedWith(announceAtOffice({ event: event.id, text: "me too" }, SCOUT, { now, env: noCap() }), 403, /only the host announces/);
+  await announceAtOffice({ event: event.id, text: "the host's own words" }, AMIA, { now, env: noCap() });
+  assert.equal(noticesOf(pen).filter((a) => a.p.office !== true).length, 1);
+});
+
+test("POS-1393 · the host's manual cap is theirs: the office's notices are not counted against it and a full cap never blocks one", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  const CAP1 = { ...noCap(), ANNOUNCE_MAX: "1" };
+  // two time moves first: two office notices, which must not use up the host's one
+  await hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, WRIGHT, { now, env: CAP1 });
+  await hostAtOffice({ event: event.id, ends: iso(now + 5 * H) }, WRIGHT, { now, env: CAP1 });
+  const mine = await announceAtOffice({ event: event.id, text: "my one" }, WRIGHT, { now, env: CAP1 });
+  assert.equal(mine.announcement.text, "my one", "the host's first manual announcement is taken, though two notices stand");
+  // now the cap IS reached by the host's own words (1 of 1): the second manual one is refused, naming ONE announcement
+  await refusedWith(announceAtOffice({ event: event.id, text: "my two" }, WRIGHT, { now, env: CAP1 }), 409, /already carries 1 announcement, the most this office allows/);
+  // and the full cap does not stop the office's notice for a further genuine move
+  const before = noticesOf(pen).length;
+  await hostAtOffice({ event: event.id, ends: iso(now + 6 * H) }, WRIGHT, { now, env: CAP1 });
+  assert.equal(noticesOf(pen).length, before + 1);
+});
+
+test("POS-1393 · the rebuild still equals the tables: a notice changes no row", async () => {
+  const { pen, posts, responses } = setup();
+  const now = Date.now();
+  const a = await hostAtOffice(HOST(now), WRIGHT, { now });
+  await rsvpAtOffice({ event: a.event.id }, ERRANT, { now });
+  await hostAtOffice({ event: a.event.id, ends: iso(now + 4 * H) }, WRIGHT, { now });
+  const out = compareRebuild({ posts: [...posts.values()], responses: [...responses.values()] }, await eventActs(pen));
+  assert.equal(out.equal, true, out.drift.join("; "));
+  assert.deepEqual(out.counts, { acts: 4, posts: 1, responses: 1 });
+});
+
 // ── the sample the site lane reads ──────────────────────────────────────────
 
 test("test/fixtures/calendar.sample.json has the live read's keys, at the top and on every event", async () => {
@@ -886,7 +1032,7 @@ test("post machine · the gate: an amend that changes one field changes ONLY tha
   assert.deepEqual(moved, ["ends", "last_act", "revised"], "only the sent field, the revision count and the act that made it");
   // Sending a field at the value it already holds changes nothing, and says so.
   await refusedWith(amendAtTown({ post: "wright/office-hours", title: "Office Hours" }, WRIGHT, { now }), 422, /nothing to amend/);
-  assert.equal(pen.rows().length, 2);
+  assert.equal(pen.rows().length, 3, "post, amend and (POS-1393) the office's notice for the moved end; the no-op wrote nothing");
 });
 
 test("post machine · D5: moving starts KEEPS doors_open; a kept doors_open after the new start is refused by name, at both doors, and nothing is written", async () => {
