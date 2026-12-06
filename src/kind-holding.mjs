@@ -79,11 +79,24 @@ export function makeableKind(kind, view, { named = false } = {}) {
 // ── THE HOLDER ──────────────────────────────────────────────────────────────
 
 /**
+ * Is `className` a class whose marks the law lets hold? A thing, and a DOOR: WLD-253 (2026-11-25) "A door may hold
+ * (`the-town/door-holder`, with its capacity and its open), so a fed door still opens", and the 44 re-kinded doors kept
+ * their holder values (POS-1361: Little Bird's evidence bag and two rings). Door and thing are siblings under sited, so the
+ * check reads the declared class graph, a door's subclass included; it names no id. Holding is not portability: a
+ * door that holds is still no thing to pick up, carry or drop (usable-verbs keeps the whole-mark verbs to a thing).
+ */
+export function mayHold(className, view) {
+  if (className == null) return false;
+  const line = lineageOf(className, view.extendsOf);
+  return line.includes("thing") || line.includes("door");
+}
+
+/**
  * What a holder is by law. A resident (a handle, no "/"): holder, its class's
  * capacity (24, constitution), no `open` (a give to a resident follows the
  * general consent law). A mark: its class's `holder`, `capacity` and `open`,
  * the mark's own sovereign fields counting (holding-law § holdingOf). A mark
- * that names no thing class holds nothing.
+ * whose class is neither a thing nor a door (`mayHold`) holds nothing.
  */
 export function holderLawOf({ holder, mark = null, view }) {
   if (!String(holder).includes("/")) {
@@ -91,8 +104,7 @@ export function holderLawOf({ holder, mark = null, view }) {
     return { resident: true, holder: true, capacity: r.capacity, open: null, className: "resident" };
   }
   const className = markClassOf(mark);
-  const thing = className != null && lineageOf(className, view.extendsOf).includes("thing");
-  if (!thing) return { resident: false, holder: false, capacity: null, open: null, className };
+  if (!mayHold(className, view)) return { resident: false, holder: false, capacity: null, open: null, className };
   const h = holdingOf({ mark, className, classProperty: propertyOf(view) });
   return { resident: false, holder: h.holder === true, capacity: h.capacity, open: h.open !== false, accepts: h.accepts, keeps: h.keeps, accepts_shown: h.accepts_shown, className,
     // an own capacity outside its class's bounds is refused, never clamped (holding-law § holdingOf, O1 review-606)
