@@ -326,6 +326,34 @@ test("P1 · the co-sign page: a word-boundary excerpt with an ellipsis and the w
   assert.match(done, /It has settled in the same step/);
 });
 
+test("P2 · the settling facts, as they happened: with new arrivals paused (the gangway frozen) the finished page says the household lives at the harbor for now, and does not say it settled; reopened, it settles in the same step", async () => {
+  const gangway = async (state) => {
+    const owner = await IX.store.connect("world2_owner");
+    try { await owner.query("INSERT INTO gangway_acts (state, since, reason, by_who, actor_gh_id, source) VALUES ($1, $2, $3, $4, NULL, $5)", [state, TODAY, "POS-1400 test", "fixture", "door"]); }
+    finally { await owner.end(); }
+  };
+  ghIdentity = { id: 140050, login: "join-human-p2" };
+  await begin("paused-house", { household: "Paused House" });
+  const page = await consentPage("paused-house");
+  assert.match(page.html, /It is founded and\s+settles in the same step, with its address in the town and its mail/, "the consent says what settling gives");
+  assert.match(page.html, /If the town has paused new arrivals, it lives at the harbor until they open again\./, "and the paused case, before the click");
+  await gangway("frozen");
+  try {
+    const done = await press(page);
+    const text = await done.text();
+    keep("3b-completion-arrivals-paused", text);
+    assert.equal(done.status, 200, text.slice(0, 500));
+    assert.match(text, /The town has paused new arrivals, so the household lives at the harbor for now and settles by itself when they open again\./);
+    assert.doesNotMatch(text, /It has settled in the same step/, "never says it settled when the writer says it did not");
+    assert.equal(existsSync(join(clone, "WHITE_PAGES", "paused-house", "ADDRESS.md")), false, "and it did not: no address was written");
+  } finally { await gangway("open"); }
+  ghIdentity = { id: 140051, login: "join-human-p2b" };
+  await begin("open-house", { household: "Open House" });
+  const open = await (await press(await consentPage("open-house"))).text();
+  assert.match(open, /It has settled in the same step: the household has its address in the town and its mail\./);
+  assert.equal(existsSync(join(clone, "WHITE_PAGES", "open-house", "ADDRESS.md")), true, "settled: its address is written");
+});
+
 test("X1 · pressing back after co-signing: refused, this attempt can't go on, 'Start again on the website' at THIS office's website and the connector beside it; no redirect", async () => {
   ghIdentity = { id: 140040, login: "join-human-x1" };
   await begin("back-button", { household: "Back Button" });
