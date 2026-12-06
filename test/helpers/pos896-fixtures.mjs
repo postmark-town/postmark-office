@@ -175,13 +175,13 @@ export function overlayCard(expectedText, { handle, fields }) {
 }
 
 /**
- * A card file's body: what follows the front matter's closing fence, line endings as LF, the blank lines that open it dropped.
+ * A card file's body: what follows the front matter's closing fence, the file's own bytes, the blank lines that open it dropped.
  * POS-1401: a town past the recorded one can carry a card whose prose has moved (wright's ADDRESS.md at town 3cce44ba); the record cannot know it.
  */
 export function cardBodyOf(text) {
   const m = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   assert.ok(m, "pos896-fixtures: no front matter");
-  return text.slice(m[0].length).replace(/\r\n/g, "\n").replace(/^\n+/, "");
+  return text.slice(m[0].length).replace(/^(?:\r?\n)+/, "");
 }
 
 /** Put `body` (the pristine card's prose) on every `address.body` of an object whose `handle` is `handle`, wherever the answer nests it, and only where the record already carries one. */
