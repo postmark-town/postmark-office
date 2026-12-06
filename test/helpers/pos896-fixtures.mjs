@@ -175,6 +175,30 @@ export function overlayCard(expectedText, { handle, fields }) {
 }
 
 /**
+ * A card file's body: what follows the front matter's closing fence, line endings as LF, the blank lines that open it dropped.
+ * POS-1401: a town past the recorded one can carry a card whose prose has moved (wright's ADDRESS.md at town 3cce44ba); the record cannot know it.
+ */
+export function cardBodyOf(text) {
+  const m = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  assert.ok(m, "pos896-fixtures: no front matter");
+  return text.slice(m[0].length).replace(/\r\n/g, "\n").replace(/^\n+/, "");
+}
+
+/** Put `body` (the pristine card's prose) on every `address.body` of an object whose `handle` is `handle`, wherever the answer nests it, and only where the record already carries one. */
+export function overlayCardBody(expectedText, { handle, body }) {
+  let root;
+  try { root = JSON.parse(expectedText); } catch { return expectedText; }
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isObj(node)) return node;
+    const out = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+    if (out.handle === handle && isObj(out.address) && typeof out.address.body === "string") out.address = { ...out.address, body };
+    return out;
+  };
+  return JSON.stringify(walk(root));
+}
+
+/**
  * The card's `homeImages`, spelled from the PRISTINE town's own files (never from what the store or `read_resident` answers): the image files directly under
  * WHITE_PAGES/<handle>/HOME/ (png, jpg, jpeg, webp, gif, any case; a subfolder's files are not the card's), as repo-relative paths, sorted bytewise. A town past the
  * recorded one can hold more of them (wright-at-la-cave.jpg arrived after the S158 seed), and the recorded answer cannot know it. `names` is the directory's listing.
