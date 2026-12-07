@@ -20,9 +20,12 @@
 // its ground in the preflight, and this run claims, clears and settles there.
 //
 // In CI it runs under its own cap (.github/scripts/suite-lib.mjs § a file's own
-// cap): about 3× its measured CI time (169 s on 10-09 before the whole crossing
-// came in, past 180 s after). Raise it when the rehearsal's chain grows.
-// suite-file-timeout: 600000
+// cap): about 3× its measured CI time. Measured on CI on 2026-12-07 (POS-1424, five
+// office suite runs): 389 to 578 s, a median near 480 s (it was 169 s on 10-09, before the
+// whole crossing came in). 3× is about 1,440 s, so it declares the most the suite allows,
+// FILE_CAP_MS (25 min). The deadline report below follows this declared cap.
+// Raise it when the rehearsal's chain grows.
+// suite-file-timeout: 1500000
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
