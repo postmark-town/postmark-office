@@ -64,6 +64,29 @@ test("a pin says NOW at <place>: <title>, until <time>, and carries the host's a
   ]);
 });
 
+test("POS-1393 · the board labels the office's own notice as the office's and the host's as the host's: the marker survives publicPin and boardLines", () => {
+  const notice = "The office: the time for \"PARTY\" has changed. Doors open 2026-10-05T22:00:00.000Z, starts 2026-10-05T22:30:00.000Z, ends 2026-10-06T00:30:00.000Z (UTC).";
+  const e = ev("party", { announcements: [
+    { at: iso(T + 5 * MIN), text: "the band is on" },
+    { at: iso(T + 20 * MIN), text: notice, office: true },
+    { at: iso(T + 40 * MIN), text: "last call" },
+  ] });
+  const p = publicPin(e, T + 50 * MIN);
+  assert.deepEqual(p.announcements.map((a) => [a.text === notice, a.office === true]), [[false, false], [true, true], [false, false]],
+    "newest first; only the office's notice carries office: true, the host's carry no such key");
+  assert.equal("office" in p.announcements[0], false);
+  assert.equal(p.host, "host", "the event's own host field is unchanged");
+  assert.deepEqual(boardLines(e, T + 50 * MIN), [
+    "📌 NOW at party-hall: PARTY, until 00:00Z",
+    "📌 host, 22:40Z: last call",
+    `📌 the office, 22:20Z: ${notice}`,
+    "📌 host, 22:05Z: the band is on",
+  ]);
+  // the same lines come through the board a say reply carries (the real boardAt World uses)
+  const within = () => true;
+  assert.deepEqual(boardAt(0, 0, [e], T + 50 * MIN, { withinFn: within }), boardLines(e, T + 50 * MIN));
+});
+
 test("a point event names its point, and a far end names its day", () => {
   const e = ev("picnic", { point: true, x: 120.4, y: -64.6, ends: T + 3 * 86_400_000 });
   assert.equal(publicPin(e, T).title, "NOW at (120, -65): PICNIC, until 2026-10-06 22:00Z");
