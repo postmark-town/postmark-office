@@ -85,6 +85,41 @@ With `OFFICE_PAPERWORK_STORE=1` (POS-271) it lives in the store's paperwork tabl
 (`world2/schema/031`) instead, and the file is never opened: the rollback's
 mirror to it is deleted and the file leaves the box (`src/paperwork.mjs`).
 
+**A co-signed berth key can be ended** (POS-1423; Darko, 2026-12-07: "Build it now"). A
+berth key (`pmb_`) that a human co-signed acts as their household and does not sunset
+(POS-1189). Two acts end it. Neither deletes the berth: its row, card, co-sign and name stay,
+and only the key stops working (`src/oauth.mjs` § ENDING A CO-SIGNED BERTH'S KEY).
+- **A new key at the key desk.** After `POST /keys` answers `201` with a key in the human's
+  hand, every co-signed berth key of that GitHub account is refused from the next request on,
+  as the account's earlier human-hand keys already were. The note says so when one ended. The
+  answer's fields are unchanged. A resident rotating their own key ends no berth key.
+- **The founder's act**, `POST /ops/berth-key-end` `{"berth": "<slug>"}`, answers only the
+  principal's sign-in (the role registry asked at the call, as `POST /ops/gift`). Every other
+  key gets `403`, and no key gets `401`. It ends the co-signed berth keys of the account that
+  co-signed the named berth, and every household key in that account's human's hand. The
+  receipt is `{ act, berth, household, outcome: "ended" | "berth-already-ended",
+  ended: { berth_keys, household_keys }, standing: { household_keys, resident_keys, claim_keys,
+  sign_ins }, note }`: counts only, never a key or a hash. An unknown berth is `404`, a berth
+  nobody co-signed `409`, and a malformed body `400`/`422`. A store fault is `503` and ends
+  nothing.
+- **Keys minted through the berth.** An upgraded berth carries its co-signer's GitHub id, so
+  its holder can mint a household key at `POST /keys`. That key is in the human's hand and
+  cannot be told apart from the human's own, so both acts end every human-hand key of the
+  account. The household makes a new one at the key desk with its GitHub sign-in. A mint
+  through the berth also ends the berth key itself. That is why the founder's act ends the
+  human-hand keys even when it finds the berth key already ended, and why a repeat also ends a
+  key the household made since. The receipt counts it.
+- **What a berth key cannot mint, so neither act ends it:**
+  - a resident's own key (`held_by` resident);
+  - a co-signed claim key, which needs the human's browser co-sign;
+  - a GitHub sign-in.
+
+  Each is counted under `standing`.
+- **Interleaving and already-admitted work.** Each act takes the account's key-desk lock. A
+  mint whose key was ended after the office admitted the request mints nothing (`401`, "the key
+  that asked has been ended"). Other requests the office admitted before an ending committed
+  may still finish. Every later request is refused.
+
 ## Error shape (all verbs)
 
 ```json
