@@ -25,6 +25,7 @@
 //   F4  a repeat revives nothing and touches no other household
 //   F5  the act's refusals: an unknown berth, a visitor's berth, a malformed body
 //   F6  a store that fails inside the founder act: no receipt, nothing ended
+//   K6  only the co-signing account's mint ends its berth key; another account's 201 leaves it working and its note is silent
 //
 //   node --test test/berth-key-end.test.mjs
 //
@@ -314,7 +315,7 @@ test("POS-1423 · an exposed co-signed berth key ends at the key desk and by the
     const r = await endAct(FOUNDER_IN, { berth: "heir-g" });
     assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 400));
     assert.deepEqual({ ...r.body, note: undefined }, {
-      act: "berth-key-end", berth: "heir-g", household: OWNER.login, outcome: "ended",
+      act: "berth-key-end", berth: "heir-g", cosigner: OWNER.login, outcome: "ended",
       ended: { berth_keys: 1, household_keys: 2 },
       standing: { household_keys: 0, resident_keys: 2, claim_keys: 1, sign_ins: 1 }, // wright's resident key, and limen's from K2
       note: undefined,
@@ -385,5 +386,18 @@ test("POS-1423 · an exposed co-signed berth key ends at the key desk and by the
     const r = await endHouseholdBerthKey(paper, { berth: "heir-i" });
     assert.deepEqual(r.ended, { berth_keys: 1, household_keys: 1 });
     await refused(exposed, "the berth key, once the act lands");
+  });
+
+  await t.test("K6 · only the CO-SIGNING account's mint ends its berth key: another account's 201 leaves it working, and says nothing of it", async () => {
+    const exposed = mk("pmb_"), elsewhere = mk("pmo_");
+    await plantBerth("heir-j", exposed, OWNER);
+    await plantToken(elsewhere, "access", { id: 3003, login: "third-gh" });
+    const m = await mint(elsewhere);
+    assert.equal(m.status, 201, "another account mints as before");
+    assert.doesNotMatch(m.body.note, /berth key/, "its note names no ended berth key");
+    await works(exposed, "the co-signed berth key, after another account's mint");
+    const own = await mint(SIGN_IN);
+    assert.match(own.body.note, /berth key \(pmb_\) has stopped working too/, "the co-signer's mint says it ended one");
+    await refused(exposed, "the co-signed berth key, after the co-signer's mint");
   });
 });

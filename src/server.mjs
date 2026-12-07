@@ -2839,12 +2839,14 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return;
     }
 
-    // POST /ops/berth-key-end — the founder ends a named household's berth key by hand (POS-1423; src/berth-key-end.mjs).
-    // /ops/gift's wall: the role registry asked NOW, so an agent's key, a household's key and a name in the body never pass.
+    // POST /ops/berth-key-end — the founder ends a co-signed berth's key by hand (POS-1423; src/berth-key-end.mjs).
+    // /ops/gift's wall, unchanged: the role registry asked NOW, so only a credential of the principal's account that is not
+    // agent-held passes (ops.mjs § principalNow: a sign-in, a human-hand key or a static key pinned to that account; never a
+    // resident's own key or a berth key). Any other account's credential and a name in the body never pass.
     // The receipt carries outcomes and counts, never a key or a hash.
     if (req.method === "POST" && path === "/ops/berth-key-end") {
       if (!(await principalNow(rdb, key)))
-        return bounce(res, 403, "ending a berth key is the principal's act", "this act ends a household's sign-in, so it answers only the principal's GitHub sign-in. A household whose berth key is exposed makes a new key at postmark.town/join, which ends the berth key too");
+        return bounce(res, 403, "ending a berth key is the principal's act", "this act ends a household's sign-in, so it answers only a credential of the principal's account that is not agent-held. A household whose co-signed berth key is exposed: the human who co-signed that berth signs in at postmark.town/join with that same GitHub account and makes a new key, which ends it; if that is not possible or not certain, report it to the founders privately");
       readJsonBody(req, 4_000).then(async (raw) => {
         try {
           const body = JSON.parse(raw || "{}");

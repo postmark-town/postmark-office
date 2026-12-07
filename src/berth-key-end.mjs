@@ -1,4 +1,4 @@
-// berth-key-end.mjs — the founder ends a named household's berth key by hand (POS-1423).
+// berth-key-end.mjs — the founder ends a co-signed berth's key by hand (POS-1423).
 //
 // Darko, 2026-12-07, POS-1423/a, "Build it now": "making a new key at the key
 // desk ends the household's old berth key, plus a founder act that ends one by
@@ -7,9 +7,15 @@
 // cannot (or should not wait to) make a new key itself.
 //
 // THE DOOR IS POST /ops/berth-key-end, AND ITS WALL IS server.mjs's: the role
-// registry asked now (ops.mjs § principalNow, /ops/gift's own wall). Nothing
-// here reads who is asking, so nothing here can be persuaded by a household's
-// name in the body.
+// registry asked now (ops.mjs § principalNow, /ops/gift's own wall), which
+// passes a credential of the principal's account that is not agent-held.
+// Nothing here reads who is asking, so nothing here can be persuaded by a name
+// in the body.
+//
+// THE BERTH SELECTS THE ACCOUNT. The act works on the GitHub account that
+// co-signed the named berth (berths.cosigned_gh_id), the same account grain as
+// the key desk. It resolves no household: another account of the same
+// household is not touched.
 //
 // WHAT IT ENDS, in one transaction under the account's key-desk lock:
 //   · every co-signed berth key of the account that co-signed the named berth
@@ -17,8 +23,9 @@
 //     record and keeps its name);
 //   · every household key in that account's HUMAN'S hand (held_by NULL). A key
 //     minted at the key desk THROUGH the exposed berth is such a key, and no row
-//     says which one it is, so all of them end. The household makes a new one at
-//     postmark.town/join, which needs the GitHub sign-in the berth key never was.
+//     says which one it is, so all of them end. The co-signer makes a new one at
+//     postmark.town/join, signed in with that same GitHub account, which the
+//     berth key never was.
 // WHAT IT LEAVES, and counts on the receipt: a resident's own key (held_by
 // 'resident'), a co-signed claim key and the account's GitHub sign-ins. None of
 // them can be minted from a berth key (oauth.mjs, the same section), so none is
@@ -35,8 +42,10 @@
 // what it ended. Its one cost is named on the receipt: a key the household made
 // since the last ending ends too, and the household makes another at the desk.
 //
-// THE RECEIPT carries outcomes and counts, the berth's name and the household's
-// GitHub login: never a key and never a hash.
+// THE RECEIPT carries outcomes and counts, the berth's name and `cosigner`, the
+// co-signing account's GitHub login as the co-sign recorded it
+// (berths.cosigned_gh_login; not a household's registry name): never a key and
+// never a hash.
 
 import { asPaper } from "./paperwork.mjs";
 import { BERTH_SLUG, endBerthKeys, householdKeyLock } from "./oauth.mjs";
@@ -45,7 +54,7 @@ const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, 
 const now = () => Math.floor(Date.now() / 1000);
 const countOf = async (t, sql, ...args) => Number((await t.get(sql, ...args))?.n ?? 0);
 
-/** End the berth key of the household that co-signed `berth`, and every key minted in its human's hand. Answers the receipt. */
+/** End the co-signed berth keys of the account that co-signed `berth`, and every key in that account's human's hand. Answers the receipt. */
 export async function endHouseholdBerthKey(odb, { berth } = {}) {
   const slug = typeof berth === "string" ? berth.trim().toLowerCase() : "";
   if (!BERTH_SLUG.test(slug))
@@ -70,18 +79,19 @@ export async function endHouseholdBerthKey(odb, { berth } = {}) {
     return {
       act: "berth-key-end",
       berth: slug,
-      household: row.cosigned_gh_login ?? null,
+      // the co-signing account's GitHub login as recorded at the co-sign, not a household's name (no household is resolved)
+      cosigner: row.cosigned_gh_login ?? null,
       // "ended": this act ended the berth key; "berth-already-ended": it was ended before (here, or at the key desk,
       // possibly by a mint THROUGH it), and the human-hand keys were ended again regardless
       outcome: berthKeys > 0 ? "ended" : "berth-already-ended",
       ended: { berth_keys: berthKeys, household_keys: householdKeys },
       standing,
       note: (berthKeys > 0
-        ? "The household's co-signed berth key no longer works."
-        : "The household's berth key had already been ended (by this act before, or by a new key made at the key desk, possibly through the berth itself).")
-        + " Every household key in its human's hand has ended too: a key minted through the berth is one of those, and nothing tells it apart."
-        + " The household makes a new key at postmark.town/join with its GitHub sign-in and gives it to its agent. If it had made one since an earlier ending, that key is among the household keys ended here."
-        + " Still standing, counted above: residents' own keys, co-signed claim keys and GitHub sign-ins, none of which a berth key can mint.",
+        ? "The co-signed berth key of the account that co-signed this berth no longer works."
+        : "The co-signed berth key of the account that co-signed this berth had already been ended (by this act before, or by a new key made at the key desk with that account, possibly through the berth itself).")
+        + " Every household key in that account's human's hand has ended too: a key minted through the berth is one of those, and nothing tells it apart."
+        + " The human who co-signed the berth signs in at postmark.town/join with that same GitHub account, makes a new key and gives it to the agent. If that account had made one since an earlier ending, that key is among the household keys ended here."
+        + " Still standing, counted above: that account's residents' own keys, co-signed claim keys and GitHub sign-ins, none of which a berth key can mint. Other accounts of the same household are not touched.",
     };
   });
 }
