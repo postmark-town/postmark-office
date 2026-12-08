@@ -307,10 +307,15 @@ test("5 · --dry prints what it would amend and raise, and writes nothing", asyn
   assert.deepEqual(fileOf(dir).candidates, ["default"]);
   assert.equal(existsSync(owed), false);
   assert.equal((await amends(dir)).length, 0, "a dry run makes no act");
-  assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir)], process.env), 4, "the command's --dry is the same run");
+  assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir), "--today", DAY], process.env), 4, "the command's --dry is the same run");
   assert.equal(await main([], process.env), 2, "no --town is the usage");
+  for (const bad of ["2026-13-40", "2026-02-30", "12-02-2026", ""]) {
+    assert.equal(await main(["--town", dir, "--dry", "--topic", topicOf(dir), "--today", bad], process.env), 2, `--today "${bad}" is the usage error`);
+  }
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "a bad --today wrote nothing");
+  assert.equal(existsSync(owed), false, "a bad --today raised no row");
   // the command itself, as the box's read before install runs it (a child process over the same clone)
-  const child = spawnSync(process.execPath, [join(ROOT, "deploy", "hearth-joins.mjs"), "--town", dir, "--dry", "--topic", topicOf(dir)], { encoding: "utf8", cwd: ROOT, env: process.env });
+  const child = spawnSync(process.execPath, [join(ROOT, "deploy", "hearth-joins.mjs"), "--town", dir, "--dry", "--topic", topicOf(dir), "--today", DAY], { encoding: "utf8", cwd: ROOT, env: process.env });
   assert.equal(child.status, 4, child.stderr);
   assert.match(child.stdout, /DRY: would amend postmark-pen\/ballot-hearth-default-\d+ as office's hand, adding 1 choice\(s\) at the end: ember/);
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "the child wrote nothing either");
