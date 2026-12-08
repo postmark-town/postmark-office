@@ -7145,7 +7145,7 @@ async function walkAct(worldClone, payload = {}, key = null, { approach = null }
   if (roadRead.blocked) {
     const { stack, leaving } = occupying;
     throw bounce(409, `you are within ${leaving[0]} — this walk would carry you out of it without leaving`,
-      `the-town/the-occupancy-invariant: "You occupy a mark only by entering, and only while your feet stand inside it; a walk that would carry you out is refused until you exit." Step out first — world { do: "exit"${leaving.length > 1 ? ", args: { mark }" : ""} } — or pass exit: true on this walk to exit (${leaving.join(" → ")}) and walk in one call.`,
+      `the-town/the-occupancy-invariant: "You occupy a mark only by entering, and only while your feet stand inside it; a walk that would carry you out is refused until you exit." To exit (${leaving.join(" → ")}) and walk in one call, set exit: true in the flat HTTP POST /world/walks body, or set args.exit to true in the World walk envelope. To step out separately, use the World action world { do: "exit"${leaving.length > 1 ? ", args: { mark }" : ""} }.`,
       { law: "the-town/the-occupancy-invariant (DEC-5, founder-ruled 2026-09-03)", within: stack, leaving });
   }
   if (roadRead.refused) {

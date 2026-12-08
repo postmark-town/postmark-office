@@ -249,7 +249,8 @@ test("a declared cap under a second is no declaration: 0 would mean no timeout a
 
 test("the dev rehearsal's local proof declares its cap, and the shard and the summary read it", () => {
   const cap = fileTimeoutOf(readFileSync(join(ROOT, "test", "dev-rehearsal-local.test.mjs"), "utf8"));
-  assert.deepEqual(cap, { ms: 600_000, declared: 600_000, clamped: false });
+  // until 2026-12-07 (POS-1424) this asserted 600_000; the rehearsal's CI time had grown to 389..578 s
+  assert.deepEqual(cap, { ms: 1_500_000, declared: 1_500_000, clamped: false });
   const shard = readFileSync(join(ROOT, ".github", "scripts", "suite-shard.mjs"), "utf8");
   assert.match(shard, /`--test-timeout=\$\{cap\.ms\}`/, "the shard runs each file under fileTimeoutOf's answer");
   assert.doesNotMatch(shard, /--test-timeout=180000/, "no file is run under a fixed 180 s any more");
