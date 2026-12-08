@@ -64,9 +64,9 @@ name: Office suite (sharded)
 
 on:
   pull_request:
-    branches: [main, "train/**"]
+    branches: [main, "train/**", "project/**"]
   push:
-    branches: [main, "train/**"]
+    branches: [main, "train/**", "project/**"]
   workflow_dispatch:
 
 permissions:
