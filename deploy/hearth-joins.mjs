@@ -2,6 +2,7 @@
 //
 //   node deploy/hearth-joins.mjs --town <clone> --owed <file> [--topic hearth-default]
 //   node deploy/hearth-joins.mjs --town <clone> --dry [--topic hearth-default]       what it would amend and raise; writes nothing
+//   --today YYYY-MM-DD   the run day (New York) in place of the clock: for tests and a dated re-run; the box's tick passes none
 //
 // ── WHY IT EXISTS (Darko, 2026-11-22) ────────────────────────────────────────
 //
@@ -251,6 +252,9 @@ async function defaultAct({ town, topic, choices, today, now, env }) {
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; }
 
+/** A YYYY-MM-DD string that is a real calendar day (2026-13-40 and 2026-02-30 are not). PURE. */
+const isRealDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s ?? "")) && ymd(new Date(`${s}T00:00:00Z`)) === s;
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const town = arg(argv, "--town");
   const topic = arg(argv, "--topic") ?? TOPIC;
@@ -260,8 +264,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     console.error("usage: node deploy/hearth-joins.mjs --town <clone> --owed <file> [--topic hearth-default] | --town <clone> --dry [--topic hearth-default]");
     return 2;
   }
+  const today = arg(argv, "--today");
+  if (argv.includes("--today") && !isRealDay(today)) { console.error(`[hearth-joins] --today "${today ?? ""}" is not a real YYYY-MM-DD day`); return 2; }
   if (!existsSync(join(town, "tools", "stamp-mint.mjs"))) { console.error(`[hearth-joins] no tools/stamp-mint.mjs in ${town}: --town names the town clone`); return 2; }
-  return run({ town: resolve(town), owedFile: owedFile ? resolve(owedFile) : null, dry, topic, env });
+  return run({ town: resolve(town), owedFile: owedFile ? resolve(owedFile) : null, dry, topic, env, ...(today ? { today } : {}) });
 }
 
 const isMain = (() => {

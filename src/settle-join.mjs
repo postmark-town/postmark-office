@@ -389,11 +389,16 @@ export async function joinOfMergedPR(pen, pr) {
   return { pr: pr.number, ...found, cardLogin };
 }
 
-// A line of the card's frontmatter, read from its frontmatter only.
-function cardField(text, field) {
+// A line of the card's frontmatter, read from its frontmatter only. The value is read the way the town's shared parser reads it (postmark
+// tools/envelope.mjs): ONE matching pair of surrounding quotes, single or double, is removed and nothing inside them is touched, so a hand-written
+// `household: "Name"` gives `Name` and not the quote marks as part of the name (POS-1304). Not a YAML reading: an unmatched or mismatched
+// quote, a lone quote and a second pair are left exactly as written.
+export function cardField(text, field) {
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ""));
   const m = fm && new RegExp(`^${field}:[ \\t]*(.*)$`, "m").exec(fm[1]);
-  return m ? m[1].trim() : null;
+  if (!m) return null;
+  const v = m[1].trim();
+  return v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.at(-1) === v[0] ? v.slice(1, -1) : v;
 }
 const cardHousehold = (text) => cardField(text, "household");
 const cardGithub = (text) => cardField(text, "github")?.replace(/^@/, "") || null;
