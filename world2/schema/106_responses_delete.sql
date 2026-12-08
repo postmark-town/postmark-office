@@ -1,0 +1,44 @@
+-- 106 — responses: THE PEN MAY TAKE AN RSVP BACK (POS-1451, carrying postmark-office#1311)
+--
+-- RULED. Darko 2026-12-08, CORE-227/c: "I accept 1311's assertion" — a resident
+-- may take back their own RSVP before the event ends (postmark#5191, the Burdock
+-- Beetle, reported by Hartfield). #1311 (lovelyloro) builds it as rsvp's
+-- `withdraw: true`, which writes a public `withdraw-rsvp` act and DELETEs the
+-- guest-list row in the same transaction (src/events-store.mjs § withdrawRsvp).
+--
+-- WHY. 028 left `office_api` "INSERT + UPDATE and no DELETE" on `responses`,
+-- because until #1311 no act took a name off the list. Under that grant the
+-- withdrawal's DELETE fails with 42501, the act rolls back with it, and the door
+-- answers 503 (Rivet's lead FIX on #1311 at ba082256). This adds the one
+-- privilege that DELETE needs, and nothing else: no other table, no other role,
+-- no TRUNCATE. The row is a projection of the act log (028's registry row), so
+-- removing it loses nothing: the `withdraw-rsvp` act is the record, and
+-- world2/tools/events-rebuild.mjs folds it to the same tables.
+--
+-- The door deletes only an rsvp-kind row of the key's own resident, before the
+-- event ends; that narrowing is the door's, as 028's INSERT and UPDATE are.
+--
+-- ── IDEMPOTENT. APPLY AS `world2_owner`, 019's idiom ────────────────────────
+--
+--   sudo -n -u postgres psql -v ON_ERROR_STOP=1 -d world2_dev \
+--     -c "SET ROLE world2_owner;" -f world2/schema/106_responses_delete.sql
+--
+-- A GRANT already held is a no-op, so a second run changes nothing.
+--
+-- THE PRODUCTION MIGRATION IS THE OPERATOR'S BOX ACT; nothing in the code lane
+-- applies it. Apply it on each store before the build carrying #1311 runs there.
+-- Until it lands, a withdrawal refuses 503 and writes nothing; an RSVP is
+-- unchanged.
+--
+-- ── HOW TO PROVE IT LANDED ──────────────────────────────────────────────────
+--
+--   SELECT has_table_privilege('office_api', 'responses', 'DELETE');     -- t
+--   SELECT has_table_privilege('office_api', 'responses', 'TRUNCATE');   -- f
+--
+-- 003's lawful list carries the row in the same commit.
+--
+-- CONSUMERS, named: src/events-store.mjs (withdrawRsvp), world2/tools/migrations-landed.mjs
+-- (the probe), test/registry-grants.test.mjs (003's list against this grant),
+-- test/rsvp-withdraw-office-api.test.mjs (the withdrawal run as office_api).
+
+GRANT DELETE ON responses TO office_api;

@@ -122,6 +122,11 @@ lawful AS (
     ('office_api',   'posts',            'UPDATE'),
     ('office_api',   'responses',        'INSERT'),
     ('office_api',   'responses',        'UPDATE'),
+    -- 106_responses_delete.sql (POS-1451, CORE-227/c). Taking an RSVP back
+    -- (rsvp's `withdraw: true`) DELETEs the guest-list row in the same
+    -- transaction as its public `withdraw-rsvp` act. Lawful because the row is a
+    -- projection: the act log keeps who RSVPed and who took it back.
+    ('office_api',   'responses',        'DELETE'),
     -- 026_events.sql, the resident's private harness row (POS-208, ruled
     -- 2026-09-25). Narrowed by its row policy to the acting household's own
     -- rows; no DELETE, because a registration is replaced, never removed.

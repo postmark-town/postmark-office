@@ -162,6 +162,8 @@ export const LANDED = {
   "097_town_discovery.sql":        { probe: `${rel("town_discovery_chunks")} AND ${rel("town_letter_edges")} AND ${rel("town_letter_edges_walk")} AND EXISTS (SELECT 1 FROM registry WHERE object = 'town_letter_edges')` },
   // 101 (POS-721, small; carried by POS-1131; was 091, then 098, until 098–100 landed first): the household's human's town name, short line and pronouns, on its row.
   "101_household_human_profile.sql": { probe: `${col("households", "human_profile")} AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'households_human_profile_shape')` },
+  // 106 (POS-1451, carrying #1311): office_api may DELETE a guest-list row, which taking an RSVP back does (the file's only statement).
+  "106_responses_delete.sql": { probe: "has_table_privilege('office_api', 'responses', 'DELETE')" },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */
