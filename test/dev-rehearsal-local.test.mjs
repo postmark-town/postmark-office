@@ -20,17 +20,22 @@
 // its ground in the preflight, and this run claims, clears and settles there.
 //
 // In CI it runs under its own cap (.github/scripts/suite-lib.mjs § a file's own
-// cap): about 3× its measured CI time (169 s on 10-09 before the whole crossing
-// came in, past 180 s after). Raise it when the rehearsal's chain grows.
-// suite-file-timeout: 600000
+// cap): about 3× its measured CI time. Measured on CI on 2026-12-07 (POS-1424, five
+// office suite runs): 389 to 578 s, a median near 480 s (it was 169 s on 10-09, before the
+// whole crossing came in). 3× is about 1,440 s, so it declares the most the suite allows,
+// FILE_CAP_MS (25 min). The deadline report below follows this declared cap.
+// Raise it when the rehearsal's chain grows.
+// suite-file-timeout: 1500000
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 
 import { localDevTarget } from "./helpers/dev-target.mjs";
 import { join } from "node:path";
-import { appendFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PROD_DB, groundOf, groundTakenIn, mistsSafeBox, runRehearsal, renderReport, storeClients, targetFromFiles } from "../tools/dev-rehearsal.mjs";
@@ -38,9 +43,107 @@ import { OVERLAP } from "../world2/tools/overlap.mjs";
 import { boxOf } from "../world2/tools/seed-import.mjs";
 import { publishedSkeleton } from "../src/world-branches.mjs";
 
+// WHERE DID IT STOP? (POS-1424). The file's cap is node's, outside this process: a run that outlasts it is killed
+// and says only "timed out", so a hang and a slow run read the same (Office #1330, run 47619975591, both attempts).
+// This block keeps, in memory, the last step the rehearsal entered, the last it completed (both read off the
+// rehearsal's own log lines), the phase, and every child command still running (the child_process calls the
+// rehearsal and its helpers make, seen at the seam), and says them:
+//   - 15 s before the cap, from a worker thread, to stderr and the CI step summary. A worker, because the
+//     rehearsal runs sync git calls (execFileSync) and a hung one blocks this thread's timers;
+//   - 3 s before the cap, in CI only, as the failure of the end-to-end test, so the message carries it.
+// It reads and reports; it changes no step, no assertion and no cap. The one edge: in CI a run that would have
+// passed in the last 3 s of its cap now fails 3 s early, with this report (measured CI time is about 3 min).
+// DEV_REHEARSAL_DIAG_CAP_MS stands in for the declared cap, to prove the report fires on a short one.
+function renderDiag(st, startedAt, capMs, now, who) {
+  const s = (ms) => `${Math.round(ms / 100) / 10} s`;
+  const out = [`dev-rehearsal-local DEADLINE (${who}): last entered ${st.entered ? st.entered.id : "none"}, last completed ${st.completed ? `${st.completed.id} ${st.completed.verdict}` : "none"}, ${st.children.length} child command(s) outstanding, ${s(now - startedAt)} into a ${s(capMs)} cap`];
+  out.push(`  phase: ${st.phase}`);
+  out.push(`  last step entered:   ${st.entered ? `${st.entered.id} (${st.entered.title}), entered at +${s(st.entered.at - startedAt)}, running ${s(now - st.entered.at)}` : "none (no step was entered)"}`);
+  out.push(`  last step completed: ${st.completed ? `${st.completed.id} ${st.completed.verdict} in ${s(st.completed.ms)}, at +${s(st.completed.at - startedAt)}` : "none"}`);
+  out.push(`  outstanding child commands: ${st.children.length}`);
+  for (const c of st.children) out.push(`    ${c.sync ? "SYNC call, blocking this thread" : `pid ${c.pid}`}, running ${s(now - c.since)}: ${c.cmd}`);
+  return out.join("\n");
+}
+function watchdogMain() {
+  const { workerData, parentPort } = require("node:worker_threads");
+  const fs = require("node:fs");
+  let st = workerData.state;
+  let timer = null;
+  parentPort.on("message", (m) => { if (m === "stop") { clearTimeout(timer); parentPort.close(); } else st = m; });
+  timer = setTimeout(() => {
+    const text = renderDiag(st, workerData.startedAt, workerData.capMs, Date.now(), "worker, 15 s before the cap");
+    try { fs.writeSync(2, `${text}\n`); } catch { /* stderr gone */ }
+    if (workerData.summary) try { fs.appendFileSync(workerData.summary, `\n### dev-rehearsal-local: deadline report\n\n~~~\n${text}\n~~~\n`); } catch { /* the stderr line stands */ }
+  }, Math.max(0, workerData.startedAt + workerData.capMs - 15_000 - Date.now()));
+}
+const diag = (() => {
+  const startedAt = Date.now() - Math.round(process.uptime() * 1000);
+  const override = Number(process.env.DEV_REHEARSAL_DIAG_CAP_MS) || null;
+  const header = /^\s*\/\/\s*suite-file-timeout:\s*(\d+)\s*$/m.exec(readFileSync(fileURLToPath(import.meta.url), "utf8"));
+  const capMs = override ?? (header ? Number(header[1]) : 180_000);
+  const st = { phase: "the file was loaded", entered: null, completed: null };
+  const live = new Map();
+  const snapshot = () => ({ ...st, children: [...live.values()] });
+  let worker = null;
+  try {
+    worker = new Worker(`const renderDiag = ${renderDiag.toString()};\n(${watchdogMain.toString()})();`, { eval: true, workerData: { state: snapshot(), startedAt, capMs, summary: process.env.GITHUB_STEP_SUMMARY ?? null } });
+    worker.unref();
+    worker.on("error", () => { worker = null; });
+  } catch { worker = null; /* no watchdog; the test-side deadline below still runs */ }
+  const post = () => { try { worker?.postMessage(snapshot()); } catch { /* worker gone */ } };
+  // the seam: every child command the rehearsal, dev-target and the store helpers start goes through
+  // these three, and the named imports of node:child_process follow syncBuiltinESMExports()
+  const real = { spawn: childProcess.spawn, spawnSync: childProcess.spawnSync, execFileSync: childProcess.execFileSync };
+  const cmdOf = (file, args) => [file, ...(Array.isArray(args) ? args : [])].join(" ").slice(0, 240);
+  let seq = 0;
+  childProcess.spawn = function (...a) {
+    const child = real.spawn.apply(this, a);
+    if (child && child.pid) {
+      const key = `p${child.pid}`;
+      live.set(key, { cmd: cmdOf(a[0], a[1]), pid: child.pid, since: Date.now(), sync: false });
+      child.once("exit", () => { live.delete(key); post(); });
+      post();
+    }
+    return child;
+  };
+  for (const name of ["spawnSync", "execFileSync"]) {
+    childProcess[name] = function (...a) {
+      const key = `s${++seq}`;
+      live.set(key, { cmd: cmdOf(a[0], a[1]), pid: null, since: Date.now(), sync: true });
+      post();
+      try { return real[name].apply(this, a); } finally { live.delete(key); post(); }
+    };
+  }
+  syncBuiltinESMExports();
+  return {
+    phase(name) { st.phase = name; post(); },
+    /** One line of the rehearsal's own log: "· <id>: <title>" enters a step, "  green (<s> s)" or "  RED (<s> s)" completes it. */
+    line(l) {
+      const e = /^· (\S+): (.*)$/.exec(l);
+      if (e) { st.entered = { id: e[1], title: e[2], at: Date.now() }; st.phase = `step ${e[1]}`; post(); return; }
+      const d = /^ {2}(green|RED) \(([\d.]+) s\)/.exec(l);
+      if (d && st.entered) { st.completed = { id: st.entered.id, verdict: d[1], ms: Number(d[2]) * 1000, at: Date.now() }; post(); }
+    },
+    /** In CI (or under the override): a promise that rejects with the report 3 s before the cap. Elsewhere it never settles. */
+    deadline() {
+      if (!(process.env.GITHUB_ACTIONS || override)) return { promise: new Promise(() => {}), cancel() {} };
+      let timer;
+      const promise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(renderDiag(snapshot(), startedAt, capMs, Date.now(), "the test's own deadline, 3 s before the cap"))), Math.max(0, startedAt + capMs - 3000 - Date.now()));
+      });
+      return { promise, cancel: () => clearTimeout(timer) };
+    },
+    stop() { try { worker?.postMessage("stop"); } catch { /* worker gone */ } },
+  };
+})();
+
 let dev;
-before(async () => { dev = await localDevTarget({ mistsAtLastKeyframe: true }); }, { timeout: 20 * 60_000 });
-after(async () => { await dev?.stop(); });
+before(async () => {
+  diag.phase("before(): localDevTarget (the store, the scratch clones, hydrate, the office boot)");
+  dev = await localDevTarget({ mistsAtLastKeyframe: true });
+  diag.phase("before() done");
+}, { timeout: 20 * 60_000 });
+after(async () => { try { await dev?.stop(); } finally { diag.stop(); } });
 
 const target = (extra = {}) => ({ ...targetFromFiles({ envFile: dev.envFile, rolesFile: dev.rolesFile, office: dev.officeBase, prodPubKey: dev.prodKey, pinsDir: dev.pinsDir }), ...extra });
 
@@ -93,7 +196,11 @@ test("one crossing, end to end, through the dev office's doors, the Mists at the
   // the sandbox step reads CI's verdict for the carried sha; this stand-in hands it one, and
   // test/dev-rehearsal.test.mjs drives the real lookup's every answer
   const sandboxVerdict = async (sha) => ({ runs: 1, status: "completed", conclusion: "success", url: "(the local stand-in's verdict)", head_sha: sha });
-  const r = await runRehearsal(target({ sandboxVerdict }), { log: (l) => lines.push(l) });
+  diag.phase("test: the one crossing");
+  const deadline = diag.deadline();
+  let r;
+  try { r = await Promise.race([runRehearsal(target({ sandboxVerdict }), { log: (l) => { lines.push(l); diag.line(l); } }), deadline.promise]); }
+  finally { deadline.cancel(); }
   const text = renderReport(r);
   // ON FAILURE, THE REPORT GOES TO THE STEP SUMMARY TOO (POS-746): a test's own output lands only in its
   // shard's artifact, which a rerun replaces, so a red step was lost once. CI's step summary is kept per

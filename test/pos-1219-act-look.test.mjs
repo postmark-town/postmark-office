@@ -28,8 +28,9 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { newTiming, runTiming, timingLine } from "../src/read-timing.mjs";
 
@@ -105,9 +106,23 @@ export function openYourEyes(state, world) {
   return { fov, radial, tell: () => "you see the fixture" };
 }
 export function investigate() { return null; }
+export const enter = () => { throw new Error("the walk fixture should not enter"); };
+export const pointWithinMark = (pt, mark) => pointInRect(pt.x, pt.y, rect(mark));
 `);
 put("tools/world-build.mjs", `export function assembleWorld({ worldState, skeleton }) { return { ...worldState, skeleton }; }`);
-put("tools/walk.mjs", `export function parseWalkLedger() { return { departures: [] }; }`);
+put("tools/walk.mjs", `
+export function parseWalkLedger() { return { departures: [] }; }
+export const currentDeparture = () => null;
+export const fractionalCrossing = () => 1;
+`);
+put("tools/water.mjs", `export const crossingsOnSegment = () => [];`);
+put("tools/enter-exit.mjs", `
+export const stampAt = (at) => at;
+export const parseEnterExitLedger = () => ({ acts: [] });
+export const occupancyAt = () => new Map([
+  ["gamma", ["the-town/let-there-be-light", "the-town/sound"]],
+]);
+`);
 put("tools/where-is.mjs", `
 export const NOWHERE = Object.freeze({ x: null, y: null, placed: false, source: null, mark_id: null });
 const HOMES = { beta: { x: 40000, y: 40000, mark_id: null }, gamma: { x: -880, y: -750, mark_id: null } };
@@ -141,6 +156,7 @@ const { SCHEMA } = await import("../src/world-store.mjs");
 const W = await import("./helpers/world-rows.mjs");
 W.publishWorld(join(repo, "apex-world.db"));
 const { worldApex, __setActLookCallerForTest, __actLookReadForTest, __setWalkHandlerForTest } = await import("../src/world-apex.mjs");
+const { walkViaOffice } = await import("../src/world.mjs");
 const { workerCallable } = await import("../src/read-workers.mjs");
 process.env.WORLD_APEX = "1";
 after(() => { delete process.env.WORLD_APEX; __setActLookCallerForTest(null); });
@@ -383,6 +399,47 @@ const walkSeen = async (args, key) => {
   } finally { __setWalkHandlerForTest(null); __setActLookCallerForTest(null); }
 };
 after(() => __setWalkHandlerForTest(null));
+
+test("#5140 · flat HTTP and the World envelope label the same occupancy refusal", { timeout: 5000 }, async (t) => {
+  // Lift the actual REST route as in act-law-synthetic.test.mjs. Stub the HTTP
+  // plumbing and law freshness check, but call the real walk handler.
+  const server = readFileSync(new URL("../src/server.mjs", import.meta.url), "utf8");
+  const start = server.indexOf('if (req.method === "POST" && path === "/world/walks")');
+  const end = server.indexOf("// POST /world/notes", start);
+  assert.ok(start >= 0 && end > start);
+  const flatWalk = runInNewContext(`(function route(req, res, key, path) {
+    ${server.slice(start, end)}
+  })`, {
+    readJsonBody: async (req) => JSON.stringify(req.body),
+    judgeOrBounce: (_res, _route, fields) => ({ fields }),
+    lawMovedRefused: async () => false,
+    WORLD_CLONE: repo,
+    walkViaOffice,
+    j: (res, code, body) => res.resolve({ code, ...body }),
+    bounce: (res, code, defect, hint) => res.resolve({ code, defect, hint }),
+    bounceFault: (res, _message, error) => res.reject(error),
+    isBodyTooLarge: () => false,
+  });
+  for (const [x, leaving, exitAction] of [
+    [0, ["the-town/sound"], 'world { do: "exit" }'],
+    [60_000, ["the-town/sound", FRAME], 'world { do: "exit", args: { mark } }'],
+  ]) {
+    const args = { x, y: 0 };
+    const flat = await new Promise((resolve, reject) => {
+      flatWalk({ method: "POST", body: args }, { resolve, reject }, KEY_GAMMA, "/world/walks");
+    });
+    const { out: envelope } = await control({ do: "walk", args }, KEY_GAMMA);
+    for (const [door, response] of [["flat HTTP", flat], ["World envelope", envelope]]) {
+      await t.test(`${door} · leaving ${leaving.length} mark(s)`, () => {
+        assert.equal(response.code, 409, JSON.stringify(response));
+        assert.match(response.defect, /you are within the-town\/sound/);
+        assert.ok(response.hint.includes(`(${leaving.join(" → ")})`), response.hint);
+        assert.match(response.hint, /set exit: true in the flat HTTP POST \/world\/walks body, or set args\.exit to true in the World walk envelope/);
+        assert.ok(response.hint.endsWith(`use the World action ${exitAction}.`), response.hint);
+      });
+    }
+  }
+});
 
 test("POS-1360 · a walk with the allowed handle at the top level beside do is handed to the walk door as THAT resident, to THAT destination", async () => {
   const { out, got } = await walkSeen({ do: "walk", handle: "beta", args: { x: 40010, y: 40020 } }, KEY_TWO);
