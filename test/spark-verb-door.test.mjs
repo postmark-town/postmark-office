@@ -127,3 +127,77 @@ test("D4 · a parent never reaches the door; a spark the World's rule refuses is
   await assert.rejects(verb(fields({ experienced_until: "2026-11-19T10:00:00.000Z" })), (e) => e?.code === 422 && /is before experienced_at/.test(e.defect));
   assert.equal(await actsCount(), before, "nothing was written");
 });
+
+// ── THE FLAT ENTRY IS LEAVE-MARK (POS-1474; Jetto's authenticated condition on POS-1474, 9 December) ───────────────────────────────────
+// Before POS-1475's word, residents can already make a spark by hand with leave-mark (kind spark), under leave-mark's own law. The flat world_spark
+// is acceptable only as that same act with the machinery filled in: same key, same holder, same ground, same footing, same draft/publication law.
+// These drive the ACTUAL flat entry (callWorldTool("world_spark"), what the MCP door dispatches) against the actual leave-mark entry
+// (callWorldTool("world_leave_mark")) on the real store, and compare what each answers or refuses, and what each wrote.
+const toolCall = async (name, args) => {
+  const { callWorldTool } = await import("../src/world.mjs");
+  try { return { ok: await callWorldTool(name, args, KEY) }; } catch (e) { return { refused: { code: e?.code, defect: String(e?.defect ?? e?.message ?? e) } }; }
+};
+const hand = (f, slug, extra = {}) => ({ handle: f.handle, kind: "spark", slug, body: f.recounting, at: f.at, extent: { w: 120, h: 120 },
+  properties: { recounting: f.recounting, experienced_at: f.experienced_at }, ...extra });
+
+test("POS-1474 · FLAT PARITY · WRONG HOLDER: a handle the key does not hold is refused by the flat entry exactly as leave-mark refuses it, and nothing is written", { skip: SKIP }, async () => {
+  await sparkLaw();
+  const before = await actsCount();
+  const f = fields({ handle: "someone-else" });
+  const viaFlat = await toolCall("world_spark", f);
+  const viaHand = await toolCall("world_leave_mark", hand(f, "wrong-holder"));
+  assert.ok(viaHand.refused, `leave-mark refuses it: ${JSON.stringify(viaHand).slice(0, 200)}`);
+  assert.deepEqual(viaFlat, viaHand, "the same code and the same words");
+  assert.equal(viaFlat.refused.code, 403);
+  assert.equal(await actsCount(), before, "neither wrote anything");
+});
+
+test("POS-1474 · FLAT PARITY · A PARENT: a parent named at the flat entry never reaches the writer, as leave-mark refuses a spark's parent; parent_spark is lawful and stays the maker's own link", { skip: SKIP }, async () => {
+  await sparkLaw();
+  const before = await actsCount();
+  // A PARENT. leave-mark refuses a spark's parent_id where it travels as a PROPERTY (422 "parent_id is the record's own field, not a property of spark"); the
+  // flat entry refuses a parent_id (and a parent) by name before the writer, so none can reach it. Both refuse, with the same code, and nothing is written.
+  {
+    const f = fields({ parent_id: "spark-fixture/elsewhere" });
+    const viaFlat = await toolCall("world_spark", f);
+    const viaHand = await toolCall("world_leave_mark", hand(f, "parent-id", { properties: { recounting: f.recounting, experienced_at: f.experienced_at, parent_id: "spark-fixture/elsewhere" } }));
+    assert.ok(viaHand.refused, `leave-mark refuses a spark's parent_id property: ${JSON.stringify(viaHand).slice(0, 200)}`);
+    assert.ok(viaFlat.refused, "the flat entry refuses it too");
+    assert.equal(viaFlat.refused.code, viaHand.refused.code, "the same code");
+    assert.match(viaFlat.refused.defect, /parent_id/);
+    assert.match(viaHand.refused.defect, /parent_id/);
+  }
+  assert.equal(await actsCount(), before, "nothing was written either way");
+  // DISCLOSED, not mirrored: this leave-mark takes a spark whose TOP-LEVEL parent_id / parent rides beside the properties, and files it (the spark's own record
+  // then carries that parent_id); the flat entry refuses both by name ("a spark is never anchored"). The flat entry is the stricter of the two: it lets through
+  // nothing that leave-mark refuses.
+  for (const k of ["parent_id", "parent"]) {
+    const stricter = await toolCall("world_spark", fields({ [k]: "spark-fixture/elsewhere" }));
+    assert.ok(stricter.refused && stricter.refused.code === 422 && new RegExp(k).test(stricter.refused.defect), `${k}: refused by the flat entry`);
+  }
+  assert.equal(await actsCount(), before, "and nothing was written by those either");
+  // parent_spark is the maker's own link to another spark: it passes through as a property, and is not the containment parent
+  const g = fields({ preview: true, parent_spark: "spark-fixture/the-first" });
+  const { spark: block, ...flatAnswer } = (await toolCall("world_spark", g)).ok;
+  assert.equal(block.leave_mark.args.properties.parent_spark, "spark-fixture/the-first");
+  assert.equal("parent" in block.leave_mark.args, false, "no parent: field is sent");
+  const direct = (await toolCall("world_leave_mark", hand(g, block.leave_mark.args.slug, { preview: true, properties: { ...block.leave_mark.args.properties } }))).ok;
+  assert.deepEqual(timeless(flatAnswer), timeless(direct), "the same door, the same answer");
+  assert.notEqual(flatAnswer.parent, "spark-fixture/the-first", "the answer's own parent is the ground it stands in, never the spark link");
+});
+
+// THE GROUND CASE, AS IT ACTUALLY STANDS. leave-mark's own law has NO ground refusal for a spark at a point of the maker's own (a spark is neither sited
+// nor anchored; the party's parcel answers its holder's welcomed/neutral/opposed later, not at the door), so there is no refusal to mirror for "out-of-reach
+// ground". The parity that holds, and is pinned here, is that the flat entry judges ground exactly as leave-mark does: a point on another household's parcel,
+// one far outside the town and one in the far Mists region get the very same answer from both entries.
+test("POS-1474 · FLAT PARITY · GROUND: another household's parcel, a point far outside the town and one far in the Mists are judged by the flat entry exactly as by leave-mark (no refusal exists for either to give)", { skip: SKIP }, async () => {
+  await sparkLaw();
+  for (const [label, at] of [["a foreign parcel", { x: 1450, y: 1080 }], ["far outside", { x: 1e9, y: 0 }], ["the far Mists", { x: -95575, y: -96832 }]]) {
+    const f = fields({ at, preview: true });
+    const flatRes = await toolCall("world_spark", f);
+    assert.ok(flatRes.ok, `${label}: ${JSON.stringify(flatRes).slice(0, 200)}`);
+    const { spark: block, ...flatAnswer } = flatRes.ok;
+    const viaHand = await toolCall("world_leave_mark", hand(f, block.leave_mark.args.slug, { preview: true }));
+    assert.deepEqual({ ok: timeless(flatAnswer) }, { ok: timeless(viaHand.ok) }, `${label}: the same answer from both entries`);
+  }
+});

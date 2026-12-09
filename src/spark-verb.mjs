@@ -70,7 +70,10 @@ const fail = (code, defect, hint) => Object.assign(new Error(defect), { code, de
 const NOTHING = "Nothing was written.";
 const has = (v) => v !== undefined && v !== null && !(typeof v === "string" && v.trim() === "");
 const iso = (v) => new Date(typeof v === "number" ? v : Date.parse(v)).toISOString();
-const point = (at) => at && typeof at === "object" && Number.isFinite(Number(at.x)) && Number.isFinite(Number(at.y)) ? { x: Number(at.x), y: Number(at.y) } : null;
+// A POINT IS TWO FINITE NUMBERS AS WRITTEN (World LOGOS § The spark; tools/spark.mjs: "never coerced"): null, false, "" and "5" are not coordinates, and
+// Number() would have made the first three zero before leave-mark could see the mistake. A legitimate 0 stays 0.
+const num = (v) => typeof v === "number" && Number.isFinite(v);
+const point = (at) => at && typeof at === "object" && !Array.isArray(at) && num(at.x) && num(at.y) ? { x: at.x, y: at.y } : null;
 /** A say's act number from a number or a string of digits, or null. */
 const actNumber = (v) => {
   const n = typeof v === "number" ? v : /^\d{1,15}$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : NaN;
@@ -90,13 +93,18 @@ const actNumber = (v) => {
  */
 function fillInterval(fields, props, filled, { from, to }, whose) {
   const want = { experienced_at: iso(from), ...(to != null ? { experienced_until: iso(to) } : {}) };
+  // a one-say circle has no later end to fill, but World's rule refuses only an end BEFORE the start, so an explicit end at that same instant is lawful
+  const sameEnd = to == null ? want.experienced_at : null;
   for (const k of ["experienced_at", "experienced_until"]) {
     if (!has(fields[k])) continue;
-    if (!(want[k] && Date.parse(fields[k]) === Date.parse(want[k])))
+    const allowed = want[k] ?? (k === "experienced_until" ? sameEnd : undefined);
+    if (!(allowed && Date.parse(fields[k]) === Date.parse(allowed)))
       throw fail(422, `${k} says another moment than ${whose}'s own`,
-        `a spark tied to ${whose} takes its time from it (${want[k] ? `${k} ${want[k]}` : `no ${k}`}); leave ${k} off and it is filled in, or untie the spark to state your own times. ${NOTHING}`);
+        `a spark tied to ${whose} takes its time from it (${allowed ? `${k} ${allowed}` : `no ${k}`}); leave ${k} off and it is filled in, or untie the spark to state your own times. ${NOTHING}`);
   }
   Object.assign(props, want); Object.assign(filled, want);
+  // the same-instant end the maker gave is kept, in the normalized spelling, as the maker's own account of a moment that has no later end
+  if (sameEnd && has(fields.experienced_until)) props.experienced_until = sameEnd;
 }
 
 export function tiePart(fields, { event = null, circle = null, standpoint = null } = {}) {
@@ -229,14 +237,18 @@ async function eventOfOffice(id) {
   }
 }
 
-/** Every say of one circle, from the town's record of conversations (world2-serve § /world2/conversations, ?circle=), page by page. */
-async function circleOfRecord(id) {
-  const { world2Serve, world2ServeEnabled } = await import("./world2-serve.mjs");
-  if (!world2ServeEnabled())
-    throw fail(503, "the town's record of conversations is not read by this office", `so a circle's room and time can't be filled in here. ${NOTHING}`);
-  let after = null, room = null, path = null, first = Infinity, last = -Infinity, pages = 0;
+/**
+ * Every say of one circle, from the town's record of conversations (world2-serve § /world2/conversations, ?circle=), page by page, until
+ * the producer says the subtree has ended (no `next.after`). The law rules no length, age or span cap on a circle, so there is no page
+ * cap here either: a prefix is never read as the whole interval (POS-1474). `pageOf(params)` is the page reader, handed in so a test can
+ * stand a long circle's real pagination control flow in front of it; the office's own is world2Serve's. A cursor that does not advance
+ * would loop for ever, so it is refused as an unreadable record, which is not a cap on how long a circle may be.
+ */
+export async function circleOfRecordWith(id, pageOf) {
+  let after = null, room = null, path = null, first = Infinity, last = -Infinity;
+  const seen = new Set();
   do {
-    const r = await world2Serve("/world2/conversations", new URLSearchParams({ circle: String(id), ...(after != null ? { after: String(after) } : {}) }));
+    const r = await pageOf(new URLSearchParams({ circle: String(id), ...(after != null ? { after: String(after) } : {}) }));
     if (r?.code !== 200) throw fail(r?.code === 422 ? 422 : 503, r?.body?.defect ?? "the record of conversations did not answer", `${r?.body?.hint ?? "ask again shortly"}. ${NOTHING}`);
     const f = r.body?.find;
     if (f?.refused) throw fail(422, f.refused.defect ?? String(f.refused), `${f.refused.hint ?? ""} ${NOTHING}`.trim());
@@ -248,9 +260,20 @@ async function circleOfRecord(id) {
     path ??= page.path;
     for (const l of page.lines ?? []) { const t = Number(l.at_ms); if (Number.isFinite(t)) { first = Math.min(first, t); last = Math.max(last, t); } }
     after = page.next?.after ?? null;
-  } while (after != null && ++pages < 200);
+    if (after != null) {
+      if (seen.has(String(after))) throw fail(503, `circle ${id}'s record did not move on from page ${JSON.stringify(after)}`, `its continuation points back at itself, so the last say can't be reached; ask again shortly. ${NOTHING}`);
+      seen.add(String(after));
+    }
+  } while (after != null);
   if (!room?.extent || !Number.isFinite(first)) throw fail(422, `circle ${id}'s room has no place in the record`, `its says carry no point to take a place from. ${NOTHING}`);
   return { id, room, path, first_ms: first, last_ms: last };
+}
+
+async function circleOfRecord(id) {
+  const { world2Serve, world2ServeEnabled } = await import("./world2-serve.mjs");
+  if (!world2ServeEnabled())
+    throw fail(503, "the town's record of conversations is not read by this office", `so a circle's room and time can't be filled in here. ${NOTHING}`);
+  return circleOfRecordWith(id, (params) => world2Serve("/world2/conversations", params));
 }
 
 /** Is <by>/<slug> already one of the maker's marks, published or a draft? The same two reads leave-mark's own check asks. */

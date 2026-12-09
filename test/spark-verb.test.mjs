@@ -105,8 +105,19 @@ test("POS-1474 · THE TIED INTERVAL IS THE LAW'S: a maker's different time is re
     await assert.rejects(spark({ recounting: "x", ...fields }, r), refusedWith(re), JSON.stringify(fields));
     assert.equal(r.calls.length, 0, `${tie}: nothing reached leave-mark`);
   }
-  // a circle of one say has no end to fill: an explicit end is a different account, refused too
-  await assert.rejects(spark({ recounting: "x", circle: 50101, experienced_until: ENDS }, readers({ circle: { ...CIRCLE, last_ms: CIRCLE.first_ms } })), refusedWith(/experienced_until says another moment/));
+  // a circle of one say has no later end to fill; World refuses only an end BEFORE the start, so an explicit end at that SAME instant is lawful (any
+  // spelling) and a different one is a different account, refused (POS-1474 lead finding 2: the first build refused every explicit end here)
+  const ONE = { ...CIRCLE, last_ms: CIRCLE.first_ms };
+  await assert.rejects(spark({ recounting: "x", circle: 50101, experienced_until: ENDS }, readers({ circle: ONE })), refusedWith(/experienced_until says another moment/));
+  await assert.rejects(spark({ recounting: "x", circle: 50101, experienced_until: "2026-11-14T20:00:00.000Z" }, readers({ circle: ONE })), refusedWith(/experienced_until says another moment/), "an end before the start is still refused");
+  for (const same of ["2026-11-14T20:01:00.000Z", "2026-11-14T20:01:00Z", "2026-11-14T22:01:00+02:00"]) {
+    const one = readers({ circle: ONE });
+    await spark({ recounting: "x", circle: 50101, experienced_until: same }, one);
+    assert.deepEqual([one.calls[0].call.properties.experienced_at, one.calls[0].call.properties.experienced_until], ["2026-11-14T20:01:00.000Z", "2026-11-14T20:01:00.000Z"], `the same instant, spelled ${same}`);
+  }
+  const bare = readers({ circle: ONE });
+  await spark({ recounting: "x", circle: 50101 }, bare);
+  assert.equal("experienced_until" in bare.calls[0].call.properties, false, "and with none sent, none is invented for a one-say circle");
   // the same instants, in other spellings: accepted, and the call carries the law's (normalized) values
   const ok = readers({ event: eventView([ROOM_A]) });
   await spark({ recounting: "x", event: "pica/sorbet-opening", experienced_at: DOORS.replace("Z", "+00:00"), experienced_until: ENDS }, ok);
@@ -158,6 +169,59 @@ test("NEITHER — where the maker stands, on the locked circle; experienced_at i
   await spark({ recounting: "A walk.", experienced_at: "2026-11-20", at: { x: -5, y: 5 } }, r3, { standpoint: { x: 40, y: -12 } });
   assert.deepEqual(r3.calls[0].call.at, { x: -5, y: 5 }, "the maker's own point wins");
   await assert.rejects(spark({ recounting: "A walk." }, readers(), { standpoint: { x: 1, y: 1 } }), refusedWith(/needs experienced_at/));
+});
+
+// POS-1474 lead finding 3: a point is two finite numbers AS WRITTEN (World's spark law: never coerced). Number() had made null, false and "" zero,
+// so a caller's mistake became a spark at the Origin. Numeric zero is a place.
+test("POS-1474 · A POINT IS NUMBERS AS WRITTEN: null, false, an empty string, a numeric string and an array are refused and nothing is delegated; zero is a place", async () => {
+  for (const bad of [{ x: null, y: 5 }, { x: 5, y: null }, { x: false, y: 5 }, { x: "", y: 5 }, { x: "5", y: 6 }, { x: 5 }, { y: 5 }, { x: [], y: 5 }, { x: NaN, y: 1 }, { x: Infinity, y: 1 }, [1, 2], "1,2", 7]) {
+    const r = readers({ event: eventView([ROOM_A]) });
+    await assert.rejects(spark({ recounting: "x", experienced_at: "2026-11-20", at: bad }, r), refusedWith(/at: is \{ x, y \}, two numbers/), JSON.stringify(bad));
+    assert.equal(r.calls.length, 0, `${JSON.stringify(bad)}: nothing reached leave-mark`);
+    const r2 = readers({ event: eventView([ROOM_A]) });
+    await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", at: bad }, r2), refusedWith(/at: is \{ x, y \}, two numbers/), `with an event: ${JSON.stringify(bad)}`);
+    assert.equal(r2.calls.length, 0);
+  }
+  const z = readers();
+  await spark({ recounting: "x", experienced_at: "2026-11-20", at: { x: 0, y: 0 } }, z);
+  assert.deepEqual(z.calls[0].call.at, { x: 0, y: 0 }, "numeric zero is a place");
+  const neg = readers();
+  await spark({ recounting: "x", experienced_at: "2026-11-20", at: { x: -350.5, y: 0 } }, neg);
+  assert.deepEqual(neg.calls[0].call.at, { x: -350.5, y: 0 });
+  // the standpoint the office reads is numbers too; one that is not is no standpoint, never the Origin
+  await assert.rejects(spark({ recounting: "x", experienced_at: "2026-11-20" }, readers({ standpoint: { x: null, y: null } })), refusedWith(/could not tell where you stand/));
+});
+
+// POS-1474 lead finding 1: the circle reader stopped after 200 pages and read the prefix as the whole interval. The producer (circles.mjs) pages the
+// whole subtree and gives a continuation until it ends; the law rules no length cap. This drives the REAL pagination control flow of the reader
+// (circleOfRecordWith, the office's loop with its page source handed in) over 260 pages, the last say on the last page.
+test("POS-1474 · A LONG CIRCLE IS READ TO ITS REAL LAST SAY: 260 pages of the record's own continuation, the end taken from the last page, never the 200th", async () => {
+  const PAGES = 260, T0 = Date.parse("2026-11-14T20:00:00Z");
+  const asked = [];
+  const pageOf = async (params) => {
+    const after = params.get("after");
+    const n = after == null ? 1 : Number(after);
+    asked.push(n);
+    const lines = [{ at_ms: T0 + n * 60_000 }, { at_ms: T0 + n * 60_000 + 30_000 }];
+    return { code: 200, body: { find: { history: "complete", room: ROOM_A, circle_read: { path: [50090, 50101], lines, ...(n < PAGES ? { next: { after: String(n + 1) } } : {}) } } } };
+  };
+  const c = await V.circleOfRecordWith(50101, pageOf);
+  assert.equal(asked.length, PAGES, "every page was read");
+  assert.deepEqual([asked[0], asked.at(-1)], [1, PAGES]);
+  assert.equal(c.first_ms, T0 + 1 * 60_000, "the first say");
+  assert.equal(c.last_ms, T0 + PAGES * 60_000 + 30_000, "the last say, on the 260th page, not the 200th's");
+  assert.notEqual(c.last_ms, T0 + 200 * 60_000 + 30_000);
+  // and the spark it feeds takes that real end
+  const r = readers({ circle: c });
+  await spark({ recounting: "a long night", circle: 50101 }, r);
+  assert.equal(r.calls[0].call.properties.experienced_until, new Date(T0 + PAGES * 60_000 + 30_000).toISOString());
+  // a continuation that never moves on is an unreadable record, not an endless loop and not a short circle
+  const stuck = async () => ({ code: 200, body: { find: { history: "complete", room: ROOM_A, circle_read: { path: [50101], lines: [{ at_ms: T0 }], next: { after: "7" } } } } });
+  await assert.rejects(V.circleOfRecordWith(50101, stuck), (e) => e?.code === 503 && /did not move on/.test(e.defect));
+  // a page that fails midway is a refusal, never a prefix read as the whole
+  let k = 0;
+  const failing = async (p) => (++k === 3 ? { code: 503, body: { defect: "the record did not answer", hint: "ask again" } } : pageOf(p));
+  await assert.rejects(V.circleOfRecordWith(50101, failing), (e) => e?.code === 503);
 });
 
 test("the ties are judged before anything is read: one at most, room only with an event, room and at together refused", async () => {
