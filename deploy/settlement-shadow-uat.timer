@@ -3,10 +3,11 @@
 #
 # The crossings are at 06:00 and 18:00 UTC (postmark-world2-clearing.timer). The capture is taken late in each window
 # (Wright's condition 2) and the run starts once the receiver has delivered it, so its verdict lands before the
-# crossing it rehearses. These marks are the first pilot's: capture at 03:00 and 15:00 UTC, run at 03:20 and 15:20, so
-# a run within its 3 h wall budget can still be read before the crossing only if it takes under about 2 h 40 min. The
-# pilot measures the run (box packet § 5) and moves both marks by the measurement; the verdict says how much of the
-# window the copy did not see (`unseen`) whichever marks are chosen.
+# crossing it rehearses. THESE MARKS ARE A PROVISIONAL CANDIDATE, NOT A MEASURED SCHEDULE: capture at 03:00 and 15:00
+# UTC, run at 03:20 and 15:20. Nothing has measured them; the fixtures prove behaviour, not timing. The pilot sizes the
+# lead from measured export, transfer, restore and full rehearsal cost, with margin (box packet § 5), and the final
+# schedule is Darko's box go. Whichever marks are chosen, the verdict says truthfully how much of the window the copy did
+# not see (`unseen`).
 #
 # Persistent=false: a run missed while the box was down is not made up late. A late run would rehearse a window that is
 # already crossing, and the receiver's freshness check would only say so afterwards.

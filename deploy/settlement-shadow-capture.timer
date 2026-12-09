@@ -3,9 +3,10 @@
 #
 # LATE IN EACH WINDOW (Wright's condition 2): the crossings are at 06:00 and 18:00 UTC (postmark-world2-clearing.timer),
 # and the copy sees everything filed up to its capture. 03:00 and 15:00 UTC leave the Beelink's run (its timer at 03:20
-# and 15:20, deploy/settlement-shadow-uat.timer) time to finish before the crossing. The last three hours of each window
-# are unseen, and every verdict says exactly how many minutes (`unseen`). The pilot measures the run and the export
-# (box packet § 5) and moves this mark later by what it measures.
+# and 15:20, deploy/settlement-shadow-uat.timer) time to finish before the crossing. THIS THREE-HOUR LEAD IS A
+# PROVISIONAL CANDIDATE, NOT A MEASURED SCHEDULE: the pilot sizes it from measured export, transfer, restore and full
+# rehearsal cost, with margin (box packet § 5), and the final schedule is Darko's box go. Whatever lead is chosen, every
+# verdict says exactly how many minutes of the window the copy did not see (`unseen`).
 #
 # Off the backup's clock on purpose: one pg_dump on prod at a time.
 #
