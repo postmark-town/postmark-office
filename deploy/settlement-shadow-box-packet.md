@@ -92,7 +92,7 @@ parked card (#1371) and the sentinel has no shadow probe.
 
 ### 2.1 What leaves prod
 
-One capture per run, written by `settlement-shadow-capture.service` to `/srv/postmark-harbor/settlement-shadow-outbox/`
+One capture per run, written by `postmark-settlement-shadow-capture.service` to `/srv/postmark-harbor/settlement-shadow-outbox/`
 (`meepo`, mode 0700) as `capture-<instant>-<id>/`:
 
 - **`capture.dump`**: `pg_dump --format=custom` of prod's store in one exported snapshot, with owners and grants and no
@@ -182,10 +182,12 @@ copies a unit into systemd, enables one, or starts one.
 ### 4.1 Prod
 
 1. Make `/srv/postmark-harbor/settlement-shadow-outbox/` (`meepo`, 0700).
-2. Install `deploy/settlement-shadow-capture.service` and `.timer`. Do not enable the timer until the pilot (§ 5) has
+2. Install `deploy/postmark-settlement-shadow-capture.service` and `.timer`. Do not enable the timer until the pilot (§ 5) has
    sized its mark.
    - The service uses the backup's credential file and names (`EnvironmentFile=` like `postmark-world2-backup.service`).
    - Check that its `WORLD2_DB` names prod's store.
+   - Its roll-call row (`postmark-settlement-shadow-capture.timer`) stays `parked` until the cutover, so the roll-call
+     sees the unit on the box, by the same convention as every prod unit.
 3. **The capture's carriage to the Beelink:** who carries the capture directory, over which key, and that the carriage
    removes it from the outbox once it has been delivered. This is a box-go binding. The Office code holds no key and
    makes no network call. Prod starts nothing for the receiver: the transport (POS-1463) only writes verdicts in
@@ -210,14 +212,17 @@ copies a unit into systemd, enables one, or starts one.
 
 After a pilot whose verdicts the box go accepts:
 1. Enable both timers.
-2. In `deploy/box-rollcall-manifest.json`, set `postmark-settlement-shadow.timer` to `stage: "retired"` with its
-   `retired_because`. The sentinel's § 22 and the World card then read the slot (§ 1.3).
+2. In `deploy/box-rollcall-manifest.json`:
+   - set `postmark-settlement-shadow-capture.timer` to `live`, so the roll-call judges the prod unit itself;
+   - set `postmark-settlement-shadow.timer` to `stage: "retired"` with its `retired_because`. The sentinel's § 22 and
+     the World card then read the slot (§ 1.3).
 
 ### 4.4 Undo
 
-1. Disable `settlement-shadow-uat.timer` and `settlement-shadow-capture.timer`.
-2. Set the roll-call row back to `parked`. The World card returns to its parked note, and the sentinel stops judging
-   the slot.
+1. Disable `settlement-shadow-uat.timer` and `postmark-settlement-shadow-capture.timer`. Set the capture's roll-call row
+   back to `parked`.
+2. Set `postmark-settlement-shadow.timer`'s row back from `retired` to `parked`, never to `live`. The World card returns
+   to its parked note, and the sentinel stops judging the slot.
 
 **Undo never restarts the prod shadow:** `postmark-settlement-shadow.timer` stays disabled, as Darko's "pause it until
 the move lands" left it. Captures and work on the Beelink go with the next run or by hand. The slot keeps its last

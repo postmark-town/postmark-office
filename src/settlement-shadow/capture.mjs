@@ -21,7 +21,7 @@
 //   6. the dump and its manifest land together in the outbox by one rename of a staging directory, so a transport never
 //      ships half a capture.
 //
-// Nothing here runs on ordinary shipping. deploy/settlement-shadow-capture.service is installed only at Darko's box go
+// Nothing here runs on ordinary shipping. deploy/postmark-settlement-shadow-capture.service is installed only at Darko's box go
 // (deploy/settlement-shadow-box-packet.md § 4), and the capture holds prod's store for the length of one pg_dump.
 
 import { execFileSync, spawn } from "node:child_process";

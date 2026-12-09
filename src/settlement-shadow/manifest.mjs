@@ -5,7 +5,7 @@
 // made before the capture, so the capture should be as late before each crossing as the run's measured length allows,
 // and the verdict says how many minutes of the window it did not see."
 //
-// The capture is taken on prod (tools/settlement-shadow.mjs capture, deploy/settlement-shadow-capture.service) and
+// The capture is taken on prod (tools/settlement-shadow.mjs capture, deploy/postmark-settlement-shadow-capture.service) and
 // fetched to the Beelink by the box's read-only route; the run verifies it here before anything is restored. What fails
 // here fails CLOSED, as an input fault: the verdict is `incomplete`, never a would-settle over a copy that is not the one
 // it claims to be (the codes are verdict.mjs § REFUSAL_CODES, kind `input`).

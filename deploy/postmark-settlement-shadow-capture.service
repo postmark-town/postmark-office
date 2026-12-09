@@ -1,4 +1,4 @@
-# settlement-shadow-capture.service: PROD. One consistent capture of the store for the Beelink's open-window shadow
+# postmark-settlement-shadow-capture.service: PROD. One consistent capture of the store for the Beelink's open-window shadow
 # (POS-1462, POS-1446). NOT INSTALLED BY SHIPPING: a release carries this file and nothing enables it. It is installed,
 # and started on its schedule, only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4).
 #

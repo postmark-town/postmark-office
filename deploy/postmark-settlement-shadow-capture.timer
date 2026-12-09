@@ -1,4 +1,4 @@
-# settlement-shadow-capture.timer: PROD. When the open-window shadow's capture is taken (POS-1462). NOT INSTALLED BY
+# postmark-settlement-shadow-capture.timer: PROD. When the open-window shadow's capture is taken (POS-1462). NOT INSTALLED BY
 # SHIPPING; installed and enabled only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4).
 #
 # LATE IN EACH WINDOW (Wright's condition 2): the crossings are at 06:00 and 18:00 UTC (postmark-world2-clearing.timer),
