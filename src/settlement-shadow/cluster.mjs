@@ -12,12 +12,14 @@
 //     the `trust` the cluster's pg_hba.conf allows is trust in the one user who could already read its files;
 //   · the store's roles made with LOGIN and no password, so a dump restored with its owners and grants keeps prod's
 //     privileges, and the chain connects as clearing_job, law_ingester and office_api exactly as on prod;
-//   · a data directory under the run's own directory, removed whole when the run ends (`remove`), whatever happened.
+//   · a data directory under the run's own directory, removed whole when the run ends (`teardown`), but only once the
+//     server is confirmed stopped; a server that will not stop leaves its files, and the run says its copy was NOT
+//     dropped. After a hard stop (SIGKILL, OOM) the unit's own ExecStopPost cleanup does the same (box packet § 2.3).
 // Testing's server, its databases and its users are never touched, and nothing here takes a credential.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROLES } from "./bind.mjs";
 
@@ -36,39 +38,64 @@ const run = (dir, cmd, args, { env = {}, timeoutMs = 120_000 } = {}) => new Prom
   child.on("close", (code) => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`${cmd.split("/").pop()} exit ${code} (its output: ${logFile})`)); });
 });
 
+/** The postmaster's PID from `<data>/postmaster.pid` (its first line), or null when there is no such file. */
+export function postmasterPid(data) {
+  try {
+    const pid = Number(readFileSync(join(data, "postmaster.pid"), "utf8").split("\n")[0]);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+}
+/** Whether process `pid` exists (signal 0: EPERM means it exists, ESRCH means it does not). */
+export function alive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+
 /**
- * Start a private cluster in `dir` (made, mode 0700) with the binaries in `pgBin` (initdb, pg_ctl, postgres). Answers
- * `{ host, port, superClient(database), createDatabase(name), dropDatabase(name), stop(), remove() }`: `host` is the
- * socket directory, the only way in.
+ * A PRIVATE CLUSTER, AS A HANDLE BEFORE IT IS A SERVER (Rivet's lead review M2 of 25b74738). The handle is made first,
+ * with every path it will own, and only then started, so a start that fails part-way (initdb done, server up, a role
+ * refused) still leaves its owner holding something that can tear it down. `{ host, port, data, start(),
+ * superClient(database), createDatabase(name), dropDatabase(name), stop(), teardown(), mode() }`: `host` is the socket
+ * directory, the only way in.
+ *
+ *   stop()      true only when no postmaster of this data directory is left: the PID in postmaster.pid is read BEFORE
+ *               asking, pg_ctl stop is asked (fast, then immediate), and the answer is whether that PID still exists,
+ *               never pg_ctl's exit code and never whether files are gone. A cluster never started (no PID file) is
+ *               stopped.
+ *   teardown()  stop(); then, only if that is confirmed, remove the data and socket directories. True only when the
+ *               server is confirmed gone AND its files are. When the stop is not confirmed it removes NOTHING and
+ *               answers false: unlinking a running server's files proves nothing (Linux keeps them open for it), and
+ *               leaving them is what lets an operator find and stop it.
  */
-export async function startPrivateCluster({ pgBin, dir, sockDir = join(dir, "sock"), port = 5432 }) {
+export function privateCluster({ pgBin, dir, sockDir = join(dir, "sock"), port = 5432, roles = ROLES }) {
   // a Unix socket's path is at most 107 bytes (sun_path), `.s.PGSQL.<port>` included: say so here, not in a server log
   if (Buffer.byteLength(join(sockDir, `.s.PGSQL.${port}`)) > 107) throw new Error(`the socket directory's path is too long for a Unix socket: ${sockDir}`);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const data = join(dir, "data");
-  const sock = sockDir;
-  mkdirSync(sock, { recursive: true, mode: 0o700 });
-  chmodSync(sock, 0o700);
-  await run(dir, join(pgBin, "initdb"), ["-D", data, "-U", SUPERUSER, "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync", "--no-instructions"]);
-  // one line: the local socket, which only the unit's user can open; no host line, so not even loopback TCP would be allowed
-  writeFileSync(join(data, "pg_hba.conf"), "local all all trust\n");
-  await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-l", join(dir, "server.log"), "-w", "-o",
-    `-c listen_addresses='' -c unix_socket_directories='${sock}' -c unix_socket_permissions=0700 -c port=${port} -c fsync=off -c full_page_writes=off`, "start"]);
-  const { default: pg } = await import("pg");
+  const data = join(dir, "data"), sock = sockDir;
+  let pgMod = null;
   const superClient = async (database = "postgres") => {
-    const c = new pg.Client({ host: sock, port, user: SUPERUSER, database, password: undefined });
+    pgMod ??= (await import("pg")).default;
+    const c = new pgMod.Client({ host: sock, port, user: SUPERUSER, database, password: undefined });
     await c.connect();
     return c;
   };
-  const su = await superClient();
-  try {
-    for (const role of ROLES) await su.query(`CREATE ROLE ${role} LOGIN`);
-  } finally { await su.end(); }
-  let stopped = false;
-  return {
-    host: sock, port,
+  const handle = {
+    host: sock, port, data,
     superClient,
+    async start() {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      chmodSync(dir, 0o700);
+      mkdirSync(sock, { recursive: true, mode: 0o700 });
+      chmodSync(sock, 0o700);
+      await run(dir, join(pgBin, "initdb"), ["-D", data, "-U", SUPERUSER, "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync", "--no-instructions"]);
+      // one line: the local socket, which only the unit's user can open; no host line, so not even loopback TCP would be allowed
+      writeFileSync(join(data, "pg_hba.conf"), "local all all trust\n");
+      await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-l", join(dir, "server.log"), "-w", "-o",
+        `-c listen_addresses='' -c unix_socket_directories='${sock}' -c unix_socket_permissions=0700 -c port=${port} -c fsync=off -c full_page_writes=off`, "start"]);
+      const su = await superClient();
+      try {
+        for (const role of roles) await su.query(`CREATE ROLE ${role} LOGIN`);
+      } finally { await su.end(); }
+    },
     async createDatabase(name) {
       const c = await superClient();
       try { await c.query(`CREATE DATABASE "${name}" OWNER world2_owner`); } finally { await c.end(); }
@@ -78,19 +105,30 @@ export async function startPrivateCluster({ pgBin, dir, sockDir = join(dir, "soc
       try { await c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); } finally { await c.end(); }
     },
     async stop() {
-      if (stopped) return;
-      await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
-      stopped = true;
+      const pid = postmasterPid(data);
+      if (!pid) return true;
+      for (const mode of ["fast", "immediate"]) {
+        if (!alive(pid)) break;
+        try { await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-m", mode, "-w", "-t", "60", "stop"]); } catch { /* the PID check below decides */ }
+      }
+      return !alive(pid);
     },
-    /** Stop if still running, then remove the whole directory. True when nothing of the cluster remains. */
-    async remove() {
-      try { await this.stop(); } catch { /* removed below either way; a running postmaster keeps its files open, so the check says */ }
+    async teardown() {
+      if (!(await handle.stop())) return false;
       rmSync(dir, { recursive: true, force: true });
       rmSync(sock, { recursive: true, force: true });
       return !existsSync(dir) && !existsSync(sock);
     },
     mode: () => statSync(sock).mode & 0o777,
   };
+  return handle;
+}
+
+/** Start a private cluster (privateCluster, then start). A start that fails is torn down before the error is rethrown. */
+export async function startPrivateCluster(opts) {
+  const c = privateCluster(opts);
+  try { await c.start(); } catch (e) { await c.teardown().catch(() => false); throw e; }
+  return c;
 }
 
 /** Bytes under `dir`, for the run's disk peak. */
@@ -115,14 +153,18 @@ function bytesUnder(dir) {
  *            and makes one database, `shadow_<24 hex>`, owned by world2_owner;
  *   restore  pg_restore of the capture's dump into it as the cluster's superuser, owners and grants kept, stopping at
  *            the first error; its output goes to `<dir>/pg_restore.log`, never into the verdict;
- *   drop     drops the database, stops the cluster and removes its directories, and answers true only when nothing of
- *            the cluster is left on disk.
+ *   drop     drops the database, then tears the cluster down (privateCluster § teardown), and answers true only when its
+ *            server is confirmed stopped and its files are gone. It owns the cluster from the moment open BEGINS, so an
+ *            open that threw part-way (the server up, a role or the database refused) is torn down too.
+ * `roles` is the store's roles (bind.mjs § ROLES); the suite passes one the server refuses, to fail a start after the
+ * server is up.
  */
-export function clusterScratch({ pgBin, pgRestore = join(pgBin, "pg_restore"), dir, sockDir = join(dir, "sock") }) {
+export function clusterScratch({ pgBin, pgRestore = join(pgBin, "pg_restore"), dir, sockDir = join(dir, "sock"), roles = ROLES }) {
   let cluster = null, database = null;
   return {
     async open() {
-      cluster = await startPrivateCluster({ pgBin, dir: join(dir, "pg"), sockDir });
+      cluster = privateCluster({ pgBin, dir: join(dir, "pg"), sockDir, roles }); // owned before anything starts
+      await cluster.start();
       database = `shadow_${randomBytes(12).toString("hex")}`;
       await cluster.createDatabase(database);
       const { default: pg } = await import("pg");
@@ -141,10 +183,12 @@ export function clusterScratch({ pgBin, pgRestore = join(pgBin, "pg_restore"), d
         "--dbname", database, dump], { timeoutMs: 3 * 3600e3 });
     },
     async drop() {
-      if (!cluster) return true;
-      try { await cluster.dropDatabase(database); } catch { /* the remove below takes the whole cluster either way */ }
-      const gone = await cluster.remove();
-      cluster = null;
+      if (!cluster) return true; // open never began: nothing was made
+      if (database && alive(postmasterPid(cluster.data))) {
+        try { await cluster.dropDatabase(database); } catch { /* the teardown below takes the whole cluster either way */ }
+      }
+      const gone = await cluster.teardown();
+      if (gone) { cluster = null; database = null; }
       return gone;
     },
   };

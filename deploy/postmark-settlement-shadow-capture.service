@@ -5,7 +5,8 @@
 # What it does (src/settlement-shadow/capture.mjs): one READ ONLY, REPEATABLE READ transaction; the sole open window read
 # in its exported snapshot; pg_dump --format=custom --snapshot of that same snapshot, owners and grants kept; the dump's
 # own CPU and wall cost in the manifest (Wright's condition 1); dump and manifest into the outbox by one rename. What
-# ships the outbox to the Beelink, under which key, is the receiver's (POS-1463), and nothing here holds that key.
+# carries the outbox to the Beelink, under which key, is a binding of Darko's box go (box packet § 4.1). It is not the
+# receiver's: POS-1463 carries verdicts only. Nothing here holds a key or makes a network call.
 #
 # It reads prod's store as the nightly backup does, with the backup's credential file and names
 # (postmark-world2-backup.service § EnvironmentFile, deploy/world2-lib.sh § w2_secret): systemd reads the root-only

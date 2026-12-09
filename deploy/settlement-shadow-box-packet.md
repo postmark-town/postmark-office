@@ -98,16 +98,18 @@ One capture per run, written by `postmark-settlement-shadow-capture.service` to 
 - **`capture.dump`**: `pg_dump --format=custom` of prod's store in one exported snapshot, with owners and grants and no
   role passwords (a database dump holds none).
   - **Left out at the source, rows never written** (`policy.mjs § SOURCE_EXCLUDED_TABLES`, `--exclude-table-data`):
-    every table CORE-165 empties whole. These are `oauth_tokens`, `oauth_codes`, `oauth_pending`, `oauth_key_claims`,
-    `resident_notes`, `letter_notes`, `arrival_source_pending`, `arrival_sources`, `arrival_heard`, `berth_heard`,
-    `reports`, `mail_blocks`, `invite_holds`, `letter_opens`, `earpiece_wakes`, `refused_acts`, `parcel_room_nonces` and
-    `office_town_journal`. Their definitions travel, so the copy's schema is prod's.
-  - **Travels, and is rewritten on the copy before anything reads it.** `pg_dump` cannot leave out a column, so these
-    rows travel as prod holds them:
-    - `oauth_berths.token_hash` and `.card`;
-    - `household_harnesses.secret` and `.address` (**capabilities while in the dump**);
-    - `town_pot_receipts.payer`;
-    - the `note` columns of `office_roles` and `office_role_audit`.
+    the table of every statement the shadow applies, 23 in all.
+    - Those CORE-165 empties whole: `oauth_tokens`, `oauth_codes`, `oauth_pending`, `oauth_key_claims`,
+      `resident_notes`, `letter_notes`, `arrival_source_pending`, `arrival_sources`, `arrival_heard`, `berth_heard`,
+      `reports`, `mail_blocks`, `invite_holds`, `letter_opens`, `earpiece_wakes`, `refused_acts`, `parcel_room_nonces`
+      and `office_town_journal`.
+    - Those it rewrites by column (Rivet's lead review M1 of 25b74738): `household_harnesses` (the plaintext webhook
+      secret and the address), `oauth_berths` (token hash and card), `town_pot_receipts` (payer), `office_roles` and
+      `office_role_audit` (notes).
+
+    No stage of the chain reads any of them, and no foreign key in the store's schema points at any of them (the
+    capture test checks this), so a dump without their rows restores. Their definitions travel, so the copy's schema is
+    prod's. **Nothing that can sign in leaves prod.**
   - **Travels and is kept, because the chain reads it:**
     - draft claims, read by `world2/tools/materialize.mjs` ("SELECT 1 FROM claims WHERE status = 'draft'");
     - every households column, hashed whole by `world2/tools/world-snapshot-seal.mjs` (`to_jsonb(h)`).
@@ -124,7 +126,9 @@ One capture per run, written by `postmark-settlement-shadow-capture.service` to 
 `src/settlement-shadow/policy.mjs`, pinned in every verdict as `copy.policy`, `shadow-policy/1@<sha256 of the
 statements>`. It decides each of CORE-165's 26 statements by name, against `train/2026-w50:deploy/uat/scrub.sql`
 verbatim. The policy is not Testing's scrub copied, and the database's name grants nothing.
-- **Applied:** 24 statements, in one transaction, right after the restore and before any stage reads the copy.
+- **Applied:** 24 statements, in one transaction, right after the restore and before any stage reads the copy. Their
+  tables arrive empty (§ 2.1), so on a capture this build wrote they change nothing; they stay as the belt, so a dump
+  taken without the exclusion is made safe on the Beelink, never trusted.
 - **Retained:** the two above.
 - **Readback:** `READBACK_SQL` requires every capability count to be 0 and the copy to hold an open window and
   households. If the readback fails, the run stops at `policy` (`policy-failed`), incomplete.
@@ -135,10 +139,33 @@ verbatim. The policy is not Testing's scrub copied, and the database's name gran
 |---|---|---|---|
 | prod: `/srv/postmark-harbor/settlement-shadow-outbox/` | the capture | `meepo`, root, and the carriage that takes it (§ 4.1) | from the capture until the carriage takes it; the carriage removes it from the outbox |
 | in transit | the capture | the carriage (§ 4.1) | one transfer |
-| Beelink: `/var/lib/settlement-shadow/inbox/` | the capture | `postmark-shadow`, root | until the end of the one run that reads it. `run --inbox` removes **every** capture there when the run ends, whatever the outcome, superseded ones too |
-| Beelink: the run's PostgreSQL, data in `/var/lib/settlement-shadow/work/scratch/pg/`, socket in `/run/settlement-shadow/` | the restored copy | `postmark-shadow`, root. There is no TCP listener; the socket directory is 0700; `pg_hba` allows only that local socket | one run. The `drop` stage drops the database, stops the server and removes its files, and the verdict says `copy.dropped` |
-| Beelink: `/var/lib/settlement-shadow/work/` | the fold input, sweep and harm JSON, the World clone the run wrote down into, `pg_restore.log` and each child's `.err`. These can hold slugs, handles and claim bodies | `postmark-shadow`, root | one run; removed whole when the run ends |
-| Beelink: the unit's journal | the first 8 and last 12 lines of each child's stderr | the Beelink's journal readers | the Beelink's journal retention: **name it at the box go**, or cap it for this unit |
+| Beelink: `/var/lib/settlement-shadow/inbox/` | the capture (raw dump) | `postmark-shadow`, root, and before the restore only the Office's own code (verify, restore) | until its restore succeeds. `run --inbox` removes **every** capture there the moment the restore succeeds, **before any town or World program runs** (`runner.mjs § onRestored`); if that removal fails the run stops `internal` and nothing else runs. A run that never restores removes them when it ends |
+| Beelink: the run's PostgreSQL, data in `/var/lib/settlement-shadow/work/scratch/pg/`, socket in `/run/settlement-shadow/` | the restored copy, after the policy | `postmark-shadow` and root, **which includes the town and World repository code the run executes** (below). There is no TCP listener; the socket directory is 0700; `pg_hba` allows only that local socket | one run. The `drop` stage drops the database and tears the cluster down; `copy.dropped` is true **only when the postmaster is confirmed gone** (its PID, read before the stop) and its files are removed. A server that will not stop keeps its files, the verdict says `dropped: false` (`drop-failed`, incomplete), and the work directory is kept for the cleanup below |
+| Beelink: `/var/lib/settlement-shadow/work/` | the fold input, sweep and harm JSON, the World clone the run wrote down into, `pg_restore.log` and each child's `.err`. These can hold slugs, handles and claim bodies | `postmark-shadow`, root, and the repository code below | one run, when it ends normally: removed whole once the copy is confirmed dropped |
+| Beelink: the unit's journal | the first 8 and last 12 lines of each child's stderr, town and World code's included, which can name slugs and handles | the Beelink's journal readers | the Beelink's journal retention: **name it at the box go**, or cap it for this unit |
+
+**Who executes code with the copy in reach.** These run as `postmark-shadow`, inside the unit, with the copy's
+database binding in their environment (`bind.mjs`: `WORLD2_*_URL` and libpq `PG*`, all naming the scratch database):
+- the Office's chain: `clearing-job.mjs` (with the town's stamp ingest), `await-clearing.mjs`, `fold-input-cli.mjs` and
+  `store-writedown.mjs`;
+- the **town repository's code** at the capture's town commit, which the clearing's stamp ingest reads;
+- the **World repository's code** at the capture's World commit: `tools/settlement-sweep.mjs`, `tools/harm-gate.mjs`
+  and its `npm test`.
+
+All of them can read the post-policy copy and the work directory, and what they print reaches the journal as above.
+None of them runs while the raw capture is on disk.
+
+**What a hard stop leaves, and who cleans it.** The run's own cleanup is JavaScript `finally`, which a SIGKILL, an OOM
+kill or the unit's timeout does not run. The unit therefore cleans for itself:
+- `ExecStopPost=… cleanup --inbox` runs after every stop, those included, once systemd has killed the whole cgroup,
+  PostgreSQL with it (`KillMode=control-group`). It removes the work directory once no postmaster holds it, and every
+  capture.
+- `ExecStartPre=… cleanup` removes what a power loss left before the next run starts.
+
+So what survives a hard stop is bounded by the end of that stop, or after a power loss by the unit's next start: the
+next scheduled run, or the box go's own `systemctl start` after a reboot. A server that will not stop is the one case
+the cleanup does not finish. It exits 1, names the data directory, keeps its files, and leaves it to an operator (the
+unit shows failed).
 | Beelink: `/var/lib/settlement-shadow/outbox/` | the verdict | `postmark-shadow`, root, the receiver's transport (POS-1463) | until the transport takes it |
 | prod: the slot | the delivered verdict | prod's readers (§ 1.3) | until the next accepted delivery |
 
@@ -154,8 +181,17 @@ touched. The run's store is its own cluster.
   refuse the run.
 - Falsifier (d) runs the whole chain with decoy settings naming a second database on the same server, and that
   database does not move.
-- The unit holds no credential file and denies the network except loopback. Testing's PostgreSQL on loopback asks a
-  password the unit does not hold.
+- **Containment** (Rivet's lead review L1). This is ordinary unit sandboxing, with no proxy and no watcher:
+  - The unit holds no credential file.
+  - `PrivateNetwork=yes` gives it a network namespace of its own, whose only interface is its own loopback. Testing's
+    site and PostgreSQL on the host's `127.0.0.1` are not reachable from it, and a World-suite test that binds a local
+    port binds it in that namespace.
+  - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
+  - Abstract Unix sockets are per namespace too.
+  - `InaccessiblePaths=-/run/postgresql -/var/run/postgresql` hides the standard PostgreSQL socket directories, and
+    `PrivateTmp=yes` hides `/tmp`'s. The box go adds any other directory the socket-layout check (§ 4.2) lists.
+
+  This build makes no claim about Testing's authentication: the batch cannot reach Testing's server at all.
 - The unit runs only on a box with the UAT marker.
 - Nothing is published: the run's World clone has a push URL that points nowhere, git gets no credential, no stage
   pushes, signs or opens a pen, and falsifier (e) shows a push going nowhere.
@@ -205,8 +241,16 @@ copies a unit into systemd, enables one, or starts one.
      `verify-capture` with `pin-missing`, incomplete.
 
    Who refreshes the clones, and how, is a box-go binding.
-4. Install `deploy/settlement-shadow-uat.service` and `.timer`. It will not start without `/etc/postmark-uat/marker`.
-5. The verdict's way back is POS-1463's. Its install step on prod is `accept` (§ 1.2).
+4. **The socket-layout check, before the unit is enabled.** On the Beelink, list every listening PostgreSQL socket:
+   `sudo ss -xlp | grep -F '.s.PGSQL.'`. Add each directory it lists, other than `/run/settlement-shadow`, to the
+   unit's `InaccessiblePaths=` (the standard `/run/postgresql` is there already). Then confirm from inside the unit's
+   sandbox that none is reachable, using a disposable run with the unit's own containment:
+   `sudo systemd-run --wait --pipe -p User=postmark-shadow -p PrivateNetwork=yes -p PrivateTmp=yes
+   -p InaccessiblePaths=<the same list> -p RestrictAddressFamilies='AF_UNIX AF_INET AF_INET6 AF_NETLINK'
+   sh -c 'for s in <each listed socket>; do test -S "$s" && echo "REACHABLE $s"; done; true'`.
+   Nothing may print. This build did not run it: it is the box go's host step, and it reads only socket names.
+5. Install `deploy/settlement-shadow-uat.service` and `.timer`. It will not start without `/etc/postmark-uat/marker`.
+6. The verdict's way back is POS-1463's. Its install step on prod is `accept` (§ 1.2).
 
 ### 4.3 The cutover
 
@@ -223,10 +267,15 @@ After a pilot whose verdicts the box go accepts:
    back to `parked`.
 2. Set `postmark-settlement-shadow.timer`'s row back from `retired` to `parked`, never to `live`. The World card returns
    to its parked note, and the sentinel stops judging the slot.
+3. On the Beelink, as `postmark-shadow`, run the unit's own cleanup once more with `--inbox`
+   (`node /srv/postmark-shadow/office/tools/settlement-shadow.mjs cleanup --work /var/lib/settlement-shadow/work
+   --pg-bin /usr/lib/postgresql/16/bin --inbox /var/lib/settlement-shadow/inbox`), so no capture waits there. Then stop
+   the carriage.
 
 **Undo never restarts the prod shadow:** `postmark-settlement-shadow.timer` stays disabled, as Darko's "pause it until
-the move lands" left it. Captures and work on the Beelink go with the next run or by hand. The slot keeps its last
-delivery, dated.
+the move lands" left it. On the Beelink, the unit's own `cleanup` removes captures and work when it stops (§ 2.3). After
+the timers are disabled, a capture the carriage delivers afterwards waits in the inbox until an operator runs that
+`cleanup --inbox` by hand, which undo includes. The slot keeps its last delivery, dated.
 
 ## 5. The pilot: what it measures, and the timing it sizes
 
@@ -240,7 +289,7 @@ not timing. The pilot sizes the lead from these numbers, with margin:
 | the saved shadow cost | the old prod shadow's CPU per run (`systemctl show postmark-settlement-shadow.service -p CPUUsageNSec` from its last runs, or its journal), set beside the export cost: Wright's condition 1 |
 | transfer | the carriage's own timing (§ 4.1) |
 | restore and the full rehearsal | the verdict's `stages[].ms` (restore through suite), `resources.wall_s`, `cpu_s`, `max_rss_bytes` and `disk_peak_bytes` |
-| whether the World's suite needs loopback | a run with `IPAddressAllow=localhost` removed. If the suite stays green, deny loopback too |
+| whether the World's suite needs its own loopback | a run with `IPAddressAllow=localhost` removed (the namespace's own loopback; the host's is never reachable, § 2.4). If the suite stays green, deny it too |
 
 The lead is export + transfer + restore + full rehearsal + margin, before the crossing. Moving the capture later shrinks
 the part of the window the copy does not see. Every verdict states it truthfully (`unseen`: from the capture to the close,

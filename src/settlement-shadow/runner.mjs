@@ -1,16 +1,17 @@
 // runner.mjs — THE NEXT CROSSING, REHEARSED ON A COPY: THE OPEN WINDOW CLEARED FOR REAL, AND ONLY A VERDICT OUT (POS-1462).
 //
 // THE BLIND SPOT THIS ENDS (POS-1446's description; Jetto on CORE-160, 23 November): the prod shadow's store path runs
-// `await-clearing.mjs --rehearse`, which takes the newest CLOSED window, already settled, so its marks are already in
-// canon and the rehearsal "reads clean by construction" (8 December's run: "window 358 — 0 of 42 mark(s) written, 41
-// already in canon"). Rivet's plan, § 1: "select the scratch copy's sole open window N, exclude other writers, and run
+// `await-clearing.mjs --rehearse`, which takes the newest CLOSED window, already settled. That replay could still catch
+// a carry defect (it did, on 2026-09-25: the duplicate id in a stale drawer, settlement-shadow.sh's header), but its
+// window's acts are already in canon (8 December's run: "window 358 — 0 of 42 mark(s) written, 41 already in canon"),
+// so it never sees what was filed after the last close: the open window's acts are what it lacks. Rivet's plan, § 1: "select the scratch copy's sole open window N, exclude other writers, and run
 // the real world2/tools/clearing-job.mjs for N, committing only there. Its docket, materialized outcomes and sealed
 // snapshot then feed the existing fold, local write-down, sweep, harm check and World tests. Production closed-window
 // guards stay unchanged. --dry-run cannot supply this chain: it skips ingest and rolls back the clearing."
 //
 // So nothing here relaxes a guard. After the scratch clearing commits N, N IS the newest closed window, and the
-// unchanged `--rehearse` names it; the run checks that it did (`docket-wrong-window` if not). Every other writer is
-// excluded by construction: the copy lives in a PostgreSQL of the run's own (cluster.mjs) that nothing else can reach.
+// unchanged `--rehearse` names it; the run checks that it did (`docket-wrong-window` if not). No other writer reaches
+// the copy: it lives in a PostgreSQL of the run's own (cluster.mjs), on a socket only the unit's user can open.
 //
 // THE STAGES (verdict.mjs § STAGES), each a fixed program with a fixed argv, its environment BUILT by bind.mjs:
 //   verify-capture  the manifest, the dump's sum, its age, its window, its pins; the town and World commits are here
@@ -143,12 +144,17 @@ function dirBytes(dir) {
  *   workDir      the run's own directory (made; removed by the caller)
  *   office       the Office tree this runs from; officeSha its commit (pins.office)
  *   townRepo, worldRepo   checkouts holding the capture's town and World commits
- *   scratch      { open(), restore(dump, ctx), drop() }: open answers `{ host, port, database, password, ownerClient() }`
+ *   scratch      { open(), restore(dump, ctx), drop(ctx) }: open answers `{ host, port, database, password, ownerClient() }`.
+ *                drop is called whenever open was ATTEMPTED, even when open threw part-way (ctx is then null), and the
+ *                copy counts as dropped only when drop answers true
+ *   onRestored   called once the restore has succeeded and before the policy or any town or World program runs: the
+ *                CLI consumes the raw capture there (Rivet's lead review M1). If it throws, the run stops (`internal`)
+ *                rather than run repository code beside a raw capture
  *   budget       { cpu_s, memory_bytes, wall_s }
  *   meter        unitMeter() by default; the suite passes its own, since no test runs inside the unit
  */
 export async function runShadow({
-  captureDir, workDir, office, officeSha, townRepo, worldRepo, scratch,
+  captureDir, workDir, office, officeSha, townRepo, worldRepo, scratch, onRestored = null,
   budget = DEFAULT_BUDGET, now = () => Date.now(), node = process.execPath, maxLagMs = MAX_RUN_LAG_MS, log = () => {},
   meter = unitMeter(),
 }) {
@@ -195,7 +201,7 @@ export async function runShadow({
     });
   });
 
-  let scratchCtx = null, envCache = null;
+  let scratchCtx = null, envCache = null, openAttempted = false;
   const env = () => (envCache ??= childEnv(scratchCtx, { home, tmp }));
 
   const stage = async (name, fn) => {
@@ -240,9 +246,14 @@ export async function runShadow({
 
   // ── restore, policy, open-window: the copy ──
   await stage("restore", async () => {
-    try { scratchCtx = await scratch.open({ runId, manifest: m }); await scratch.restore(checked.dump, scratchCtx); }
+    try { openAttempted = true; scratchCtx = await scratch.open({ runId, manifest: m }); await scratch.restore(checked.dump, scratchCtx); }
     catch (e) { log(`[settlement-shadow] restore: ${String(e?.message ?? e).split("\n")[0]}`); throw new StageStop("restore-failed"); }
     restoredAt = new Date(now()).toISOString();
+    // the raw capture is no longer needed by anything: it goes now, before the first town or World program runs
+    if (onRestored) {
+      try { await onRestored(); }
+      catch (e) { log(`[settlement-shadow] the capture could not be consumed after the restore: ${String(e?.message ?? e).split("\n")[0]}`); throw new StageStop("internal"); }
+    }
   });
   const owner = async (fn) => { const c = await scratchCtx.ownerClient(); try { return await fn(c); } finally { await c.end(); } };
   await stage("policy", async () => {
@@ -320,11 +331,14 @@ export async function runShadow({
     ok(await exec("npm", ["test", "--silent"], { cwd: work.shadow, out: file("suite.log") }), "suite-red");
   });
 
-  // ── drop: always ──
+  // ── drop: always, whenever a copy was ever begun ──
+  // Rivet's lead review M2: an open that threw part-way may have started a server, so "no context" is not "nothing to
+  // drop". Only a run that never tried to open a copy has nothing to drop; otherwise the provider's own answer decides,
+  // and it answers true only when its server is confirmed stopped and its files are gone.
   const tDrop = now();
-  let dropped = scratchCtx === null;
-  if (scratchCtx !== null) {
-    try { dropped = (await scratch.drop(scratchCtx)) === true; } catch (e) { log(`[settlement-shadow] drop: ${e.message}`); dropped = false; }
+  let dropped = !openAttempted;
+  if (openAttempted) {
+    try { dropped = (await scratch.drop(scratchCtx)) === true; } catch (e) { log(`[settlement-shadow] drop: ${String(e?.message ?? e).split("\n")[0]}`); dropped = false; }
   }
   at("drop").outcome = dropped ? "ok" : "failed";
   at("drop").ms = Math.max(0, now() - tDrop);

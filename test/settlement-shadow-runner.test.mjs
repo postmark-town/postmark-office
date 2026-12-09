@@ -260,14 +260,15 @@ test("THE METER: only the batch's own unit cgroup measures it; anywhere else mem
 });
 
 /** One run of the shadow over a capture, with the suite's meter; `env` is laid over the runner's OWN process while it runs. */
-async function run({ world, scratch, capture, maxLagMs, env = {}, t }) {
+async function run({ world, scratch, capture, maxLagMs, env = {}, t, onRestored = null }) {
   const work = fresh("work");
   const log = [];
   const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   Object.assign(process.env, env);
   try {
     const { verdict } = await runShadow({ captureDir: capture, workDir: work, office: ROOT, officeSha: git(ROOT, "rev-parse", "HEAD"),
-      townRepo: TOWN, worldRepo: world.dir, scratch, log: (l) => log.push(l), meter: TEST_METER, ...(maxLagMs ? { maxLagMs } : {}) });
+      townRepo: TOWN, worldRepo: world.dir, scratch, log: (l) => log.push(l), meter: TEST_METER, ...(maxLagMs ? { maxLagMs } : {}),
+      ...(onRestored ? { onRestored: () => onRestored(work) } : {}) });
     t?.diagnostic(log.join("\n").slice(0, 3000));
     return { verdict, work };
   } finally {
@@ -311,7 +312,11 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
     WORLD2_PG: "1", WORLD2_PG_URL: decoy.url("office_api"), WORLD2_CLEARING_URL: decoy.url("clearing_job"),
     WORLD2_INGEST_URL: decoy.url("law_ingester"), DATABASE_URL: decoy.url("world2_owner"),
   };
-  const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), env: decoyEnv, t });
+  // M1 (Rivet's lead review): the raw capture is consumed right after the restore, before any town or World program runs
+  const consumed = [];
+  const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), env: decoyEnv, t,
+    onRestored: (w) => consumed.push({ clearingRan: existsSync(join(w, "clearing.out")), townCloned: existsSync(join(w, "town")), worldCloned: existsSync(join(w, "world-cap")) }) });
+  assert.deepEqual(consumed, [{ clearingRan: false, townCloned: false, worldCloned: false }], "consumed once, after the restore and before the first repository program");
   assert.equal(await fingerprint(decoy), before, "(d) the decoy store did not move: no window cleared, no claim decided, no head ingested, nothing sealed");
   assert.deepEqual(verdictProblems(verdict), []);
   assert.match(readFileSync(join(work, "clearing.out"), "utf8"), /CLEARED window 400 .*"locked":1,"refused":0/, "the scratch clearing locked the bell");
@@ -456,12 +461,21 @@ test("CAPTURE: one snapshot holds the window and the dump; owners and grants kep
   assert.ok(asked.argv.includes("--format=custom"));
   assert.match(asked.argv.find((a) => a.startsWith("--snapshot=")) ?? "", /^--snapshot=[0-9A-F]+-[0-9A-F]+-\d+$/, "the dump is the exported snapshot");
   assert.ok(!asked.argv.some((a) => /no-owner|no-acl|no-privileges/.test(a)), "owners and grants are kept");
-  assert.deepEqual(asked.argv.filter((a) => a.startsWith("--exclude-table-data=")),
-    ["oauth_tokens", "oauth_codes", "oauth_pending", "oauth_key_claims", "resident_notes", "letter_notes", "arrival_source_pending",
-      "arrival_sources", "arrival_heard", "berth_heard", "reports", "mail_blocks", "invite_holds", "letter_opens", "earpiece_wakes",
-      "refused_acts", "parcel_room_nonces", "office_town_journal"].map((t) => `--exclude-table-data=public.${t}`),
-    "the rows of every table the policy empties whole never leave prod");
-  assert.ok(!asked.argv.includes("--exclude-table-data=public.claims"), "a retained statement's table travels: the drafts are a fold input");
+  // M1 (Rivet's lead review of 25b74738): the rows of EVERY table the policy applies a statement to stay on prod, the
+  // column-scrubbed five (the harnesses' plaintext webhook secret among them) as well as the emptied ones
+  const excluded = asked.argv.filter((a) => a.startsWith("--exclude-table-data=")).map((a) => a.slice("--exclude-table-data=public.".length));
+  assert.deepEqual([...excluded].sort(), ["arrival_heard", "arrival_source_pending", "arrival_sources", "berth_heard", "earpiece_wakes",
+    "household_harnesses", "invite_holds", "letter_notes", "letter_opens", "mail_blocks", "oauth_berths", "oauth_codes", "oauth_key_claims",
+    "oauth_pending", "oauth_tokens", "office_role_audit", "office_roles", "office_town_journal", "parcel_room_nonces", "refused_acts",
+    "reports", "resident_notes", "town_pot_receipts"], "the rows of every table the policy applies a statement to never leave prod");
+  for (const t of ["household_harnesses", "oauth_berths", "town_pot_receipts", "office_roles", "office_role_audit"]) {
+    assert.ok(excluded.includes(t), `${t}: its column-held values (a capability or a private note) never travel`);
+  }
+  for (const t of ["claims", "households"]) assert.ok(!excluded.includes(t), `${t}: a retained statement's table travels, because the chain reads it`);
+  // restore-safe: no foreign key in the store's schema points at a table whose rows stay behind
+  const schemaSql = (await import("node:fs")).readdirSync(join(ROOT, "world2", "schema")).filter((f) => f.endsWith(".sql"))
+    .map((f) => readFileSync(join(ROOT, "world2", "schema", f), "utf8")).join("\n");
+  for (const t of excluded) assert.doesNotMatch(schemaSql, new RegExp(`REFERENCES\\s+${t}\\b`), `${t}: nothing references it, so a dump without its rows restores`);
   assert.ok(!asked.argv.some((a) => a.startsWith("--exclude-table=")), "no table's definition is dropped: the copy's schema is prod's");
   assert.deepEqual(asked.env, { PGDATABASE: "world2", PGUSER: "world2_owner" });
   assert.equal((await verifyCapture(r.dir)).ok, true, "the Beelink's check accepts what the capture wrote");
@@ -565,4 +579,123 @@ test("RUN VERB: it scrubs its own store settings first, writes one verdict to th
   assert.deepEqual(readdirSync(inbox), ["not-a-capture.txt"], "both captures are gone; nothing else in the inbox is touched");
   assert.equal(await main(["run", "--inbox", inbox, "--out", out2, "--work", fresh("work"), "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
     { log: () => {}, err: () => {}, env: {} }), 1, "an empty inbox: no verdict");
+});
+
+// ── M1: a capture that cannot be consumed stops the run before any repository program ──
+test("CONSUME: a capture that cannot be removed after the restore stops the run (internal); no town or World program runs; the copy is dropped", { skip: WHY_SKIP }, async () => {
+  const world = fixtureWorld();
+  const s = await storeScratch({ law: world.sha }).catch((e) => ({ failed: e }));
+  if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+  let work = null;
+  const { verdict } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }),
+    onRestored: (w) => { work = w; throw new Error("EACCES: the inbox would not let go"); } });
+  assert.deepEqual(verdictProblems(verdict), []);
+  assert.equal(verdict.status, "incomplete");
+  assert.deepEqual(verdict.refusal, { stage: "restore", code: "internal", count: null });
+  assert.deepEqual(verdict.stages.filter((x) => x.outcome === "ok").map((x) => x.name), ["verify-capture", "drop"]);
+  assert.equal(existsSync(join(work, "clearing.out")), false, "the clearing never ran");
+  assert.equal(existsSync(join(work, "town")), false, "no repository was cloned");
+  assert.equal(verdict.copy.dropped, true);
+});
+
+// ── M2: dropped means stopped, through a partial start and a failed stop ──
+// Every server here is one this file started in its own temporary directory, on its own socket. Nothing else is touched.
+
+/** A pgBin whose binaries are the embedded ones, except a pg_ctl that refuses to stop (start and status still work). */
+function pgBinThatWillNotStop() {
+  const dir = fresh("pgbin-nostop");
+  mkdirSync(dir, { recursive: true });
+  for (const b of ["initdb", "postgres"]) writeFileSync(join(dir, b), `#!/bin/sh\nexec ${JSON.stringify(join(PG_BIN, b))} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "pg_ctl"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = stop ] && { echo "pg_ctl: refusing to stop (fixture)" >&2; exit 1; }; done\nexec ${JSON.stringify(join(PG_BIN, "pg_ctl"))} "$@"\n`, { mode: 0o755 });
+  return dir;
+}
+
+test("DROP M2(i): an open that fails AFTER the server is up is still torn down by drop: the postmaster is gone and so are its files", { skip: NO_PG_BIN }, async () => {
+  const { clusterScratch, postmasterPid, alive } = await import("../src/settlement-shadow/cluster.mjs");
+  const { ROLES } = await import("../src/settlement-shadow/bind.mjs");
+  const dir = fresh("cl-partial");
+  // a role the server refuses (a syntax error), so start() throws after initdb, after the server is up
+  const provider = clusterScratch({ pgBin: PG_BIN, dir, sockDir: join(dir, "s"), roles: [...ROLES, "1-not-a-role"] });
+  await assert.rejects(provider.open(), /syntax error/);
+  const pid = postmasterPid(join(dir, "pg", "data"));
+  assert.ok(alive(pid), "the partial start left a running postmaster: the case this guards");
+  assert.equal(await provider.drop(), true, "drop owns the cluster from the moment open began");
+  assert.equal(alive(pid), false, "the postmaster is gone");
+  assert.equal(existsSync(join(dir, "pg")), false);
+  assert.equal(existsSync(join(dir, "s")), false);
+});
+
+test("DROP M2(ii): a server that will not stop is NOT dropped: false, its files kept, nothing unlinked under it", { skip: NO_PG_BIN }, async () => {
+  const { clusterScratch, privateCluster, postmasterPid, alive } = await import("../src/settlement-shadow/cluster.mjs");
+  const dir = fresh("cl-nostop");
+  const provider = clusterScratch({ pgBin: pgBinThatWillNotStop(), dir, sockDir: join(dir, "s") });
+  await provider.open();
+  const data = join(dir, "pg", "data");
+  const pid = postmasterPid(data);
+  try {
+    assert.equal(await provider.drop(), false, "a refused stop is not a drop");
+    assert.ok(alive(pid), "the postmaster is still running");
+    assert.ok(existsSync(join(data, "PG_VERSION")) && existsSync(join(dir, "s")), "its files are kept for an operator, not unlinked under it");
+  } finally {
+    // this file's own server, stopped with the real binaries
+    assert.equal(await privateCluster({ pgBin: PG_BIN, dir: join(dir, "pg"), sockDir: join(dir, "s") }).teardown(), true);
+  }
+  assert.equal(alive(pid), false);
+});
+
+test("DROP M2(iii): the runner calls drop after an open that threw, and reports the provider's answer, never 'dropped' by default", async () => {
+  const world = { dir: fresh("unused-world") };
+  for (const answer of [true, false]) {
+    const calls = [];
+    const provider = {
+      async open() { calls.push("open"); throw new Error("the server started, then a role was refused"); },
+      async restore() { calls.push("restore"); },
+      async drop(ctx) { calls.push(`drop:${ctx === null ? "null" : "ctx"}`); return answer; },
+    };
+    const capture = await captureFor({ town: townSha(), world: git(WORLD, "rev-parse", "HEAD") });
+    const { verdict } = await runShadow({ captureDir: capture, workDir: fresh("work"), office: ROOT, officeSha: git(ROOT, "rev-parse", "HEAD"),
+      townRepo: TOWN, worldRepo: WORLD, scratch: provider, meter: TEST_METER });
+    assert.deepEqual(calls, ["open", "drop:null"], "drop is called with no context: it owns what open began");
+    assert.deepEqual(verdictProblems(verdict), []);
+    assert.equal(verdict.copy.dropped, answer, `the copy is dropped exactly when the provider says so (${answer})`);
+    assert.equal(verdict.stages.at(-1).outcome, answer ? "ok" : "failed");
+    assert.equal(verdict.status, "incomplete");
+    assert.equal(verdict.refusal.code, "restore-failed");
+  }
+  void world;
+});
+
+test("CLEANUP VERB (the unit's ExecStopPost): it stops a server a hard stop left, removes the work and every capture; a server that will not stop keeps its files and exits 1", { skip: NO_PG_BIN }, async () => {
+  const { main } = await import("../tools/settlement-shadow.mjs");
+  const { privateCluster, postmasterPid, alive } = await import("../src/settlement-shadow/cluster.mjs");
+  const { readdirSync } = await import("node:fs");
+  // what a SIGKILL of the runner leaves: the work directory with a running cluster in it, and a capture in the inbox
+  const leftBehind = async (pgBin) => {
+    const work = fresh("work"), sock = join(fresh("sk"), "s");
+    const c = privateCluster({ pgBin, dir: join(work, "scratch", "pg"), sockDir: sock });
+    await c.start();
+    const inbox = fresh("inbox");
+    mkdirSync(join(inbox, "capture-20261209T030000000Z-cccccccccccc"), { recursive: true });
+    writeFileSync(join(inbox, "capture-20261209T030000000Z-cccccccccccc", DUMP_FILE), "prod's data\n");
+    return { work, sock, inbox, pid: postmasterPid(c.data) };
+  };
+  const a = await leftBehind(PG_BIN);
+  assert.ok(alive(a.pid));
+  assert.equal(await main(["cleanup", "--work", a.work, "--pg-bin", PG_BIN, "--sock", a.sock, "--inbox", a.inbox], { log: () => {}, err: () => {} }), 0);
+  assert.equal(alive(a.pid), false, "the left-behind server is stopped");
+  assert.equal(existsSync(a.work), false, "the work is gone");
+  assert.deepEqual(readdirSync(a.inbox), [], "and every capture");
+
+  const noStop = pgBinThatWillNotStop();
+  const b = await leftBehind(noStop);
+  try {
+    const errs = [];
+    assert.equal(await main(["cleanup", "--work", b.work, "--pg-bin", noStop, "--sock", b.sock], { log: () => {}, err: (l) => errs.push(l) }), 1);
+    assert.ok(alive(b.pid));
+    assert.ok(existsSync(join(b.work, "scratch", "pg", "data", "PG_VERSION")), "a server that will not stop keeps its files");
+    assert.match(errs.join("\n"), /a server still holds .*; its files are kept for an operator/);
+  } finally {
+    assert.equal(await privateCluster({ pgBin: PG_BIN, dir: join(b.work, "scratch", "pg"), sockDir: b.sock }).teardown(), true);
+  }
+  assert.equal(await main(["cleanup", "--work", b.work], { log: () => {}, err: () => {} }), 2, "missing arguments: usage");
 });

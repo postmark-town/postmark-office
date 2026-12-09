@@ -8,9 +8,12 @@
 //   node tools/settlement-shadow.mjs run --capture <dir>|--inbox <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone>
 //                                        --world <clone> [--office <tree>] [--sock <dir>]
 //                                                                              (the Beelink: one run, one verdict file out)
+//   node tools/settlement-shadow.mjs cleanup --work <dir> --pg-bin <dir> [--sock <dir>] [--inbox <dir>]
+//                                                                              (the Beelink unit's own cleanup, § cleanup)
 //
 // INERT UNTIL THE BOX GO. Nothing in a release runs this: no unit that ships enables it, and the units that name it
-// (deploy/settlement-shadow-*.service, .timer) are installed only on Darko's box go (deploy/settlement-shadow-box-packet.md).
+// (deploy/postmark-settlement-shadow-capture.*, deploy/settlement-shadow-uat.*) are installed only on Darko's box go
+// (deploy/settlement-shadow-box-packet.md).
 //
 // `accept` is the Office's half of the receiver (POS-1463 owns the transport and its key): it validates the verdict
 // against the closed contract and installs it into the slot only when it is newer than the slot's
@@ -65,7 +68,8 @@ export function readBounded(file, limit) {
 
 const USAGE = "usage: settlement-shadow.mjs accept --verdict <file> [--slot <dir>] | read [--slot <dir>] [--json]"
   + " | capture --out <outbox> --town <clone> --world <clone> [--office <tree>] [--pg-dump <bin>]"
-  + " | run --capture <dir>|--inbox <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone> --world <clone> [--office <tree>] [--sock <dir>]";
+  + " | run --capture <dir>|--inbox <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone> --world <clone> [--office <tree>] [--sock <dir>]"
+  + " | cleanup --work <dir> --pg-bin <dir> [--sock <dir>] [--inbox <dir>]";
 
 export async function main(argv = process.argv.slice(2), { log = console.log, err = console.error, now = Date.now(), env = process.env } = {}) {
   const [verb, ...rest] = argv;
@@ -114,13 +118,20 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     const capture = opt("--capture") ?? (inbox ? newestCapture(inbox) : null);
     if (!(opt("--capture") || inbox) || !out || !work || !pgBin || !town || !world) { err(USAGE); return 2; }
     scrubOwnEnv(env);
-    // THE CAPTURE'S LIFETIME ON THE BEELINK: from its delivery to the end of the one run that reads it. With --inbox, every
-    // capture there (the one run, and any older one superseded before it ran) is removed when the run ends, whatever its
-    // outcome, so prod's data never waits on disk for a run that will not read it.
+    // THE CAPTURE'S LIFETIME ON THE BEELINK (Rivet's lead review M1): from its delivery to the moment its restore has
+    // succeeded. With --inbox, every capture there (the one restored, and any older one superseded before it ran) is
+    // removed right after the restore, BEFORE the first town or World program runs (runner.mjs § onRestored), and again
+    // when the run ends whatever its outcome (a restore that failed, a capture that named nothing). A hard stop that
+    // skips both is the unit's ExecStopPost `cleanup` to finish.
     const consume = () => { if (inbox) for (const d of captureDirs(inbox)) removeCapture(join(inbox, d)); };
     if (!capture) { err("[settlement-shadow] run: no capture in the inbox"); consume(); return 1; }
-    try { return await runOnce({ capture, out, work, pgBin, town, world, opt, log, err }); }
+    try { return await runOnce({ capture, out, work, pgBin, town, world, opt, log, err, onRestored: inbox ? consume : null }); }
     finally { consume(); }
+  }
+  if (verb === "cleanup") {
+    const work = opt("--work"), pgBin = opt("--pg-bin");
+    if (!work || !pgBin) { err(USAGE); return 2; }
+    return cleanup({ work, pgBin, sock: opt("--sock"), inbox: opt("--inbox"), err });
   }
   err(USAGE);
   return 2;
@@ -134,18 +145,46 @@ const captureDirs = (inbox) => {
 const newestCapture = (inbox) => { const all = captureDirs(inbox); return all.length ? join(inbox, all[all.length - 1]) : null; };
 const removeCapture = (dir) => rmSync(dir, { recursive: true, force: true });
 
+/**
+ * THE UNIT'S OWN CLEANUP (Rivet's lead review M2: "do not promise automatic one-run deletion for an unhandled hard
+ * stop"). deploy/settlement-shadow-uat.service runs it as ExecStopPost, which systemd runs after every stop, a SIGKILL
+ * or an OOM kill included, once the unit's cgroup (PostgreSQL with it) has been killed; and as ExecStartPre with
+ * --work only, for what a power loss left. It stops a postmaster still holding the work's data directory (it should
+ * be gone with the cgroup), removes the work directory only once none is left, and with --inbox removes every capture.
+ * Exit 0 when nothing of the run is left; 1 when a server would not stop, whose files are then kept and named.
+ */
+async function cleanup({ work, pgBin, sock = null, inbox = null, err }) {
+  const { privateCluster } = await import("../src/settlement-shadow/cluster.mjs");
+  const { removeWork } = await import("../src/settlement-shadow/runner.mjs");
+  let ok = true;
+  const pgDir = join(work, "scratch", "pg");
+  const cluster = privateCluster({ pgBin, dir: pgDir, sockDir: sock ?? join(pgDir, "sock") });
+  if (await cluster.stop()) removeWork(work);
+  else { ok = false; err(`[settlement-shadow] cleanup: a server still holds ${cluster.data}; its files are kept for an operator`); }
+  if (inbox) for (const d of captureDirs(inbox)) removeCapture(join(inbox, d));
+  return ok ? 0 : 1;
+}
+
 /** One run over one capture: the verdict file into `out` by rename, the work directory removed. 0 a verdict; 1 none. */
-async function runOnce({ capture, out, work, pgBin, town, world, opt, log, err }) {
+async function runOnce({ capture, out, work, pgBin, town, world, opt, log, err, onRestored = null }) {
   const office = opt("--office") ?? OFFICE;
   const { runShadow, removeWork } = await import("../src/settlement-shadow/runner.mjs");
   const { clusterScratch } = await import("../src/settlement-shadow/cluster.mjs");
   const scratch = clusterScratch({ pgBin, dir: join(work, "scratch"), ...(opt("--sock") ? { sockDir: opt("--sock") } : {}) });
   let officeSha = null;
   try { officeSha = execFileSync("git", ["-C", office, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { /* null: incomplete */ }
-  let r;
+  let r = null;
   try {
-    r = await runShadow({ captureDir: capture, workDir: work, office, officeSha, townRepo: town, worldRepo: world, scratch, log: err });
-  } finally { removeWork(work); }
+    r = await runShadow({ captureDir: capture, workDir: work, office, officeSha, townRepo: town, worldRepo: world, scratch, onRestored, log: err });
+  } finally {
+    // THE WORK GOES ONLY WITH ITS SERVER (Rivet's lead review M2): when the copy is confirmed dropped (or none was ever
+    // begun) the work directory is removed; when the drop failed, the server's files stay where an operator (or the
+    // unit's ExecStopPost cleanup) can find and stop it, and the verdict already says `dropped: false`. A runner that
+    // threw is asked to drop once more, and the work goes only if that answers true.
+    const droppedOk = r ? r.verdict === null || r.verdict.copy.dropped === true : await scratch.drop(null).catch(() => false);
+    if (droppedOk) removeWork(work);
+    else err(`[settlement-shadow] run: the copy was not confirmed dropped; ${work} is kept for the cleanup`);
+  }
   if (!r.verdict) { err(`[settlement-shadow] run: no verdict (${r.code})`); return 1; }
   mkdirSync(out, { recursive: true, mode: 0o700 });
   const tmp = join(out, `.verdict-${r.verdict.run_id}.tmp`);

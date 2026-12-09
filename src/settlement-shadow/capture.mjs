@@ -12,14 +12,16 @@
 //      manifest's window; none, or more than one, takes no capture at all;
 //   3. pg_dump --format=custom --snapshot=<that snapshot> writes the dump, so the dump IS that instant. Owners and grants
 //      are kept (no --no-owner, no --no-acl). A database dump carries no role passwords. The rows of every table the
-//      shadow's policy empties whole (policy.mjs § SOURCE_EXCLUDED_TABLES: the OAuth tokens, codes, pending grants and
-//      key claims, and the private records CORE-165 removes whole) are left out of it, so they never leave prod;
+//      shadow's policy applies a statement to (policy.mjs § SOURCE_EXCLUDED_TABLES: the OAuth capabilities, the
+//      harnesses' webhook secrets and addresses, the berths' token hashes and cards, pot payers, role notes, and the
+//      private records CORE-165 removes whole) are left out of it, so none of them leaves prod. Their definitions
+//      travel; of the tables CORE-165 touches, only the two the chain reads (claims, households) carry their rows;
 //   4. what the dump cost prod, measured (Wright's fit, condition 1: export cost beside the saved shadow cost): the CPU
 //      seconds pg_dump used, as this process's reaped children's (/proc/self/stat cutime + cstime), and its wall time;
 //   5. the pins the Beelink must hold to run it: the town and World commits the crossing would read (each clone's
 //      origin/main, NOT fetched here: the capture makes no network call of its own), and the Office's own HEAD;
-//   6. the dump and its manifest land together in the outbox by one rename of a staging directory, so a transport never
-//      ships half a capture.
+//   6. the dump and its manifest land together in the outbox by one rename of a staging directory, so the carriage
+//      (a box-go binding) never takes half a capture.
 //
 // Nothing here runs on ordinary shipping. deploy/postmark-settlement-shadow-capture.service is installed only at Darko's box go
 // (deploy/settlement-shadow-box-packet.md § 4), and the capture holds prod's store for the length of one pg_dump.
@@ -57,7 +59,8 @@ class CaptureRefused extends Error {
  *
  *   client      a connected pg client on prod's store, as the capture's role (the backup's: world2_owner)
  *   pgDump      the pg_dump binary; dumpEnv its libpq environment (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE)
- *   outDir      the outbox the transport (POS-1463) ships from
+ *   outDir      the outbox the capture's carriage takes from (a box-go binding, box packet § 4.1; POS-1463 carries
+ *               verdicts only)
  *   townRepo, worldRepo, officeRepo   prod's clones: their origin/main (town, World) and HEAD (Office) are the pins
  */
 export async function takeCapture({ client, pgDump = "pg_dump", dumpEnv, outDir, townRepo, worldRepo, officeRepo, stamp = Date.now() }) {

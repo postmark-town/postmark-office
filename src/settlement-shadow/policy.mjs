@@ -71,19 +71,25 @@ export const CORE165 = Object.freeze([
 ]);
 
 /**
- * THE TABLES WHOSE ROWS NEVER LEAVE PROD: every applied statement that empties a whole table (`DELETE FROM <t>;`): the
- * four OAuth capabilities, and the private records CORE-165 removes whole (notes, opens, arrivals, reports, blocks, the
- * town journal …). The copy would hold none of their rows after the policy anyway, so the capture leaves their data out
- * of the dump (pg_dump --exclude-table-data, capture.mjs) and they never travel at all. The policy still runs them on
- * the copy, and the readback still counts what it counts, so a dump taken without the exclusion is made safe on the
- * Beelink, not trusted. What CORE-165 rewrites in COLUMNS (berth token hashes and cards, harness secrets and addresses,
- * pot payers, role notes) cannot be left out of a pg_dump, and the two retained statements are fold inputs: those rows
- * travel, and the column rewrites happen on the copy before anything reads it (box packet § 2 names each).
+ * THE TABLES WHOSE ROWS NEVER LEAVE PROD: the table of every statement the shadow APPLIES, whether CORE-165 empties it
+ * whole (the four OAuth capabilities; notes, opens, arrivals, reports, blocks, the town journal …) or rewrites columns
+ * of it (household_harnesses' webhook secret and address, oauth_berths' token hash and card, town_pot_receipts' payer,
+ * office_roles' and office_role_audit's notes). No stage of the chain reads any of them, no foreign key points at any
+ * of them, and the copy-side policy would leave nothing of their private values anyway, so the capture leaves their
+ * data out of the dump (pg_dump --exclude-table-data, capture.mjs) and none of it travels (Rivet's lead review M1 of
+ * 25b74738: "nothing that can sign in" is a source boundary, not a caveat). Their definitions travel, so the copy's
+ * schema is prod's. The policy still runs every statement on the copy and the readback still counts, so a dump taken
+ * without the exclusion is made safe on the Beelink, never trusted. The only tables a CORE-165 statement touches whose
+ * rows DO travel are the two the shadow retains, because the chain reads them: claims (the drafts) and households.
  */
-export const SOURCE_EXCLUDED_TABLES = Object.freeze(CORE165
+export const SOURCE_EXCLUDED_TABLES = Object.freeze([...new Set(CORE165
   .filter((s) => s.shadow === "apply")
-  .map((s) => s.sql.match(/^DELETE FROM ([a-z_]+);$/)?.[1])
-  .filter(Boolean));
+  .map((s) => s.sql.match(/^(?:DELETE FROM|UPDATE) ([a-z_]+)\b/)?.[1])
+  .filter(Boolean))]);
+/** The tables a retained statement names: their rows travel, because the chain reads them. */
+export const RETAINED_TABLES = Object.freeze([...new Set(CORE165
+  .filter((s) => s.shadow === "retain")
+  .map((s) => s.sql.match(/^(?:DELETE FROM|UPDATE) ([a-z_]+)\b/)?.[1]))]);
 
 /** The statements the shadow applies, in CORE-165's order, in one transaction. */
 export function policySql() {
