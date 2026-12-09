@@ -327,8 +327,9 @@ export async function moveResident({ handle, to, clone, env = process.env, date 
   // POS-1309: the signed key line rides this commit, so the default commit is stamp-lines.mjs § stampedCommit (the store and
   // the commit together with STAMP_LINES=store; the pen commit with it off). A push that cannot land is the pen's answer.
   let sha;
+  // the function's own environment chooses the store and the switch for the stamped write too, as it did for the registry above
   try { sha = await commit(clone, paths,
-    `registry: ${handle} moves to ${to}${plan.from ? ` · ${plan.from} retired` : ""} — the pin unchanged (via postmark-office, move-resident, POS-788)`); }
+    `registry: ${handle} moves to ${to}${plan.from ? ` · ${plan.from} retired` : ""} — the pin unchanged (via postmark-office, move-resident, POS-788)`, { env }); }
   catch (e) {
     // Git landed and the store did not record: the move happened (never run it again), and the answer says `unrecorded`
     if (e?.pen === LANDED_UNRECORDED) return { dryRun: false, plan, commit: e.commit, unrecorded: unrecordedOf(e) };

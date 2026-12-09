@@ -31,7 +31,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { NO_STORE, startStore } from "./helpers/embedded-store.mjs";
-import { LANDED_UNRECORDED, landStamped, landStampedTold, stampedCommit, syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, landStamped, landStampedTold, stampedCommit, syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
 import { landLedger, ledgerAppendOf } from "../src/stamp-landing.mjs";
 import { postPaymentsVia } from "../src/post-history.mjs";
 
@@ -217,6 +217,109 @@ test("THE ONE WINDOW · git lands and the store's COMMIT fails: LANDED and UNREC
   } finally {
     await owner.query("DROP TRIGGER IF EXISTS stamp_path_fail_at_commit ON stamp_lines");
     await owner.query("DROP FUNCTION IF EXISTS stamp_path_fail_at_commit()");
+  }
+});
+
+// ── THE ONE WINDOW AT THE REPORTING BOUNDARIES (the FIX of 82c668a5, F2) ─────────
+//
+// The window above is proved at the helpers. These drive it through the boundaries a resident or an operator reads: the ops
+// desk's gift door (src/ops.mjs § giftViaOffice → src/gift-exec.mjs under the town lock → the seam), and tools/stamp-land.mjs's
+// own exit. The town is the monthly close's fixture (the town's own tools, pinned; a signed ledger under a throwaway key;
+// residents with rooms; a bare origin), so every child runs the code the office runs.
+
+/** A deferred COMMIT-time failure for every stamp line whose text holds `marker`. Answers its own removal. */
+async function failAtCommit(marker) {
+  await owner.query(`CREATE OR REPLACE FUNCTION stamp_path_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.canonical LIKE '%${marker}%' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER stamp_path_fail_at_commit AFTER INSERT ON stamp_lines DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION stamp_path_fail_at_commit()`);
+  return async () => {
+    await owner.query("DROP TRIGGER IF EXISTS stamp_path_fail_at_commit ON stamp_lines");
+    await owner.query("DROP FUNCTION IF EXISTS stamp_path_fail_at_commit()");
+  };
+}
+
+/** `fn` with these process variables set (the gift door hands process.env to its exec), restored after. */
+async function withEnv(vars, fn) {
+  const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  try { return await fn(); }
+  finally { for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+}
+
+test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the store's COMMIT fails, and the door answers the gift with its commit and `unrecorded`, never the trip's 'try again'", async (t) => {
+  if (!needStore(t)) return;
+  const { makeTown } = await import("./helpers/month-close-town.mjs");
+  const { giftViaOffice } = await import("../src/ops.mjs");
+  const pins = process.env.TOWN_PINS_DIR;
+  const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
+  const lock = join(tmp, `gift-door-${n++}.lock`);
+  const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  const door = (slug, env) => withEnv({ STAMP_KEY: town.keyFile, TOWN_PUSH: "1", TOWN_LOCK: lock, ...env },
+    () => giftViaOffice(town.dir, { handle: "ana", amount: 3, slug }, null));
+  await reset();
+  await sync(town.dir);
+  const drop = await failAtCommit("fail-at-commit");
+  try {
+    const before = await held();
+    const out = await door("fail-at-commit-lamp", { STAMP_LINES: "store" });
+    assert.equal(out.error, undefined, `answered, not refused: ${JSON.stringify(out)}`);
+    assert.equal(out.commit, tipOf(), "the gift's commit is the town's main: it landed");
+    assert.equal(out.unrecorded?.code, LANDED_UNRECORDED, "and the answer says the store did not record it");
+    assert.equal(out.unrecorded.commit, out.commit);
+    assert.match(out.unrecorded.hint, /do NOT retry/);
+    assert.doesNotMatch(JSON.stringify(out), /try again shortly/, "never the trip's words (FAULT_LOGGED)");
+    assert.match(out.line, /gift:fail-at-commit-lamp/);
+    assert.equal(await held(), before, "the store is behind by the gift's line");
+
+    // THE CONTROL, switch off: the same door, the plain pen commit, no `unrecorded`, the store untouched
+    const plain = await door("a-plain-kettle", { STAMP_LINES: undefined });
+    assert.equal(plain.unrecorded, undefined);
+    assert.equal(plain.commit, tipOf());
+    assert.equal(await held(), before);
+
+    // RECOVERY records the existing lines once: the gift is in the store once and on the town once
+    await drop();
+    const recovered = await sync(town.dir);
+    assert.equal(recovered.inserted, 2, "the two gifts' lines, each recorded once");
+    const gift = (await office.query("SELECT count(*) n FROM stamp_lines WHERE canonical LIKE '%gift:fail-at-commit-lamp%'")).rows[0].n;
+    assert.equal(Number(gift), 1);
+    assert.equal(execFileSync("git", ["-C", town.origin, "show", `main:${LEDGER.split("\\").join("/")}`], { encoding: "utf8" }).split("\n").filter((l) => l.includes("gift:fail-at-commit-lamp")).length, 1);
+  } finally {
+    await drop();
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
+test("THE ONE WINDOW AT AN OPERATOR'S COMMAND · tools/stamp-land.mjs exits 5 (landed, not recorded), 0 when the store records, 1 before git", async (t) => {
+  if (!needStore(t)) return;
+  const { makeTown } = await import("./helpers/month-close-town.mjs");
+  const { main } = await import("../tools/stamp-land.mjs");
+  const pins = process.env.TOWN_PINS_DIR;
+  const town = await makeTown({ tmp, townSource: CLONE });
+  const said = [];
+  const land = (message, env) => main(["--clone", town.dir, "--message", message], { log: (l) => said.push(l), err: (l) => said.push(l), env: { ...process.env, ...env } });
+  const gift = (slug) => town.M.appendSigned(town.dir, [town.M.giftLine({ date: "2026-12-01", handle: "bo", n: 2, slug, by: "keemin" })], town.pem);
+  await reset();
+  await sync(town.dir);
+  const drop = await failAtCommit("fail-at-commit");
+  try {
+    gift("fail-at-commit-bell");
+    assert.equal(await land("gift: a bell (by hand)", { STAMP_LINES: "store" }), UNRECORDED_EXIT, said.join("\n"));
+    assert.match(said.join("\n"), /\[stamp-land\] LANDED, NOT RECORDED: .*do NOT retry/);
+    assert.match(town.ledgerText(), /gift:fail-at-commit-bell/);
+    await drop();
+    gift("a-plain-cup");
+    assert.equal(await land("gift: a cup (by hand)", { STAMP_LINES: "store" }), 0, "a recorded landing is 0");
+    // before git: the town's remote refuses the push
+    const hook = join(town.origin, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    gift("refused-before-git");
+    assert.equal(await land("gift: refused", { STAMP_LINES: "store" }), 1, "a refusal before git is 1, never 5");
+    rmSync(hook);
+  } finally {
+    await drop();
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
   }
 });
 

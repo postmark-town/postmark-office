@@ -30,6 +30,16 @@ there (the ferry's unit, the index timer, the credential) are already done on pr
   ```
   It refuses a ledger whose past moved and a ledger the town's pinned verifier reads red, and lands
   nothing then. A bug-stage pass by hand is `tools/bug-stage-plan.mjs --apply --land`.
+- **The founding act: never `--commit`.** The town's `tools/founding-act.mjs --execute --commit` makes a
+  LOCAL commit of the ledger (not pushed). That is not a supported landing: `stamp-land` compares the disk
+  with HEAD, so after it there is nothing to land, and the act's lines reach the store only when a later
+  writer happens to catch them up. Run the act **without** `--commit` (its default leaves the lines in the
+  working tree), then land them with `tools/stamp-land.mjs` as above, under the same lock:
+  ```sh
+  #   1. the act, uncommitted (the town's own verb, its own flags; see its header), then
+  #   2. node tools/stamp-land.mjs --clone /srv/postmark-office/town-clone --message "founding act: <what it issued>"
+  ```
+  Every other town verb at the named Town frame writes the file only; none pushes.
 - **The switch is never turned on by code.** With `STAMP_LINES` unset every one of these is the plain pen
   commit, exactly as before, and the store is not written.
 
@@ -102,12 +112,18 @@ A landing whose push reached the town and whose store transaction then failed is
 a success and never a refusal (`src/stamp-lines.mjs` § `landedNotRecorded`). The act **happened**: do not
 run it again, which would append and pay it twice. How it reads:
 
+The act's own answer carries `unrecorded: { code: "landed-unrecorded", commit, defect, hint }` (CONTRACT.md §
+writer answers). Where it reads, by the boundary that answers:
+
 | where | what it says |
 |---|---|
 | any journal | `[stamp-lines] LANDED, NOT RECORDED: commit <sha> is the act's, …` |
-| a door's answer | its normal answer plus `unrecorded: { code: "landed-unrecorded", commit, defect, hint }` |
-| `stamp-mint-run.mjs`, `stamp-land.mjs`, `rekey-household.mjs`, `move-resident.mjs`, `bug-stage-plan.mjs --land` | exit **5** and the same line |
-| the keep tick | receipt `sync refused unconfirmed`, exit 1 (after its recovery sync) |
+| the act completed in Git (the act's own answer, 200, plus `unrecorded`) | the ops desk's gift (`/ops/gift`); the keeping stake, the world-mark stake and unstake, the post stake and unstake, the parcel room (their doors pass the exec's answer through); the town's return (the settlement's receipt); the join and declare doors; settle-join and the settle pass (`[settle-pass] … LANDED, NOT RECORDED`) |
+| a payment's receipt (`fund-exec`) | its receipt plus `unrecorded`; the card and PayPal watchers journal it and print `LANDED, NOT RECORDED`; the ledger's ref uniqueness still refuses a second recording |
+| the act and its office record land in one store transaction (the ballot stake, a staked event's post or cancellation) | a 503 that says the stake **landed in the town's ledger and the office's record did not take it**, `do not … again`, with `landed`, the `commit` and `unrecorded` on the door's own answer (the HTTP body carries the sentence and the hint); the mail ballot pass prints `LANDED, NOT RECORDED <letter>` and never holds it for re-reading |
+| `stamp-mint-run.mjs`, `stamp-land.mjs`, `rekey-household.mjs`, `move-resident.mjs`, `bug-stage-plan.mjs --land`, `post-award-plan.mjs`, `quest-pay-plan.mjs`, `convert-idea-marks.mjs` | exit **5** and `LANDED, NOT RECORDED` |
+| the keep tick | receipt `sync refused unconfirmed` (kept even after its recovery sync records the lines) and `mint catch-up LANDED, NOT RECORDED (non-fatal)` in its log; the mint pass stays non-fatal, so the tick's exit is 0 as for any mint failure |
+| the ferry | its chain stops at the step that exited 5 (the mint runner, or the `landstore` guard), as on any failed step; the next crossing records the lines first |
 | the drain | `stamp_unrecorded` in its answer |
 | the monthly close | `reconciliation-required`, exit 12 |
 

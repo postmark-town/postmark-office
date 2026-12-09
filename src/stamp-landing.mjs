@@ -2,11 +2,15 @@
 //
 // Darko, 2026-12-08 (POS-1309/b): "finish the store path". Every writer of stamp lines lands through the store, so a successful
 // landing leaves the store's chain and its signed export at the same verified head. The town's verbs (tools/stamp-mint.mjs
-// --gift, --stage-mint, --town-issuance …, tools/epoch-close.mjs, tools/world-stake.mjs …) only WRITE the ledger file: at town
-// e3e7019a none of them commits or pushes it (appendSigned, stamp-mint.mjs, is a writeFileSync). The landing is always the
-// office's, and this is it, for every caller that has lines on disk and no landing of its own: an operator after a hand-run town
-// verb (tools/stamp-land.mjs), a standalone bug-stage pass (tools/bug-stage-plan.mjs --land), the ferry's guard before its
-// catch-all commits (deploy/postmark-ferry.service).
+// --gift, --stage-mint, --town-issuance …, tools/epoch-close.mjs, tools/world-stake.mjs …) WRITE the ledger file
+// (appendSigned, stamp-mint.mjs, is a writeFileSync), and at town e3e7019a none of them pushes it. ONE CAN COMMIT IT LOCALLY:
+// tools/founding-act.mjs --execute --commit makes a local commit of the ledger (its line 247; never pushed, its line 248). That
+// commit is not a supported landing: this landing compares the disk with HEAD, so after it there is "nothing to land", and the
+// act's lines would reach the store only when a later writer's sync catches them up. THE SUPPORTED RECIPE is the act WITHOUT
+// --commit (its default leaves the lines in the working tree), then tools/stamp-land.mjs (deploy/STAMP-STORE-CUTOVER.md).
+// The landing is always the office's, and this is it, for every caller that has lines on disk and no landing of its own: an
+// operator after a hand-run town verb (tools/stamp-land.mjs), a standalone bug-stage pass (tools/bug-stage-plan.mjs --land),
+// the ferry's guard before its catch-all commits (deploy/postmark-ferry.service).
 //
 //   1. THE CHANGE IS AN APPEND. The ledger's committed bytes (HEAD) are a prefix of what is on disk, and nothing past them is
 //      blank: a ledger whose past moved is refused before anything else is asked (town law: append-only).

@@ -640,7 +640,9 @@ keep_release "$KEEP_WORK"
       fi
       # POS-1309: 5 is LANDED and NOT RECORDED. The tick's lines are on the town (never re-planned or paid again), and the store
       # is behind its export: said as its own step, then the recovery sync records the existing signed suffix from git.
-      # The receipt keeps `sync refused unconfirmed` and the run exits 1 even when the recovery sync then records the lines.
+      # The receipt keeps `sync refused unconfirmed` even when the recovery sync then records the lines, and this landing's
+      # subshell ends 5, which the handler below names as landed (never "the town clone holds nothing of it"). The mint pass is
+      # non-fatal as it always was: the receipt is the record of the failed recording.
       if [ "$land_rc" -eq 5 ]; then
         armed=0
         keep_step rollback ok not-needed
@@ -654,7 +656,7 @@ keep_release "$KEEP_WORK"
           keep_step sync refused sync-failed
         fi
         git rev-parse HEAD > "$KEEP_VERDICT" || true
-        exit 1
+        exit 5
       fi
       if [ "$land_rc" -eq 4 ]; then keep_step commit refused moved; else keep_step commit refused mint-failed; fi
       exit 1
@@ -712,7 +714,11 @@ keep_release "$KEEP_WORK"
     fi
     armed=0
     keep_step rollback ok not-needed
-  ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the lines above name why; the town clone holds nothing of it (git -C $TOWN_CLONE status)" >&2
+  ) || {
+    # POS-1309: 5 is the landing that LANDED and was not recorded by the store (above): the lines are on the town
+    if [ "$?" -eq 5 ]; then echo "[office-keep] mint catch-up LANDED, NOT RECORDED (non-fatal) — its lines are on the town and the store is behind its export until a sync records them; never re-run for them" >&2
+    else echo "[office-keep] mint catch-up FAILED (non-fatal) — the lines above name why; the town clone holds nothing of it (git -C $TOWN_CLONE status)" >&2; fi
+  }
   fi
   keep_sparks
   # no staked completion waits: this is the tick's last hold, and the Hearth joins and the published head close it. One that

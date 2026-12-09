@@ -784,6 +784,20 @@ test("ferry · STAMP_LINES=store: the runner's commit is the crossing's mint com
   assert.equal(fx.g("-C", fx.town, "show", "--format=", "--name-only", "HEAD~2").trim(), "WHITE_PAGES/office/outbox/ballot-receipt.md", "the catch-all carried the receipt, never the ledger");
 });
 
+// POS-1309 (the FIX of 82c668a5, F2): the guard's landing LANDED and the store did not record it (stamp-land exit 5). The row
+// is on the town; the crossing stops at that step as at any failed one (the unit's `&&`), so no catch-all runs after it, and
+// the next crossing's stamped write records the line first. Never a raw commit, never a second landing of the row.
+test("ferry · STAMP_LINES=store: a landing that LANDED and was not recorded (exit 5) keeps its row on the town and stops the crossing there", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, ["-c", ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_LAND_UNRECORDED: "1" });
+  assert.notEqual(r.status, 0, "the unit's `&&`: the crossing stops at the step that exited 5");
+  assert.match(r.stderr, /\[stamp-land\] LANDED, NOT RECORDED/);
+  assert.match(fx.g("-C", fx.origin, "show", `main:${LEDGER}`), /mint row 2\nballot row 3\n$/, "the row landed on the town, once");
+  const subjects = fx.g("-C", fx.town, "log", "--format=%s").split("\n");
+  assert.equal(subjects[0], "ballot: crossing pass (ledger)", "the landing's commit is the last: no catch-all after it");
+  assert.equal(subjects.filter((s) => s === "ballot: crossing pass (ledger)").length, 1);
+});
+
 test("ferry · STAMP_LINES=store: a ballot row the landing refuses stops the crossing, and no catch-all commits it raw", { skip: fskip }, () => {
   const fx = fixture(["row 1"]);
   const r = run(fx, ["-c", ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_LAND_EXIT: "1" });

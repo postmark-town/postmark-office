@@ -345,8 +345,12 @@ export async function landPlannedVia(client, clone, plan, addPaths, message, { e
   let commit;
   try { commit = penCommit(clone, addPaths, message); } catch (e) { return notLanded(e); }
   // A lost push race rebases the commit onto the remote's: the lines it brought
-  // in are recorded too (none, in the town lock's ordinary case).
-  if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine });
+  // in are recorded too (none, in the town lock's ordinary case). POS-1309: the
+  // commit is on the town now, so a failure here is the one window, said with the
+  // landed commit (§ landedNotRecorded), never a refusal a caller would retry.
+  try {
+    if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine });
+  } catch (e) { throw landedNotRecorded(commit, e); }
   return { commit };
 }
 

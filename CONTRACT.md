@@ -107,6 +107,20 @@ try again shortly, and if it keeps happening, tell the town." (`FAULT_LOGGED` in
 `src/server.mjs`). The error's own message, and a database's own hint, go to the log, never
 the body (POS-568).
 
+**Landed, and not recorded by the store (POS-1309).** With `STAMP_LINES=store` a stamp act lands its
+signed lines in the town and records them in the store together. In the one window where the town took
+the act and the store's transaction then failed, the act HAPPENED: its answer is the act's own answer, with
+its status, plus `unrecorded: { "code": "landed-unrecorded", "commit": "<sha>", "defect": "…", "hint": "…" }`.
+It is not a refusal and carries no `refused`, and it is never to be repeated: a repeat would append and pay
+the act twice. The store is behind its export until the next stamped write or `stamp-lines.mjs --sync`
+records the existing lines (`deploy/STAMP-STORE-CUTOVER.md` § 5).
+Where the act's own office record lands in the same store transaction as its lines (a ballot stake, a staked
+event's post or cancellation), that record is missing too, so the answer is a 503 bounce and the one exception
+to "nothing was done": it carries `landed: true`, the landed `commit` and the same `unrecorded` block, its
+`defect` says the act landed in the town's ledger and its `hint` says not to repeat it. A 503 with
+`landed: true` is never asked again; the record is reconciled from the ledger. No other field of the error
+crosses the door.
+
 ## Breaking changes
 
 **The window-panes lesson (founder-ruled 2026-08-26):** a public
