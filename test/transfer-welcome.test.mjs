@@ -357,6 +357,34 @@ test("THE STORE'S STANDING WALK, REAL READER: the bottle that walked market and 
   assert.equal(welcomes.welcomed(BOTTLE, "hh:sols-house", "sol/plot"), false, "not the outer parcel: the proof names the tray");
 });
 
+// THE SOVEREIGN BOTTLE, as S202 printed Sol's (published World a09e7107: the bottle is `kind: "thing"`, `sovereign: true`, its own household's
+// thing inside its own household's parcel, placed on the welcome tray, which is sovereign and names the household). The census of 9 December
+// found the classifier judging the bottle as its own ground; the walk now starts above it (src/transfer-context.mjs § groundIn).
+const SOVEREIGN_SEALED = { d5: { marks: SEALED.d5.marks.map((m) => (m.id === BOTTLE ? { ...m, kind: "thing", sovereign: true } : m)) } };
+
+test("THE SOVEREIGN BOTTLE, CLASSIFICATION TO THE TRAY: a bottle S5 printed sovereign in its own right is proved on its tray, the store's walk makes it home on that tray, and the projection puts the line on the tray, never on the bottle or the parcel", async () => {
+  const { vetoesNow } = await import("../src/world-settlement.mjs");
+  const live = await vetoesNow({ query: stubStore({ acts: gift(), worlds: SOVEREIGN_SEALED }).q });
+  const seed = live.transfers.proved.get(BOTTLE);
+  assert.deepEqual([seed?.status, seed?.ground, seed?.giverHouse], ["proved", "sol/tray", "hh:sols-house"], JSON.stringify(live.transfers.transfers[0]));
+  // the store's standing walk, through the real reader: home on the tray, and the owner is still dom
+  const { q, updates } = stubStore({ acts: gift(), worlds: SOVEREIGN_SEALED });
+  assert.deepEqual((await recomputeStanding(q)).moved, [{ slug: BOTTLE, from: "market", to: "home" }]);
+  assert.deepEqual(updates.map(([id, tier]) => [id, tier]), [["b1", "home"]]);
+  const welcomes = await readStoreWelcomes(q);
+  assert.equal(welcomes.welcomed(BOTTLE, "hh:sols-house", "sol/tray"), true);
+  assert.equal(welcomes.welcomed(BOTTLE, "hh:sols-house", "sol/plot"), false, "not the outer parcel");
+  assert.equal(welcomes.welcomed(BOTTLE, "hh:sols-house", BOTTLE), false, "and never the bottle itself");
+  // the named-ground projection onto the published World, whether today's fold prints the bottle sovereign or not
+  for (const sovereign of [false, true]) {
+    const base = { marks: [
+      { id: "sol/plot", kind: "parcel", by: "sol", declared_household: "hh:sols-house", sovereign: true },
+      { id: "sol/tray", kind: "sited", by: "sol", declared_household: "hh:sols-house", sovereign: true, placementParent: "sol/plot" },
+      { id: BOTTLE, kind: "thing", by: "sol", declared_household: "hh:doms-house", sovereign, placementParent: "sol/tray" }] };
+    assert.deepEqual([...consentLines(groundWelcomes({ transfers: live.transfers.proved, houseOf }), base)], [["sol/tray", { [BOTTLE]: "welcomed" }]], `published sovereign: ${sovereign}`);
+  }
+});
+
 test("AN UNPROVABLE TRANSFER GRANTS NOTHING IN THE STORE'S WALK: the same record with S5's World not kept (or no household recorded) leaves the bottle market, and today's parent chain is not consulted", async () => {
   const notKept = await recomputeStanding(stubStore({ acts: gift(), worlds: {} }).q);
   assert.deepEqual(notKept.moved, [], "the World in force is not retained: unprovable, so no welcome, though the bottle stands on sol's tray TODAY");

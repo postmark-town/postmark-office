@@ -72,6 +72,48 @@ test("PROVED: sol's bottle, set down by dom and given by sol's welcomed, stood o
   assert.deepEqual(all.unprovable, []);
 });
 
+// THE SOVEREIGN BOTTLE (the census of 9 December; Bevel on POS-1316, 2026-12-09): in S202's published World Sol's bottle is itself
+// `sovereign: true` (its own household's thing inside its own household's parcel), a `thing` placed on the welcome tray, which is sovereign
+// and names the household. "The rule-3 walk should start above the transferred thing": the nearest sovereign STRICT placement ancestor.
+const SOVEREIGN_BOTTLE = { kind: "thing", sovereign: true };
+
+test("THE SOVEREIGN BOTTLE: a thing the sealed World prints sovereign in its own right is judged on its nearest sovereign strict placement ancestor, the tray, never on itself; proved, named on the tray, a welcome to apply", async () => {
+  const all = await resolve(record(), stubDb({ worlds: { d5: sealedWorld({ thing: SOVEREIGN_BOTTLE }) } }));
+  const r = all.transfers[0];
+  assert.deepEqual([r.status, r.ground, r.giverHouse, r.settlement, r.version], ["proved", "sol/tray", "hh:sol", 5, "c1"], `${r.why ?? ""} ${r.detail ?? ""}`);
+  assert.deepEqual([...all.proved.keys()], [BOTTLE], "the welcome the projection applies");
+  assert.deepEqual(all.unprovable, []);
+  // the seal, version and digest checks still stand in front of it
+  const late = await only(record({ drop: [undefined, "2026-11-30T12:30:00Z"] }), stubDb({ worlds: { d5: sealedWorld({ thing: SOVEREIGN_BOTTLE }) } }));
+  assert.deepEqual([late.status, late.why], ["unprovable", UNPROVABLE.SET_DOWN_UNSEALED]);
+  const notKept = await only(record(), stubDb({ worlds: {} }));
+  assert.deepEqual([notKept.status, notKept.why], ["unprovable", UNPROVABLE.NOT_RETAINED]);
+});
+
+test("THE NEAREST ANCESTOR, EVEN A FOREIGN ONE: a sovereign bottle on ana's stall, which stands on sol's tray, stood on ana's ground; the walk stops there and never skips up to the giver's tray", async () => {
+  const world = sealedWorld({ thing: { ...SOVEREIGN_BOTTLE, placementParent: "ana/stall" } });
+  world.marks.push({ id: "ana/stall", kind: "sited", by: "ana", declared_household: "hh:ana", sovereign: true, placementParent: "sol/tray" });
+  const all = await resolve(record(), stubDb({ worlds: { d5: world } }));
+  assert.deepEqual([all.transfers[0].status, all.transfers[0].why, all.transfers[0].ground], ["none", "ground-is-not-the-givers", "ana/stall"]);
+  assert.equal(all.proved.size, 0, "no welcome");
+  // a sovereign bottle under no mark at all is the commons, a proved nothing: not itself as its ground
+  const bare = await only(record(), stubDb({ worlds: { d5: sealedWorld({ thing: { ...SOVEREIGN_BOTTLE, placementParent: null } }) } }));
+  assert.deepEqual([bare.status, bare.why], ["none", "no-ground-above-it"]);
+});
+
+test("LOST OR CYCLIC ANCESTRY OF A SOVEREIGN THING GRANTS NOTHING: a parent the sealed World lacks, or a loop back through the thing, is unprovable, named and listed, never the thing's own ground", async () => {
+  const lost = sealedWorld({ thing: { ...SOVEREIGN_BOTTLE, placementParent: "ghost/room" } });
+  const loop = sealedWorld({ thing: { ...SOVEREIGN_BOTTLE, placementParent: "sol/cup" } });
+  loop.marks.push({ id: "sol/cup", kind: "sited", by: "sol", declared_household: "hh:sol", placementParent: BOTTLE });
+  for (const [name, world, detail] of [["a lost parent", lost, /does not reach a sovereign ground/], ["a loop through the thing", loop, /loops/]]) {
+    const all = await resolve(record(), stubDb({ worlds: { d5: world } }));
+    assert.deepEqual([all.transfers[0].status, all.transfers[0].why], ["unprovable", UNPROVABLE.NO_GROUND], name);
+    assert.match(all.transfers[0].detail, detail, name);
+    assert.equal(all.proved.size, 0, `${name}: no welcome`);
+    assert.deepEqual(all.unprovable.map((a) => a.thing), [BOTTLE], `${name}: on the named list`);
+  }
+});
+
 test("H1 · THE SEAL MUST CONTAIN THE ANSWERED SET-DOWN: a set-down written after the World in force was sealed is unprovable, before either ground outcome (giver's old ground, third household's old ground), with no welcome and on the named list", async () => {
   // LAW §Rivet's FIX on #1296 (H1): "the retained seal must contain the answered set-down, else named unprovable before either ground outcome"
   const late = { drop: [undefined, "2026-11-30T12:30:00Z"] };   // S5 was sealed 11:50; the set-down came 40 minutes later
@@ -224,5 +266,11 @@ test("THE WALK: the nearest sovereign ground above a thing, a commons thing, a t
   assert.deepEqual([groundIn({ marks: [{ id: "a/b", kind: "sited" }] }, "a/b").ground, groundIn({ marks: [{ id: "a/b", kind: "sited" }] }, "a/b").bare], [null, true]);
   assert.deepEqual([groundIn({ marks: [{ id: "a/b", kind: "sited", parent: "gone" }] }, "a/b").ground, groundIn({ marks: [{ id: "a/b", kind: "sited", parent: "gone" }] }, "a/b").bare], [null, undefined]);
   const loop = { marks: [{ id: "a/b", kind: "sited", parent: "a/c" }, { id: "a/c", kind: "sited", parent: "a/b" }] };
-  assert.deepEqual([groundIn(loop, "a/b").ground, groundIn(loop, "a/b").bare], [null, undefined], "a loop completes nothing");
+  assert.deepEqual([groundIn(loop, "a/b").ground, groundIn(loop, "a/b").bare, groundIn(loop, "a/b").cyclic], [null, undefined, true], "a loop completes nothing");
+  // STRICT: the walk starts above the thing, so a sovereign thing (or a parcel) is never its own ground
+  assert.equal(groundIn(sealedWorld({ thing: SOVEREIGN_BOTTLE }), BOTTLE).ground.id, "sol/tray");
+  assert.equal(groundIn(w, "sol/tray").ground.id, "sol/plot", "a sovereign tray's ground is the parcel above it");
+  assert.deepEqual([groundIn(w, "sol/plot").ground, groundIn(w, "sol/plot").bare], [null, true], "a parcel with nothing above it is the commons, not its own ground");
+  const selfLoop = { marks: [{ id: "a/b", kind: "sited", sovereign: true, parent: "a/b" }] };
+  assert.deepEqual([groundIn(selfLoop, "a/b").ground, groundIn(selfLoop, "a/b").cyclic], [null, true], "a mark that is its own parent is a loop, not a ground");
 });

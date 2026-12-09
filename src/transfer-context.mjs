@@ -19,10 +19,15 @@
 //     sealed before it proves neither the ground nor its absence, so the transfer is unprovable before any ground outcome (H1).
 //   · THE VERSION is the thing's claim that stood at the word (the newest locked by that instant) and must be the one that stood at the
 //     seal, so the sealed World shows the thing the word was about (an amendment reopens every word, town-stance.mjs § versionsFromRows).
-//   · THE GROUND is the nearest sovereign ground above the thing in that sealed World, walked the way ground-welcome.mjs § consentLines
-//     and the engine walk it. It must be the giving household's (as the sealed World names its household, in the same `hh:` keys the rows
-//     recorded). A ground that is another household's, or the commons', is a PROVED NOTHING: the transfer confers no welcome, and is not
-//     a repair case.
+//   · THE GROUND is the nearest sovereign STRICT PLACEMENT ANCESTOR of the thing in that sealed World: the walk starts at the thing's
+//     parent, never at the thing, along the same parent edges ground-welcome.mjs § consentLines and the engine use. A thing the engine
+//     printed sovereign before the transfer (its own household's thing inside its own household's parcel, as Sol's bottle in S202) is
+//     not its own footing once ownership passes, so its sovereignty is never the answer (Bevel on POS-1316, 2026-12-09). The walk stops
+//     at the FIRST sovereign ancestor, a foreign household's nearer ground included, and that ground must be the giving household's (as
+//     the sealed World names its household, in the same `hh:` keys the rows recorded). A ground that is another household's, or the
+//     commons', is a PROVED NOTHING: the transfer confers no welcome, and is not a repair case. A chain that does not complete (a parent
+//     the World lacks, or a loop, one back through the thing included) proves nothing and is unprovable. The engine's own standing walk is
+//     not this walk and is not changed.
 //
 // Three answers per transfer: `proved` (a named ground, a welcome), `none` (provably not on the giving household's ground), `unprovable`
 // (a named reason; it grants no welcome and goes on the list). PURE except `resolveTransfers`, which reads the store through a queryable.
@@ -86,21 +91,28 @@ export function inForceAt(timeline, atMs) {
 }
 
 /**
- * The nearest sovereign ground above a thing in a World, walked the way ground-welcome.mjs § consentLines and the engine walk it. PURE.
- * → `{ absent: true }` for a thing the World lacks; `{ mark, ground }` for the ground; `{ mark, ground: null, bare: true }` for a thing that
- * stands under no mark at all (the commons: the chain ends at the top, which is a proved nothing, not a gap); `{ mark, ground: null }` for a
- * chain the World does not complete (a parent it does not hold, or a loop), which is not proof of anything.
+ * The nearest sovereign STRICT PLACEMENT ANCESTOR of a thing in a World: the walk starts at the thing's parent, along the parent edges
+ * ground-welcome.mjs § consentLines and the engine use, and stops at the first parcel or sovereign mark, whoever holds it. The thing's own
+ * sovereignty is never the answer (the header, THE GROUND). PURE.
+ * → `{ absent: true }` for a thing the World lacks; `{ mark, ground }` for the ground; `{ mark, ground: null, bare: true }` for a chain that
+ * ends at the top with no ground (the commons, a proved nothing, not a gap); `{ mark, ground: null }` for a chain the World does not complete
+ * (a parent it does not hold), and `{ mark, ground: null, cyclic: true }` for a loop (one back through the thing included): neither is proof
+ * of anything.
  */
 export function groundIn(world, thing) {
   const byId = new Map((world?.marks ?? []).map((m) => [m.id, m]));
   const mark = byId.get(thing);
   if (!mark) return { absent: true };
-  let m = mark;
-  for (let hops = 0; m && hops < 32; hops++) {
-    if (m.kind === "parcel" || m.sovereign) return { mark, ground: m };
-    const up = m.parent ?? m.placementParent ?? null;
+  const seen = new Set([thing]);
+  let up = mark.parent ?? mark.placementParent ?? null;
+  for (let hops = 0; hops < 32; hops++) {
     if (!up) return { mark, ground: null, bare: true };
-    m = byId.get(up);
+    if (seen.has(up)) return { mark, ground: null, cyclic: true };
+    seen.add(up);
+    const m = byId.get(up);
+    if (!m) return { mark, ground: null };
+    if (m.kind === "parcel" || m.sovereign) return { mark, ground: m };
+    up = m.parent ?? m.placementParent ?? null;
   }
   return { mark, ground: null };
 }
@@ -146,8 +158,8 @@ export function judge(t, loc, { world, versionAtWord, versionAtSeal }) {
   if (versionAtWord == null || versionAtSeal == null || versionAtWord !== versionAtSeal)
     return unprovable(t, UNPROVABLE.VERSION, `the version that stood at the word (${versionAtWord ?? "unread"}) is not the one S${s.number} sealed (${versionAtSeal ?? "unread"})`, at);
   if (!found.ground && found.bare) return none(t, "no-ground-above-it", `${t.thing} stands under no mark in S${s.number}'s World (the commons)`, { ...at, version: versionAtWord });
-  if (!found.ground) return unprovable(t, UNPROVABLE.NO_GROUND, `${t.thing}'s chain of parents does not reach a sovereign ground in S${s.number}'s World`, { ...at, version: versionAtWord });
-  if (found.ground.id === t.thing) return none(t, "thing-is-its-own-ground", `${t.thing} is itself the ground in S${s.number}'s World`, { ...at, version: versionAtWord });
+  if (!found.ground)
+    return unprovable(t, UNPROVABLE.NO_GROUND, `${t.thing}'s chain of parents ${found.cyclic ? "loops" : "does not reach a sovereign ground"} in S${s.number}'s World`, { ...at, version: versionAtWord });
   const holder = found.ground.declared_household ?? found.ground.household ?? null;
   if (holder == null) return unprovable(t, UNPROVABLE.GROUND_HOUSE, `${found.ground.id} names no household in S${s.number}'s World`, { ...at, version: versionAtWord });
   if (holder !== t.giverHouse)
