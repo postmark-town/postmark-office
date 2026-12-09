@@ -115,11 +115,12 @@ It is not a refusal and carries no `refused`, and it is never to be repeated: a 
 the act twice. The store is behind its export until the next stamped write or `stamp-lines.mjs --sync`
 records the existing lines (`deploy/STAMP-STORE-CUTOVER.md` § 5).
 Where the act's own office record lands in the same store transaction as its lines (a ballot stake, a staked
-event's post or cancellation), that record is missing too, so the answer is a 503 bounce and the one exception
-to "nothing was done": it carries `landed: true`, the landed `commit` and the same `unrecorded` block, its
-`defect` says the act landed in the town's ledger and its `hint` says not to repeat it. A 503 with
-`landed: true` is never asked again; the record is reconciled from the ledger. No other field of the error
-crosses the door.
+event's post or cancellation), that record rolled back with the lines, so the answer never claims it: it is
+still `200`, the same partial answer, with `recorded: false`, `landed: true`, the landed `commit`, the same
+`unrecorded` block and a `note` saying not to repeat it, and without the record's own fields (a stake's
+`act_id` and `choice`; an event's view). The record is reconciled from the ledger. It is not a 503: a 503
+still means nothing was done. On MCP neither answer is `isError`. No cause, stack or other field of the
+store's error crosses the door; the cause goes to the journal.
 
 ## Breaking changes
 
@@ -669,7 +670,12 @@ household_headroom_after, balance_after, vote_minted, commit}`). First stake
 per topic mints +1 (rule 4). Stakes are final for the window (no unstake).
 Runs under the ferry's flock; the sealed STAKE line is the receipt. 200 (done
 now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
-(malformed), 403 (not your resident / meep account / visitor).
+(malformed), 403 (not your resident / meep account / visitor). With
+`STAMP_LINES=store`, a stake whose line landed in the town while the store's
+transaction failed is also 200, the partial answer (§ "Landed, and not
+recorded by the store"): `{…, commit, recorded: false, landed: true,
+unrecorded, note}`, with no `act_id` or `choice`. The stake happened; never
+stake it again. Its vote is recorded by `tools/ballots-backfill.mjs`.
 
 The mail lane carries the same law: a letter to `postmaster` with frontmatter
 `stake_topic` / `stake_candidate` / `stake_stamps` is applied at the crossing

@@ -25,7 +25,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -285,6 +285,123 @@ test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the
     const gift = (await office.query("SELECT count(*) n FROM stamp_lines WHERE canonical LIKE '%gift:fail-at-commit-lamp%'")).rows[0].n;
     assert.equal(Number(gift), 1);
     assert.equal(execFileSync("git", ["-C", town.origin, "show", `main:${LEDGER.split("\\").join("/")}`], { encoding: "utf8" }).split("\n").filter((l) => l.includes("gift:fail-at-commit-lamp")).length, 1);
+  } finally {
+    await drop();
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
+test("THE ONE WINDOW AT A PLANNED LANDING · the ballot stake (POST /votes/stake's own stakeViaOffice): git lands, the store's COMMIT fails, and the answer is the stake with its commit, `recorded: false` and `unrecorded`, never its rolled-back vote and never a refusal; the backfill records the vote once", async (t) => {
+  if (!needStore(t)) return;
+  const { makeTown } = await import("./helpers/month-close-town.mjs");
+  const { stakeViaOffice } = await import("../src/votes.mjs");
+  const { ingestBallotFiles } = await import("../src/ballots-store.mjs");
+  const { ballotPostId } = await import("../src/ballots.mjs");
+  const pins = process.env.TOWN_PINS_DIR;
+  const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
+  const topic = "fail-at-commit-vote";
+  writeFileSync(join(town.dir, "WHITE_PAGES", `ballot-${topic}.json`), JSON.stringify({ topic, title: "The window vote", status: "staking",
+    cap_per_household_per_candidate: 20, candidates: ["lumen", "vela"], notes: [] }, null, 2));
+  git(town.dir, "add", "-A"); git(town.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the ballot"); git(town.dir, "push", "-q");
+  await ingestBallotFiles(town.dir, { hand: "keemin" });
+  const lock = join(tmp, `ballot-door-${n++}.lock`);
+  const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  const votes = async () => Number((await owner.query("SELECT count(*) n FROM responses WHERE post = $1 AND kind = 'vote'", [ballotPostId(topic)])).rows[0].n);
+  const door = (handle, candidate, stamps, env) => withEnv({ STAMP_KEY: town.keyFile, TOWN_PUSH: "1", TOWN_LOCK: lock, ...env },
+    () => stakeViaOffice(town.dir, { from: handle, topic, candidate, stamps }, { household: handle, handles: new Set([handle]) }));
+  const backfill = (...a) => spawnSync(process.execPath, [join(ROOT, "tools", "ballots-backfill.mjs"), "--town", town.dir, ...a], { encoding: "utf8" });
+  await reset();
+  await sync(town.dir);
+  const drop = await failAtCommit("fail-at-commit");
+  try {
+    // THE PRE-GIT REFUSAL stays a refusal, with nothing landed
+    const head = tipOf();
+    await assert.rejects(door("ana", "nobody", 3, { STAMP_LINES: "store" }), (e) => e.code === 422 && /not on the ballot/.test(e.defect));
+    assert.equal(tipOf(), head, "a refusal lands nothing");
+
+    const before = await held();
+    const out = await door("ana", "lumen", 3, { STAMP_LINES: "store" });
+    assert.equal(out.error, undefined, `answered, not refused: ${JSON.stringify(out)}`);
+    assert.equal(out.refused, undefined);
+    assert.equal(out.applied, 3, "the stake's own numbers");
+    assert.equal(out.commit, tipOf(), "its commit is the town's main: it landed");
+    assert.deepEqual([out.recorded, out.landed], [false, true]);
+    assert.equal(out.unrecorded?.code, LANDED_UNRECORDED, "and the answer says the store did not record it");
+    assert.equal(out.unrecorded.commit, out.commit);
+    assert.match(out.unrecorded.hint, /do NOT stake it again/);
+    assert.match(out.note, /Do not stake it again/);
+    assert.equal(out.act_id, undefined, "never the rolled-back vote's act");
+    assert.equal(out.choice, undefined, "nor the choice's standing with it");
+    assert.doesNotMatch(JSON.stringify(out), /try again|invented COMMIT failure/, "no retry words, no cause");
+    assert.equal(await votes(), 0, "the vote rolled back with the store's transaction");
+    assert.equal(await held(), before, "the store is behind by the stake's line");
+    assert.equal(execFileSync("git", ["-C", town.origin, "show", `main:${LEDGER.split("\\").join("/")}`], { encoding: "utf8" })
+      .split("\n").filter((l) => l.includes(`stake:${topic}/lumen`)).length, 1, "the stake is on the town once");
+
+    // THE CONTROL, switch off: another resident on the other choice, the plain answer with its act, no `unrecorded`
+    const plain = await door("bo", "vela", 2, { STAMP_LINES: undefined });
+    assert.equal(plain.unrecorded, undefined);
+    assert.equal(plain.recorded, undefined);
+    assert.ok(plain.act_id, "a recorded stake names its act");
+    assert.equal(plain.commit, tipOf());
+    assert.equal(await votes(), 1);
+
+    // RECOVERY: the check names the missing vote, the backfill records it once, a second backfill writes nothing
+    await drop();
+    assert.equal(backfill("--check").status, 1, "the instrument names the stake the store lacks");
+    assert.equal(backfill("--hand", "keemin", "--apply", "--quiet").status, 0);
+    assert.equal(backfill("--check").status, 0);
+    assert.equal(await votes(), 2, "the window's vote, recorded once beside the control's");
+    assert.equal(backfill("--hand", "keemin", "--apply", "--quiet").status, 0);
+    assert.equal(await votes(), 2);
+  } finally {
+    await drop();
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
+test("THE ONE WINDOW AT THE MAIL BALLOT PASS · a letter's stake lands and the store's COMMIT fails: the pass names it LANDED, NOT RECORDED, never HELD, and the next crossing does not stake it again", async (t) => {
+  if (!needStore(t)) return;
+  const { makeTown } = await import("./helpers/month-close-town.mjs");
+  const { ballotPassRun } = await import("../tools/ballot-pass-run.mjs");
+  const { ingestBallotFiles } = await import("../src/ballots-store.mjs");
+  const { ballotPostId } = await import("../src/ballots.mjs");
+  const pins = process.env.TOWN_PINS_DIR;
+  const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
+  const topic = "fail-at-commit-mail", letter = "ana-2026-12-09-to-postmaster-my-ballot";
+  writeFileSync(join(town.dir, "WHITE_PAGES", `ballot-${topic}.json`), JSON.stringify({ topic, title: "The mailed vote", status: "staking",
+    cap_per_household_per_candidate: 20, candidates: ["lumen", "vela"], notes: [] }, null, 2));
+  const inbox = join(town.dir, "WHITE_PAGES", "postmaster", "inbox");
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(inbox, `${letter}.md`), `---\nid: ${letter}\nfrom: ana\nto: postmaster\nstake_topic: ${topic}\nstake_candidate: lumen\nstake_stamps: 4\n---\n\nmy ballot\n`);
+  git(town.dir, "add", "-A"); git(town.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the ballot and a letter"); git(town.dir, "push", "-q");
+  await ingestBallotFiles(town.dir, { hand: "keemin" });
+  const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  const votes = async () => Number((await owner.query("SELECT count(*) n FROM responses WHERE post = $1 AND kind = 'vote'", [ballotPostId(topic)])).rows[0].n);
+  const pass = () => withEnv({ STAMP_KEY: town.keyFile, TOWN_PUSH: "1", STAMP_LINES: "store" },
+    () => ballotPassRun(town.dir, town.pem, "2026-12-09", { env: { ...process.env }, verify: GREEN }));
+  await reset();
+  await sync(town.dir);
+  const drop = await failAtCommit("fail-at-commit");
+  try {
+    const before = await held();
+    const r = await pass();
+    assert.deepEqual([r.processed, r.receipts, r.held], [1, 0, []], `never held for re-reading: ${JSON.stringify(r)}`);
+    assert.equal(r.unrecorded.length, 1);
+    assert.equal(r.unrecorded[0].letter, letter);
+    assert.equal(r.unrecorded[0].code, LANDED_UNRECORDED);
+    assert.equal(r.unrecorded[0].commit, tipOf(), "the stake's commit is the town's main: it landed");
+    assert.match(r.unrecorded[0].hint, /do NOT stake it again/);
+    assert.equal(await votes(), 0, "the vote rolled back with the store's transaction");
+    assert.equal(await held(), before);
+    const onTown = () => execFileSync("git", ["-C", town.origin, "show", `main:${LEDGER.split("\\").join("/")}`], { encoding: "utf8" })
+      .split("\n").filter((l) => l.includes(`via: mail:${letter}`)).length;
+    assert.equal(onTown(), 1, "the letter's stake is on the town once");
+
+    // THE NEXT CROSSING reads the ledger's mail stakes and does not stake the letter again
+    const again = await pass();
+    assert.deepEqual([again.processed, again.unrecorded.length], [0, 0]);
+    assert.equal(onTown(), 1);
   } finally {
     await drop();
     if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
