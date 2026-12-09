@@ -50,6 +50,9 @@ class StageStop extends Error {
   constructor(code, { outcome = "failed", count = null } = {}) { super(code); this.code = code; this.outcome = outcome; this.count = count; }
 }
 
+/** The batch's own unit (deploy/settlement-shadow-uat.service): its cgroup holds this runner, every child AND the private PostgreSQL. */
+export const UNIT = "settlement-shadow-uat.service";
+
 /** CPU seconds of this process and every child it has waited for (Linux: /proc/self/stat's utime, stime, cutime, cstime). */
 export function cpuSeconds() {
   try {
@@ -62,16 +65,37 @@ export function cpuSeconds() {
     return (u.user + u.system) / 1e6;
   }
 }
-/** The peak memory of the unit's whole cgroup (PostgreSQL included) when it can be read; else this process's own. */
-function peakMemoryBytes() {
+
+/**
+ * WHAT THE BATCH COST, MEASURED WHERE IT CAN BE MEASURED WHOLE: `{ where, cpuSeconds(), peakMemoryBytes() }`.
+ *
+ * Inside its own unit (the cgroup v2 path ends in `UNIT`), cpu is the cgroup's `cpu.stat` usage and memory its
+ * `memory.peak`: the whole batch, the daemonized PostgreSQL included, which neither this process's own counters nor
+ * its reaped children's can see. The unit is a oneshot, so its cgroup and its peak are this run's alone.
+ *
+ * Anywhere else (a shared login or session cgroup), a cgroup's peak is other people's memory and this process's own
+ * peak misses PostgreSQL, so memory is NOT MEASURED (null), and statusOf makes the verdict incomplete: a run outside
+ * its unit can never be green on a budget it did not hold to.
+ */
+export function unitMeter({ procCgroup = "/proc/self/cgroup", cgroupRoot = "/sys/fs/cgroup", unit = UNIT } = {}) {
+  let dir = null;
   try {
-    const cg = readFileSync("/proc/self/cgroup", "utf8").match(/^0::(\/\S*)$/m)?.[1];
-    if (cg) {
-      const peak = Number(readFileSync(join("/sys/fs/cgroup", cg, "memory.peak"), "utf8"));
-      if (Number.isSafeInteger(peak) && peak > 0) return peak;
-    }
-  } catch { /* not in a cgroup v2 unit */ }
-  return process.resourceUsage().maxRSS * 1024;
+    const cg = readFileSync(procCgroup, "utf8").match(/^0::(\/\S*)$/m)?.[1];
+    if (cg && cg.split("/").pop() === unit) dir = join(cgroupRoot, cg);
+  } catch { /* no cgroup v2 here */ }
+  if (!dir) return { where: "process", cpuSeconds, peakMemoryBytes: () => null };
+  const read = (f) => { try { return readFileSync(join(dir, f), "utf8"); } catch { return null; } };
+  return {
+    where: "unit",
+    cpuSeconds: () => {
+      const usec = Number(read("cpu.stat")?.match(/^usage_usec (\d+)$/m)?.[1]);
+      return Number.isSafeInteger(usec) ? usec / 1e6 : cpuSeconds();
+    },
+    peakMemoryBytes: () => {
+      const peak = Number(read("memory.peak"));
+      return Number.isSafeInteger(peak) && peak > 0 ? peak : null;
+    },
+  };
 }
 function dirBytes(dir) {
   let n = 0;
@@ -98,14 +122,17 @@ function dirBytes(dir) {
  *   townRepo, worldRepo   checkouts holding the capture's town and World commits
  *   scratch      { open(), restore(dump, ctx), drop() }: open answers `{ host, port, database, password, ownerClient() }`
  *   budget       { cpu_s, memory_bytes, wall_s }
+ *   meter        unitMeter() by default; the suite passes its own, since no test runs inside the unit
  */
 export async function runShadow({
   captureDir, workDir, office, officeSha, townRepo, worldRepo, scratch,
   budget = DEFAULT_BUDGET, now = () => Date.now(), node = process.execPath, maxLagMs = MAX_RUN_LAG_MS, log = () => {},
+  meter = unitMeter(),
 }) {
   const runId = newRunId();
   const startMs = now();
   const started = new Date(startMs).toISOString();
+  const cpuSeconds = meter.cpuSeconds;
   const cpu0 = cpuSeconds();
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const home = join(workDir, "home"), tmp = join(workDir, "tmp");
@@ -290,7 +317,7 @@ export async function runShadow({
     started_at: started, completed_at: new Date(end).toISOString(),
     stages, refusal,
     resources: {
-      cpu_s: Math.round((cpuSeconds() - cpu0) * 100) / 100, max_rss_bytes: peakMemoryBytes(), disk_peak_bytes: diskPeak,
+      cpu_s: Math.round((cpuSeconds() - cpu0) * 100) / 100, max_rss_bytes: meter.peakMemoryBytes(), disk_peak_bytes: diskPeak,
       wall_s: Math.round((end - startMs) / 10) / 100, budget: { cpu_s: budget.cpu_s, memory_bytes: budget.memory_bytes, wall_s: budget.wall_s }, exhausted,
     },
   });
