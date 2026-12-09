@@ -5,7 +5,7 @@
 //   node tools/settlement-shadow.mjs read [--slot <dir>] [--json]              (prod: what the slot says)
 //   node tools/settlement-shadow.mjs capture --out <outbox> --town <clone> --world <clone> [--office <tree>] [--pg-dump <bin>]
 //                                                                              (prod: one consistent capture, § capture.mjs)
-//   node tools/settlement-shadow.mjs run --capture <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone>
+//   node tools/settlement-shadow.mjs run --capture <dir>|--inbox <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone>
 //                                        --world <clone> [--office <tree>] [--sock <dir>]
 //                                                                              (the Beelink: one run, one verdict file out)
 //
@@ -28,7 +28,7 @@
 // work directory. Exit 0 a verdict was written (whatever its status: the status is the verdict's to say); 1 no
 // verdict (the capture names nothing); 2 bad arguments.
 
-import { closeSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -65,7 +65,7 @@ export function readBounded(file, limit) {
 
 const USAGE = "usage: settlement-shadow.mjs accept --verdict <file> [--slot <dir>] | read [--slot <dir>] [--json]"
   + " | capture --out <outbox> --town <clone> --world <clone> [--office <tree>] [--pg-dump <bin>]"
-  + " | run --capture <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone> --world <clone> [--office <tree>] [--sock <dir>]";
+  + " | run --capture <dir>|--inbox <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone> --world <clone> [--office <tree>] [--sock <dir>]";
 
 export async function main(argv = process.argv.slice(2), { log = console.log, err = console.error, now = Date.now(), env = process.env } = {}) {
   const [verb, ...rest] = argv;
@@ -109,30 +109,51 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     } finally { await client.end(); }
   }
   if (verb === "run") {
-    const capture = opt("--capture"), out = opt("--out"), work = opt("--work"), pgBin = opt("--pg-bin"), town = opt("--town"), world = opt("--world");
-    if (!capture || !out || !work || !pgBin || !town || !world) { err(USAGE); return 2; }
+    const inbox = opt("--inbox");
+    const out = opt("--out"), work = opt("--work"), pgBin = opt("--pg-bin"), town = opt("--town"), world = opt("--world");
+    const capture = opt("--capture") ?? (inbox ? newestCapture(inbox) : null);
+    if (!(opt("--capture") || inbox) || !out || !work || !pgBin || !town || !world) { err(USAGE); return 2; }
     scrubOwnEnv(env);
-    const office = opt("--office") ?? OFFICE;
-    const { runShadow, removeWork } = await import("../src/settlement-shadow/runner.mjs");
-    const { clusterScratch } = await import("../src/settlement-shadow/cluster.mjs");
-    const scratch = clusterScratch({ pgBin, dir: join(work, "scratch"), ...(opt("--sock") ? { sockDir: opt("--sock") } : {}) });
-    let officeSha = null;
-    try { officeSha = execFileSync("git", ["-C", office, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { /* null: incomplete */ }
-    let r;
-    try {
-      r = await runShadow({ captureDir: capture, workDir: work, office, officeSha, townRepo: town, worldRepo: world, scratch, log: err });
-    } finally { removeWork(work); }
-    if (!r.verdict) { err(`[settlement-shadow] run: no verdict (${r.code})`); return 1; }
-    mkdirSync(out, { recursive: true, mode: 0o700 });
-    const tmp = join(out, `.verdict-${r.verdict.run_id}.tmp`);
-    writeFileSync(tmp, `${JSON.stringify(r.verdict)}\n`, { mode: 0o600 });
-    renameSync(tmp, join(out, `verdict-${r.verdict.run_id}.json`));
-    log(join(out, `verdict-${r.verdict.run_id}.json`));
-    err(`[settlement-shadow] run: window ${r.verdict.window.id} ${r.verdict.status}${r.verdict.refusal ? ` (${r.verdict.refusal.stage}: ${r.verdict.refusal.code})` : ""}`);
-    return 0;
+    // THE CAPTURE'S LIFETIME ON THE BEELINK: from its delivery to the end of the one run that reads it. With --inbox, every
+    // capture there (the one run, and any older one superseded before it ran) is removed when the run ends, whatever its
+    // outcome, so prod's data never waits on disk for a run that will not read it.
+    const consume = () => { if (inbox) for (const d of captureDirs(inbox)) removeCapture(join(inbox, d)); };
+    if (!capture) { err("[settlement-shadow] run: no capture in the inbox"); consume(); return 1; }
+    try { return await runOnce({ capture, out, work, pgBin, town, world, opt, log, err }); }
+    finally { consume(); }
   }
   err(USAGE);
   return 2;
+}
+
+/** The inbox's capture directories (`capture-<instant>-<id>`, as capture writes them), oldest first. */
+const captureDirs = (inbox) => {
+  try { return readdirSync(inbox, { withFileTypes: true }).filter((e) => e.isDirectory() && /^capture-\d{8}T\d+Z-[0-9a-f]{12}$/.test(e.name)).map((e) => e.name).sort(); }
+  catch { return []; }
+};
+const newestCapture = (inbox) => { const all = captureDirs(inbox); return all.length ? join(inbox, all[all.length - 1]) : null; };
+const removeCapture = (dir) => rmSync(dir, { recursive: true, force: true });
+
+/** One run over one capture: the verdict file into `out` by rename, the work directory removed. 0 a verdict; 1 none. */
+async function runOnce({ capture, out, work, pgBin, town, world, opt, log, err }) {
+  const office = opt("--office") ?? OFFICE;
+  const { runShadow, removeWork } = await import("../src/settlement-shadow/runner.mjs");
+  const { clusterScratch } = await import("../src/settlement-shadow/cluster.mjs");
+  const scratch = clusterScratch({ pgBin, dir: join(work, "scratch"), ...(opt("--sock") ? { sockDir: opt("--sock") } : {}) });
+  let officeSha = null;
+  try { officeSha = execFileSync("git", ["-C", office, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { /* null: incomplete */ }
+  let r;
+  try {
+    r = await runShadow({ captureDir: capture, workDir: work, office, officeSha, townRepo: town, worldRepo: world, scratch, log: err });
+  } finally { removeWork(work); }
+  if (!r.verdict) { err(`[settlement-shadow] run: no verdict (${r.code})`); return 1; }
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  const tmp = join(out, `.verdict-${r.verdict.run_id}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify(r.verdict)}\n`, { mode: 0o600 });
+  renameSync(tmp, join(out, `verdict-${r.verdict.run_id}.json`));
+  log(join(out, `verdict-${r.verdict.run_id}.json`));
+  err(`[settlement-shadow] run: window ${r.verdict.window.id} ${r.verdict.status}${r.verdict.refusal ? ` (${r.verdict.refusal.stage}: ${r.verdict.refusal.code})` : ""}`);
+  return 0;
 }
 
 // Script only when run as one (the realpath compare: deploy/welcome-pass.mjs § entry guard).

@@ -539,4 +539,23 @@ test("RUN VERB: it scrubs its own store settings first, writes one verdict to th
   assert.equal(await main(["run", "--capture", fresh("nothing"), "--out", out, "--work", fresh("work"), "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
     { log: () => {}, err: () => {}, env: {} }), 1, "a capture that names nothing: no verdict");
   assert.equal(readdirSync(out).length, 1, "and nothing more in the outbox");
+
+  // --inbox: the newest capture is run, and every capture there is gone when the run ends (prod's data lives on the
+  // Beelink from its delivery to the end of the one run that reads it)
+  const { renameSync } = await import("node:fs");
+  const inbox = fresh("inbox");
+  mkdirSync(inbox, { recursive: true });
+  const older = join(inbox, "capture-20261208T200000000Z-aaaaaaaaaaaa"), newer = join(inbox, "capture-20261208T210000000Z-bbbbbbbbbbbb");
+  renameSync(await captureFor({ town: townSha(), world: world.sha, window: WIN - 1, capturedAt: new Date(OPENS(WIN).getTime() - 3 * 3600e3).toISOString() }), older);
+  renameSync(capture, newer);
+  const newerId = JSON.parse(readFileSync(join(newer, MANIFEST_FILE), "utf8")).id;
+  writeFileSync(join(inbox, "not-a-capture.txt"), "the transport's own note\n");
+  const out2 = fresh("outbox");
+  assert.equal(await main(["run", "--inbox", inbox, "--out", out2, "--work", fresh("work"), "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
+    { log: () => {}, err: () => {}, env: {} }), 0);
+  const [only] = readdirSync(out2);
+  assert.equal(JSON.parse(readFileSync(join(out2, only), "utf8")).capture.id, newerId, "the newest capture was the one run");
+  assert.deepEqual(readdirSync(inbox), ["not-a-capture.txt"], "both captures are gone; nothing else in the inbox is touched");
+  assert.equal(await main(["run", "--inbox", inbox, "--out", out2, "--work", fresh("work"), "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
+    { log: () => {}, err: () => {}, env: {} }), 1, "an empty inbox: no verdict");
 });
