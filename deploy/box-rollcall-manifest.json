@@ -283,17 +283,13 @@
     {
       "unit": "postmark-settlement-shadow.timer",
       "label": "the settlement shadow",
-      "stage": "live",
-      "activation_owner": "Wright — built 2026-08-20 1f3a73a, and DELIBERATELY REACTIVATED 2026-08-23 998c5d1 after the outage-day disable, at a reduced 2/day cadence chosen so the CPU cost stopped being an argument for switching it off. The commit message is the receipt: 'reactivated 2026-08-23 after the outage-day disable'.",
-      "cadence": "10:23 and 22:23 UTC — off the real crossing's 05:45/17:45 marks so the rehearsal never races the pen",
-      "cadence_source": "systemctl show postmark-settlement-shadow.timer -p TimersCalendar",
-      "heartbeat": {
-        "kind": "state_file",
-        "path": "/srv/postmark-harbor/settlement-shadow.json",
-        "stamp_field": "at",
-        "stale_after_minutes": 780
-      },
-      "stale_means": "THIS IS THE ROW THE ROLL-CALL WAS BUILT AROUND, and on install day it is expected to be red. The shadow rehearses the next crossing with the pen denied, so a WOULD-REFUSE here is a finding roughly twelve hours ahead of the real settlement rather than an outage. On 2026-08-27 the box had this timer disabled, and the verdict on disk read {\"at\":\"2026-08-24T22:23:00Z\",\"status\":\"would-refuse\",\"detail\":\"grammar suite would go red\"} — the exact finding it exists to raise, 2 days 8 hours old when measured at 2026-08-27T06:00Z, unread. The repo says reactivated and the box says disabled, and until this file existed nothing anywhere could see the two disagree. Its own script header claims the verdict is 'polled by the ops page and read on the operator round'; no step of the operator round read it. The allowance is one cadence period plus an hour."
+      "stage": "parked",
+      "activation_owner": "Wright — built 2026-08-20 1f3a73a, and DELIBERATELY REACTIVATED 2026-08-23 998c5d1 after the outage-day disable, at a reduced 2/day cadence chosen so the CPU cost stopped being an argument for switching it off. The commit message is the receipt: 'reactivated 2026-08-23 after the outage-day disable'. PARKED 2026-12-08 by Jetto on Darko's ruling (POS-1419/e, \"Pause it until the move lands\"): the timer was disabled and stopped on the box, the unit files left installed.",
+      "parked_because": "Darko, on POS-1419/e, 2026-12-08, in the picker: \"Pause it until the move lands\". The rehearsal on prod folded the newest closed window, so it reads clean by construction (Jetto's finding on CORE-160, 2026-11-23): a green verdict from it says nothing about the open window. The move is POS-1446: the open window is rehearsed on the Beelink, and prod receives a verdict only.",
+      "adopt_command": "sudo systemctl enable --now postmark-settlement-shadow.timer — ONLY at Darko's word. POS-1446's cutover retires this row (stage retired, with its retired_because); it does not re-adopt it.",
+      "cadence": "none while parked (the unit file keeps its 10:23 and 22:23 UTC OnCalendar for the day it is adopted)",
+      "cadence_source": "the unit file — disabled with no next fire is this row's healthy state",
+      "stale_means": "not judged while parked: the verdict file at /srv/postmark-harbor/settlement-shadow.json is no longer a heartbeat here and will age without alarming. While this row was live: THIS IS THE ROW THE ROLL-CALL WAS BUILT AROUND, and on install day it is expected to be red. The shadow rehearses the next crossing with the pen denied, so a WOULD-REFUSE here is a finding roughly twelve hours ahead of the real settlement rather than an outage. On 2026-08-27 the box had this timer disabled, and the verdict on disk read {\"at\":\"2026-08-24T22:23:00Z\",\"status\":\"would-refuse\",\"detail\":\"grammar suite would go red\"} — the exact finding it exists to raise, 2 days 8 hours old when measured at 2026-08-27T06:00Z, unread. The repo says reactivated and the box says disabled, and until this file existed nothing anywhere could see the two disagree. Its own script header claims the verdict is 'polled by the ops page and read on the operator round'; no step of the operator round read it. The allowance is one cadence period plus an hour."
     },
     {
       "unit": "postmark-dev-freshen.timer",
