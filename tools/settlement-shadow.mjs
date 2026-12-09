@@ -3,6 +3,11 @@
 //
 //   node tools/settlement-shadow.mjs accept --verdict <file> [--slot <dir>]   (prod: the receiver's install step)
 //   node tools/settlement-shadow.mjs read [--slot <dir>] [--json]              (prod: what the slot says)
+//   node tools/settlement-shadow.mjs capture --out <outbox> --town <clone> --world <clone> [--office <tree>] [--pg-dump <bin>]
+//                                                                              (prod: one consistent capture, § capture.mjs)
+//   node tools/settlement-shadow.mjs run --capture <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone>
+//                                        --world <clone> [--office <tree>] [--sock <dir>]
+//                                                                              (the Beelink: one run, one verdict file out)
 //
 // INERT UNTIL THE BOX GO. Nothing in a release runs this: no unit that ships enables it, and the units that name it
 // (deploy/settlement-shadow-*.service, .timer) are installed only on Darko's box go (deploy/settlement-shadow-box-packet.md).
@@ -11,10 +16,32 @@
 // against the closed contract and installs it into the slot only when it is newer than the slot's
 // (src/settlement-shadow/verdict.mjs § acceptVerdict). Exit 0 installed; 1 refused, with the reason word on stderr;
 // 2 bad arguments. `read` prints the readers' answer (§ readSlot); it exits 0 only for a green verdict.
+//
+// `capture` connects to prod's store with the nightly backup's own credential, read from the unit's environment exactly
+// as deploy/world2-lib.sh § w2_secret reads it under systemd (PG_WORLD2_OWNER_PASSWORD, WORLD2_DB, WORLD2_PGHOST,
+// WORLD2_PGPORT); it never opens a credential file itself, and it has no default database: a capture names its store.
+// Exit 0 captured (the outbox directory on stdout); 1 refused (its code); 2 bad arguments or no credential.
+//
+// `run` FIRST REMOVES EVERY PG* AND WORLD2_* SETTING FROM ITS OWN ENVIRONMENT, so nothing in this process (pg's own
+// defaults included) can reach a store but the run's private cluster; each child's environment is then built from
+// nothing (src/settlement-shadow/bind.mjs). It writes `verdict-<run_id>.json` to the outbox by one rename and removes its
+// work directory. Exit 0 a verdict was written (whatever its status: the status is the verdict's to say); 1 no
+// verdict (the capture names nothing); 2 bad arguments.
 
-import { closeSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { acceptVerdict, MAX_VERDICT_BYTES, readSlot, SLOT_DIR } from "../src/settlement-shadow/verdict.mjs";
+
+const OFFICE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Remove every store setting from this process's own environment (the run's first act). Answers the names removed. */
+export function scrubOwnEnv(env = process.env) {
+  const gone = Object.keys(env).filter((k) => /^PG[A-Z_]*$/.test(k) || /^WORLD2_/.test(k) || k === "DATABASE_URL");
+  for (const k of gone) delete env[k];
+  return gone;
+}
 
 /**
  * A received file, read BOUNDED (Rivet's contract read, finding 3): at most `limit` bytes and one more, the sentinel that
@@ -36,9 +63,11 @@ export function readBounded(file, limit) {
   return buf.subarray(0, n);
 }
 
-const USAGE ="usage: settlement-shadow.mjs accept --verdict <file> [--slot <dir>] | read [--slot <dir>] [--json]";
+const USAGE = "usage: settlement-shadow.mjs accept --verdict <file> [--slot <dir>] | read [--slot <dir>] [--json]"
+  + " | capture --out <outbox> --town <clone> --world <clone> [--office <tree>] [--pg-dump <bin>]"
+  + " | run --capture <dir> --out <outbox> --work <dir> --pg-bin <dir> --town <clone> --world <clone> [--office <tree>] [--sock <dir>]";
 
-export async function main(argv = process.argv.slice(2), { log = console.log, err = console.error, now = Date.now() } = {}) {
+export async function main(argv = process.argv.slice(2), { log = console.log, err = console.error, now = Date.now(), env = process.env } = {}) {
   const [verb, ...rest] = argv;
   const opt = (name) => { const i = rest.indexOf(name); return i === -1 ? null : rest[i + 1] ?? null; };
   const slot = opt("--slot") ?? SLOT_DIR;
@@ -59,6 +88,48 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
     if (rest.includes("--json")) log(JSON.stringify({ health: r.health, state: r.state, age_h: r.age_h ?? null, why: r.why }));
     else log(`[settlement-shadow] ${r.state} (${r.health}): ${r.why}`);
     return r.health === "ok" ? 0 : 1;
+  }
+  if (verb === "capture") {
+    const out = opt("--out"), town = opt("--town"), world = opt("--world");
+    if (!out || !town || !world) { err(USAGE); return 2; }
+    const pw = env.PG_WORLD2_OWNER_PASSWORD, db = env.WORLD2_DB;
+    if (!pw || !db) { err("[settlement-shadow] capture: no PG_WORLD2_OWNER_PASSWORD or WORLD2_DB in the unit's environment"); return 2; }
+    const host = env.WORLD2_PGHOST || "localhost", port = Number(env.WORLD2_PGPORT || 5432);
+    const { default: pg } = await import("pg");
+    const client = new pg.Client({ host, port, user: "world2_owner", password: pw, database: db, application_name: "settlement-shadow-capture" });
+    await client.connect();
+    try {
+      const { takeCapture } = await import("../src/settlement-shadow/capture.mjs");
+      const r = await takeCapture({ client, pgDump: opt("--pg-dump") ?? "pg_dump", outDir: out, townRepo: town, worldRepo: world,
+        officeRepo: opt("--office") ?? OFFICE, dumpEnv: { PGHOST: host, PGPORT: String(port), PGUSER: "world2_owner", PGPASSWORD: pw, PGDATABASE: db } });
+      if (!r.ok) { err(`[settlement-shadow] capture: refused (${r.code})`); return 1; }
+      log(r.dir);
+      err(`[settlement-shadow] capture: window ${r.manifest.window.id} at ${r.manifest.captured_at}; ${r.manifest.dump_bytes} bytes; cost ${r.manifest.cost.cpu_s} cpu s, ${r.manifest.cost.wall_s} wall s`);
+      return 0;
+    } finally { await client.end(); }
+  }
+  if (verb === "run") {
+    const capture = opt("--capture"), out = opt("--out"), work = opt("--work"), pgBin = opt("--pg-bin"), town = opt("--town"), world = opt("--world");
+    if (!capture || !out || !work || !pgBin || !town || !world) { err(USAGE); return 2; }
+    scrubOwnEnv(env);
+    const office = opt("--office") ?? OFFICE;
+    const { runShadow, removeWork } = await import("../src/settlement-shadow/runner.mjs");
+    const { clusterScratch } = await import("../src/settlement-shadow/cluster.mjs");
+    const scratch = clusterScratch({ pgBin, dir: join(work, "scratch"), ...(opt("--sock") ? { sockDir: opt("--sock") } : {}) });
+    let officeSha = null;
+    try { officeSha = execFileSync("git", ["-C", office, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { /* null: incomplete */ }
+    let r;
+    try {
+      r = await runShadow({ captureDir: capture, workDir: work, office, officeSha, townRepo: town, worldRepo: world, scratch, log: err });
+    } finally { removeWork(work); }
+    if (!r.verdict) { err(`[settlement-shadow] run: no verdict (${r.code})`); return 1; }
+    mkdirSync(out, { recursive: true, mode: 0o700 });
+    const tmp = join(out, `.verdict-${r.verdict.run_id}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify(r.verdict)}\n`, { mode: 0o600 });
+    renameSync(tmp, join(out, `verdict-${r.verdict.run_id}.json`));
+    log(join(out, `verdict-${r.verdict.run_id}.json`));
+    err(`[settlement-shadow] run: window ${r.verdict.window.id} ${r.verdict.status}${r.verdict.refusal ? ` (${r.verdict.refusal.stage}: ${r.verdict.refusal.code})` : ""}`);
+    return 0;
   }
   err(USAGE);
   return 2;

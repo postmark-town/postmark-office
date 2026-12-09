@@ -16,7 +16,8 @@
 // Testing's server, its databases and its users are never touched, and nothing here takes a credential.
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROLES } from "./bind.mjs";
 
@@ -89,5 +90,62 @@ export async function startPrivateCluster({ pgBin, dir, sockDir = join(dir, "soc
       return !existsSync(dir) && !existsSync(sock);
     },
     mode: () => statSync(sock).mode & 0o777,
+  };
+}
+
+/** Bytes under `dir`, for the run's disk peak. */
+function bytesUnder(dir) {
+  let n = 0;
+  const walk = (d) => {
+    let ents;
+    try { ents = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) { try { n += statSync(p).size; } catch { /* gone */ } }
+    }
+  };
+  walk(dir);
+  return n;
+}
+
+/**
+ * THE RUN'S SCRATCH PROVIDER on the Beelink (runner.mjs § scratch): `{ open(), restore(dump, ctx), drop() }`.
+ *   open     starts the private cluster in `dir` (its socket in `sockDir`, which the unit's RuntimeDirectory keeps short)
+ *            and makes one database, `shadow_<24 hex>`, owned by world2_owner;
+ *   restore  pg_restore of the capture's dump into it as the cluster's superuser, owners and grants kept, stopping at
+ *            the first error; its output goes to `<dir>/pg_restore.log`, never into the verdict;
+ *   drop     drops the database, stops the cluster and removes its directories, and answers true only when nothing of
+ *            the cluster is left on disk.
+ */
+export function clusterScratch({ pgBin, pgRestore = join(pgBin, "pg_restore"), dir, sockDir = join(dir, "sock") }) {
+  let cluster = null, database = null;
+  return {
+    async open() {
+      cluster = await startPrivateCluster({ pgBin, dir: join(dir, "pg"), sockDir });
+      database = `shadow_${randomBytes(12).toString("hex")}`;
+      await cluster.createDatabase(database);
+      const { default: pg } = await import("pg");
+      return {
+        host: cluster.host, port: cluster.port, database, password: null,
+        ownerClient: async () => {
+          const c = new pg.Client({ host: cluster.host, port: cluster.port, user: "world2_owner", database });
+          await c.connect();
+          return c;
+        },
+        diskBytes: () => bytesUnder(dir),
+      };
+    },
+    async restore(dump) {
+      await run(dir, pgRestore, ["--exit-on-error", "--host", cluster.host, "--port", String(cluster.port), "--username", SUPERUSER,
+        "--dbname", database, dump], { timeoutMs: 3 * 3600e3 });
+    },
+    async drop() {
+      if (!cluster) return true;
+      try { await cluster.dropDatabase(database); } catch { /* the remove below takes the whole cluster either way */ }
+      const gone = await cluster.remove();
+      cluster = null;
+      return gone;
+    },
   };
 }

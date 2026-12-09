@@ -395,3 +395,148 @@ test("(c) WRONG COPIES AND ABSENT LAW FAIL CLOSED at the copy: incomplete, never
     assert.equal(s.dropped(), true, `${what}: the copy was dropped`);
   }
 });
+
+// ── prod's capture ───────────────────────────────────────────────────────────
+// pg_dump is the box's (the suite has none), so a stand-in records what it was asked: the snapshot, the format, and
+// that owners and grants are kept. The store, the transaction, the snapshot export and the window read are real.
+
+/** An executable stand-in at `dir/name` that writes its argv (and the env keys named) as JSON to `--file=`, or to `record`. */
+function standIn(dir, name, { exit = 0, record = null, envKeys = [] } = {}) {
+  mkdirSync(dir, { recursive: true });
+  const p = join(dir, name);
+  writeFileSync(p, `#!/usr/bin/env node
+const argv = process.argv.slice(2);
+const out = ${JSON.stringify(record)} ?? argv.find((a) => a.startsWith("--file="))?.slice(7);
+const env = Object.fromEntries(${JSON.stringify(envKeys)}.map((k) => [k, process.env[k] ?? null]));
+if (out) require("node:fs").writeFileSync(out, JSON.stringify({ argv, env }));
+process.exit(${exit});
+`, { mode: 0o755 });
+  return p;
+}
+/** A one-commit repo whose origin/main is that commit (prod's clones are fetched by their own units, never by the capture). */
+function pinnedRepo(name) {
+  const dir = fresh(name);
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  writeFileSync(join(dir, "README"), `${name}\n`);
+  git(dir, "add", "README");
+  git(dir, "commit", "-qm", name);
+  git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+  return { dir, sha: git(dir, "rev-parse", "HEAD") };
+}
+
+test("CAPTURE: one snapshot holds the window and the dump; owners and grants kept; prod's cost measured; refusals leave the outbox empty", async (t) => {
+  const { takeCapture } = await import("../src/settlement-shadow/capture.mjs");
+  const { readdirSync } = await import("node:fs");
+  const { verifyCapture } = await import("../src/settlement-shadow/manifest.mjs");
+  const prod = await startStore({ db: "shadow_capture_prod" }).catch((e) => ({ failed: e }));
+  if (prod.failed) assert.fail(`${NO_STORE}: ${prod.failed.message}`);
+  t.after(() => prod.stop());
+  const c = await prod.connect("world2_owner");
+  t.after(() => c.end());
+  for (const id of [WIN - 1, WIN]) {
+    await c.query(`INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', $3, $4)`,
+      [id, OPENS(id).toISOString(), id === WIN ? "open" : "closed", id === WIN ? null : new Date(OPENS(id).getTime() + 12 * 3600e3).toISOString()]);
+  }
+  const town = pinnedRepo("town"), world = pinnedRepo("world");
+  const bin = fresh("bin");
+  const dumpEnv = { PGHOST: "prod-host", PGPORT: "5432", PGUSER: "world2_owner", PGPASSWORD: "from-the-unit", PGDATABASE: "world2" };
+  const before = Date.now();
+  const out = fresh("outbox");
+  const r = await takeCapture({ client: c, pgDump: standIn(bin, "pg_dump", { envKeys: ["PGDATABASE", "PGUSER"] }), dumpEnv, outDir: out,
+    townRepo: town.dir, worldRepo: world.dir, officeRepo: ROOT });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(readdirSync(out), [r.dir.split("/").pop()], "one capture directory, nothing staged beside it");
+  const m = r.manifest;
+  assert.deepEqual([m.window.id, m.window.opens_at], [WIN, OPENS(WIN).toISOString()], "the window open in the snapshot");
+  assert.ok(Date.parse(m.captured_at) >= before - 1000 && Date.parse(m.captured_at) <= Date.now(), "captured_at is the snapshot's instant");
+  assert.deepEqual([m.pins.town, m.pins.world, m.pins.office], [town.sha, world.sha, git(ROOT, "rev-parse", "HEAD")]);
+  assert.ok(typeof m.cost.cpu_s === "number" && typeof m.cost.wall_s === "number", `prod's export cost, measured: ${JSON.stringify(m.cost)}`);
+  const asked = JSON.parse(readFileSync(join(r.dir, DUMP_FILE), "utf8"));
+  assert.ok(asked.argv.includes("--format=custom"));
+  assert.match(asked.argv.find((a) => a.startsWith("--snapshot=")) ?? "", /^--snapshot=[0-9A-F]+-[0-9A-F]+-\d+$/, "the dump is the exported snapshot");
+  assert.ok(!asked.argv.some((a) => /no-owner|no-acl|no-privileges/.test(a)), "owners and grants are kept");
+  assert.deepEqual(asked.env, { PGDATABASE: "world2", PGUSER: "world2_owner" });
+  assert.equal((await verifyCapture(r.dir)).ok, true, "the Beelink's check accepts what the capture wrote");
+  assert.equal((await c.query("SELECT 1 AS one")).rows[0].one, 1, "the snapshot transaction is over: the client is usable");
+
+  // refusals: no capture directory, nothing staged
+  const refuse = async (what, opts, code) => {
+    const o = fresh("outbox");
+    const rr = await takeCapture({ client: c, pgDump: standIn(bin, "pg_dump"), dumpEnv, outDir: o, townRepo: town.dir, worldRepo: world.dir, officeRepo: ROOT, ...opts });
+    assert.deepEqual(rr, { ok: false, code }, what);
+    assert.deepEqual(readdirSync(o), [], `${what}: the outbox holds nothing`);
+  };
+  await refuse("pg_dump fails", { pgDump: standIn(bin, "pg_dump-fails", { exit: 3 }) }, "dump-failed");
+  await refuse("a clone with no origin/main", { townRepo: fresh("not-a-repo") }, "pin-missing");
+  await c.query(`INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, $2::timestamptz + interval '12 hours', 'open')`, [WIN + 1, OPENS(WIN + 1).toISOString()]);
+  await refuse("two open windows in the snapshot", {}, "open-window-count");
+});
+
+// ── the Beelink's private cluster ────────────────────────────────────────────
+const PG_BIN = join(ROOT, "node_modules", "@embedded-postgres", "linux-x64", "native", "bin");
+const NO_PG_BIN = existsSync(join(PG_BIN, "postgres")) ? false : "no embedded PostgreSQL binaries (node_modules/@embedded-postgres/linux-x64)";
+
+test("CLUSTER: the run's PostgreSQL has no TCP listener and a 0700 socket, holds the store's roles, restores as its superuser, and leaves nothing when dropped", { skip: NO_PG_BIN }, async () => {
+  const { clusterScratch } = await import("../src/settlement-shadow/cluster.mjs");
+  const { default: pg } = await import("pg");
+  const dir = fresh("cl");
+  const record = join(scratch, `restore-asked-${++seq}.json`);
+  const provider = clusterScratch({ pgBin: PG_BIN, pgRestore: standIn(fresh("bin"), "pg_restore", { record }), dir, sockDir: join(dir, "s") });
+  const ctx = await provider.open();
+  try {
+    assert.match(ctx.database, /^shadow_[0-9a-f]{24}$/);
+    assert.equal(ctx.host, join(dir, "s"));
+    const { statSync } = await import("node:fs");
+    assert.equal(statSync(ctx.host).mode & 0o777, 0o700, "only the unit's user can reach the socket");
+    const c = await ctx.ownerClient();
+    try {
+      const { rows: [r] } = await c.query("SELECT current_user AS who, current_database() AS db, inet_server_addr() AS addr");
+      assert.deepEqual(r, { who: "world2_owner", db: ctx.database, addr: null }, "a socket, as the owner, in the shadow's database");
+      const roles = (await c.query("SELECT rolname FROM pg_roles WHERE rolcanlogin ORDER BY rolname")).rows.map((x) => x.rolname);
+      for (const role of ["clearing_job", "law_ingester", "office_api", "world2_owner"]) assert.ok(roles.includes(role), `${role} exists to own and be granted`);
+      assert.equal((await c.query("SHOW listen_addresses")).rows[0].listen_addresses, "");
+    } finally { await c.end(); }
+    const tcp = new pg.Client({ host: "127.0.0.1", port: ctx.port, user: "world2_owner", database: ctx.database, connectionTimeoutMillis: 3000 });
+    await assert.rejects(tcp.connect(), "nothing listens on TCP");
+    await provider.restore("/the/capture.dump", ctx);
+    const asked = JSON.parse(readFileSync(record, "utf8")).argv;
+    assert.deepEqual(asked, ["--exit-on-error", "--host", ctx.host, "--port", String(ctx.port), "--username", "shadow_super", "--dbname", ctx.database, "/the/capture.dump"],
+      "pg_restore into the shadow's database through the socket, as the cluster's own superuser, stopping at the first error");
+  } finally {
+    assert.equal(await provider.drop(), true, "dropped: the database, the server and its files");
+  }
+  assert.equal(existsSync(join(dir, "pg")), false);
+  assert.equal(existsSync(join(dir, "s")), false);
+  assert.equal(await provider.drop(), true, "a second drop finds nothing to do");
+});
+
+// ── the run verb ─────────────────────────────────────────────────────────────
+
+test("RUN VERB: it scrubs its own store settings first, writes one verdict to the outbox by rename, and removes its work", { skip: WHY_SKIP }, async () => {
+  const { main, scrubOwnEnv } = await import("../tools/settlement-shadow.mjs");
+  const env = { PATH: "/bin", PGHOST: "prod", PGPASSWORD: "x", PGSERVICEFILE: "/etc/pg", WORLD2_PG_URL: "postgres://prod", DATABASE_URL: "postgres://prod", HOME: "/h" };
+  assert.deepEqual(scrubOwnEnv(env).sort(), ["DATABASE_URL", "PGHOST", "PGPASSWORD", "PGSERVICEFILE", "WORLD2_PG_URL"]);
+  assert.deepEqual(env, { PATH: "/bin", HOME: "/h" });
+  // a stale capture: the run stops at verify-capture with no cluster started, and still says so in a verdict
+  const world = fixtureWorld();
+  // taken four hours ago, while window WIN-1 was open: a real capture, older than the run's three-hour lag
+  const capture = await captureFor({ town: townSha(), world: world.sha, window: WIN - 1, capturedAt: new Date(OPENS(WIN).getTime() - 2 * 3600e3).toISOString() });
+  const out = fresh("outbox"), work = fresh("work");
+  const lines = [], errs = [];
+  const code = await main(["run", "--capture", capture, "--out", out, "--work", work, "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
+    { log: (l) => lines.push(l), err: (l) => errs.push(l), env: { ...process.env, PGHOST: "decoy", WORLD2_PG_URL: "postgres://decoy" } });
+  assert.equal(code, 0, errs.join("\n"));
+  const { readdirSync } = await import("node:fs");
+  const files = readdirSync(out);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^verdict-[0-9a-f]{32}\.json$/);
+  const v = JSON.parse(readFileSync(join(out, files[0]), "utf8"));
+  assert.deepEqual(verdictProblems(v), []);
+  assert.deepEqual([v.status, v.refusal.code], ["incomplete", "capture-stale"]);
+  assert.equal(existsSync(work), false, "the run's work directory is gone");
+  assert.equal(await main(["run", "--capture", capture], { log: () => {}, err: () => {} }), 2, "missing arguments: usage");
+  assert.equal(await main(["run", "--capture", fresh("nothing"), "--out", out, "--work", fresh("work"), "--pg-bin", PG_BIN, "--town", TOWN, "--world", world.dir],
+    { log: () => {}, err: () => {}, env: {} }), 1, "a capture that names nothing: no verdict");
+  assert.equal(readdirSync(out).length, 1, "and nothing more in the outbox");
+});
