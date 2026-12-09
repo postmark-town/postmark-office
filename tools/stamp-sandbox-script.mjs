@@ -38,6 +38,8 @@ export const SANDBOX_RESIDENTS = [...Object.keys(GH).map(H), H("dex")];
 /** An INVENTED Starforge attestation for the monthly close (tools/month-close.mjs --starforge-file): never a real payment. */
 export const STARFORGE = Object.freeze([{ pot: "keeping-ec2", usd: 41, ref: "stamp sandbox: an invented attestation, no real payment" }]);
 
+/** A command's last `n` lines of its own, without node's runtime warnings. */
+const saidBy = (x, n) => (x ? x.out.trim().split("\n").filter((l) => l.trim() && !/ExperimentalWarning|--trace-warnings/.test(l)).slice(-n).join(" | ") || "(nothing said)" : "(not run)");
 const prevMonth = (date) => {
   const [y, m] = date.split("-").map(Number);
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
@@ -299,12 +301,12 @@ export function scenario(ctx) {
       title: "activation in the prod order: --verify is red over the store behind, --sync records what it lacks, --verify is green, the mint's parity over the populated copied town is green, and only then the switch goes on",
       run: () => {
         const a = ctx.activate();
-        const last = (x) => (x ? x.out.trim().split("\n").filter(Boolean).slice(-2).join(" | ") : "(not run)");
+        const last = (x) => saidBy(x, 2);
         return { ...a, notes: [`--verify before the sync: ${last(a.before)}`, `--sync: ${last(a.sync)}`, `--verify: ${last(a.verify)}`, `parity: ${last(a.parity)}`] };
       },
       expect: {},
       check: (c, r) => {
-        const last = (x) => (x ? x.out.trim().split("\n").filter(Boolean).slice(-3).join(" | ") : "(not run)");
+        const last = (x) => saidBy(x, 3);
         return [
           ...(r.before.code !== 0 ? [] : [`--verify was green over a store behind its export: ${last(r.before)}`]),
           ...(r.sync.code === 0 ? [] : [`--sync exited ${r.sync.code}: ${last(r.sync)}`]),
@@ -567,10 +569,10 @@ export function scenario(ctx) {
       run: async () => {
         const { postAtTown, advanceAtTown } = await ctx.importOffice("src/events-store.mjs");
         const roll = new Set([...SANDBOX_RESIDENTS, "wright", "keemin"]);
-        const now = noonOf(ctx.clock.date);
+        // the acts at the store's own clock, as step 28's idea post (the notary files a row into the window it arrives in)
         const posted = await postAtTown({ class: "bug", title: "The sandbox bell rings twice", body: "It broke." },
-          { household: H("fay"), handles: new Set([H("fay")]) }, { now, roll });
-        await advanceAtTown({ post: posted.post.id, to: "confirmed" }, { household: "starforge", handles: new Set(["wright"]) }, { now, roll });
+          { household: H("fay"), handles: new Set([H("fay")]) }, { roll });
+        await advanceAtTown({ post: posted.post.id, to: "confirmed" }, { household: "starforge", handles: new Set(["wright"]) }, { roll });
         state.bug = posted.post.id;
         // the operator's hand, under a town lock inside the throwaway town (never the box's)
         const extraEnv = { TOWN_LOCK: join(ctx.town, ".git", "bug-stage.lock") };

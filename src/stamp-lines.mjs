@@ -43,6 +43,7 @@ import { join } from "node:path";
 import { importTownTool } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 
 import { NOT_LANDED, penCommit } from "./write.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const ledgerOf = (clone) => join(clone, LEDGER_REL);
@@ -260,11 +261,11 @@ export const LANDED_UNRECORDED = "landed-unrecorded";
  * (`landStampedTold`, the mint runner, the keep tick) reports the landed act and the unrecorded store, explicitly.
  */
 export function landedNotRecorded(commit, cause, log = (l) => console.error(l)) {
-  const why = String(cause?.message ?? cause).split("\n")[0];
-  log(`[stamp-lines] LANDED, NOT RECORDED: commit ${commit ?? "(nothing to commit)"} is the act's, and the store's transaction failed after it (${why}). The store is behind its export until the next stamped write or stamp-lines.mjs --sync records it; nothing is appended or paid again.`);
-  return Object.assign(new Error(`landed, not recorded: commit ${commit} is the act's; the store's transaction failed after it (${why})`), {
+  // the store's own error is the journal's (fault-words.mjs § errorSaid), never the answer's: a door shows `defect` and `hint`
+  log(`[stamp-lines] LANDED, NOT RECORDED: commit ${commit ?? "(nothing to commit)"} is the act's, and the store's transaction failed after it (${errorSaid(cause).split("\n")[0]}). The store is behind its export until the next stamped write or stamp-lines.mjs --sync records it; nothing is appended or paid again.`);
+  return Object.assign(new Error(`landed, not recorded: commit ${commit} is the act's; the store's transaction failed after it`), {
     pen: LANDED_UNRECORDED, commit,
-    defect: `the act landed as ${commit ?? "(no commit)"}, and the store did not record its lines: the store is behind its export (${why})`,
+    defect: `the act landed as ${commit ?? "(no commit)"}, and the store did not record its lines: the store is behind its export`,
     hint: "do NOT retry the act: it happened, and a retry would pay twice. The next stamped write, mint or world2/tools/stamp-lines.mjs --sync records the existing lines from git.",
   });
 }
