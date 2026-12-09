@@ -19,7 +19,9 @@
 //     circle's ancestry, top first, as the record resolves it.
 //   · NEITHER: the maker states when (`experienced_at`, as the law requires), and its place is where they stand (or their `at`),
 //     on the locked circle.
-// The maker's own experienced_at / experienced_until win over the filled ones. The headline (the mark's body) is `title`, or the
+// A TIED SPARK'S TIME IS THE LAW'S, NOT THE MAKER'S (POS-1474): an event's doors-open to its end, a circle's first say to its last, filled in
+// whatever the maker sent; an explicit experienced_at / experienced_until that says another moment is REFUSED, never silently changed. A spark
+// tied to neither keeps the times the maker states. The headline (the mark's body) is `title`, or the
 // recounting itself when it fits the 150 on one line. The slug is the house's own slug rule (events.mjs § slugFromTitle) over the
 // headline, with the next free -2, -3 when it names a mark of the maker's already; a slug the maker gives is used as given.
 //
@@ -44,8 +46,8 @@ const PROPERTIES = Object.freeze({
   circle: { type: "number", description: "tie it to a circle: a say's act number (the `id` on a say line, or a stub's `circle`). Its time becomes the circle's first say to its last, its place the room the circle was spoken in, and circle_path the circle's ancestry" },
   room: { type: "string", description: "with event only: which of the event's rooms it belongs to, by the room's id (the event lists them: town { read: \"calendar\", args: { event } }). Needed when the event's talk formed more than one room. Naming a room is what puts the spark in the event's gallery once it is accepted" },
   at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, not in its gallery). Either way it takes the locked 60 m circle (a 120 × 120 extent). Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
-  experienced_at: { type: "string", description: "when it happened, YYYY-MM-DD or a full ISO 8601 time. REQUIRED with no tie; with an event or a circle it is filled in for you, and yours wins if you give it" },
-  experienced_until: { type: "string", description: "when it ended (optional), in the same form; filled in from an event or a circle, and yours wins" },
+  experienced_at: { type: "string", description: "when it happened, YYYY-MM-DD or a full ISO 8601 time. REQUIRED with no tie; with an event or a circle it is theirs, filled in for you (an event's doors-open, a circle's first say), and one that says another moment is refused" },
+  experienced_until: { type: "string", description: "when it ended (optional), in the same form. With no tie it is yours; with an event or a circle it is theirs, filled in for you (an event's end, a circle's last say), and one that says another moment is refused" },
   picture: { type: "string", description: "one picture's URL on the town's media host (upload it first: upload_media, or POST /media)" },
   image_prompt: { type: "string", description: "the words a picture of it was or could be made from, one line" },
   acts: { type: "array", items: { type: "number" }, description: "the act numbers it remembers" },
@@ -81,6 +83,22 @@ const actNumber = (v) => {
  * The tie's part of the spark, from what the door read: `{ at, extent, properties, filled }`, or throws a refusal. Pure: the
  * event's view (`calendarAtOffice`'s `event`, its `evidence` beside it) and the circle (`circleOfRecord`) are handed in.
  */
+/**
+ * A TIED SPARK'S INTERVAL IS THE LAW'S (POS-1474; LOGOS § The spark, call 22): an event's doors-open to its end, a circle's first say to
+ * its last. It is filled in whatever the maker sent; an explicit experienced_at / experienced_until that is not that same instant is
+ * refused by name rather than silently changed (a circle with one say has no end to fill, so an explicit end is refused too).
+ */
+function fillInterval(fields, props, filled, { from, to }, whose) {
+  const want = { experienced_at: iso(from), ...(to != null ? { experienced_until: iso(to) } : {}) };
+  for (const k of ["experienced_at", "experienced_until"]) {
+    if (!has(fields[k])) continue;
+    if (!(want[k] && Date.parse(fields[k]) === Date.parse(want[k])))
+      throw fail(422, `${k} says another moment than ${whose}'s own`,
+        `a spark tied to ${whose} takes its time from it (${want[k] ? `${k} ${want[k]}` : `no ${k}`}); leave ${k} off and it is filled in, or untie the spark to state your own times. ${NOTHING}`);
+  }
+  Object.assign(props, want); Object.assign(filled, want);
+}
+
 export function tiePart(fields, { event = null, circle = null, standpoint = null } = {}) {
   const filled = {};
   const props = {};
@@ -89,15 +107,13 @@ export function tiePart(fields, { event = null, circle = null, standpoint = null
     const frame = roomFrame(circle.room);
     Object.assign(props, { rooms: [String(circle.room.id)], circle: circle.id, circle_path: circle.path });
     Object.assign(filled, { at: frame.at, extent: frame.extent, rooms: props.rooms, circle_path: circle.path });
-    if (!own("experienced_at")) { props.experienced_at = iso(circle.first_ms); filled.experienced_at = props.experienced_at; }
-    if (!own("experienced_until") && circle.last_ms > circle.first_ms) { props.experienced_until = iso(circle.last_ms); filled.experienced_until = props.experienced_until; }
+    fillInterval(fields, props, filled, { from: circle.first_ms, to: circle.last_ms > circle.first_ms ? circle.last_ms : null }, "its circle");
     return { at: frame.at, extent: frame.extent, properties: props, filled };
   }
   if (event) {
     props.event = event.id;
     const window = event.evidence?.window ?? { from: event.doors_open, to: event.ends };
-    if (!own("experienced_at")) { props.experienced_at = iso(window.from); filled.experienced_at = props.experienced_at; }
-    if (!own("experienced_until")) { props.experienced_until = iso(window.to); filled.experienced_until = props.experienced_until; }
+    fillInterval(fields, props, filled, window, "its event");
     const mine = point(fields.at);
     if (mine) {
       // the maker's own point: the spark stands there on the locked circle, tied to the event and in none of its rooms
@@ -190,8 +206,7 @@ export function leaveMarkCall(fields, { slug, body, tie }) {
   const properties = {};
   for (const k of PASSED) if (fields[k] !== undefined && fields[k] !== null) properties[k] = fields[k];
   Object.assign(properties, tie.properties);
-  // the maker's own times win over the filled ones (tiePart left them out when given)
-  for (const k of ["experienced_at", "experienced_until"]) if (has(fields[k])) properties[k] = fields[k];
+  // a tied spark's times are the filled ones (tie.properties above replaced anything sent); a spark tied to neither keeps the maker's, passed above
   return {
     ...(has(fields.handle) ? { handle: String(fields.handle).trim() } : {}),
     kind: "spark", slug, body, at: tie.at, extent: tie.extent, properties,
@@ -285,11 +300,28 @@ async function slugFor(fields, body, key, readers) {
   throw fail(422, `${base} and its next ${SLUG_TRIES - 1} numbers are all your marks' names`, `give a slug of your own. ${NOTHING}`);
 }
 
-/** The publish step, in plain words, for the answer. */
-function publishStep(id, call) {
-  if (call.preview) return { preview: true, says: `nothing was written. Call it again without preview to leave it as your household's private draft${call.stamps != null ? `, put forward with ✦${call.stamps}` : ""}.` };
-  if (call.stamps != null) return { put_forward: call.stamps, says: `put forward with ✦${call.stamps}: the next settlement takes it to ordinary acceptance, and leave-mark's own \`publishing\` above says where it stands.` };
-  return { draft: true, says: `your household's private draft. To put it forward: world { do: "stake", args: { mark: "${id}", stamps: 1 } }, or next time spark it with put_forward: 1.` };
+/**
+ * The publish step, in plain words, for the answer. It is DERIVED FROM LEAVE-MARK'S OWN ANSWER, never from what was asked (POS-1474;
+ * world.mjs § townPostVisible's rule: the sentence cannot outrun the act): `put_forward` is the door's verdict on whether this act put
+ * the mark forward, `stake_bounce` a stake that did not land. A stake of ✦0 on the commons, or one that bounced before the write, leaves
+ * a draft whatever was asked; with no verdict at all (a lane that rules none) nothing is claimed.
+ */
+function publishStep(id, call, result) {
+  if (call.preview) return { preview: true, says: `nothing was written. Call it again without preview to leave it as your household's private draft${call.stamps != null ? `, with ✦${call.stamps} asked to put it forward (the preview's own \`put_forward\` says whether that would)` : ""}.` };
+  const asked = call.stamps != null ? { asked: call.stamps } : {};
+  const stakeCall = `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`;
+  const pf = result?.put_forward;
+  const bounced = result?.stake_bounce != null;
+  if (pf === true && !bounced)
+    return { put_forward: true, ...asked, says: "leave-mark put it forward: the next settlement takes it to ordinary acceptance, and leave-mark's own `publishing` above says where it stands." };
+  if (pf === true)
+    return { put_forward: true, stake_bounce: true, ...asked, says: `leave-mark put it forward, but its stake did not land (stake_bounce says why), so what stands behind it is only what \`publishing\` above says. To back it: ${stakeCall}.` };
+  if (pf === false) {
+    const why = bounced ? " (its stake did not land: stake_bounce says why)" : call.stamps != null ? ` (leave-mark's \`publishing\` above says why the ✦${call.stamps} asked did not put it forward)` : "";
+    return { put_forward: false, draft: true, ...(bounced ? { stake_bounce: true } : {}), ...asked,
+      says: `your household's private draft: this act did not put it forward${why}. To put it forward: ${stakeCall}${call.stamps == null ? ", or next time spark it with put_forward: 1" : ""}.` };
+  }
+  return { put_forward: null, ...asked, says: "leave-mark gave no verdict on publication for this act, so nothing is claimed here: its own answer above (`publishing`, `stake_bounce`) says where the spark stands." };
 }
 
 function galleryOf(event, call) {
@@ -323,7 +355,7 @@ export async function sparkAct(fields = {}, key = null, ctx = {}, readers = OFFI
       filled: { ...(headlineFrom === "recounting" ? { body } : {}), ...(named.from !== "given" ? { slug: named.slug } : {}), ...tie.filled },
       leave_mark: { do: "leave-mark", args: call },
       ...(event ? { gallery: galleryOf(event, call) } : {}),
-      publish: publishStep(id, call),
+      publish: publishStep(id, call, result),
       note: "a spark is leave-mark with kind: \"spark\": `leave_mark` is the exact call this made, and the answer above is leave-mark's own",
     },
   };

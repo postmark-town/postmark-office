@@ -26,7 +26,7 @@ const withFrame = (r) => ({ ...r, frame: roomFrame(r) });
 const eventView = (rooms, extra = {}) => ({ id: "pica/sorbet-opening", place: { x: 100, y: 200 }, doors_open: DOORS, ends: ENDS, cancelled: false,
   evidence: { window: { from: DOORS, to: ENDS }, complete: true, rooms: rooms.map(withFrame), room_history: "complete" }, ...extra });
 const CIRCLE = { id: 50101, room: ROOM_A, path: [50090, 50101], first_ms: Date.parse("2026-11-14T20:01:00Z"), last_ms: Date.parse("2026-11-14T20:40:00Z") };
-const DOOR_ANSWER = Object.freeze({ id: "pica/x", status: "draft", publishing: "a draft: world_stake to put it forward", parent: null });
+const DOOR_ANSWER = Object.freeze({ id: "pica/x", status: "draft", put_forward: false, publishing: "a draft: world_stake to put it forward", parent: null });
 
 /** The readers, standing in for the office's; leave-mark records each call and answers like the door. */
 function readers({ event = null, circle = null, taken = [], standpoint = { x: 7, y: 9 }, answer = DOOR_ANSWER } = {}) {
@@ -77,16 +77,47 @@ test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark bind
   await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", room: "t1-nobody" }, r), refusedWith(/is not one of the event's rooms/));
 });
 
-test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle, still tied to the event, in no room; the maker's own time wins", async () => {
+test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle, still tied to the event, in no room; the time is still the event's", async () => {
   const r = readers({ event: eventView([ROOM_A]) });
-  const out = await spark({ recounting: "On the way home.", event: "pica/sorbet-opening", at: { x: 500, y: 600 }, experienced_at: "2026-11-14T22:30:00.000Z" }, r);
+  const out = await spark({ recounting: "On the way home.", event: "pica/sorbet-opening", at: { x: 500, y: 600 } }, r);
   const call = r.calls[0].call;
   assert.deepEqual([call.at, call.extent], [{ x: 500, y: 600 }, { w: 120, h: 120 }]);
   assert.equal(call.properties.event, "pica/sorbet-opening");
   assert.equal("rooms" in call.properties, false);
-  assert.equal(call.properties.experienced_at, "2026-11-14T22:30:00.000Z", "the maker's time, not the doors-open");
-  assert.equal(call.properties.experienced_until, ENDS, "and the end still filled in");
-  assert.equal("experienced_at" in out.spark.filled, false, "the answer does not claim it filled what the maker gave");
+  assert.equal(call.properties.experienced_at, DOORS, "the doors-open: a tied spark's time is the law's");
+  assert.equal(call.properties.experienced_until, ENDS);
+  assert.equal(out.spark.filled.experienced_at, DOORS);
+});
+
+// POS-1474: LOGOS § The spark: "An event's spark takes its doors-open to its end, or a circle's its first say to its last". The retained build let a
+// maker's own times override the tie's; the law has no such override. A tied spark's interval is the tie's, an explicit time that says another moment
+// is refused (never silently changed), and a spark tied to neither keeps the times the maker states.
+test("POS-1474 · THE TIED INTERVAL IS THE LAW'S: a maker's different time is refused for an event and for a circle, the same instant (spelled any way) is accepted, and neither-tied keeps the maker's", async () => {
+  const conflicts = [
+    [{ event: "pica/sorbet-opening", experienced_at: "2026-11-14T22:30:00.000Z" }, "event", /experienced_at says another moment than its event's own/],
+    [{ event: "pica/sorbet-opening", experienced_until: "2026-11-15T01:00:00.000Z" }, "event", /experienced_until says another moment than its event's own/],
+    [{ event: "pica/sorbet-opening", at: { x: 5, y: 6 }, experienced_at: "2026-11-14" }, "event", /experienced_at says another moment/],
+    [{ circle: 50101, experienced_at: "2026-11-14T20:02:00.000Z" }, "circle", /experienced_at says another moment than its circle's own/],
+    [{ circle: 50101, experienced_until: "2026-11-14T21:00:00.000Z" }, "circle", /experienced_until says another moment than its circle's own/],
+  ];
+  for (const [fields, tie, re] of conflicts) {
+    const r = readers({ event: eventView([ROOM_A]), circle: CIRCLE });
+    await assert.rejects(spark({ recounting: "x", ...fields }, r), refusedWith(re), JSON.stringify(fields));
+    assert.equal(r.calls.length, 0, `${tie}: nothing reached leave-mark`);
+  }
+  // a circle of one say has no end to fill: an explicit end is a different account, refused too
+  await assert.rejects(spark({ recounting: "x", circle: 50101, experienced_until: ENDS }, readers({ circle: { ...CIRCLE, last_ms: CIRCLE.first_ms } })), refusedWith(/experienced_until says another moment/));
+  // the same instants, in other spellings: accepted, and the call carries the law's (normalized) values
+  const ok = readers({ event: eventView([ROOM_A]) });
+  await spark({ recounting: "x", event: "pica/sorbet-opening", experienced_at: DOORS.replace("Z", "+00:00"), experienced_until: ENDS }, ok);
+  assert.deepEqual([ok.calls[0].call.properties.experienced_at, ok.calls[0].call.properties.experienced_until], [DOORS, ENDS]);
+  const okc = readers({ circle: CIRCLE });
+  await spark({ recounting: "x", circle: 50101, experienced_at: "2026-11-14T20:01:00Z" }, okc);
+  assert.equal(okc.calls[0].call.properties.experienced_at, "2026-11-14T20:01:00.000Z");
+  // neither tie: the maker's times stand (the law: the maker states its start, and optionally its end)
+  const n = readers();
+  await spark({ recounting: "x", experienced_at: "2026-11-20", experienced_until: "2026-11-21" }, n);
+  assert.deepEqual([n.calls[0].call.properties.experienced_at, n.calls[0].call.properties.experienced_until], ["2026-11-20", "2026-11-21"]);
 });
 
 test("EVENT, ROOMS UNKNOWN — never read as nobody talking: not opened, cancelled, or untellable history all refuse and ask for at:", async () => {
@@ -165,13 +196,52 @@ test("PREVIEW and PUT_FORWARD are leave-mark's own: preview: true rides as previ
   assert.equal(r.calls[0].call.preview, true);
   assert.equal(r.calls[0].call.stamps, 2, "put_forward is leave-mark's stake in the same act");
   assert.equal(p.spark.publish.preview, true);
-  const w = await spark({ recounting: "y", experienced_at: "2026-11-20", put_forward: 1 }, r);
-  assert.equal("preview" in r.calls[1].call, false);
-  assert.equal(r.calls[1].call.stamps, 1);
-  assert.equal(w.spark.publish.put_forward, 1);
+  const rw = readers({ answer: { ...DOOR_ANSWER, status: "pending", put_forward: true } });
+  const w = await spark({ recounting: "y", experienced_at: "2026-11-20", put_forward: 1 }, rw);
+  assert.equal("preview" in rw.calls[0].call, false);
+  assert.equal(rw.calls[0].call.stamps, 1);
+  assert.equal(w.spark.publish.put_forward, true, "the door's own verdict says it was put forward");
   const d = await spark({ recounting: "z", experienced_at: "2026-11-20" }, r);
-  assert.equal("stamps" in r.calls[2].call, false, "no put_forward, no stamps: leave-mark keeps it a draft");
+  assert.equal("stamps" in r.calls[1].call, false, "no put_forward, no stamps: leave-mark keeps it a draft");
   assert.match(d.spark.publish.says, /world \{ do: "stake", args: \{ mark: "pica\/z", stamps: 1 \} \}/);
+});
+
+// POS-1474: the publish step speaks from leave-mark's own outcome (put_forward, stake_bounce), never from the stamps that were asked for. The
+// retained build said "put forward with ✦N" for any put_forward: N, so a ✦0 stake on the commons (a draft by the door's ruling) or a stake that
+// bounced read as publication.
+test("POS-1474 · THE PUBLISH STEP IS THE DELEGATED OUTCOME'S: zero and a bounced stake are not announced as put forward, and an answer with no verdict claims nothing", async () => {
+  const say = async (asked, answer) => {
+    const r = readers({ answer });
+    const out = await spark({ recounting: "x", experienced_at: "2026-11-20", ...(asked == null ? {} : { put_forward: asked }) }, r);
+    assert.equal(r.calls[0].call.stamps, asked ?? undefined, "what was asked reached leave-mark unchanged");
+    return out.spark.publish;
+  };
+  // put_forward: 0, ruled a draft by the door (the commons refuses a ✦0): a draft, never "put forward"
+  const zero = await say(0, { ...DOOR_ANSWER, put_forward: false });
+  assert.deepEqual([zero.put_forward, zero.draft, zero.asked], [false, true, 0]);
+  assert.doesNotMatch(zero.says, /^leave-mark put it forward|put forward with/);
+  assert.match(zero.says, /this act did not put it forward/);
+  // a stake that bounced before the write: a draft, and it says the stake did not land
+  const bounced = await say(1, { ...DOOR_ANSWER, put_forward: false, stake_bounce: { defect: "nothing was recorded", hint: "the town lock" } });
+  assert.deepEqual([bounced.put_forward, bounced.draft, bounced.stake_bounce], [false, true, true]);
+  assert.match(bounced.says, /its stake did not land: stake_bounce says why/);
+  assert.match(bounced.says, /world \{ do: "stake", args: \{ mark: "pica\/x", stamps: 1 \} \}/);
+  assert.doesNotMatch(bounced.says, /next settlement takes it to ordinary acceptance/);
+  // put forward, but the inline stake bounced after: not announced as backed
+  const half = await say(2, { ...DOOR_ANSWER, status: "pending", put_forward: true, stake_bounce: { defect: "x", hint: "y" } });
+  assert.deepEqual([half.put_forward, half.stake_bounce], [true, true]);
+  assert.match(half.says, /its stake did not land/);
+  assert.doesNotMatch(half.says, /next settlement takes it to ordinary acceptance/);
+  // put forward and landed: the promise, in the door's words
+  const landed = await say(1, { ...DOOR_ANSWER, status: "pending", put_forward: true });
+  assert.deepEqual([landed.put_forward, landed.asked], [true, 1]);
+  assert.match(landed.says, /^leave-mark put it forward: the next settlement takes it to ordinary acceptance/);
+  // no verdict at all (a lane that rules none): nothing is claimed either way
+  const { put_forward: _omit, ...noVerdict } = DOOR_ANSWER;
+  const none = await say(1, noVerdict);
+  assert.equal(none.put_forward, null);
+  assert.match(none.says, /gave no verdict on publication for this act, so nothing is claimed here/);
+  assert.doesNotMatch(none.says, /put it forward:|private draft/);
 });
 
 // ── the answer is leave-mark's own ────────────────────────────────────────────────────────────────────────────────────────────
