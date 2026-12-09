@@ -578,7 +578,7 @@ export function scenario(ctx) {
         const extraEnv = { TOWN_LOCK: join(ctx.town, ".git", "bug-stage.lock") };
         const plan = ctx.officeTool("tools/bug-stage-plan.mjs", ["--town", ctx.town], { extraEnv });
         const apply = ctx.officeTool("tools/bug-stage-plan.mjs", ["--town", ctx.town, "--apply", "--key", ctx.keyPath, "--date", ctx.clock.date, "--land"], { extraEnv });
-        return { plan, apply, notes: [apply.out.trim().split("\n").at(-1)] };
+        return { plan, apply, notes: [saidBy(apply, 1)] };
       },
       // the ladder (src/bugs.mjs § BUG_LADDER, the town's STAGE_LADDER): a confirmed stage pays its reporter ✦2
       expect: { lines: { "post-stage": 1 }, bal: { [H("fay")]: 2 } },
@@ -668,7 +668,13 @@ export function scenario(ctx) {
         const epoch = day(5).slice(0, 7);
         ctx.setDate([firstOfNextMonth(day(5)), ctx.clock.date].sort().at(-1));
         const r = ctx.townTool("epoch-close.mjs", ["--close", "--pot", POT, "--epoch", epoch, "--date", ctx.clock.date, "--key", ctx.keyPath]);
-        return { ...r, landed: ctx.land(`pot: ${POT} closes ${epoch}`) };
+        const landed = ctx.land(`pot: ${POT} closes ${epoch}`);
+        // the sandbox's bounty retires after its one close (the founder's file act): the office's monthly close below then
+        // reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs)
+        const p = `${ctx.town}/WHITE_PAGES/pot-${POT}.json`;
+        writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
+        ctx.commit(`pot: ${POT} retires after its close`);
+        return { ...r, landed };
       },
       // returns: cid 4, gus 1 (the open mass, 5). The roll: $30 = 10 bea + 5 outside + 6 eli + 3 outside + 4 hal + 2 fay.
       // holo = floor(mass × the giver's dollars ÷ the roll), outside givers mint nothing:
