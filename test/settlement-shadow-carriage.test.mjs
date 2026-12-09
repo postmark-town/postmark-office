@@ -35,7 +35,7 @@ import { buildManifest, captureId, DUMP_FILE, MANIFEST_FILE } from "../src/settl
 import { composeVerdict, MAX_AGE_MS, MAX_VERDICT_BYTES, STAGES } from "../src/settlement-shadow/verdict.mjs";
 import {
   carry, DEFAULTS, expire, listPublished, lockArgv, main, makeSsh, parseVerb, PUBLISHED_ID, publishedName, pull, readBounded,
-  receive, resolvePublished, send, sha256hex, sshArgs, verifyCaptureDir,
+  receive, resolvePublished, send, sha256hex, sshArgs, tarExtractArgs, verifyCaptureDir,
 } from "../deploy/settlement-shadow/carriage-lib.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -706,4 +706,82 @@ test("TEMPLATES: nothing here installs itself: no template sits where the roll-c
   assert.deepEqual(top, [], "the carriage's files live under deploy/settlement-shadow/ only");
   for (const f of readdirSync(DEPLOY).filter((x) => /\.service(\.example)?$/.test(x))) assert.equal(/^\[Install\]/m.test(tpl(f)), false, `${f} would enable itself`);
   assert.ok(statSync(join(DEPLOY, "carriage-lib.mjs")).isFile());
+});
+
+// ── the review's FIX turn (Truey on 81a8a0ae: F1 to F4) ───────────────────────
+
+test("PULL (F1): a pull whose chown failed after the rename is retried WITH the chown, and prod's copy is removed only after it succeeds", async () => {
+  const e = pullEnv();
+  const c = await publish(e.outbox);
+  const owner = "postmark-shadow:postmark-shadow";
+  const chowned = [];
+  // first pass: the capture lands in the inbox, the chown fails, prod keeps its copy
+  const first = sshOver(e.outbox);
+  assert.equal(await pull({ ssh: first, inbox: e.inbox, owner, chown: async () => ({ code: 1 }), err: e.err, log: e.log }), 1);
+  assert.deepEqual(inboxLeft(e.inbox), [c.id], "the capture is in the inbox, root-owned in the real world");
+  assert.equal(existsSync(c.dir), true);
+  // retry: found in the inbox, verified in place, and the chown runs BEFORE the remove
+  const order = [];
+  const second = sshOver(e.outbox, { wrap: async (cmd) => { order.push(cmd.split(" ")[0]); return null; } });
+  const chown = async (who, dir) => { order.push("chown"); chowned.push([who, basename(dir)]); return { code: 0 }; };
+  assert.equal(await pull({ ssh: second, inbox: e.inbox, owner, chown, err: e.err, log: e.log }), 0);
+  assert.deepEqual(order, ["latest", "chown", "remove"], "the leftover path chowns, then removes");
+  assert.deepEqual(chowned, [[owner, c.id]]);
+  assert.equal(existsSync(c.dir), false);
+  // and a retry whose chown fails again keeps prod's copy
+  const e2 = pullEnv();
+  const c2 = await publish(e2.outbox);
+  mkdirSync(join(e2.inbox, c2.id));
+  copyFileSync(join(c2.dir, DUMP_FILE), join(e2.inbox, c2.id, DUMP_FILE));
+  copyFileSync(join(c2.dir, MANIFEST_FILE), join(e2.inbox, c2.id, MANIFEST_FILE));
+  const s2 = sshOver(e2.outbox);
+  assert.equal(await pull({ ssh: s2, inbox: e2.inbox, owner, chown: async () => ({ code: 1 }), err: e2.err, log: e2.log }), 1);
+  assert.deepEqual(s2.calls, ["latest"], "no remove after a failed chown");
+  assert.equal(existsSync(c2.dir), true);
+});
+
+test("TEMPLATES (F2): the tmpfiles.d template creates both log files the code writes, owned as the logrotate stanza will re-create them", () => {
+  const rows = tpl("settlement-shadow.tmpfiles.conf").split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
+  assert.deepEqual(rows.map((r) => r.slice(0, 5)), [["f", DEFAULTS.receiveLog, "0640", "shadow-recv", "shadow-recv"], ["f", DEFAULTS.carryLog, "0640", "meepo", "meepo"]]);
+  const rot = tpl("settlement-shadow-receive.logrotate");
+  assert.ok(rot.includes("create 0640 shadow-recv shadow-recv") && rot.includes("create 0640 meepo meepo"), "the same owners and modes at rotation");
+});
+
+test("PULL (F3): tar extracts with no owner and no mode from the archive, only the two named members, and the real tar accepts the flags", () => {
+  const args = tarExtractArgs(["G:", "x", "staging"].join(String.fromCharCode(92)));
+  assert.ok(args.includes("--no-same-owner") && args.includes("--no-same-permissions"));
+  assert.deepEqual(args.slice(-2), [DUMP_FILE, MANIFEST_FILE]);
+  assert.equal(args[args.indexOf("-C") + 1], "G:/x/staging");
+  // the end-to-end pull rows above run the real tar with exactly these arguments
+});
+
+test("RECEIVE (F4): a client that never finishes sending is cut off at the read deadline: exit 1, no temp file, no accept, one log line", async () => {
+  const e = receiveEnv();
+  mkdirSync(e.slot, { recursive: true });
+  const hang = new PassThrough(); hang.write("{");
+  const t0 = Date.now();
+  assert.equal(await callReceive(e, null, { stdin: hang, deadlineMs: 150 }), 1);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(existsSync(join(e.slot, "argv.log")), false, "accept never ran");
+  assert.deepEqual(readdirSync(e.tmp), []);
+  assert.match(readLog(e.logFile)[0], /exit=1$/);
+  const got = await readBounded(Readable.from([Buffer.from("ok")]), 10, 1000);
+  assert.equal(got.timedOut, false, "the control: a client that finishes is not timed out");
+});
+
+test("RECEIVE (F4): a signal during accept stops accept, removes the temp directory and still writes the one log line (exit 128+signal)", async () => {
+  const e = receiveEnv();
+  mkdirSync(e.slot, { recursive: true });
+  const exits = [];
+  const running = callReceive(e, Buffer.from("slow"), { exit: (c) => exits.push(c) });
+  for (let i = 0; i < 100 && !existsSync(join(e.slot, "argv.log")); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(existsSync(join(e.slot, "argv.log")), true, "accept started");
+  process.emit("SIGHUP");
+  await running;
+  assert.deepEqual(exits, [129]);
+  assert.deepEqual(readdirSync(e.tmp), [], "the temp directory is gone");
+  const log = readLog(e.logFile);
+  assert.equal(log.length, 1, "one line, not two");
+  assert.match(log[0], /exit=129$/);
+  assert.equal(process.listenerCount("SIGHUP"), 0, "the handlers are removed when the call ends");
 });

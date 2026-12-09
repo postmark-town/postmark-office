@@ -81,24 +81,36 @@ export function appendLog(file, line, err = console.error) {
 }
 
 /** At most `limit` bytes of a stream, and one byte more as the sentinel that says it was over. Nothing past that is held. */
-export async function readBounded(stream, limit) {
+export async function readBounded(stream, limit, deadlineMs = 0) {
   const chunks = [];
-  let n = 0;
-  for await (const c of stream) {
-    const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
-    chunks.push(b);
-    n += b.length;
-    if (n > limit) { stream.destroy?.(); break; }
-  }
+  let n = 0, timedOut = false, timer = null;
+  const reading = (async () => {
+    for await (const c of stream) {
+      const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      chunks.push(b);
+      n += b.length;
+      if (n > limit) { stream.destroy?.(); break; }
+    }
+  })().catch(() => {});
+  if (deadlineMs > 0) {
+    const late = new Promise((resolve) => { timer = setTimeout(() => { timedOut = true; stream.destroy?.(); resolve(); }, deadlineMs); });
+    await Promise.race([reading, late]);
+    clearTimeout(timer);
+  } else await reading;
   const all = Buffer.concat(chunks);
-  return { buf: all.subarray(0, limit), over: n > limit };
+  return { buf: all.subarray(0, limit), over: n > limit, timedOut };
 }
 
+/** How long a client may take to send a verdict: 16 KiB over ssh is milliseconds, so 60 s is generous and still frees a held session. */
+export const READ_DEADLINE_MS = 60_000;
+const SIGNALS = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGTERM: 143 });
+
 /** Run a child to its end: `{ code, signal }`. Its stdout and stderr go where `stdio` says. */
-function runChild(cmd, args, { stdio = ["ignore", "inherit", "inherit"], env, input = null } = {}) {
+function runChild(cmd, args, { stdio = ["ignore", "inherit", "inherit"], env, input = null, track = null } = {}) {
   return new Promise((resolve) => {
     let child;
     try { child = spawn(cmd, args, { stdio, env }); } catch (e) { resolve({ code: null, signal: null, error: e }); return; }
+    if (track) track(child);
     child.on("error", (error) => resolve({ code: null, signal: null, error }));
     child.on("close", (code, signal) => resolve({ code, signal }));
     if (input !== null && child.stdin) { child.stdin.on("error", () => {}); child.stdin.end(input); }
@@ -115,10 +127,22 @@ function runChild(cmd, args, { stdio = ["ignore", "inherit", "inherit"], env, in
 export async function receive({
   stdin = process.stdin, office = DEFAULTS.office, slot = DEFAULTS.slot, lock = DEFAULTS.lock, logFile = DEFAULTS.receiveLog,
   tmp = tmpdir(), lockCmd = lockArgv(lock), now = () => new Date(), err = console.error,
+  deadlineMs = READ_DEADLINE_MS, exit = (c) => process.exit(c),
 } = {}) {
-  let code = 1, runId = "-", digest = "-", dir = null;
+  let code = 1, runId = "-", digest = "-", dir = null, child = null, logged = false;
+  // One cleanup and one log line, whichever way the call ends: its end, or a signal (sshd sends SIGHUP when a client goes away).
+  const finish = () => {
+    if (logged) return;
+    logged = true;
+    if (dir) rmSync(dir, { recursive: true, force: true }); // this call's own fresh temp directory
+    appendLog(logFile, `${now().toISOString()} run_id=${runId} verdict_sha256=${digest} exit=${code}`, err);
+  };
+  const onSignal = (sig) => () => { code = SIGNALS[sig]; try { child?.kill(); } catch { /* gone */ } finish(); exit(code); };
+  const handlers = Object.keys(SIGNALS).map((s) => [s, onSignal(s)]);
+  for (const [s, h] of handlers) process.once(s, h);
   try {
-    const { buf, over } = await readBounded(stdin, MAX_VERDICT_BYTES);
+    const { buf, over, timedOut } = await readBounded(stdin, MAX_VERDICT_BYTES, deadlineMs);
+    if (timedOut) { err("[settlement-shadow] receive: refused (the verdict was not sent in time)"); return (code = 1); }
     if (over) { err("[settlement-shadow] receive: refused (oversize)"); return (code = 1); }
     digest = sha256hex(buf);
     try { const v = JSON.parse(buf.toString("utf8")); if (typeof v?.run_id === "string" && RUN_ID.test(v.run_id)) runId = v.run_id; } catch { /* accept names the refusal */ }
@@ -128,15 +152,15 @@ export async function receive({
     // ONE lock around the whole accept call, start to finish (box packet § 1.2). accept's own rename keeps a reader from seeing
     // half a file; the lock keeps two installers from interleaving between its compare and its rename.
     const r = await runChild(lockCmd[0], [...lockCmd.slice(1), process.execPath, join(office, "tools", "settlement-shadow.mjs"), "accept", "--verdict", file, "--slot", slot],
-      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+      { env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, track: (c) => { child = c; } });
     if (r.error) { err(`[settlement-shadow] receive: the lock or accept did not start (${r.error.code ?? "error"})`); return (code = 1); }
     return (code = r.code ?? 1);
   } catch (e) {
     err(`[settlement-shadow] receive: failed (${e.code ?? e.message})`);
     return (code = 1);
   } finally {
-    if (dir) rmSync(dir, { recursive: true, force: true }); // this call's own fresh temp directory
-    appendLog(logFile, `${now().toISOString()} run_id=${runId} verdict_sha256=${digest} exit=${code}`, err);
+    for (const [s, h] of handlers) process.removeListener(s, h);
+    finish();
   }
 }
 
@@ -319,6 +343,9 @@ export async function verifyCaptureDir(dir, name) {
   } catch (e) { return { ok: false, reason: `unreadable-${e.code ?? "error"}` }; }
 }
 
+/** Extraction runs as root on bytes from prod: take no owner and no mode (setuid included) from the archive. Only the two named members. */
+export const tarExtractArgs = (dir) => ["-xf", "-", "--no-same-owner", "--no-same-permissions", "-C", dir.replace(/\\/g, "/"), ...CAPTURE_FILES];
+
 /**
  * PULL ONE CAPTURE INTO THE RUN'S INBOX, VERIFY IT, AND ONLY THEN TELL PROD TO REMOVE ITS COPY.
  * Exit 0 pulled, verified and removed on prod; 1 failed (a mismatch KEEPS prod's copy); 3 nothing published; 6 pulled and
@@ -339,7 +366,7 @@ export async function pull({ ssh, inbox, owner = null, tar = "tar", chown = (who
     mkdirSync(inbox, { recursive: true, mode: 0o700 });
     staging = join(inbox, `.pull-${process.pid}-${id}`);
     mkdirSync(staging, { mode: 0o700 });
-    const x = spawn(tar, ["-xf", "-", "-C", staging.replace(/\\/g, "/"), ...CAPTURE_FILES], { stdio: ["pipe", "ignore", "inherit"] });
+    const x = spawn(tar, tarExtractArgs(staging), { stdio: ["pipe", "ignore", "inherit"] });
     const extracted = new Promise((resolve) => { x.on("error", () => resolve(1)); x.on("close", (c) => resolve(c ?? 1)); x.stdin.on("error", () => {}); });
     const f = await ssh(`fetch ${id}`, { stdoutTo: x.stdin });
     const xc = await extracted;
@@ -352,10 +379,10 @@ export async function pull({ ssh, inbox, owner = null, tar = "tar", chown = (who
     err(`[settlement-shadow] pull: ${id} does not verify (${v.reason}); prod's copy is kept`);
     return 1;
   }
-  if (staging) {
-    renameSync(staging, final);
-    if (owner) { const c = await chown(owner, final); if (c.code !== 0) { err(`[settlement-shadow] pull: chown ${owner} failed; prod's copy is kept`); return 1; } }
-  }
+  if (staging) renameSync(staging, final);
+  // On the leftover path too (idempotent): a pull that died or failed its chown after the rename must not let the next one
+  // remove prod's copy over a root-only capture the shadow's user cannot read.
+  if (owner) { const c = await chown(owner, final); if (c.code !== 0) { err(`[settlement-shadow] pull: chown ${owner} failed; prod's copy is kept`); return 1; } }
   const rm = await ssh(`remove ${id}`);
   if (rm.code !== 0) { err(`[settlement-shadow] pull: ${id} is verified in the inbox, but prod's remove failed (${rm.code}); its expiry sweep bounds that copy`); return 6; }
   log(`[settlement-shadow] pull: ${id} delivered and verified (dump ${v.manifest.dump_bytes} bytes sha256 ${v.manifest.dump_sha256}, manifest sha256 ${v.manifest_sha256}); prod's copy removed`);
