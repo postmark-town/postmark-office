@@ -24,7 +24,7 @@
 // delivery cannot make an old copy look new.
 
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 export const VERDICT_SCHEMA = "postmark.settlement-shadow.verdict/1";
@@ -237,11 +237,16 @@ export function composeVerdict(parts) {
 
 // ── the receiver's half: validate, refuse a replay, install atomically ───────
 
-/** The slot's current delivery, or null; a slot file that does not read is `{ unreadable: true }`, never trusted. */
+/**
+ * The slot file as it stands: `{ state: "absent" }` ONLY when no file is there at all (lstat says ENOENT), `{ state:
+ * "unreadable" }` when something is there that does not read as JSON (a directory, a dangling link, bad bytes), and
+ * otherwise `{ state: "parsed", value }` whatever JSON it holds. A parsed `null` or primitive is NOT absence (Rivet's
+ * read of bb000f6f): it is an existing receipt that is not a delivery, and only absence may bootstrap.
+ */
 function currentDelivered(slotDir) {
   const f = join(slotDir, DELIVERED_FILE);
-  if (!existsSync(f)) return null;
-  try { return JSON.parse(readFileSync(f, "utf8")); } catch { return { unreadable: true }; }
+  try { lstatSync(f); } catch (e) { return e.code === "ENOENT" ? { state: "absent" } : { state: "unreadable" }; }
+  try { return { state: "parsed", value: JSON.parse(readFileSync(f, "utf8")) }; } catch { return { state: "unreadable" }; }
 }
 
 /**
@@ -287,9 +292,10 @@ export function acceptVerdict(slotDir, bytes, { now = Date.now() } = {}) {
   try { v = JSON.parse(buf.toString("utf8")); } catch { return { accepted: false, reason: "not-json" }; }
   if (verdictProblems(v).length) return { accepted: false, reason: "invalid" };
   if (ms(v.capture.at) > now + MAX_SKEW_MS || ms(v.completed_at) > now + MAX_SKEW_MS) return { accepted: false, reason: "future" };
-  const was = currentDelivered(slotDir);
-  if (was?.unreadable) return { accepted: false, reason: "slot-unreadable" };
-  if (was && deliveredProblems(was).length) return { accepted: false, reason: "slot-invalid" };
+  const slot = currentDelivered(slotDir);
+  if (slot.state === "unreadable") return { accepted: false, reason: "slot-unreadable" };
+  if (slot.state === "parsed" && deliveredProblems(slot.value).length) return { accepted: false, reason: "slot-invalid" };
+  const was = slot.state === "parsed" ? slot.value : null; // a valid delivery, or truly nothing there
   if (was?.verdict.run_id === v.run_id) return { accepted: false, reason: "replayed" };
   if (was && ms(v.capture.at) <= ms(was.high_water_capture_at)) return { accepted: false, reason: "older" };
   const delivered = {
@@ -319,7 +325,8 @@ export function acceptVerdict(slotDir, bytes, { now = Date.now() } = {}) {
  */
 export function readDelivered(delivered, { now = Date.now(), maxAgeMs = MAX_AGE_MS } = {}) {
   if (delivered == null) return { health: "warn", state: "missing", why: "no verdict has been delivered to the slot" };
-  if (delivered.unreadable || typeof delivered !== "object") return { health: "warn", state: "unreadable", why: "the slot file does not read as JSON" };
+  if (delivered.unreadable) return { health: "warn", state: "unreadable", why: "the slot file does not read as JSON" };
+  if (typeof delivered !== "object" || Array.isArray(delivered)) return { health: "warn", state: "invalid", why: "the slot file is not a delivery" };
   const d = delivered;
   if (d.schema !== DELIVERED_SCHEMA || !d.verdict || typeof d.verdict_sha256 !== "string") {
     return { health: "warn", state: "invalid", why: "the slot file is not a delivery" };
@@ -343,5 +350,10 @@ export function readDelivered(delivered, { now = Date.now(), maxAgeMs = MAX_AGE_
 
 /** Read the slot file at `slotDir` (the readers' one call). */
 export function readSlot(slotDir = SLOT_DIR, opts = {}) {
-  return readDelivered(currentDelivered(slotDir), opts);
+  const slot = currentDelivered(slotDir);
+  if (slot.state === "absent") return readDelivered(null, opts);
+  if (slot.state === "unreadable") return readDelivered({ unreadable: true }, opts);
+  // a slot file holding JSON null is there and is not a delivery: invalid, never `missing`
+  if (slot.value === null) return { health: "warn", state: "invalid", why: "the slot file is not a delivery" };
+  return readDelivered(slot.value, opts);
 }

@@ -13,7 +13,7 @@
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import {
@@ -255,6 +255,34 @@ test("(2) a damaged slot never resets the replay history: unreadable or invalid 
   assert.equal(readSlot(dir, { now: muchLater }).state, "expired");
   const older = composeVerdict(parts({ run_id: "f".repeat(32), capture: { ...parts().capture, at: "2026-12-20T07:00:00.000Z" }, started_at: "2026-12-20T07:05:00.000Z" }));
   assert.deepEqual(acceptVerdict(dir, Buffer.from(JSON.stringify(older)), { now: muchLater }), { accepted: false, reason: "older" });
+});
+
+test("(4) only true absence bootstraps: a slot file holding JSON null or any primitive is an invalid receipt, refused and left byte for byte (Rivet's read of bb000f6f)", () => {
+  const v = composeVerdict(parts());
+  for (const bytes of ["null", "null\n", " null ", "0", "42", "-1.5", "true", "false", "\"a delivery\"", "\"\"", "[]", "[null]"]) {
+    const dir = slot();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, DELIVERED_FILE), bytes);
+    assert.deepEqual(deliver(dir, v), { accepted: false, reason: "slot-invalid" }, `a slot file of ${JSON.stringify(bytes)}`);
+    assert.equal(readFileSync(join(dir, DELIVERED_FILE), "utf8"), bytes, `${JSON.stringify(bytes)}: the slot is left for an operator, byte for byte`);
+    assert.deepEqual([readSlot(dir, { now: NOW }).health, readSlot(dir, { now: NOW }).state], ["warn", "invalid"], `${JSON.stringify(bytes)} reads as invalid, never missing`);
+  }
+  // something there that is not a file of JSON at all: an empty file, a directory, a dangling link
+  const empty = slot(); mkdirSync(empty, { recursive: true }); writeFileSync(join(empty, DELIVERED_FILE), "");
+  const asDir = slot(); mkdirSync(join(asDir, DELIVERED_FILE), { recursive: true });
+  const dangling = slot(); mkdirSync(dangling, { recursive: true }); symlinkSync(join(dangling, "nowhere.json"), join(dangling, DELIVERED_FILE));
+  for (const [what, dir] of [["an empty file", empty], ["a directory", asDir], ["a dangling link", dangling]]) {
+    assert.deepEqual(deliver(dir, v), { accepted: false, reason: "slot-unreadable" }, what);
+    assert.equal(readSlot(dir, { now: NOW }).state, "unreadable", what);
+  }
+  assert.equal(readFileSync(join(empty, DELIVERED_FILE), "utf8"), "");
+  assert.ok(lstatSync(join(dangling, DELIVERED_FILE)).isSymbolicLink(), "the dangling link is left as it is");
+  // the control: a slot directory with no file in it at all bootstraps, and reads as missing before
+  const none = slot();
+  mkdirSync(none, { recursive: true });
+  assert.equal(readSlot(none, { now: NOW }).state, "missing");
+  assert.equal(deliver(none, v).accepted, true, "true absence is the only first delivery");
+  assert.equal(readSlot(none, { now: NOW }).state, "would-settle");
 });
 
 test("(3) the accept CLI reads at most the limit and one byte: a 2 GiB file is refused as oversize without being read", async () => {

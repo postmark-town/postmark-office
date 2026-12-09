@@ -54,8 +54,9 @@ byte of the received file, whatever its size, before parsing anything. It refuse
 - **replayed or older**: the slot already holds this `run_id`, or a capture at least as new.
 
 It also refuses while **the slot itself is damaged** (`slot-unreadable`, `slot-invalid`). It leaves that file exactly as
-it is until an operator repairs it, so damage can never reset the replay history and let an older verdict in. A valid
-delivery that has merely expired keeps its order.
+it is until an operator repairs it, so damage can never reset the replay history and let an older verdict in. A file
+holding JSON `null` or any other value that is not a delivery is damage too: **only no file at all is a first
+delivery**. A valid delivery that has merely expired keeps its order.
 
 **One writer.** `accept` reads the slot, compares the high water and renames. The rename keeps a reader from seeing half
 a file. It does **not** keep two installers from interleaving between the compare and the rename. The receiver must run
