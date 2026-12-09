@@ -695,6 +695,21 @@ test("mint · STAMP_LINES=store: the store's mint and the sync are recorded; a f
   assert.equal(steps(receipt(failed)).mint, "refused:mint-failed");
 });
 
+// POS-1309: the bypass this closes. With the switch on and NO mint owed, the welcome pass's line used to be committed raw by the
+// shell, pushed, and recorded in the store only by a --sync after the push. Now it lands through the store's own landing (--land,
+// whose plan names the head it decided against), and the raw commit is the switch-off road only. CAN-FAIL FLIP: put back the
+// `! grep -q '"appended":0'` condition on the store landing (the trail loses "land", and the origin's commit is the shell's).
+test("mint · POS-1309 · STAMP_LINES=store, no mint owed: the welcome pass's line lands through the store's landing, never a raw commit", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { STAMP_LINES: "store", STUB_WELCOME: "welcome row 4" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(calls(fx).includes("land"), `the store's landing ran: ${calls(fx).join(" ")}`);
+  assert.equal(fx.g("-C", fx.origin, "log", "-1", "--format=%s", "main").trim(), "mint: store pass", "the commit on the town's main is the landing's, not the shell's raw 'mint: tick pass'");
+  assert.match(fx.g("-C", fx.origin, "show", "main:WHITE_PAGES/stamp-ledger.md"), /welcome row 4/);
+  const rec = steps(receipt(fx));
+  assert.deepEqual([rec.commit, rec.push, rec.sync], ["ok", "ok", "ok"]);
+});
+
 // ── POS-1030: THE TICK'S LOST PUSH NEVER WEDGES THE CLONE ───────────────────
 //
 // 2026-11-13 15:24Z: the tick minted two owed bug-stage payments (2 → little-bird, 3 → wayward-archivist),

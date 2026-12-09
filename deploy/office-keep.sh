@@ -615,10 +615,19 @@ keep_release "$KEEP_WORK"
     cp "$KEEP_CANDIDATE" "$LEDGER" && cmp -s "$KEEP_CANDIDATE" "$LEDGER" || { keep_step commit refused prep-failed; exit 1; }
     # The store plan's lines land in the store's own short transaction (stamp-mint-run.mjs § landPlannedMint): the chain's head
     # re-read, the rows inserted, the commit landed, the store committing last. The tick's own later lines ride the same commit
-    # and are recorded with them.
-    if [ "${STAMP_LINES:-}" = store ] && [ -s "$KEEP_MINT_PLAN" ] && ! grep -q '"appended":0' "$KEEP_MINT_PLAN"; then
+    # and are recorded with them. POS-1309: EVERY store-mode candidate lands this way, a plan that owed no mint included (its
+    # head is in the plan, its signatures none): the welcome, invite and bug-stage lines are never committed raw and recorded
+    # after the push. A store-mode candidate with no plan is refused, never committed raw.
+    if [ "${STAMP_LINES:-}" = store ] && [ ! -s "$KEEP_MINT_PLAN" ]; then
+      echo "[office-keep] mint catch-up NOT LANDED — STAMP_LINES=store and this tick has no store plan, so its lines are not committed raw (POS-1309); the rows re-derive on the next tick" >&2
+      keep_step commit refused no-plan
+      exit 1
+    fi
+    if [ "${STAMP_LINES:-}" = store ]; then
+      land_msg="mint: tick catch-up pass"
+      if grep -q '"appended":0' "$KEEP_MINT_PLAN"; then land_msg="mint: tick pass (welcome, bug stages)"; fi
       land_rc=0
-      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "mint: tick catch-up pass" || land_rc=$?
+      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "$land_msg" || land_rc=$?
       if [ "$land_rc" -eq 0 ]; then
         armed=0
         keep_step rollback ok not-needed
@@ -675,14 +684,9 @@ keep_release "$KEEP_WORK"
             exit 1 ;;
         esac
       fi
-      # with the switch on, the lines this shell committed (the welcome and
-      # stage passes) are recorded in the store now: the store reads git
-      if [ "${STAMP_LINES:-}" = store ]; then
-        node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE" || { keep_step sync refused sync-failed; exit 1; }
-        keep_step sync ok
-      else
-        keep_step sync ok switch-off
-      fi
+      # This raw commit is the switch-off road only (POS-1309): with STAMP_LINES=store every candidate landed above, through
+      # the store, so there is nothing for a --sync after the push to catch up.
+      keep_step sync ok switch-off
     else
       keep_step commit ok no-change
       keep_step push ok no-change

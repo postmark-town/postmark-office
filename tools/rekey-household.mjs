@@ -51,7 +51,8 @@ import { slugIsWellFormed, collectingDrain } from "../src/ceremony.mjs";
 import { isHouseholdName } from "../src/declare.mjs";
 import { registryLine } from "../src/house-key.mjs";
 import { signedRegistryLines } from "../src/ledger-pen.mjs";
-import { penCommit, penTransaction, landOrRefuse } from "../src/write.mjs";
+import { penTransaction } from "../src/write.mjs";
+import { landStamped } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -207,8 +208,9 @@ export async function rekeyHousehold({ from, to, name, clone, env = process.env,
     paths.push(ledgerAbs);
   }
 
-  const commit = landOrRefuse(() => penCommit(clone, paths,
-    `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`));
+  // POS-1309: the re-key's signed lines ride this commit, so it lands through the store (stamp-lines.mjs § landStamped).
+  const commit = await landStamped(clone, paths,
+    `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`, { env });
   if (commit?.error) throw Object.assign(new Error(commit.error.defect), commit.error);
   return { dryRun: false, plan, commit, ledger: signed };
 }

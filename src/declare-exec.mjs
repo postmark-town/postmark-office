@@ -26,7 +26,8 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
-import { penCommit, penTransaction, landOrRefuse } from "./write.mjs";
+import { penTransaction } from "./write.mjs";
+import { landStamped } from "./stamp-lines.mjs";
 import { conformance, planDeclaration, readRegisters, LANDING_GROUND } from "./declare.mjs";
 import { gangwayState } from "./residency.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } from "./ceremony.mjs";
@@ -212,9 +213,11 @@ async function main() {
 
     // The subject line says which of the two things happened, because the town
     // repo's log is read by people looking for when a household came ashore.
-    const commit = landOrRefuse(() => penCommit(CLONE, paths, plan.settled
+    // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped):
+    // with STAMP_LINES=store the line is in stamp_lines in the same transaction as the commit; with the switch off, the pen commit.
+    const commit = await landStamped(CLONE, paths, plan.settled
       ? `harbor: ${decl.handle} arrives and settles ashore · household ${decl.slug} declared (via postmark-office, join-as-declaration)`
-      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`));
+      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`);
     if (commit?.error) return commit;
 
     // ASHORE, IN THIS ACT (POS-444, 071). A household that settled here has its

@@ -221,18 +221,37 @@ export async function verifyStampLinesVia(q, clone, { engine = null, pubkeyPem =
  * the git ceremony runs inside it, and either both land or neither does (see
  * the header). Otherwise it is `penCommit`. Async: callers await it.
  */
-export async function stampedCommit(clone, addPaths, message, { env = process.env, engine = null } = {}) {
+export async function stampedCommit(clone, addPaths, message, { env = process.env, engine = null, log = (l) => console.error(l) } = {}) {
   if (!stampLinesOn(env) || !addPaths.some((p) => isLedger(clone, p))) return penCommit(clone, addPaths, message);
   const { officeWrite } = await import("./world2-pen.mjs");
   const eng = engine ?? await engineOf(clone);
-  return officeWrite(async (client) => {
-    await syncStampLinesVia(client, clone, { engine: eng });
-    const commit = penCommit(clone, addPaths, message);
-    // A lost race rebases the commit onto the remote: every line it carries is
-    // recorded again here (a no-op when the rebase brought none).
-    await syncStampLinesVia(client, clone, { engine: eng });
-    return commit;
-  }, { env });
+  const landed = { commit: undefined };
+  try {
+    return await officeWrite(async (client) => {
+      await syncStampLinesVia(client, clone, { engine: eng });
+      const commit = penCommit(clone, addPaths, message);
+      landed.commit = commit;
+      // A lost race rebases the commit onto the remote: every line it carries is
+      // recorded again here (a no-op when the rebase brought none).
+      await syncStampLinesVia(client, clone, { engine: eng });
+      return commit;
+    }, { env });
+  } catch (e) {
+    if (landed.commit === undefined) throw e;
+    return landedNotRecorded(landed.commit, e, log);
+  }
+}
+
+/**
+ * GIT LANDED, THE STORE DID NOT (POS-1309; § the header's one window). The pen's commit is on the town (or, with the push off,
+ * in the clone), and the store's transaction then failed: its COMMIT, or a read after the push. The act HAPPENED: its lines are
+ * in the signed export, the store is behind it, and the next stamped write, mint or `stamp-lines.mjs --sync` records them from
+ * git. So it is answered as landed, never as a refusal or a trip a caller would retry: a retry would append the act again and
+ * pay twice. The one line says so, for the operator who reads the journal.
+ */
+export function landedNotRecorded(commit, cause, log = (l) => console.error(l)) {
+  log(`[stamp-lines] LANDED, NOT RECORDED: commit ${commit ?? "(nothing to commit)"} is the act's, and the store's transaction failed after it (${String(cause?.message ?? cause).split("\n")[0]}). The store is behind its export until the next stamped write or stamp-lines.mjs --sync records it; nothing is appended or paid again.`);
+  return commit;
 }
 
 /** landOrRefuse for a stamped commit: a push that cannot land is the exec's answer, not a trip. */
