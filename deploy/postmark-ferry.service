@@ -235,10 +235,12 @@ ExecStart=/usr/bin/flock -w 300 /srv/postmark-office/town.lock /bin/sh -c ' \
       || echo "[witness] this crossing could not be opened: its outcome is still owed when it decides" >&2; fi; \
   owed_ok=0; \
   verify() { if [ "$owed_ok" = 1 ]; then /usr/bin/node /srv/postmark-office/tools/stamp-verify-owed.mjs; else /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs verify --clone "$TOWN_CLONE"; fi; }; \
+  landstore() { [ "$STAMP_LINES" != store ] || git -C "$TOWN_CLONE" diff --quiet -- WHITE_PAGES/stamp-ledger.md || /usr/bin/node /srv/postmark-office/tools/stamp-land.mjs --clone "$TOWN_CLONE" --message "$1"; }; \
   git -C "$TOWN_CLONE" reset --hard -q HEAD && \
   git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN && \
   wstage=drain && /usr/bin/node /srv/postmark-office/tools/town-drain-run.mjs && \
   git -C "$TOWN_CLONE" push -q && \
+  landstore "drain: ledger lines left uncommitted, landed through the store" && \
   wstage=ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" && \
   wstage=mint && if [ "$STAMP_LINES" = store ]; then \
     if /bin/bash /srv/postmark-office/deploy/town-index-ingest.sh; then \
@@ -251,11 +253,13 @@ ExecStart=/usr/bin/flock -w 300 /srv/postmark-office/town.lock /bin/sh -c ' \
     /usr/bin/node /srv/postmark-office/src/town-tool.mjs run stamp-mint.mjs --clone "$TOWN_CLONE" -- --append --key /srv/postmark-office/stamp-key.pem; \
   fi && \
   wstage=verify && verify && \
+  landstore "mint: crossing pass" && \
   { git diff --quiet -- WHITE_PAGES/stamp-ledger.md || { \
       git add WHITE_PAGES/stamp-ledger.md && \
       git commit -qm "mint: crossing pass" && git push -q; }; } && \
   wstage=ballot && /usr/bin/node /srv/postmark-office/tools/ballot-pass-run.mjs --key /srv/postmark-office/stamp-key.pem && \
   verify && \
+  landstore "ballot: crossing pass (ledger)" && \
   { git add -A -- WHITE_PAGES && { git diff --quiet --cached || { \
       git commit -qm "ballot: crossing pass" && git push -q; }; }; } && \
   { [ "$STAMP_LINES" != store ] || node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE"; } && \

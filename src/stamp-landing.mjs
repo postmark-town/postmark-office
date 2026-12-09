@@ -59,7 +59,7 @@ export function ledgerAppendOf(clone) {
  *   `{ landed: false, error }`                 the pen's push could not land (the pen's own not-landed answer)
  *   `{ landed: true, commit, lines, through }` `through` is "store" (recorded in stamp_lines with the commit) or "git" (switch off)
  */
-export async function landLedger(clone, { message, paths = [], env = process.env, verify = null, log = (l) => console.error(l) } = {}) {
+export async function landLedger(clone, { message, paths = [], env = process.env, verify = null, engine = null, log = (l) => console.error(l) } = {}) {
   if (!message) throw new Error("landLedger needs the commit's message");
   const change = ledgerAppendOf(clone);
   if (change.refused) return { landed: false, refused: change.refused };
@@ -71,7 +71,7 @@ export async function landLedger(clone, { message, paths = [], env = process.env
     if (!v.ok) return { landed: false, refused: `the town's stamp-verify is red over the ledger as it stands, so nothing lands: ${String(v.problems?.[0] ?? "no reason given").split("\n")[0]}` };
   }
   const ledger = join(clone, LEDGER_REL);
-  const out = await landStamped(clone, [...(change.changed ? [ledger] : []), ...others], message, { env, log });
+  const out = await landStamped(clone, [...(change.changed ? [ledger] : []), ...others], message, { env, log, ...(engine ? { engine } : {}) });
   if (out?.error) return { landed: false, error: out.error };
   return { landed: true, commit: out ?? null, lines: change.changed ? change.appended.length : 0, through: stampLinesOn(env) && change.changed ? "store" : "git" };
 }
