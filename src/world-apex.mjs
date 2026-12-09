@@ -1,3 +1,4 @@
+import { RSVP_HINT } from "./events.mjs";
 // world-apex.mjs — Stage 3: the apex verb `world`, v0. One door that answers
 // where you are AND what can be done from there, with the law that binds the
 // act delivered at the moment of the act.
@@ -45,6 +46,7 @@ import { renamedRow, DOOR_FIELDS, withRefused } from "./one-contract.mjs"; // PO
 import { actUnderNonce, nonceDefect } from "./act-nonce.mjs"; // POS-246: a world act's retry key
 import { noteActWritten } from "./act-watch.mjs"; // POS-637: the crossing pass's row, told to the act door's creatures
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act's phases, timed under its request (measurement only)
+import { callOnWorker, onCall, workerCallable } from "./read-workers.mjs"; // POS-1219: an act's look is read on a worker
 import { readFileSync, readdirSync } from "node:fs";
 import { IDENTITIES_SQL } from "./world2-fold.mjs"; // POS-350: the household grain is the store's identities
 import { refShaFromDisk } from "./world-branches.mjs";
@@ -819,9 +821,14 @@ export function standingDoorHint(action) {
 // already exists and already has its own schema on the flat tool list, and the
 // entry carries that tool's name so a caller who wants the field grammar knows
 // exactly where to read it.
+// POS-1360: a test's own import may stand in for the walk door to observe what the apex hands it (the actor and the destination). Null
+// in every real process: only `__setWalkHandlerForTest` sets it, nothing a request, an argument, the environment or the key can reach,
+// and with it null the call below is exactly `walkViaOffice(WORLD_CLONE, args, key)`.
+let walkHandlerForTest = null;
+export const __setWalkHandlerForTest = (fn) => { walkHandlerForTest = typeof fn === "function" ? fn : null; };
 const DISPATCH = {
   say: { tool: "world_say", run: (args, key) => worldSay(args, key) },
-  walk: { tool: "world_walk", run: (args, key) => walkViaOffice(WORLD_CLONE, args, key) },
+  walk: { tool: "world_walk", run: (args, key) => walkHandlerForTest ? walkHandlerForTest(args, key) : walkViaOffice(WORLD_CLONE, args, key) },
   "leave-mark": { tool: "world_leave_mark", run: (args, key) => leaveMarkViaOffice(WORLD_CLONE, args, key) },
   // A SPARK IN ONE CALL (POS-1222): the resident class grants `spark`, its residue the spark class. It is leave-mark with
   // kind: "spark" and the spark's machinery filled in from its event or circle (spark-verb.mjs); leave-mark writes it. The
@@ -1273,6 +1280,22 @@ export function parseEnvelope(args) {
     try { envelope = JSON.parse(envelope); } catch { /* the type check answers */ }
   }
   return envelope;
+}
+
+/**
+ * ONE ACTOR PER CALL (POS-1394): the refusal for a resident's act that names two DIFFERENT residents, one as `handle` beside `do` and one inside
+ * `args`. Pure and exported so the boundary every act shares is testable without standing a fixture where each act is afforded. `null` when the call
+ * names at most one resident, or the same resident twice (padding trimmed, never re-cased), or is a human-companioned act (`actor`, which binds its
+ * own way). The 422 names both residents and where the handle belongs; `handles` carries them as a field.
+ */
+export function twoResidentsRefusal({ action, args = {}, envelope = null, actor = null }) {
+  if (actor) return null;
+  const named = (v) => (typeof v === "string" ? v.trim() : "");
+  const top = named(args.handle), inner = envelope && typeof envelope === "object" ? named(envelope.handle) : "";
+  if (!top || !inner || top === inner) return null;
+  return bounce(422, `this call names two different residents: "${top}" beside do and "${inner}" inside args`,
+    `an act has one actor, named once, as handle beside do and outside args — world { do: "${action}", handle: "${top}" (or "${inner}"), args: { … } }, with no handle inside args. Nothing was done.`,
+    { handles: [top, inner] });
 }
 
 // ── reading the store ───────────────────────────────────────────────────────
@@ -1785,6 +1808,8 @@ export async function groundWithinReach(oriented, key = null) {
 
     // One read of the store's registry for the whole ground (POS-342).
     const householdOf = await householdLookup();
+    const { setDownAmendRows, setDownSettledWindow } = await import("./world2-guards.mjs");
+    let settledWindow;
     const out = [];
     for (const r of rows) {
       const mark = marks.find((m) => m.id === r.id);
@@ -1795,7 +1820,11 @@ export async function groundWithinReach(oriented, key = null) {
       // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
-        : await hold.whereThingStands(r.id, { attachments, journal, fold: mark.at, centreOf, householdOf, stances });
+        : await hold.whereThingStands(r.id, {
+          attachments, journal, fold: mark.at, centreOf, householdOf, stances,
+          acceptedAmendsOf: (id) => setDownAmendRows(id).catch(() => null),
+          settledWindowOf: () => settledWindow ??= setDownSettledWindow().catch(() => null),
+        });
       if (!stands?.where) continue; // a thing whose place cannot be derived is not "underfoot"
       // The reach is asked of the thing WHERE IT ACTUALLY STANDS, not where the
       // fold last put it: a top set down at the track is at the track, and
@@ -3232,6 +3261,11 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
   if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
+  // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
+  // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
+  const twoResidents = twoResidentsRefusal({ action, args, envelope });
+  if (twoResidents) return twoResidents;
   const { do: _d, telling: _t, args: _e, read_shape: _s, ...rest } = args;
   const fields = envelope && typeof envelope === "object" ? { ...rest, ...envelope } : { ...rest };
   const done = { did: action, via: "in sight", from: "the-town/creature", dispatched_to: "world_creature" };
@@ -3258,6 +3292,75 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   }
 }
 
+// ── THE ACT'S LOOK, READ ON A WORKER (POS-1219) ──────────────────────────────
+//
+// Every world act gathers its law from where its caller stands: `worldOrient` (the
+// standpoint and the spine it is within) and then `worldEyes` (what is in reach), the
+// same two reads a worker answers as GET /world/orient and /world/eyes. On prod they
+// ran on the main thread for every act, a whole world look per say (2026-11-24,
+// 15–16Z: 154 MCP says, orient 351 s and eyes 405 s of their segments), while the
+// main thread admits every request, keeps every write and holds every listen. So the
+// look is asked of a read worker, and the act itself (its law, its verb, its write)
+// stays here. Neither read touches the main thread's own memory (docs/read-workers.md:
+// presence reads the positions projection, which every worker keeps by message, and an
+// announced write is applied before a call that follows it on the same port).
+//
+// Same answer, same order: orient, and eyes only when orient did not refuse. When no
+// worker answers (no pool, the office's own workers off, none ready, a key or an answer
+// that cannot be cloned, a worker that stopped, a read that threw there) the act reads
+// both here exactly as before, so an exception is still this thread's own. The segment
+// is `look` when a worker read it, and `orient` and `eyes` when this thread did.
+const ACT_LOOK = "act-look";
+async function lookHere(args, key, ctx) {
+  const oriented = await actSpan("orient", () => worldOrient(args, key, { roll: ctx.roll ?? [], note: false })); // DEC-11: the town roll rides into `present`
+  if (oriented?.error) return { oriented };
+  // no porch lights: this answer shows no houses (WLD-29)
+  const seen = await actSpan("eyes", () => worldEyes(args, key, { lights: false }));
+  return { oriented, seen };
+}
+// THE WAIT IS BOUNDED. A worker that never answers, or answers too late, must not hold the act: past this the act reads its look here, as it did before
+// POS-1219, and the deadline on the call (below) tells the worker to read nothing once it is past. Set at about the worker look's p99 on prod (w48.7,
+// 18:48–19:03Z, 53 acts: look p50 2.0 s, p90 6.6 s, p99 12.6 s, none falling back): lower, and the acts past it would read their look on the main thread,
+// which is the load this change exists to take off it; a late answer is dropped.
+const ACT_LOOK_WAIT_MS = 13_000;
+let askSeam = null;
+let lookWaitMs = ACT_LOOK_WAIT_MS;
+/** Test seam (POS-1219): who an act's look is asked of, `(name, payload) → answer | null`, and how long the act waits for it; null restores the read pool and the bound. */
+export const __setActLookCallerForTest = (fn, { waitMs = ACT_LOOK_WAIT_MS } = {}) => { askSeam = fn ?? null; lookWaitMs = waitMs; };
+const answeredWithin = (p, ms) => {
+  let timer = null;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok(null), ms); }); // not unref'd: the act is waiting on it (and it is cleared the moment either side settles)
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+};
+async function actLook(args, key, ctx = {}) {
+  const ask = askSeam ?? (workerCallable() ? callOnWorker : null);
+  if (ask) {
+    let handed = null;
+    // THE DEADLINE RIDES WITH THE CALL (POS-1219, Truey's N2): the instant past which this act no longer waits. A worker that picks the call up after it
+    // reads nothing and answers null, so a saturated pool never spends a look nobody will use. One process, one clock: the workers read the same Date.now.
+    const deadline = Date.now() + lookWaitMs;
+    try { handed = await actSpan("look", () => answeredWithin(ask(ACT_LOOK, { args, key, roll: ctx.roll ?? [], deadline }), lookWaitMs)); }
+    catch { handed = null; }
+    if (handed && typeof handed === "object" && handed.oriented !== undefined) return handed;
+  }
+  return lookHere(args, key, ctx);
+}
+const pastDeadline = (deadline) => Number.isFinite(deadline) && Date.now() > deadline;
+// The worker's side: the same two reads, in the same order, on the args, key and roll the act was given; nothing at all once the act stopped waiting.
+// ⚑ (Truey's N1) THE WORKER'S LAW AND WORLD ARE ITS OWN COPIES: its act law, world graph snapshot and fold are each kept fresh on that thread by stamp or
+// message (docs/read-workers.md), not shared with the main thread, so a look read here can trail one the main thread would read by that one hop.
+async function actLookRead({ args, key, roll, deadline = null }) {
+  if (pastDeadline(deadline)) return null; // the act stopped waiting before this worker reached it: it reads its own look
+  const oriented = await worldOrient(args, key, { roll: roll ?? [], note: false });
+  if (oriented?.error) return { oriented };
+  if (pastDeadline(deadline)) return null; // passed while orient was read: eyes would be read for nobody
+  const seen = await worldEyes(args, key, { lights: false });
+  return { oriented, seen };
+}
+onCall(ACT_LOOK, actLookRead);
+/** Test seam (POS-1219): the worker's read itself, so a test can run it and cross it through a structured clone the way a port does. */
+export const __actLookReadForTest = actLookRead;
+
 async function apexDo(args, key, ctx = {}) {
   const action = String(args.do ?? "").trim();
 
@@ -3278,6 +3381,9 @@ async function apexDo(args, key, ctx = {}) {
   // name, before anything is computed. The MCP and REST doors refuse it first
   // (harbor-gate.mjs § visitorGated); this is the same answer for any caller.
   if (isBerthHandle(standingHandle(args, key)) && !VISITOR_ACTS.includes(action)) return VISITOR_REFUSED(action);
+
+  if (action === "rsvp")
+    return bounce(422, '"rsvp" belongs to the household door', RSVP_HINT, { affordable_at: [] });
 
   // The mail asymmetry, refused before anything else is computed — the answer
   // does not depend on where the caller stands, and saying so plainly is the
@@ -3302,10 +3408,13 @@ async function apexDo(args, key, ctx = {}) {
       : action === SPEAK_FOR ? { door: (f, k) => worldSpeakFor(f, k) } : {});
   }
 
-  const oriented = await actSpan("orient", () => worldOrient(args, key, { roll: ctx.roll ?? [], note: false })); // DEC-11: the town roll rides into `present`
-  if (oriented?.error) return oriented;
-  // no porch lights: this answer shows no houses (WLD-29)
-  const seen = await actSpan("eyes", () => worldEyes(args, key, { lights: false }));
+  const { oriented, seen } = await actLook(args, key, ctx);
+  if (oriented?.error) {
+    if (action === "walk" && oriented.defect === "which resident are you standing as?") {
+      return { ...oriented, hint: `${oriented.hint}. Put handle at the top level beside do, outside args.` };
+    }
+    return oriented;
+  }
   if (seen?.error) return seen;
 
   const spine = oriented.you?.within ?? [];
@@ -3532,6 +3641,17 @@ async function apexDo(args, key, ctx = {}) {
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
       }
     }
+
+    // ── ONE ACTOR PER CALL (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix") ──
+    // The standpoint above was oriented as the TOP-LEVEL handle, and the flattening below lays the envelope over the top level, so a call that
+    // named a different resident inside `args` had its act handed to THAT resident while it was oriented as the other (the walk's pinned
+    // witness: top-level beta, nested gamma, the walk door handed gamma). Every resident act shares this path (say, take, give, enter, walk, …),
+    // so the conflict is refused here, once, after the name/type/held-resident checks and the envelope's own unknown-field check have spoken (their
+    // order is unchanged) and before anything dispatches: two different residents named is a malformed call, not a choice for the office to make.
+    // The same resident in both places is not a conflict. A human-companioned act (`as:`) binds its actor its own way and is not touched; reads and
+    // their target selectors are not acts and never reach here.
+    const twoResidents = twoResidentsRefusal({ action, args, envelope, actor });
+    if (twoResidents) return twoResidents;
 
     // The dispatch maps to the EXISTING implementation. `do`, `telling` and the
     // envelope wrapper are stripped; the envelope's fields (or, pre-envelope,
@@ -4532,7 +4652,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     // WLD-187 (POS-844 call 4): the spectator look. Not an act's own `args.at`; this is the call's own word.
     at: { type: ["string", "object"], description: "LOOK FROM somewhere as nobody — a mark or place name (as find: takes it), or \"x,y\" in metres. The answer is the compact read there: now, view, who and heard. You are not standing there: you are not in who, nothing is recorded and there is no can, so it never acts and never reads an action. It stands alone (no do:, read:, mark:, find:…). A name that matches none or several answers with find:'s hits, never a guess." },
     with_image: { type: "boolean", description: "with mark:, also bring that mark's picture back as image bytes if it has one and it fits under the inline cap. The url rides in the answer either way; this only decides whether the office spends the bytes." },
-    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one)" },
+    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one). Name it once, here beside do: an act that also puts a DIFFERENT handle inside args is refused, naming both, and nothing is done; the same resident in both places is accepted" },
     // WLD-26 (ruled in Sitting B, 2026-10-19 17:48): the outsider lens.
     lens: { type: "string", enum: ["outsider"], description: "lens: \"outsider\" reads the world as a stranger sees it, as if your household owned nothing: a closed place you have not entered shows only its own mark, even when what is inside is yours, and the reach and the telling follow. Read-only; it rides the bare read and its mark:, find: and investigate: focuses, never do: or read:. Omit it for your own sight." },
     // `as:`/`beside:` joined the schema 2026-08-28. The actor seam (apexDo →

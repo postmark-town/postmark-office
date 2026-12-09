@@ -747,6 +747,48 @@ export async function publishedMarkFrom(client) {
   return (id) => byId.get(id) ?? null;
 }
 
+/**
+ * THE AUTHORED BEFORE-RECORD of one mark an amendment supersedes (POS-1284): what a replacement would delete.
+ *
+ * Two sources, because publication deletes from the SETTLED record and a partial live view must not hide
+ * it. Neither is a folded row: `canonForGuards` and `liveMarkOf` compose public state (standing, parent,
+ * relations), which is not an authorship schema.
+ *
+ *   settled — the `marks` row's own columns and its `data` residue ("the record's own residue",
+ *             004_marks_data.sql): kind, owner (the author), body, geometry's at/extent/points, then every
+ *             authored key `data` carries. Null when no standing row has the id.
+ *   live    — EVERY one of this household's own `claims` rows for the id (a pending claim and a private draft can
+ *             coexist), each the same way (`body`, `geometry`, `class`, and `data` minus the docket pen's
+ *             plumbing). An empty list when the household has no live claim for it.
+ *
+ * Which keys of these records are "authored" is `mark-record.mjs § authoredFields`'s to say, not this read's.
+ * `keys` is the household's declared spelling set (`scoped`'s third argument), the same one `pgLiveMarks` reads by.
+ */
+export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE_STATUSES } = {}) {
+  const geomOf = (g) => ({
+    ...(g?.at ? { at: g.at } : {}), ...(g?.extent ? { extent: g.extent } : {}), ...(g?.points ? { points: g.points } : {}),
+  });
+  const dataOf = (d) => {
+    const { _journal_seq, _act_id, _deferred_act, _returned, ...declared } = d && typeof d === "object" ? d : {};
+    return declared;
+  };
+  const settledRows = (await client.query(
+    "SELECT kind, owner, body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [id])).rows;
+  // The same WHERE `pgLiveMarks` asks (statuses, then the household's spellings) with the identity added; the
+  // identity is also checked in JS, the way `pgLiveChildrenOf` keeps its predicate in one language.
+  const liveRows = keys.length === 0 ? [] : (await client.query(
+    `SELECT slug, class, body, geometry, data FROM claims WHERE status = ANY($1) AND household = ANY($2) AND slug = $3`,
+    [statuses, keys, id])).rows.filter((r) => r.slug === id);
+  const s = settledRows[0] ?? null;
+  // EVERY live row of the id, not the first: a pending claim and a private draft of one slug can coexist (an
+  // unstaked amendment stays private while an earlier pending claim stands, world2-claims § the supersession), and
+  // the next amendment replaces both — so a field only the other row carries would be hidden by taking one.
+  return {
+    settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry) } : null,
+    live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry) })),
+  };
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // HOLDING — `attachments` over `acts`, in two eras
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1082,7 +1124,7 @@ export async function pgHoldingRowsFor(client, thingId) {
  */
 export async function pgSetDownAmends(client, { thing = null } = {}) {
   const args = [];
-  let sql = `SELECT slug, data->'_set_down'->>'act_id' AS act_id, status
+  let sql = `SELECT slug, data->'_set_down'->>'act_id' AS act_id, status, window_id
                FROM claims
               WHERE data ? '_set_down' AND status IN ('pending', 'locked')`;
   if (thing != null) {
@@ -1090,7 +1132,7 @@ export async function pgSetDownAmends(client, { thing = null } = {}) {
     sql += ` AND slug = $${args.length}`;
   }
   const { rows } = await client.query(sql, args);
-  return rows.map((r) => ({ thing: String(r.slug), act_id: r.act_id == null ? null : String(r.act_id), status: String(r.status) }));
+  return rows.map((r) => ({ thing: String(r.slug), act_id: r.act_id == null ? null : String(r.act_id), status: String(r.status), window_id: r.window_id ?? null }));
 }
 
 /** The class name `readJournal` is asked for — 1.0's own constant, restated here because the port imports nothing from `src/`. */

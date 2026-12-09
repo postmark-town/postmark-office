@@ -5,6 +5,7 @@
 // the next-steps read. One implementation, two doors: whatever REST serves,
 // MCP serves identically.
 
+import { dayListSince } from "./date-filter.mjs";
 import { wholeNumber } from "./whole-number.mjs";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
@@ -304,7 +305,10 @@ export function residentPageOf(roll, { limit, offset, since, office } = {}) {
   const n = Math.min(Math.max(wholeNumber(limit) || ROSTER_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
   let matched = roll;
-  if (since) matched = matched.filter((r) => r.joined && r.joined >= String(since));
+  if (since) {
+    const bound = dayListSince(since);
+    matched = matched.filter((r) => r.joined && r.joined >= bound);
+  }
   if (office === true || office === false) matched = matched.filter((r) => r.is_office === office);
   const residents = matched.slice(start, start + n);
   const next = start + residents.length;

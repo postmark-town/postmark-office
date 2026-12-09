@@ -845,7 +845,7 @@ Declare who holds a thing — the one act behind give, drop and take. Name a thi
 | `act` | `consume` \\| `refill` | consume: use up ONE held consumable unit (name label: when you hold several), or name thing: to consume a set-down unit where it stands. |
 | `chest` | string | with act: "refill" — the chest's id, <by>/<slug> |
 | `handle` | string | which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one) |
-| `accept` | boolean | a set-down on ground that is not the thing's maker's stakes ✦1 from you onto it (a commons mark stands only with a stamp behind it). |
+| `accept` | boolean | Only the maker's household can set down a thing still recorded as made in hand, even if it has been gifted. |
 
 ### `world_holdings` · read · *delisted · still answers*
 

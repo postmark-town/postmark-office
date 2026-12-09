@@ -1307,6 +1307,25 @@ test("read: an action's shadow answers with its domain AND its card — nothing 
   assert.equal(r.did, undefined, "a read must not carry an act's receipt");
 });
 
+test("#5000: the focused drop card explains maker-house eligibility and eligible stake terms", async () => {
+  on();
+  const law = {
+    id: "the-town/resident", by: "the-town", kind: "sited", tier: "constitution",
+    at: { x: 2300, y: 2300 }, extent: { w: 10, h: 10 }, body: "A resident can set down a thing.",
+    props: { class: "resident", class_version: 5, ambient: true, actions: [{ action: "drop", residue: "the-town/sound" }] },
+  };
+  const path = join(repo, "apex-drop-card.db");
+  buildStore([...MARKS, law], path);
+  await withStore(path, async () => {
+    const r = await worldApex({ read: "drop" }, KEY_ALPHA);
+    assert.equal(r.card?.action, "drop", JSON.stringify(r).slice(0, 400));
+    const help = r.card.fields.accept.description;
+    assert.match(help, /maker's household.*still recorded as made in hand.*gifted/);
+    assert.match(help, /maker's own ground is free/);
+    assert.match(help, /read the terms first.*accept: true.*stake ✦1/);
+  });
+});
+
 test("read: never performs — text on a say-read bounces, and the card still rides", async () => {
   on();
   const r = await worldApex({ read: "say", args: { text: "smuggled" } }, KEY_ALPHA);

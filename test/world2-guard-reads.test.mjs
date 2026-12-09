@@ -232,3 +232,39 @@ test("the tripwires fire on the premises that are facts rather than law", () => 
     guards.admissionNotes({ attachments: [{ era: "legacy" }] })[0],
     /NOT\s+exercised by any row/);
 });
+
+// ═════════════════════════════════════════════════════════════════════════════
+// THE AMENDMENT'S BEFORE-RECORD (POS-1284)
+// ═════════════════════════════════════════════════════════════════════════════
+
+test("pgAmendmentBefore: the standing row and the household's own live claim, as AUTHORED records — body, geometry and `data` residue", async () => {
+  const asked = [];
+  const client = { async query(sql, args) {
+    asked.push({ sql, args });
+    if (/FROM marks/.test(sql)) return { rows: [{ kind: "sited", owner: "alfa", body: "the old shed", geometry: { slug: "alfa/the-shed", at: { x: 1, y: 2 }, extent: { w: 3, h: 4 }, points: [[0, 0]] }, data: { date: "2026-08-01", image: "https://m/x.png", lit: false, _journal_seq: 3, _act_id: 4 } }] };
+    return { rows: [{ slug: "alfa/the-shed", class: "sited", body: "a draft", geometry: { at: { x: 1, y: 2 } }, data: { by: "alfa", only_live: 0, _deferred_act: { payload: {} }, _returned: "x" } },
+      { slug: "alfa/another", class: "sited", body: "not this one", geometry: {}, data: { nope: 1 } }] };
+  } };
+  const { settled, live } = await guards.pgAmendmentBefore(client, "alfa/the-shed", { keys: ["gh:1", "hh:alfa"] });
+  assert.deepEqual(settled, { date: "2026-08-01", image: "https://m/x.png", lit: false, kind: "sited", by: "alfa", body: "the old shed", at: { x: 1, y: 2 }, extent: { w: 3, h: 4 }, points: [[0, 0]] },
+    "columns over `data`; the pen's plumbing keys are gone and the geometry's own `slug` is not a field");
+  assert.deepEqual(live, [{ by: "alfa", only_live: 0, kind: "sited", body: "a draft", at: { x: 1, y: 2 } }], "only the asked slug, and the docket pen's plumbing keys are gone");
+  const claims = asked.find((a) => /FROM claims/.test(a.sql));
+  assert.deepEqual(claims.args, [["draft", "pending"], ["gh:1", "hh:alfa"], "alfa/the-shed"], "the live statuses and the household's whole spelling set, as pgLiveMarks asks");
+  assert.match(claims.sql, /household = ANY\(\$2\)/);
+});
+
+test("pgAmendmentBefore: no household spelling set reads no live claim (never another house's), and an absent row is null", async () => {
+  const client = { async query(sql) { if (/FROM claims/.test(sql)) throw new Error("must not ask"); return { rows: [] }; } };
+  assert.deepEqual(await guards.pgAmendmentBefore(client, "alfa/none", { keys: [] }), { settled: null, live: [] });
+});
+
+test("pgAmendmentBefore: a pending claim AND a private draft of one slug are both before-records, in either row order", async () => {
+  const pending = { slug: "alfa/the-shed", class: "sited", body: "pending", geometry: {}, data: { by: "alfa", on_pending: 1 } };
+  const draft = { slug: "alfa/the-shed", class: "sited", body: "draft", geometry: {}, data: { by: "alfa", on_draft: 2 } };
+  for (const rows of [[pending, draft], [draft, pending]]) {
+    const client = { async query(sql) { return { rows: /FROM marks/.test(sql) ? [] : rows }; } };
+    const { live } = await guards.pgAmendmentBefore(client, "alfa/the-shed", { keys: ["gh:1"] });
+    assert.deepEqual(live.map((r) => Object.keys(r).filter((k) => k.startsWith("on_"))).flat().sort(), ["on_draft", "on_pending"], "neither row is dropped");
+  }
+});

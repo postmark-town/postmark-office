@@ -135,6 +135,10 @@ function manifest() {
 // the town. That PARKED is a verdict, is printed, is counted apart from OK, and
 // alarms when the box disagrees, is a property of THIS CHECKER — so it is
 // asserted against a row this file plants and owns.
+// The live state_file row the heartbeat and unit-first falsifiers (c), (d) and the board test run on.
+// Until 2026-12-08 they ran on postmark-settlement-shadow.timer; Darko parked that row (POS-1419/e,
+// "Pause it until the move lands"), and a parked row's heartbeat is never judged.
+const LIVE_STATE_FILE_ROW = "postmark-harbor-watch.timer";
 const PLANTED_PARKED_UNIT = "postmark-example-parked.timer";
 
 function parkedManifest(m = manifest()) {
@@ -241,9 +245,9 @@ function healthy(m = manifest()) {
           at: new Date(beatAt - i * 12 * 60 * MINUTE).toISOString(),
           status: "published", class: null,
           published: 4, left_drafted: 20 + i, quarantined: 0,
-          // The printout was recorded (POS-1025) — the common green crossing.
-          // `true` must never alarm; only a run of `false` does.
-          settlement: 200 + i, recorded: true,
+          // The retire step RAN and had nothing to retire — the common green
+          // crossing. `0` must never alarm; only `null` (nobody asked) does.
+          retired: 0,
           world_from: "aaaa", world_to: "bbbb",
           // A row that declares a list-alarm gets the fields it declares, EMPTY —
           // the healthy shape for `canon_absent` is "the read ran and found
@@ -502,12 +506,12 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
   // allowance reproduces exactly that blindness, so it must alarm rather than
   // quietly pass forever.
   const m = manifest();
-  const shadow = m.units.find((u) => u.unit === "postmark-settlement-shadow.timer");
+  const shadow = m.units.find((u) => u.unit === LIVE_STATE_FILE_ROW);
   assert.ok(shadow, "the shipped manifest does not carry the settlement shadow at all");
 
   const base = healthy(m);
   const lazyManifest = JSON.parse(JSON.stringify(m));
-  const lazyRow = lazyManifest.units.find((u) => u.unit === "postmark-settlement-shadow.timer");
+  const lazyRow = lazyManifest.units.find((u) => u.unit === LIVE_STATE_FILE_ROW);
   delete lazyRow.heartbeat.stale_after_minutes;
 
   // Serve it genuinely stale at the same time — the real 08-24 verdict, verbatim
@@ -528,7 +532,7 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
   });
 
   const result = rollcall(lazyManifest, served, T0);
-  const row = rowFor(result, "postmark-settlement-shadow.timer");
+  const row = rowFor(result, LIVE_STATE_FILE_ROW);
   assert.equal(row.verdict, ALARM_UNBOUNDED);
   assert.match(row.reason, /no stale_after_minutes/);
   assert.equal(result.exitCode, 1);
@@ -544,7 +548,7 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
       text: JSON.stringify({ at: new Date(T0 - MINUTE).toISOString(), status: "would-settle" }),
     };
   });
-  assert.equal(rowFor(rollcall(lazyManifest, fresh, T0), "postmark-settlement-shadow.timer").verdict, ALARM_UNBOUNDED);
+  assert.equal(rowFor(rollcall(lazyManifest, fresh, T0), LIVE_STATE_FILE_ROW).verdict, ALARM_UNBOUNDED);
 });
 
 test("FALSIFIER (c2): the escape from an allowance is a written SENTENCE, and an empty one does not count", () => {
@@ -577,14 +581,14 @@ test("FALSIFIER (d): a DISABLED timer alarms even with a perfectly fresh heartbe
   // human touched. So the unit is judged BEFORE the heartbeat, always.
   const m = manifest();
   const broken = mutate(healthy(m), (s) => {
-    s.units["postmark-settlement-shadow.timer"].unit_file_state = "disabled";
-    s.units["postmark-settlement-shadow.timer"].active_state = "inactive";
+    s.units[LIVE_STATE_FILE_ROW].unit_file_state = "disabled";
+    s.units[LIVE_STATE_FILE_ROW].active_state = "inactive";
     // …and the heartbeat left AS FRESH AS THE FIXTURE PLANTED IT. This is the
     // whole point: nothing about the file changed.
   });
 
   const result = rollcall(m, broken, T0);
-  const row = rowFor(result, "postmark-settlement-shadow.timer");
+  const row = rowFor(result, LIVE_STATE_FILE_ROW);
   assert.equal(row.verdict, ALARM_DISABLED, "a fresh file was allowed to speak for a dead unit");
   assert.match(row.reason, /will not fire again/);
   assert.equal(result.exitCode, 1);
@@ -1135,12 +1139,12 @@ test("the printed board puts every ALARM above the green rows, and names the cou
   // steps. An alarm below twelve green lines is an alarm nobody reads.
   const m = manifest();
   const broken = mutate(healthy(m), (s) => {
-    s.units["postmark-settlement-shadow.timer"].unit_file_state = "disabled";
-    s.units["postmark-settlement-shadow.timer"].active_state = "inactive";
+    s.units[LIVE_STATE_FILE_ROW].unit_file_state = "disabled";
+    s.units[LIVE_STATE_FILE_ROW].active_state = "inactive";
   });
   const lines = formatLines(rollcall(m, broken, T0));
 
-  assert.match(lines[0], /^ALARM-disabled\s+postmark-settlement-shadow\.timer/);
+  assert.match(lines[0], /^ALARM-disabled\s+postmark-harbor-watch\.timer/);
   // (a retired row, POS-268 5b, is counted between the ok and the parked ones)
   assert.match(lines[lines.length - 1], /^1 ALARM · \d+ ok( · \d+ retired)? · \d+ parked by design/);
 });
@@ -1281,103 +1285,88 @@ test("the outcome thresholds are MANIFEST DATA — the checker holds no baseline
     "at a window of 6, three crossings is not yet the pattern");
 });
 
-test("FALSIFIER (i4): N printouts the store never recorded is an ALARM, and it names the blocks to read (POS-1025)", () => {
-  // THE PRINTOUT NOBODY RECORDED. It replaces the retire step's `retired: null`
-  // rule, whose decision the clearing now makes before its seal. A tag or record
-  // that refuses after the push degrades LOUDLY — the world is already pushed, so
-  // the crossing reports and escalates rather than refusing — and a notice
-  // repeated crossing after crossing still reads like a quiet town unless
-  // something counts it: the 2026-08-26 starvation lesson, on the register.
+test("FALSIFIER (i4): N crossings where the store was never told is an ALARM, and it names the key", () => {
+  // THE FIELD WAS WRITTEN AND NOTHING READ IT (G1 lane 1, the reviewer's note 4).
+  // The retire step degrades LOUDLY — a box with no `WORLD2_CLEARING_URL` writes
+  // `retired: {ran: false}` into every receipt and publishes canon anyway, which
+  // is the right failure. It is also the shape nobody reads: a named absence
+  // repeated twice a day forever is indistinguishable from a quiet town unless
+  // something counts it. That is the 2026-08-26 starvation lesson one rule up,
+  // and this is the same lesson applied to the register instead of the backlog.
   const m = manifest();
   const blind = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, settlement: 201, recorded: false },
-    { at: "b", status: "published", class: null, published: 3, left_drafted: 0, settlement: 202, recorded: false },
-    { at: "c", status: "quiet", class: null, published: 0, left_drafted: 0, settlement: 203, recorded: false },
+    { at: "a", status: "published", class: null, published: 4, left_drafted: 10, retired: null },
+    { at: "b", status: "published", class: null, published: 3, left_drafted: 9, retired: null },
+    { at: "c", status: "published", class: null, published: 5, left_drafted: 8, retired: null },
   ]);
   const row = rowFor(rollcall(m, blind, T0), SETTLEMENT);
   assert.equal(row.verdict, ALARM_OUTCOME);
-  // The operator must be told where to look, or the alarm is a puzzle.
-  assert.match(row.reason, /did not record/);
-  assert.match(row.reason, /`tag` and `record` blocks/);
+  // The operator must be told WHICH key, or the alarm is a puzzle.
+  assert.match(row.reason, /WORLD2_CLEARING_URL/);
+  assert.match(row.reason, /unpublished/);
 });
 
-test("FALSIFIER (i4e): the unrecorded alarm carries its OWN means, never the sibling's install-day excuse", () => {
-  // The shared `means` on this row ends with an INSTALL-DAY NOTE that is true of
-  // its siblings and FALSE of this rule: a missing `recorded` key does not match,
-  // so this alarm is silent on an old log and has no install day to be excused
-  // for. Appending the shared sentence would hand the operator a reason to
-  // ignore the one alarm that never needs one.
+test("FALSIFIER (i4e): the retire alarm carries its OWN means, never the sibling's install-day excuse", () => {
+  // The shared `means` on this row ends with "INSTALL-DAY NOTE: this row is
+  // EXPECTED to read ALARM-outcome until the first crossing after deploy writes
+  // the log, and it clears itself then." That is true of its two siblings and
+  // FALSE of this rule: a missing `retired` key does not match, so this alarm is
+  // silent on an old log and has no install day to be excused for. Appending the
+  // shared sentence would hand the operator a reason to ignore the one alarm that
+  // never needs one — a real finding read as expected noise, which is the exact
+  // way a board stops being read.
   const m = manifest();
   const blind = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, recorded: false },
-    { at: "b", status: "published", class: null, published: 3, left_drafted: 0, recorded: false },
-    { at: "c", status: "published", class: null, published: 5, left_drafted: 0, recorded: false },
+    { at: "a", status: "published", class: null, published: 4, left_drafted: 10, retired: null },
+    { at: "b", status: "published", class: null, published: 3, left_drafted: 9, retired: null },
+    { at: "c", status: "published", class: null, published: 5, left_drafted: 8, retired: null },
   ]);
   const reason = rowFor(rollcall(m, blind, T0), SETTLEMENT).reason;
   assert.doesNotMatch(reason, /INSTALL-DAY NOTE/,
-    "the unrecorded alarm must not inherit an install-day excuse it does not have");
+    "the retire alarm must not inherit an install-day excuse it does not have");
   // And it must still say what to DO, or it is an alarm with no next step.
-  assert.match(reason, /postmark-settlement-by-hand\.service/);
-  assert.match(reason, /never move it/);
+  assert.match(reason, /postmark-office\.env|box carry/);
 });
 
-test("FALSIFIER (i4b): THE CONTROL — recorded printouts, and refusals with nothing printed, are not this alarm", () => {
-  // `recorded: true` is the common crossing. `recorded: null` is a crossing that
-  // printed nothing to record (a refusal, which the unsettled rule judges on its
-  // own); alarming on it here would double-count the refusal under the wrong name.
+test("FALSIFIER (i4b): THE CONTROL — a step that RAN and retired nothing is green", () => {
+  // `retired: 0` is the common crossing: the step asked and there was nothing to
+  // retire. Alarming on it would fire on nearly every crossing and teach the
+  // board to be ignored, which is worse than not having the rule.
   const m = manifest();
-  const fine = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, recorded: true },
-    { at: "b", status: "quiet", class: null, published: 0, left_drafted: 0, recorded: true },
-    { at: "c", status: "published", class: null, published: 5, left_drafted: 0, recorded: true },
+  const ranEmpty = plantHistory(healthy(m), m, [
+    { at: "a", status: "published", class: null, published: 4, left_drafted: 10, retired: 0 },
+    { at: "b", status: "published", class: null, published: 3, left_drafted: 9, retired: 0 },
+    { at: "c", status: "published", class: null, published: 5, left_drafted: 8, retired: 0 },
   ]);
-  assert.equal(rowFor(rollcall(m, fine, T0), SETTLEMENT).verdict, OK);
-  const nothingPrinted = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, recorded: true },
-    { at: "b", status: "refused", class: "printout-refused", published: 0, left_drafted: 0, recorded: null },
-  ]);
-  assert.doesNotMatch(String(rowFor(rollcall(m, nothingPrinted, T0), SETTLEMENT).reason ?? ""), /did not record/);
+  assert.equal(rowFor(rollcall(m, ranEmpty, T0), SETTLEMENT).verdict, OK,
+    "a step that ran and found nothing is not a step that never ran");
 });
 
 test("FALSIFIER (i4c): a log written BEFORE the field existed never alarms about it", () => {
-  // A missing key is not a false. Lines predating the printout carry no
-  // `recorded` at all, and an old log must not alarm about a step that did not
+  // A missing key is not a null. Lines predating the retire step carry no
+  // `retired` at all, and an old log must not alarm about a step that did not
   // exist when it was written — which is also why this rule needs no install-day
   // exception, unlike its sibling.
   const m = manifest();
   const old = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 10, retired: 0 },
-    { at: "b", status: "published", class: null, published: 3, left_drafted: 9, retired: 0 },
-    { at: "c", status: "published", class: null, published: 5, left_drafted: 8, retired: null },
+    { at: "a", status: "published", class: null, published: 4, left_drafted: 10 },
+    { at: "b", status: "published", class: null, published: 3, left_drafted: 9 },
+    { at: "c", status: "published", class: null, published: 5, left_drafted: 8 },
   ]);
   assert.equal(rowFor(rollcall(m, old, T0), SETTLEMENT).verdict, OK);
 });
 
-test("FALSIFIER (i4d): one unrecorded printout among two recorded is not the pattern", () => {
-  // The window is three for its siblings' reason. A single record that could not
-  // reach the store — a restart, a moment of contention — is not the register
-  // drifting from canon.
+test("FALSIFIER (i4d): one blind crossing among two that asked is not the pattern", () => {
+  // The window is three for its sibling's reason. A single crossing that could
+  // not reach the store — a restart, a moment of contention — is not the
+  // register drifting from canon.
   const m = manifest();
   const mixed = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, recorded: true },
-    { at: "b", status: "published", class: null, published: 3, left_drafted: 0, recorded: false },
-    { at: "c", status: "published", class: null, published: 5, left_drafted: 0, recorded: true },
+    { at: "a", status: "published", class: null, published: 4, left_drafted: 10, retired: 0 },
+    { at: "b", status: "published", class: null, published: 3, left_drafted: 9, retired: null },
+    { at: "c", status: "published", class: null, published: 5, left_drafted: 8, retired: 2 },
   ]);
   assert.equal(rowFor(rollcall(m, mixed, T0), SETTLEMENT).verdict, OK);
-});
-
-test("FALSIFIER (i4f): a refused printout alarms on sight — its class is terminal (POS-1025)", () => {
-  // The next crossing measures from the last printout that succeeded and composes
-  // the same refusal until the record is repaired, so one occurrence is already
-  // the pattern, as canon-bad's is.
-  const m = manifest();
-  const refused = plantHistory(healthy(m), m, [
-    { at: "a", status: "published", class: null, published: 4, left_drafted: 0, recorded: true },
-    { at: "b", status: "refused", class: "printout-refused", published: 0, left_drafted: 0, recorded: null },
-  ]);
-  const row = rowFor(rollcall(m, refused, T0), SETTLEMENT);
-  assert.equal(row.verdict, ALARM_OUTCOME);
-  assert.match(row.reason, /REFUSED with class printout-refused/);
 });
 
 test("FALSIFIER (i3): a refusal that KEEPS COMING BACK is an alarm whatever its class says", () => {

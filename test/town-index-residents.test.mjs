@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
 import { fixtureTown, putValues } from "./fixture.mjs";
+import { seedRegistry } from "./helpers/office-under-test.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { twinGolden, steady } from "./helpers/twin-golden.mjs";
@@ -49,7 +50,7 @@ const TWINS = twinGolden("town-index-residents");
 const tmp = mkdtempSync(join(tmpdir(), "town-index-residents-"));
 const NOW = Date.parse("2026-07-14T12:00:00Z");
 const AS_OF = "fixturesha000000000000000000000000000000";
-let s = null, skip = false, api, db;
+let s = null, emptyIndex = null, skip = false, api, db;
 const offices = {};
 
 before(async () => {
@@ -67,8 +68,10 @@ before(async () => {
   await seedTownIndex(w, db);
   await w.end();
   api = await s.connect("office_api");
+  emptyIndex = await startStore({ db: "empty_town_index" });
 
   for (const [name, env] of [["switched", { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }],
+    ["uninitialized", { WORLD2_PG: "1", WORLD2_PG_URL: emptyIndex.url("office_api") }],
     ["cut-off", { WORLD2_PG: "1", WORLD2_PG_URL: "postgres://office_api:x@127.0.0.1:9/none" }]]) {
     const child = spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", "0",
       "--oauth-db", existingOauthDb(join(tmp, `${name}-oauth.db`)), "--roles-db", join(tmp, `${name}-roles.db`)], {
@@ -88,6 +91,7 @@ before(async () => {
 after(async () => {
   for (const { child } of Object.values(offices)) if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
   if (api) await api.end().catch(() => {});
+  if (emptyIndex) await emptyIndex.stop();
   if (s?.stop) await s.stop();
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -329,6 +333,48 @@ test("the house and needs-you answer through the store's index as they did over 
   }
 });
 
+test("#4759: date-only lists include the UTC midnight day in counts and pages", async (t) => {
+  if (skip) return t.skip(skip);
+  const base = offices.switched.base;
+  const cases = [
+    { route: "residents", field: "handle", day: "2026-07-01", offsetMidnight: "2026-06-30T19:00:00-05:00",
+      expected: ["illuminator", "wright"] },
+    { route: "letters", field: "id", day: "2026-07-02", offsetMidnight: "2026-07-01T19:00:00-05:00",
+      until: "2026-07-03", expected: ["limen-2026-07-03-to-wright-the-return", "wright-2026-07-02-to-limen-the-reading"] },
+  ];
+  for (const { route, field, day, offsetMidnight, until, expected } of cases) {
+    const params = new URLSearchParams({ limit: "1" });
+    if (until) params.set("until", until);
+    const get = () => fetch(`${base}/${route}?${params}`);
+    const page = async (offset) => {
+      params.set("offset", String(offset));
+      const response = await get();
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    for (const since of [day, `${day}T00:00:00Z`, offsetMidnight]) {
+      params.set("since", since);
+      const first = await page(0);
+      const second = await page(first.next_offset);
+      assert.deepEqual([first.total, first.next_offset, second.total, second.complete], [2, 1, 2, true], since);
+      assert.deepEqual([first[route][0][field], second[route][0][field]], expected, since);
+    }
+    params.set("since", `${day}T00:00:01Z`);
+    const later = await page(0);
+    assert.equal(later.total, 1);
+    assert.equal(later[route][0][field], expected[0]);
+    if (until) {
+      params.set("since", `${day}T00:00:00Z`);
+      params.set("until", day);
+      const inclusive = await page(0);
+      assert.equal(inclusive.total, 1);
+      assert.equal(inclusive[route][0][field], expected[1]);
+    }
+    params.set("since", "yesterday");
+    assert.equal((await get()).status, 422);
+  }
+});
+
 test("the roster memo follows the store's head: a new ingest's residents are on the roll", async (t) => {
   if (skip) return t.skip(skip);
   store.__resetRosterForTest();
@@ -388,4 +434,43 @@ test("detector · a record in another state (measured, or with a judged row) is 
   assert.throws(() => overlayStakes(steady(measured), { rows: INVENTED_STAKE_ROWS }), /is measured, but the expected rows are the unmeasured state/);
   const judged = structuredClone(INV_STAKES_RECORD); judged.stakes.rows[0].at_risk = false;
   assert.throws(() => overlayStakes(steady(judged), { rows: INVENTED_STAKE_ROWS }), /rows are judged/);
+});
+
+test("#4536: the focused sheet distinguishes absence, a store outage, and likeness choices", async (t) => {
+  if (skip) return t.skip(skip);
+  const read = async (path, office = "switched") => {
+    const response = await fetch(offices[office].base + path);
+    return { status: response.status, body: await response.json() };
+  };
+  const missing = await read("/residents/no-such-resident");
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await read("/residents/no-such-resident/sheet"), missing);
+  const unavailable = await read("/residents/wright", "cut-off");
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await read("/residents/wright/sheet", "cut-off"), unavailable);
+  const uninitialized = await read("/residents/wright/sheet", "uninitialized");
+  assert.equal(uninitialized.status, 503);
+  assert.equal(uninitialized.body.defect, "the town index has not been ingested yet");
+
+  await seedRegistry(s, { schema_version: 1, households: {
+    "no-house": { since: "2026-07-01", declared_by: "fixture", residents: ["wright"], likeness: { answer: "no" } },
+    "yes-house": { since: "2026-07-01", declared_by: "fixture", residents: ["limen"], likeness: { answer: "yes" } },
+  } });
+  const sheets = new Map();
+  for (const handle of ["wright", "limen"]) {
+    const url = `https://media.postmark.town/media/the-town/${handle}.webp`;
+    await api.query("INSERT INTO depictions (subject, kind, url, made_by, source) VALUES ($1, 'sheet', $2, 'the-town', 'fixture')", [handle, url]);
+    sheets.set(handle, url);
+  }
+  const denied = await read("/residents/wright/sheet");
+  assert.equal(denied.status, 200);
+  assert.deepEqual([denied.body.household, denied.body.likeness, denied.body.anchor, denied.body.sheets],
+    ["no-house", "not given", null, []]);
+  const allowed = await read("/residents/limen/sheet");
+  assert.equal(allowed.status, 200);
+  assert.deepEqual([allowed.body.likeness, allowed.body.anchor, allowed.body.sheets[0]?.url],
+    ["given", sheets.get("limen"), sheets.get("limen")]);
+  const solo = await read("/residents/postmaster/sheet");
+  assert.equal(solo.status, 200);
+  assert.deepEqual([solo.body.household, solo.body.anchor, solo.body.sheets], [null, null, []]);
 });

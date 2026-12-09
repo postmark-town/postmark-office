@@ -249,8 +249,18 @@ test("the keep tick hands its town tools the store's registry", async () => {
   assert.match(sh, /node \/srv\/postmark-office\/deploy\/registry-file\.mjs "\$REGISTRY_FILE"/);
   // POS-994: the tick runs the town's tools as the office's pinned copies (`src/town-tool.mjs run <tool> --clone … --`);
   // the registry rides the tool's own args after `--`, exactly as before.
+  // POS-1166: the strict verify runs on the plan's snapshot ($KEEP_WORK), off the lock, and the arrival's owed verify there too
+  // (from its cwd), both reading the one registry file the arrival wrote under the lock. It is SNAP's absolute path, so the
+  // plan's `cd "$KEEP_WORK"` does not lose it. test/office-keep-receipt.test.mjs proves the same carriage by running the tick.
+  assert.match(sh, /^REGISTRY_FILE="\$SNAP\/registry\.json"$/m);
+  // POS-1166 FIX-c205: the clone's view is read off the lock in the sparks rounds, so its status takes no optional index lock
+  // (a plain status saves the index under .git/index.lock and would bounce a resident's `git add`; tools/clone-state.mjs)
+  const view = sh.slice(sh.indexOf("keep_view() {"), sh.indexOf("\n}\n", sh.indexOf("keep_view() {")));
+  const statuses = (view.match(/^.*\bstatus\b.*$/gm) ?? []).filter((l) => !/^\s*#/.test(l));
+  assert.ok(statuses.length > 0 && statuses.every((l) => /git -C "\$TOWN_CLONE" --no-optional-locks status /.test(l)), `keep_view's status reads take no index lock: ${statuses.join(" | ")}`);
+  assert.match(sh, /node \/srv\/postmark-office\/tools\/stamp-verify-owed\.mjs --registry "\$REGISTRY_FILE"/, "the arrival's owed verify reads the store's registry");
   const verifies = sh.match(/^.*stamp-verify\.mjs.*$/gm) ?? [];
-  assert.ok(verifies.some((l) => /run stamp-verify\.mjs --clone "\$TOWN_CLONE" -- --registry "\$REGISTRY_FILE"/.test(l)), "the tick's verify runs through the loader with the store's registry");
+  assert.ok(verifies.some((l) => /run stamp-verify\.mjs --clone "\$KEEP_WORK" -- --registry "\$REGISTRY_FILE"/.test(l)), "the tick's verify runs through the loader with the store's registry");
   assert.equal(verifies.filter((l) => /\bnode\b|town-tool\.mjs run/.test(l) && !/--registry "\$REGISTRY_FILE"/.test(l)).length, 0, "every stamp-verify the tick runs reads the store's registry");
   assert.match(sh, /run household-keys\.mjs --clone "\$SNAP\/town" -- --json --repo "\$SNAP\/town" --registry "\$REGISTRY_FILE"/);
 });

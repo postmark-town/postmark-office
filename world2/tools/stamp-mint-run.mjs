@@ -201,13 +201,113 @@ export async function mintFromStore(clone, { keyPem, message = "mint: crossing p
   }
 }
 
+// ── THE KEEP TICK'S TWO HALVES: PREPARE OFF THE TOWN LOCK, LAND UNDER IT (POS-1166) ──
+//
+// Darko, 2026-12-02: "queue pos 1166 to rivet, hotfix"; Wright: "a resident's write never waits on a whole-ledger verify"; Rivet,
+// sketch (a): full verification on a frozen snapshot outside town.lock, the lock retaken only to land against the same arrival
+// head. The keep tick (deploy/office-keep.sh § the mint plan) runs mintFromStore's first three steps here, on ITS OWN snapshot
+// clone at the arrival head, with no lock: decide from the store, sign onto the snapshot's export, run the town's full verifier
+// over it. It writes the plan (the store head it decided against and the signatures of the lines it signed) and leaves the signed
+// bytes in the snapshot. The shared clone is never written here, so nothing in-progress is ever live.
+//
+// Under the lock, the keep puts the snapshot's exact verified bytes into the shared clone only when that clone still stands on the
+// same clean arrival head, and `landPlannedMint` does step 4: inside one short write transaction it re-reads the chain's head, and if
+// it is not the head the plan decided against nothing lands (MOVED); else it inserts the rows and lands the commit, the store
+// committing last, exactly as mintFromStore does. A lost push race unmakes the commit (penCommit) and nothing is decided again in
+// this tick: a plan is never re-signed onto another tail, and the next tick decides from the new head.
+
+/** A plan another writer overtook: nothing landed, and it is the next tick's to decide again (the CLI's exit 4). */
+const stale = (message) => Object.assign(new Error(message), { stale: true });
+
+/** Steps 1–3 of mintFromStore on a snapshot clone, no lock and no write transaction: `{ appended: 0, summary }` or a plan. */
+export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null } = {}) {
+  const eng = engine ?? await engineOf(clone);
+  const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
+  const verifyLedger = verify ?? await (async () => {
+    const { verifyStampLedger } = await importTownTool(clone, "stamp-verify.mjs");
+    const pubkeyPem = readFileSync(join(pinnedToolsDir(clone, ["stamp-verify.mjs"]), "stamp-pubkey.pem"), "utf8");
+    return (repo, opts = {}) => verifyStampLedger(repo, { ...opts, pubkeyPem });
+  })();
+  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng }), { env });
+  const { inputs, entries } = await officeRead(async (client) =>
+    ({ inputs: await mintInputsVia(client), entries: await stampLinesVia(client) }), { env });
+  if (!inputs.rooms.size) throw new Error("town_rooms is empty: the store has no key base yet (apply 067 and run the town-index ingest)");
+  if (!inputs.mailLines.length) throw new Error("town_mail_lines is empty: the store has no deliveries yet (apply 067 and run the town-index ingest)");
+  if (!entries.length) throw new Error("stamp_lines is empty: record the chain first (stamp-lines.mjs --sync)");
+  const d = owedFromStore(eng, { entries, ...inputs });
+  if (d.problems.length) throw new Error(`the recorded ledger diverges from the derivation; nothing appended\n${d.problems[0]}`);
+  if (!d.lines.length) return { appended: 0, summary: "stamp-ledger: up to date — nothing to mint" };
+  eng.appendSigned(clone, d.lines, keyPem);
+  // ONLY A GREEN VERIFY COMMITS (the ferry's POS-295 rule): the town's verifier over the snapshot's export, before anything lands
+  const v = await verifyLedger(clone);
+  if (!v.ok) throw new Error(`stamp-verify is red over the appended ledger; nothing committed\n${v.problems[0]}`);
+  const last = entries.at(-1);
+  const head = { seq: entries.length, canonical: last.canonical, sig: last.sig, seal: last.seal };
+  const fresh = stampRowsPast(clone, head, { engine: eng });
+  if (fresh.length !== d.lines.length) throw new Error(`signed ${d.lines.length} line(s) and the export holds ${fresh.length} past the store; nothing committed`);
+  return {
+    appended: d.lines.length, head, sigs: fresh.map((r) => r[2]),
+    summary: `stamp-ledger: appended ${d.lines.length} line(s) — ${d.mints} mint(s), ${d.moved} transfer(s), ${d.voided} void(s) (${d.recorded} already recorded), decided from the store`,
+  };
+}
+
+/**
+ * Step 4, under the caller's town lock, in the SHARED clone holding the plan's verified bytes: the store's head must still be the
+ * plan's and the export's first rows past it must be exactly the lines the plan signed (the tick's own later lines, the welcome and
+ * stage passes', may follow them and are recorded with them). Returns the landed summary, or throws with nothing landed.
+ */
+export async function landPlannedMint(clone, plan, { message = "mint: tick catch-up pass", env = process.env, engine = null } = {}) {
+  const eng = engine ?? await engineOf(clone);
+  const { officeWrite } = await import("../../src/world2-pen.mjs");
+  const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
+  const fresh = stampRowsPast(clone, plan.head, { engine: eng });
+  if (fresh.length < plan.sigs.length || plan.sigs.some((sig, i) => fresh[i][2] !== sig))
+    throw new Error("the shared clone's export does not hold the lines the plan signed, past the plan's head; nothing landed");
+  let out;
+  try {
+    out = await officeWrite(async (client) => {
+      await lockStampLinesVia(client);
+      const now = await stampHeadVia(client);
+      if (!now || now.seq !== plan.head.seq || now.sig !== plan.head.sig) return MOVED;
+      await insertStampRowsVia(client, fresh);
+      await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [String(landTxMs(env))]);
+      return { commit: penCommit(clone, [ledger], message, { rebase: false }) };
+    }, { env });
+  } catch (e) {
+    if (e?.pen !== LOST_RACE) throw e;
+    throw stale("the plan's push lost a race (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head");
+  }
+  if (out === MOVED) throw stale("the stamp chain's head moved since the plan was decided (another writer appended); nothing landed: the next tick decides from the new head");
+  return { appended: plan.sigs.length, recorded: fresh.length, commit: out.commit, summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) (${fresh.length} recorded with the tick's own), decided from the store` };
+}
+
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 
 function arg(name, fallback = null) { const i = process.argv.indexOf(`--${name}`); return i === -1 ? fallback : process.argv[i + 1]; }
 
 async function main() {
-  if (!process.argv.includes("--append")) { console.error("say --append"); return 1; }
   const clone = resolve(arg("clone", process.env.TOWN_CLONE ?? process.cwd()));
+  // POS-1166: the keep tick's two halves. --prepare <plan> on a snapshot (no lock): exit 0 with the plan written (or nothing owed),
+  // 1 refused. --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
+  // lost its race), nothing landed; 1 refused, nothing landed.
+  const prepare = arg("prepare"), land = arg("land");
+  if (prepare || land) {
+    if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 1; }
+    try {
+      if (prepare) {
+        const keyPath = arg("key");
+        if (!keyPath || !existsSync(keyPath)) { console.error("--prepare needs --key <ed25519-private-pem>"); return 1; }
+        const plan = await prepareMint(clone, { keyPem: readFileSync(keyPath, "utf8") });
+        writeFileSync(prepare, `${JSON.stringify(plan)}\n`);
+        console.log(plan.summary);
+      } else {
+        const out = await landPlannedMint(clone, JSON.parse(readFileSync(land, "utf8")), { message: arg("message", "mint: tick catch-up pass") });
+        console.log(out.summary);
+      }
+      return 0;
+    } catch (e) { console.error(`FATAL: ${e.message}`); return e?.stale ? 4 : 1; }
+  }
+  if (!process.argv.includes("--append")) { console.error("say --append, or --prepare <plan> / --land <plan> (the keep tick)"); return 1; }
   const keyPath = arg("key");
   if (!keyPath || !existsSync(keyPath)) { console.error("--append needs --key <ed25519-private-pem>"); return 1; }
   if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 1; }

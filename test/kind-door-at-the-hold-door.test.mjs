@@ -48,11 +48,14 @@ if (!skip) {
     copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
   const root = { id: "the-town/let-there-be-light", by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 } };
   const bowl = { id: BOWL, by: "sbx-ana", slug: "the-bowl", kind: "sited", class: "halloween-candy-bowl", at: { x: 300, y: 300 }, extent: { w: 2, h: 2 } };
+  const postcard = { id: "sbx-ana/a-postcard", by: "sbx-ana", slug: "a-postcard",
+    kind: "thing", class: "thing", at: { x: 0, y: 0 }, extent: { w: 1, h: 1 } };
   // 424 m from the Origin: since world#265 (POS-740) a resident the record places nowhere else stands
   // at the Origin, so the bowl stands out of reach and the reach is still what answers below
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
   put("WORLD/marks/sbx-ana/the-bowl/mark.md", markRecord(bowl, "A bowl of candy by the door."));
-  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, bowl] }));
+  put("WORLD/marks/sbx-ana/a-postcard/mark.md", markRecord(postcard, "A published postcard."));
+  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, bowl, postcard] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json")); // the town's own: the engine reads its elevation and light
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
@@ -140,13 +143,32 @@ test("POS-766 part 2 · SET DOWN: the maker's house sets a thing made in hand do
     await leaveMarkViaOffice(repo, { slug: "a-gift-for-dee", body: "A paper boat.", to: "sbx-cy" }, KEY);
     await callHoldTool("world_hold", { thing: "sbx-cy/a-gift-for-dee", to: "sbx-dee" }, KEY);
     const DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
-    await assert.rejects(callHoldTool("world_hold", { thing: "sbx-cy/a-gift-for-dee", accept: true }, DEE, { verb: "drop" }), (e) => {
-      assert.equal(e.code, 403, `${e.defect} — ${e.hint}`);
-      assert.match(e.hint, /Give it back to its maker's house to set down, or keep, give or eat it/);
-      return true;
-    });
-    assert.equal((await q("SELECT count(*)::int AS n FROM acts WHERE object = $1 AND action = 'set-down'", ["sbx-cy/a-gift-for-dee"]))[0].n, 0, "no set-down for the refusal");
+    const gift = "sbx-cy/a-gift-for-dee";
+    const giftActs = () => q("SELECT * FROM acts WHERE object = $1 ORDER BY id", [gift]);
+    const before = await giftActs();
+    const draftRefs = () => execFileSync("git", ["-C", repo, "for-each-ref", "refs/heads/draft"], { encoding: "utf8" });
+    const draftsBefore = draftRefs();
+    for (const args of [{ thing: gift }, { thing: gift, accept: true }]) {
+      await assert.rejects(callHoldTool("world_hold", args, DEE, { verb: "drop" }), (e) => {
+        assert.equal(e.code, 403, `${e.defect} — ${e.hint}`);
+        assert.match(e.hint, /Give it back to its maker's house to set down, or keep, give or eat it/);
+        return true;
+      });
+      assert.deepEqual(await giftActs(), before, "the refusal writes no act for the gift");
+      assert.equal(draftRefs(), draftsBefore, "the refusal writes no draft");
+      assert.equal((await worldMarkById(gift)).mark?.held_by, "sbx-dee");
+    }
   } finally { await c.end(); }
+});
+
+test("#5000: a published thing can be set down by a holder outside the maker's house", { skip }, async () => {
+  const thing = "sbx-ana/a-postcard";
+  const taken = await callHoldTool("world_hold", { thing }, KEY, { verb: "take" });
+  assert.equal(taken.did, "take");
+  const terms = await callHoldTool("world_hold", { thing }, KEY, { verb: "drop" });
+  assert.deepEqual([terms.recorded, terms.stake], [false, 1]);
+  const dropped = await callHoldTool("world_hold", { thing, accept: true }, KEY, { verb: "drop" });
+  assert.equal(dropped.did, "drop");
 });
 
 test("POS-766 · a thing made in hand changes hands like any held thing: given to another resident at the real door, it is theirs to hold", { skip }, async () => {

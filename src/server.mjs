@@ -674,7 +674,11 @@ async function fromTownIndex(res, fn, onNull = null, onError = null, then = null
 // when the store cannot be reached. The pending paper rows are read first
 // (paper-fresh.mjs § freshFor): the town log is a paper, and the composed read
 // is synchronous.
-async function residentCard(who, key, { registry = null } = {}) {
+function missingResident(res, who) {
+  return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+}
+
+async function residentCard(who, key) {
   const fresh = await freshFor(who, { odb, clone: TOWN_CLONE, asOf: AS_OF });
   const got = await townIndexStore.storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, who, fresh)));
   if (got.refused) return { refused: got.refused };
@@ -703,10 +707,6 @@ async function residentCard(who, key, { registry = null } = {}) {
   // here. Garnish like the marks: a record that cannot be read leaves the card.
   const looks = await import("./entity-predicates.mjs").then((m) => m.appearanceFor(who)).catch(() => null);
   if (looks && !looks.unavailable) card.appearance = looks;
-  // POS-1201: the official sheet's pointer beside it (depictions.mjs § sheetPointerOf, the one helper both skins call), composed here, after the
-  // town-index lease above was released; absent when the record cannot be asked, never an invented "none"
-  const sheet = await import("./depictions.mjs").then((m) => m.sheetPointerOf(who, { registry })).catch(() => null);
-  if (sheet) card.official_sheet = sheet;
   // their pronouns beside the name, from their profile (profiles.mjs § pronounsOf);
   // absent when unwritten, never guessed
   const pronouns = pronounsOf(card);
@@ -732,10 +732,8 @@ async function mapLanes(items, fn) {
   return out;
 }
 async function withPublicCards(page) {
-  // POS-1201: the sheet pointer asks the registry once for the page, not once per card
-  const registry = await import("./likeness.mjs").then((m) => m.likenessRegistry()).catch(() => null);
   const cards = await mapLanes(page.residents ?? [], async (row) => {
-    const got = await residentCard(row.handle, null, { registry });
+    const got = await residentCard(row.handle, null);
     if (got.refused) throw new CardRefused(got.refused);
     return got.card;
   });
@@ -2034,7 +2032,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return residentCard(who, key).then((got) => {
           if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
           if (got.asOf) res.setHeader("x-postmark-town-index-as-of", got.asOf);
-          if (!got.card) return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+          if (!got.card) return missingResident(res, who);
           return j(res, 200, got.card);
         }).catch((e) => bounceFault(res, "the office tripped", e));
       }
@@ -2043,10 +2041,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // and Iris's list: consented households' residents with no sheet yet.
       if ((m = /^\/residents\/([a-z0-9-]+)\/sheet$/.exec(path)) || path === "/likeness") {
         const sheetFor = m?.[1];
-        return import("./depictions.mjs")
-          .then((d) => (sheetFor ? d.sheetRead({ handle: sheetFor }) : d.missingSheets()))
-          .then((body) => j(res, 200, body))
-          .catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the office tripped", e)));
+        return (async () => {
+          if (sheetFor) {
+            const got = await townIndexStore.storeAnswer((c) => townIndexStore.residentExists(c, sheetFor));
+            if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
+            if (got.asOf == null) return bounce(res, 503, "the town index has not been ingested yet", "try again after the town index has caught up");
+            if (!got.out) return missingResident(res, sheetFor);
+          }
+          const d = await import("./depictions.mjs");
+          const body = sheetFor ? await d.sheetRead({ handle: sheetFor }) : await d.missingSheets();
+          return j(res, 200, body);
+        })().catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the office tripped", e)));
       }
 
       // THE ROLE GATE'S ONE WORKING EXAMPLE, AND IT IS A DEMONSTRATION RATHER

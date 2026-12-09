@@ -340,3 +340,16 @@ test("THE ROUND TRIP — every standing mark's file, rendered from its own store
     await client.end();
   }
 });
+
+// ── POS-1284: one rule for "authored", asked by the writer and by the amendment's loss warning ─────────
+
+test("authoredFields is exactly what markRecord writes: the same keys, in the same order, false and zero kept", async () => {
+  const { authoredFields, markRecord, RECORD_FIELDS } = await import("../src/mark-record.mjs");
+  const record = { kind: "sited", by: "resident", tier: "market", date: "d", at: { x: 1, y: 2 }, image: "i", lit: false, count: 0, empty: "", gone: null,
+    entry: { to: "x" }, _fileAt: 1, locked_by: "founder", parent_id: "p", slug: "s", body: "b", stamps: 2, source: { kind: "ingest" }, version: 3 };
+  const { named, passed } = authoredFields(record);
+  assert.deepEqual(named, RECORD_FIELDS.filter((k) => ["kind", "by", "date", "at", "image", "version"].includes(k)), "tier is the-town's constitution only");
+  assert.deepEqual(passed, ["count", "entry", "lit"], "alphabetical; empty, null, underscore, DERIVED and an object-valued source are out");
+  const keys = markRecord(record, "b").split("\n").filter((l) => /^[a-z_]+:/.test(l)).map((l) => l.split(":")[0]);
+  assert.deepEqual(keys, [...named.slice(0, -1), ...passed, named.at(-1)], "the writer's own line order is the rule's order, version last");
+});

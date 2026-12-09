@@ -26,6 +26,7 @@
 // Every reader takes a client (anything with pg's `query`), so a caller runs it
 // inside `officeRead`'s READ ONLY transaction and a test runs it on its own.
 
+import { dayListSince } from "./date-filter.mjs";
 import { wholeNumber } from "./whole-number.mjs";
 import { deepFreeze, sameScalars } from "./hoist.mjs"; // POS-1086: the doorstep's town-wide halves, kept once per input
 import { publicActSql } from "./hearth-public.mjs"; // POS-1027: which acts a public read may name
@@ -668,6 +669,11 @@ async function cardRow(q, handle) {
   return (await q.query("SELECT json FROM town_residents WHERE handle = $1", [handle])).rows[0];
 }
 
+/** Whether the town index holds the same resident row the card reads. */
+export async function residentExists(q, handle) {
+  return Boolean(await cardRow(q, handle));
+}
+
 /** The freshness context for a row the STORE answered: dated by the store's head (home's rule). */
 async function storeFresh(q, handle, fresh) {
   return freshnessFor(handle, { ...fresh, asOf: await townIndexAsOf(q) });
@@ -1220,7 +1226,7 @@ export async function letterList(q, opts = {}) {
     const h = p(handles);
     where.push(`(from_h = ANY(${h}::text[]) OR to_h = ANY(${h}::text[]))`);
   }
-  if (opts.since) where.push(`date COLLATE "C" >= ${p(opts.since)}`);
+  if (opts.since) where.push(`date COLLATE "C" >= ${p(dayListSince(opts.since))}`);
   if (opts.until) where.push(`date COLLATE "C" <= ${p(opts.until)}`);
   if (opts.excludeOffice) {
     const off = await officeHandles(q);

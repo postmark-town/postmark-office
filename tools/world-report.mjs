@@ -182,10 +182,48 @@ for (const [d, tools] of Object.entries(toolDays)) {
 const draftsAhead = drafts.reduce((s, d) => s + d.ahead, 0);
 const stakedTotal = stakes.reduce((s, x) => s + x.stamps, 0);
 
+const SHADOW_FILE = process.env.SHADOW_FILE || "/srv/postmark-harbor/settlement-shadow.json";
+const ROLLCALL_MANIFEST = process.env.ROLLCALL_MANIFEST || undefined; // undefined = box-rollcall's own DEFAULT_MANIFEST (deploy/ beside tools/)
+// POS-1419/e (Darko, 2026-12-08: "Pause it until the move lands"): the roll-call manifest is where "paused on
+// purpose" is written, so the card asks it, and never infers a pause from the verdict file's age. A manifest
+// that cannot be read (or whose row is absent or live) leaves the card exactly as it was: a live warning is
+// never hidden by a read that failed.
+let shadowStage = null;
+try {
+  const { loadManifest } = await import("./box-rollcall.mjs");
+  shadowStage = loadManifest(ROLLCALL_MANIFEST).units.find((r) => r.unit === "postmark-settlement-shadow.timer")?.stage ?? null;
+} catch { /* unreadable manifest: keep the live card */ }
+const shadowParked = shadowStage === "parked";
+// POS-1462 (POS-1446's cutover): once the row is RETIRED the shadow runs on the Beelink, and the card reads the
+// receiver's delivered slot through the same reader as the site sentinel (verdict.mjs § readSlot), or says the shadow
+// has moved. The retired prod file is not read at all, so it can never warn here.
+const shadowRetired = shadowStage === "retired";
 let shadow = null;
-try { shadow = JSON.parse(readFileSync("/srv/postmark-harbor/settlement-shadow.json", "utf8")); } catch { /* absent until the first run — the card says so */ }
+if (!shadowRetired) {
+  try { shadow = JSON.parse(readFileSync(SHADOW_FILE, "utf8")); } catch { /* absent until the first run — the card says so */ }
+}
 const shadowAgeH = shadow ? (Date.now() - Date.parse(shadow.at)) / 3.6e6 : null;
 const shadowStatus = !shadow ? "warn" : shadow.status === "would-settle" ? (shadowAgeH > 2.5 ? "warn" : "ok") : "bad";
+let moved = null;
+if (shadowRetired) {
+  const { readSlot, SLOT_DIR } = await import("../src/settlement-shadow/verdict.mjs");
+  moved = readSlot(process.env.SHADOW_SLOT || SLOT_DIR);
+}
+const shadowCard = shadowRetired
+  ? (moved.state === "missing"
+    ? { label: "settlement shadow — moved", value: "moved",
+        sub: "rehearsed on the Beelink since the cutover (POS-1446) · no verdict delivered yet" }
+    : { label: "next crossing (shadow, Beelink)", value: esc(moved.state),
+        sub: `${esc(String(moved.why).slice(0, 100))}${moved.age_h != null ? ` · captured ${moved.age_h}h ago` : ""}`,
+        status: moved.health === "ok" ? "ok" : moved.state === "would-refuse" ? "bad" : "warn" })
+  : shadowParked
+  ? { label: "settlement shadow — parked", value: "parked",
+      sub: `paused on purpose (POS-1419) · ${shadow
+        ? `last verdict ${esc(shadow.status)}, ${esc(String(shadow.at ?? "").slice(0, 16).replace("T", " "))} UTC${Number.isFinite(shadowAgeH) ? `, ${shadowAgeH.toFixed(1)}h old` : ""}`
+        : "no verdict on file"}` }
+  : { label: "next crossing (shadow)", value: !shadow ? "no verdict yet" : shadow.status,
+      sub: !shadow ? "the shadow has not run on this box" : `${shadowAgeH.toFixed(1)}h old · ${String(shadow.detail ?? "").slice(0, 80)}`,
+      status: shadowStatus };
 
 const kpiRow = V.kpis([
   { label: `marks left · last ${W7}d`, value: comma(markWin.cur),
@@ -196,9 +234,7 @@ const kpiRow = V.kpis([
   { label: "last crossing", value: lastTagAgeH == null ? "—" : `${lastTagAgeH.toFixed(1)}h`,
     sub: lastTag ? `${lastTag[0]} · ${lastTag[1].slice(0, 16)}` : "no settlement tag found",
     status: crossStatus },
-  { label: "next crossing (shadow)", value: !shadow ? "no verdict yet" : shadow.status,
-    sub: !shadow ? "the shadow has not run on this box" : `${shadowAgeH.toFixed(1)}h old · ${String(shadow.detail ?? "").slice(0, 80)}`,
-    status: shadowStatus },
+  shadowCard,
   { label: "drafts ahead of main", value: comma(draftsAhead),
     sub: `${drafts.filter((d) => d.ahead > 0).length} household branch(es) unsettled`,
     status: draftsAhead > 20 ? "warn" : "ok" },

@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PIN_MAX, PINS_TTL_MS, pinsAt, publicPin, boardLines, boardAt, readPins, refreshPins, pinSnapshot, setPinSnapshot, untilText,
+  PIN_MAX, PINS_TTL_MS, pinsAt, publicPin, boardLines, boardAt, readPins, refreshPins, pinSnapshot, setPinSnapshot, untilText, postedText,
 } from "../src/event-pins.mjs";
 
 const T = Date.parse("2026-10-03T22:00:00Z");
@@ -59,9 +59,30 @@ test("a pin says NOW at <place>: <title>, until <time>, and carries the host's a
   assert.deepEqual(p.announcements.map((a) => a.text), ["last call", "the band is on"]);
   assert.deepEqual(boardLines(e, T + 50 * MIN), [
     "📌 NOW at party-hall: PARTY, until 00:00Z",
-    "📌 host, 22:40Z: last call",
-    "📌 host, 22:05Z: the band is on",
+    "📌 host, 2026-10-03 22:40Z: last call",
+    "📌 host, 2026-10-03 22:05Z: the band is on",
   ]);
+});
+
+test("postmark#5243: each notice carries its own UTC date, newest first, so a superseded one cannot read as the latest", () => {
+  // Night Sky with Nyx: the later clock time (15:39Z) was the OLDER notice.
+  const e = ev("night-sky", { ends: Date.parse("2026-12-06T03:00:00Z"), announcements: [
+    { at: "2026-11-24T15:39:00Z", text: "moved to 01:00-03:00 6 Dec" },
+    { at: "2026-11-26T14:06:00Z", text: "back where it began, 19:00-21:00 5 Dec" },
+  ] });
+  const lines = boardLines(e, Date.parse("2026-12-05T19:30:00Z"));
+  assert.deepEqual(lines.slice(1), [
+    "📌 host, 2026-11-26 14:06Z: back where it began, 19:00-21:00 5 Dec",
+    "📌 host, 2026-11-24 15:39Z: moved to 01:00-03:00 6 Dec",
+  ], "newest first, each with its own day");
+  assert.deepEqual(publicPin(e, Date.parse("2026-12-05T19:30:00Z")).announcements.map((a) => a.at),
+    ["2026-11-26T14:06:00Z", "2026-11-24T15:39:00Z"], "the structured timestamps are untouched");
+});
+
+test("postmark#5243: a notice's date is its UTC date, even when its stamp carries an offset across midnight", () => {
+  assert.equal(postedText("2026-12-07T07:41:00+13:00"), "2026-12-06 18:41Z");
+  assert.equal(postedText("2026-12-05T23:30:00-02:00"), "2026-12-06 01:30Z");
+  assert.equal(postedText(Date.parse("2026-11-24T15:39:00Z")), "2026-11-24 15:39Z", "a millisecond stamp reads the same");
 });
 
 test("a point event names its point, and a far end names its day", () => {
@@ -88,7 +109,7 @@ test("standing in two events' places hears both, each with its own announcements
   const a = ev("a", { ends: T + 10 * MIN, announcements: [{ at: iso(T), text: "hello" }] });
   const b = ev("b", { ends: T + 20 * MIN });
   assert.deepEqual(boardAt(0, 0, [b, a], T + MIN, { withinFn: within }), [
-    "📌 NOW at a-hall: A, until 22:10Z", "📌 host, 22:00Z: hello", "📌 NOW at b-hall: B, until 22:20Z",
+    "📌 NOW at a-hall: A, until 22:10Z", "📌 host, 2026-10-03 22:00Z: hello", "📌 NOW at b-hall: B, until 22:20Z",
   ]);
 });
 

@@ -170,6 +170,130 @@ keep_settle_unlanded() {
   rm -f -- "$ku_rec"; echo gone
 }
 
+# ── THE TOWN LOCK IS HELD TO MOVE OR READ THE SHARED CLONE, NEVER ACROSS A WHOLE-LEDGER VERIFY (POS-1166) ──
+# Rei, 2026-11-21: "My supper-walk request timed out". Every resident write waits 30 s on town.lock, and this tick held it 57–70 s
+# a run through the stamp ledger's whole verify, so a walk that met it bounced. Wright: "a resident's write never waits on a
+# whole-ledger verify". Rivet's sketch (a), as built:
+#   · UNDER THE LOCK, SHORT (the arrival): the settle, pull, fetch, registry and drains as before, then the view the verifier will
+#     read is recorded: HEAD, whether the shared clone's view is clean, and whether an unlanded commit of the tick's stands.
+#   · OFF THE LOCK (the plan): a snapshot clone of exactly that commit, in SNAP, never the shared clone. The arrival verify, the
+#     mint (or the store mint's decision and signature), the welcome, invite, stage and ballot passes, and the strict verify over
+#     any bytes they changed all run THERE. The shared clone is never written while a candidate is in progress.
+#   · UNDER THE LOCK, SHORT (the landing): the candidate lands only on its unchanged baseline, the same clean head with no unlanded
+#     record; anything else is stale and nothing lands (its rows re-derive on the next tick, which decides from the new head; a
+#     signed line is never moved onto another tail). The landing is the protocol it always was: the commit, the unlanded record,
+#     the push and its settling, or the store's own short transaction. Then the sparks, told the verified head, and the Hearth
+#     joins, and the head the panes publish is recorded; the publication snapshot is cloned at that head after the lock.
+# The verifier reads the whole town view, not the ledger alone (signatures, the witnessed mail, the keys, the ballots and pots, the
+# dials), so the freshness is the whole view: the same commit and nothing tracked or staged changed. What lands is a commit, so the
+# view verified is the commit's tree: an untracked file (a resident's stray draft, a room directory nobody committed) is in no
+# commit, never lands and is never read by the plan's snapshot, so it neither blocks the plan nor is touched by it. (The old pass
+# ran in the shared clone and could read such a room into the derivation; the snapshot cannot.)
+KEEP_BASE="$SNAP/arrival"
+KEEP_VERDICT="$SNAP/verdict"
+KEEP_CANDIDATE="$SNAP/candidate.ledger"
+KEEP_MINT_PLAN="$SNAP/mint-plan.json"
+KEEP_WORK="$SNAP/work"
+# A scratch checkout (about 540 MiB on the box's town) is let go the moment nothing reads it any more, off the lock: the plan's
+# once its candidate and plan files are written, each sparks round's once its verdict is saved. So SNAP holds ONE checkout at a
+# time (the plan's, then each round's, then the panes'), never one per round. Only paths under SNAP, as keep_finish's own.
+keep_release() { case "$1" in "$SNAP"/?*) rm -rf -- "$1" ;; esac; }
+# The instrument for HOLD DURATIONS is the kernel's monotonic uptime (/proc/uptime, read by the shell itself: no fork, no PATH, in
+# hundredths of a second), never the calendar. A wall-clock step (NTP, a manual set) between a lock's grant and its release made
+# `date` run backwards and the line print a negative figure (POS-1166). Calendar time stays on the receipts and the run stamps above.
+# A read that fails prints x, and keep_held then says the hold was NOT MEASURED: unknown is never zero and never clamped.
+keep_now_ms() {
+  if read -r kn_up _ </proc/uptime 2>/dev/null; then
+    case "$kn_up" in
+      *[!0-9.]*|.*|*.|*.*.*) ;;
+      [0-9]*.[0-9][0-9]*)
+        kn_int="${kn_up%%.*}"; kn_frac="${kn_up#*.}"
+        kn_frac="${kn_frac%"${kn_frac#??}"}"   # the first two decimals: hundredths
+        kn_frac="${kn_frac#0}"; kn_frac="${kn_frac:-0}"   # no leading zero: dash reads 08 as a bad octal
+        echo "$(( (kn_int * 100 + kn_frac) * 10 ))"; return 0 ;;
+    esac
+  fi
+  echo x
+}
+# One journal line per hold, measured the same way each time: from the lock's grant to its release.
+keep_held() {
+  kh_now="$(keep_now_ms)"
+  case "$kh_now$2" in *[!0-9]*) echo "[office-keep] town lock held ? ms ($1)" >&2 ;; *) echo "[office-keep] town lock held $((kh_now - $2)) ms ($1)" >&2 ;; esac
+}
+# The shared clone's view, one line: "<head> clean|dirty unlanded|none". Dirty is anything tracked or staged that differs from
+# HEAD. Exit 1 when a read fails, which no caller ever takes for clean.
+keep_view() {
+  kv_head="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null)" || return 1
+  # --no-optional-locks: a plain status refreshes and saves the index under .git/index.lock, and the sparks rounds read this view
+  # OFF the town lock, where that would bounce a resident's `git add` with "index.lock exists" (tools/clone-state.mjs, src/write.mjs)
+  kv_dirty="$(git -C "$TOWN_CLONE" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" || return 1
+  kv_dir="$(git -C "$TOWN_CLONE" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  kv_rec=none
+  [ -s "$kv_dir/$KEEP_UNLANDED_NAME" ] && kv_rec=unlanded
+  if [ -z "$kv_dirty" ]; then kv_clean=clean; else kv_clean=dirty; fi
+  printf '%s %s %s\n' "$kv_head" "$kv_clean" "$kv_rec"
+}
+
+# ── the staked events that ended become sparks (POS-1035; call 22) ──────────
+# Under the town lock, and AFTER the mint has committed, pushed and
+# synced: each completion signs its own two lines, lands them in its own
+# store transaction and commits them itself, and one that cannot land puts
+# its lines back — true only on a clean ledger, so the pass refuses a dirty
+# one (exit 3) and the next tick asks again. And no completion signs onto a
+# ledger the mint would not: the pass is handed the tick's verdict (POS-1166),
+# the commit verified whole OFF the lock (by the plan, the landing, or a sparks
+# round), or `red`, and a completion signs only while the clone IS that
+# clean commit; otherwise it waits (exit 5) for a sparks round to verify the
+# new head, and nothing is verified under the lock. A red ledger is refused
+# (exit 4). A quiet tick (nothing due) asks nothing. Non-fatal.
+# A free event (posted before events were staked) makes its rooms' drafts only when it ends after EVENT_DRAFTS_FROM, one UTC
+# instant in the unit's env file (/etc/postmark-office.env), set once at deploy (POS-1035/e; Wright 04:58:48Z). Unset: none.
+# Run under the lock; leaves sparks_rc, and $SNAP/sparks.rc and $SNAP/sparks.progress (moved: a completion landed) for the rounds.
+keep_sparks() {
+  ks_before="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)"
+  sparks_rc=0
+  node /srv/postmark-office/deploy/event-sparks-pass.mjs \
+      --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem --world "$WORLD_CLONE" --registry "$REGISTRY_FILE" \
+      --verified-head "$(cat "$KEEP_VERDICT" 2>/dev/null || echo unverified)" \
+      ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || sparks_rc=$?
+  echo "$sparks_rc" > "$SNAP/sparks.rc"
+  if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ]; then echo moved > "$SNAP/sparks.progress"; else echo idle > "$SNAP/sparks.progress"; fi
+  case "$sparks_rc" in
+    0) keep_step sparks ok ;;
+    3) keep_step sparks skip prereq:clean_ledger ;;
+    5) keep_step sparks skip prereq:verified_head
+       echo "[office-keep] event sparks WAIT — a staked completion met a head this tick has not verified (one landed before it moves the clone); the tick verifies the new head off the lock and asks again" >&2 ;;
+    4) keep_step sparks refused ledger-red
+       echo "[office-keep] event sparks OFF — the ledger is red (stamp-verify above names the line), so no completion signs onto it; the next tick asks again" >&2 ;;
+    *) keep_step sparks refused "exit:$sparks_rc"
+       echo "[office-keep] event-sparks pass had refusals (non-fatal) — the next tick asks again" >&2 ;;
+  esac
+}
+# ── a merged Hearth design joins the Hearth ballot, and its entry pay is queued (STAR-237) ──
+# Darko, 2026-11-22: "for the ballot, why doesn't it automatically appear?" / "yes pleae". Under the town lock, in the tick's last
+# hold, AFTER the mint, the sparks and every other write to the clone have landed: each merged design on the town's main (a folder of
+# PROJECTS/household-hearths with a hearth.html, its author bound to a resident) that is not yet a candidate of the Hearth ballot
+# joins it through the ballot's own amend act (the office's hand, in the act log), in one amend and one town commit, but only
+# while the ballot's join window allows: the design's merge day (New York) on or before its join-through day AND the run day on
+# or before join-through + 1 day (a day's grace for a merge late on the last day); after that nothing joins. Then the Hearth quest's pass is PLANNED, never run (POS-632: Wright reads every owed entry and
+# applies by hand; tools/quest-pay-plan.mjs refuses the tick by design): what it finds owed is raised as ONE row for the
+# operator, a file beside the receipt log with the entries, the households and the digest, and the receipt says
+# `ok owed:hearth_entry`. Exit 0 nothing owed · 4 owed, row raised (still ok) · anything else refused. Non-fatal: the next tick asks again.
+# Then the head the panes publish: after every landing above (POS-1166), never the pre-mint view. A commit does not change, so the
+# snapshot itself is cloned at it after the lock is let go.
+keep_last_hold() {
+  hj_rc=0
+  node /srv/postmark-office/deploy/hearth-joins.mjs --town "$TOWN_CLONE" --owed "$(dirname "$KEEP_LOG")/hearth-entry-owed.json" || hj_rc=$?
+  case "$hj_rc" in
+    0) keep_step hearth_joins ok ;;
+    4) keep_step hearth_joins ok owed:hearth_entry
+       echo "[office-keep] the Hearth entry pay is OWED — the row and its digest are in $(dirname "$KEEP_LOG")/hearth-entry-owed.json; Wright reads each entry and applies by hand (POS-632)" >&2 ;;
+    *) keep_step hearth_joins refused "exit:$hj_rc"
+       echo "[office-keep] hearth joins had refusals (non-fatal) — the lines above name each one; the next tick asks again" >&2 ;;
+  esac
+  git -C "$TOWN_CLONE" rev-parse HEAD > "$SNAP/published.head" || { keep_rc=$?; keep_step snapshot refused "exit:$keep_rc"; exit "$keep_rc"; }
+}
+
 # ── under the lock: mutate + snapshot (seconds) ──────────────────────────────
 # The world clone gets FETCH, never pull: its checkout is the write pen's
 # (ensureDraftCheckout reseats it per-write), and a pen branch diverged from a
@@ -181,6 +305,7 @@ keep_settle_unlanded() {
   # Fatal as before (set -e): each records its refusal and exits with its own code.
   flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
   keep_step lock ok
+  held_from="$(keep_now_ms)"
   # An earlier tick's mint commit whose landing it could not confirm is settled
   # first (§ the tick's own unlanded commit), so this pull meets a clone that
   # holds nothing of the tick's that the town's main does not.
@@ -240,6 +365,11 @@ keep_settle_unlanded() {
   else keep_step gangway refused "exit:$?"
     echo "[office-keep] gangway drain FAILED (non-fatal) — the line above names why; the arrival roads read the store and are unaffected" >&2
   fi
+  # THE ARRIVAL, RECORDED (POS-1166): the view the plan will verify. A read that fails records nothing, and the plan refuses by name.
+  keep_view > "$KEEP_BASE" 2>/dev/null || : > "$KEEP_BASE"
+  keep_held arrival "$held_from"
+) 9>>"$LOCK"
+
   # mint-on-tick (2026-08-06): a MANUAL crossing delivers without minting (the
   # key is box custody), opening an owed-window that used to last until the
   # next automated crossing — and a settlement landing inside it refuses
@@ -291,18 +421,42 @@ keep_settle_unlanded() {
   # The trap disarms the moment the commit is made: from there the commit is
   # what is owed back, and a push that then fails is settled by
   # keep_settle_unlanded (POS-1030), never left ahead of main.
-  ( cd "$TOWN_CLONE" || { keep_step mint refused prep-failed; exit 1; }
-    # nothing to roll back unless this pass arms; restore() below overrides
+  #
+  # ⚑ OFF THE TOWN LOCK (POS-1166): all of the above now happens in the PLAN, on the tick's own snapshot clone of the arrival
+  # commit ($KEEP_WORK), with no lock held. The shared clone is not touched until the landing below, so the old roll-back of its
+  # ledger is owed only there, from the moment the candidate's bytes are put into it. A plan that refuses leaves nothing behind
+  # but its snapshot, which SNAP's cleanup takes.
+  ( # nothing to roll back unless the landing arms; it says so there
     keep_step rollback ok not-needed
     LEDGER=WHITE_PAGES/stamp-ledger.md
+    base_head="" base_view="" base_rec=""
+    read -r base_head base_view base_rec < "$KEEP_BASE" || true
+    if [ -z "$base_head" ]; then
+      echo "[office-keep] mint catch-up OFF — the town clone's arrival could not be read, so this tick appended nothing; the next tick asks again" >&2
+      keep_step mint refused prep-failed
+      exit 0
+    fi
     # An earlier tick's mint commit still unsettled after the pull (unconfirmed,
     # or another writer on top of it): no new line is signed onto a tail the
     # town's main may never hold.
-    if [ -s "$(git rev-parse --absolute-git-dir)/$KEEP_UNLANDED_NAME" ]; then
+    if [ "$base_rec" = unlanded ]; then
       echo "[office-keep] mint catch-up OFF — the clone holds an earlier tick's mint commit that is not known to have landed (the line above names it), so this tick appended nothing; the catch-up resumes on the first tick that settles it" >&2
       keep_step mint refused prereq:unlanded
       exit 0
     fi
+    # A view the plan cannot copy is not planned against (POS-1166): changes nobody committed are not the commit's to verify.
+    if [ "$base_view" != clean ]; then
+      echo "[office-keep] mint catch-up OFF — the town clone held changes nobody committed at arrival (git -C $TOWN_CLONE status), so its view is not a commit this tick can verify apart from it; nothing was appended and the next tick asks again" >&2
+      keep_step mint refused prereq:clean_clone
+      exit 0
+    fi
+    # The plan's own clone, at exactly the arrival commit. Its objects are shared with the shared clone's and a commit never
+    # changes, so building it needs no lock.
+    git clone --local --no-checkout --quiet "$TOWN_CLONE" "$KEEP_WORK" \
+      && git -C "$KEEP_WORK" checkout --quiet -B main "$base_head" \
+      || { keep_step mint refused prep-failed; exit 1; }
+    cd "$KEEP_WORK" || { keep_step mint refused prep-failed; exit 1; }
+    cp "$LEDGER" "$SNAP/ledger.arrived" || { keep_step mint refused prep-failed; exit 1; }
     # The arrival check reads "mints owed" and "settlement owed" as not red
     # (POS-341, Darko 2026-10-20 15:38): they are exactly what this pass pays.
     # A crossing whose ingest failed skips its store mint and leaves them for
@@ -326,72 +480,34 @@ keep_settle_unlanded() {
       echo "[office-keep] mint catch-up OFF — the ledger arrived red (stamp-verify above names the line), so this tick appended nothing; the catch-up resumes on the first tick that finds it green" >&2
       # exit 0 keeps the tick's flow as it was; the receipt says what it is: the mint REFUSED
       keep_step mint refused ledger-red
+      # the sparks hear it: no completion signs onto a red ledger (POS-1035), and none asks the verifier again under the lock
+      echo red > "$KEEP_VERDICT" 2>/dev/null || true
       exit 0
     fi
-    # The arrival copy lives in a directory THIS subshell owns: a stopped unit
-    # signals the whole tick, and the outer shell must not be able to take the
-    # copy away before this trap has put it back.
-    HOLD="$(mktemp -d /tmp/postmark-tick-hold.XXXXXX)" || { keep_step mint refused prep-failed; exit 1; }
-    armed=0
-    # The arrival bytes go back only over the head they arrived on (POS-447): a
-    # runner that lost its push race and then refused has brought the clone up
-    # to the remote's tip, whose ledger holds the other writer's lines, so the
-    # ledger is put back from that HEAD instead.
-    putback() {
-      if [ "$(git rev-parse HEAD)" = "$(cat "$HOLD/head.arrived")" ]; then
-        cp "$HOLD/ledger.arrived" "$LEDGER" && git reset -q -- "$LEDGER"
-      else
-        git reset -q -- "$LEDGER" && git checkout -q HEAD -- "$LEDGER"
-      fi
-    }
-    restore() {
-      if [ "$armed" = 1 ]; then
-        armed=0
-        if putback; then
-          git ls-files --others --exclude-standard | grep -vxF -f "$HOLD/untracked.arrived" |
-            while IFS= read -r made; do rm -f -- "$made"; done
-          echo "[office-keep] mint catch-up ROLLED BACK — the ledger is back to its arrival bytes (to HEAD's after a lost push race) and every path the pass created is gone; the rows re-derive on the next tick" >&2
-          keep_step rollback ok rolled-back
-        else
-          echo "[office-keep] mint catch-up ROLL-BACK FAILED — the town clone may hold uncommitted rows; git -C $TOWN_CLONE status" >&2
-          keep_step rollback refused rollback-failed
-        fi
-      fi
-      rm -rf "$HOLD"
-    }
-    trap restore EXIT
-    trap 'exit 143' TERM
-    trap 'exit 130' INT
-    trap 'exit 129' HUP
-    cp "$LEDGER" "$HOLD/ledger.arrived" || { keep_step mint refused prep-failed; exit 1; }
-    git rev-parse HEAD > "$HOLD/head.arrived" || { keep_step mint refused prep-failed; exit 1; }
-    git ls-files --others --exclude-standard > "$HOLD/untracked.arrived" || { keep_step mint refused prep-failed; exit 1; }
-    armed=1
-    # armed: the rollback is owed until restore() or a disarm below says what
-    # became of it. A stopped unit can write the receipt before this subshell's
-    # trap has finished, and then the receipt reads "notrun", never "not needed".
-    keep_step rollback notrun
+    # GREEN AT THE ARRIVAL COMMIT (POS-1166): the verdict the sparks may use, under the lock, only while the shared clone is that
+    # same clean commit (deploy/event-sparks-pass.mjs § arrivalOf)
+    echo "$base_head" > "$KEEP_VERDICT" || true
+    # the bytes the last full verify read: the arrival's now, the store plan's once it has signed and verified its own lines
+    cp "$LEDGER" "$SNAP/ledger.verified" || { keep_step mint refused prep-failed; exit 1; }
     # POS-341, BEHIND ITS SWITCH. With STAMP_LINES=store (set once the box has
     # 066/067, one ingest, one --sync and a green parity), the mint decides from
-    # the store and commits its own lines in its store transaction
-    # (world2/tools/stamp-mint-run.mjs). Those lines are in HEAD then, so the
-    # arrival copy moves up to them and a roll-back below puts back only what
-    # the welcome and stage passes wrote. Unset, the town's own --append runs
-    # exactly as before, and unsetting it is the rollback.
+    # the store (world2/tools/stamp-mint-run.mjs). POS-1166: here it only PLANS, on the snapshot: it decides, signs and runs the
+    # town's full verify there, and writes the plan; the store's short transaction and the push happen at the landing, under the
+    # lock, against the head the plan decided from. Unset, the town's own --append runs, on the snapshot, and unsetting it is the
+    # rollback.
     if [ "${STAMP_LINES:-}" = store ]; then
-      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --append --key /srv/postmark-office/stamp-key.pem \
-          --clone "$TOWN_CLONE" --message "mint: tick catch-up pass" || { keep_step mint refused mint-failed; exit 1; }
-      cp "$LEDGER" "$HOLD/ledger.arrived" || { keep_step mint refused prep-failed; exit 1; }
-      git rev-parse HEAD > "$HOLD/head.arrived" || { keep_step mint refused prep-failed; exit 1; }
+      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --prepare "$KEEP_MINT_PLAN" --key /srv/postmark-office/stamp-key.pem \
+          --clone "$KEEP_WORK" || { keep_step mint refused mint-failed; exit 1; }
+      cp "$LEDGER" "$SNAP/ledger.verified" || { keep_step mint refused prep-failed; exit 1; }
     else
       # POS-994: the office's pinned copy of the town's mint, checked against the
       # clone (exit 3 and its words on stderr when they differ: nothing runs).
       # A pin stop (the door's exit 3) is named as one, never as a failed mint (Truey's review of #1065, finding 4).
-      node /srv/postmark-office/src/town-tool.mjs run stamp-mint.mjs --clone "$TOWN_CLONE" -- --append --key /srv/postmark-office/stamp-key.pem || { rc=$?; if [ "$rc" -eq 3 ]; then keep_step mint refused town-pin-mismatch; else keep_step mint refused mint-failed; fi; exit 1; }
+      node /srv/postmark-office/src/town-tool.mjs run stamp-mint.mjs --clone "$KEEP_WORK" -- --append --key /srv/postmark-office/stamp-key.pem || { rc=$?; if [ "$rc" -eq 3 ]; then keep_step mint refused town-pin-mismatch; else keep_step mint refused mint-failed; fi; exit 1; }
     fi
     keep_step mint ok
     if node /srv/postmark-office/deploy/welcome-pass.mjs \
-        --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem; then keep_step welcome ok
+        --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem; then keep_step welcome ok
     else keep_step welcome refused "exit:$?"
       echo "[office-keep] welcome pass had refusals (non-fatal) — the lines above name each one; the household keeps its claim and the next crossing asks again" >&2
     fi
@@ -402,7 +518,7 @@ keep_settle_unlanded() {
     # registry, so its lines are verified and pushed with the rest. Its exit is
     # swallowed like the welcome pass's: a refusal is an invitation waiting a tick.
     if node /srv/postmark-office/deploy/invite-pass.mjs \
-        --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem; then keep_step invite ok
+        --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem; then keep_step invite ok
     else keep_step invite refused "exit:$?"
       echo "[office-keep] invite pass had refusals (non-fatal) — the lines above name each one; each invitation keeps its claim and the next tick asks again" >&2
     fi
@@ -413,7 +529,7 @@ keep_settle_unlanded() {
     # what was paid and why from the Bug Catcher's next round, which reads these
     # post:<id>/<stage> lines (MEEPS/SKILLS/bugcatcher-round.md).
     if node /srv/postmark-office/tools/bug-stage-plan.mjs \
-        --town "$TOWN_CLONE" --apply --quiet --key /srv/postmark-office/stamp-key.pem; then keep_step bugstage ok
+        --town "$KEEP_WORK" --apply --quiet --key /srv/postmark-office/stamp-key.pem; then keep_step bugstage ok
     else keep_step bugstage refused "exit:$?"
       echo "[office-keep] bug stage pass had refusals (non-fatal) — the lines above name each one; the stage stays owed and the next tick pays it" >&2
     fi
@@ -425,16 +541,96 @@ keep_settle_unlanded() {
     # in whole and every later tick writes nothing unless something moved. A
     # stake reads the post and refuses while the two disagree, so a status the
     # founder moved stands within one tick of reaching this clone.
-    if node /srv/postmark-office/tools/ballots-backfill.mjs --town "$TOWN_CLONE" --hand keemin --apply --quiet; then keep_step ballots ok
+    if node /srv/postmark-office/tools/ballots-backfill.mjs --town "$KEEP_WORK" --hand keemin --apply --quiet; then keep_step ballots ok
     else keep_step ballots refused "exit:$?"
       echo "[office-keep] ballot ingest had refusals (non-fatal) — the lines above name each one; the post stands as it was and the next tick asks again" >&2
     fi
-    if ! cmp -s "$LEDGER" "$HOLD/ledger.arrived"; then
+    # THE STRICT VERIFY OVER WHAT THE PLAN WROTE, still on the snapshot and off the lock: every byte the passes changed since
+    # the last full verify (the arrival's, or the store plan's own) is read by the town's plain verifier before it may land.
+    if ! cmp -s "$LEDGER" "$SNAP/ledger.verified"; then
       # A pin stop is not a red ledger (the tamper word): it is named as itself.
-      node /srv/postmark-office/src/town-tool.mjs run stamp-verify.mjs --clone "$TOWN_CLONE" -- --registry "$REGISTRY_FILE" || { rc=$?; if [ "$rc" -eq 3 ]; then keep_step verify refused town-pin-mismatch; else keep_step verify refused verify-red; fi; exit 1; }
+      node /srv/postmark-office/src/town-tool.mjs run stamp-verify.mjs --clone "$KEEP_WORK" -- --registry "$REGISTRY_FILE" || { rc=$?; if [ "$rc" -eq 3 ]; then keep_step verify refused town-pin-mismatch; else keep_step verify refused verify-red; fi; exit 1; }
       keep_step verify ok
     else
       keep_step verify ok no-change
+    fi
+    # THE CANDIDATE: the snapshot's exact verified ledger, when it differs from the arrival's. Nothing else the passes may have
+    # left in the snapshot is ever carried (only the ledger is committed, as before).
+    if ! cmp -s "$LEDGER" "$SNAP/ledger.arrived"; then
+      cp "$LEDGER" "$KEEP_CANDIDATE" || { keep_step mint refused prep-failed; exit 1; }
+    else
+      keep_step commit ok no-change
+      keep_step push ok no-change
+      keep_step sync ok no-change
+    fi
+  ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the plan's lines above name why; nothing reached the town clone" >&2
+# the plan's checkout is read by nothing after this (the landing takes $KEEP_CANDIDATE and $KEEP_MINT_PLAN): let it go, off the lock
+keep_release "$KEEP_WORK"
+
+# ── THE LANDING, UNDER THE LOCK AGAIN, SHORT (POS-1166) ──────────────────────
+# Only the candidate's exact verified bytes, only onto the shared clone's unchanged arrival view; then the sparks and the Hearth
+# joins, as before, and the head the panes publish. Fatal like the first hold: a lock not granted within 300 s ends the tick.
+(
+  flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
+  held_from="$(keep_now_ms)"
+  if [ -s "$KEEP_CANDIDATE" ]; then
+  ( cd "$TOWN_CLONE" || { keep_step commit refused prep-failed; exit 1; }
+    LEDGER=WHITE_PAGES/stamp-ledger.md
+    base_head="" base_view="" base_rec=""
+    read -r base_head base_view base_rec < "$KEEP_BASE" || true
+    now_view="$(keep_view)" || now_view=""
+    # STALE IS NEVER LANDED: another commit, a change nobody committed, or an unlanded record since the arrival means the
+    # verdict was not about this view. Nothing is written; every row in the candidate re-derives on the next tick, which decides
+    # from the new head (a signed line is never moved onto another tail).
+    if [ -z "$base_head" ] || [ "$now_view" != "$base_head clean none" ]; then
+      echo "[office-keep] mint catch-up NOT LANDED — the town clone moved since this tick's arrival (another writer's commit, or a change nobody committed), so the plan verified against it is stale; nothing was written and the next tick decides from the new head" >&2
+      keep_step commit refused moved
+      exit 0
+    fi
+    armed=0
+    # The candidate's bytes go back off the shared clone only over the head they were put on (POS-447): a landing that lost its
+    # push race has been unmade to the remote's tip already, whose ledger holds the other writer's lines, so then nothing is put
+    # back over it.
+    restore() {
+      if [ "$armed" = 1 ]; then
+        armed=0
+        if [ "$(git rev-parse HEAD 2>/dev/null)" != "$base_head" ] || { git reset -q -- "$LEDGER" && git checkout -q HEAD -- "$LEDGER"; }; then
+          echo "[office-keep] mint catch-up ROLLED BACK — the town clone's ledger is back to its arrival bytes (or to the remote's tip after a lost push race); the rows re-derive on the next tick" >&2
+          keep_step rollback ok rolled-back
+        else
+          echo "[office-keep] mint catch-up ROLL-BACK FAILED — the town clone may hold uncommitted rows; git -C $TOWN_CLONE status" >&2
+          keep_step rollback refused rollback-failed
+        fi
+      fi
+    }
+    trap restore EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
+    armed=1
+    # armed: the rollback is owed until restore() or a disarm below says what
+    # became of it. A stopped unit can write the receipt before this subshell's
+    # trap has finished, and then the receipt reads "notrun", never "not needed".
+    keep_step rollback notrun
+    cp "$KEEP_CANDIDATE" "$LEDGER" && cmp -s "$KEEP_CANDIDATE" "$LEDGER" || { keep_step commit refused prep-failed; exit 1; }
+    # The store plan's lines land in the store's own short transaction (stamp-mint-run.mjs § landPlannedMint): the chain's head
+    # re-read, the rows inserted, the commit landed, the store committing last. The tick's own later lines ride the same commit
+    # and are recorded with them.
+    if [ "${STAMP_LINES:-}" = store ] && [ -s "$KEEP_MINT_PLAN" ] && ! grep -q '"appended":0' "$KEEP_MINT_PLAN"; then
+      land_rc=0
+      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "mint: tick catch-up pass" || land_rc=$?
+      if [ "$land_rc" -eq 0 ]; then
+        armed=0
+        keep_step rollback ok not-needed
+        keep_step commit ok
+        keep_step push ok
+        node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE" || { keep_step sync refused sync-failed; exit 1; }
+        keep_step sync ok
+        git rev-parse HEAD > "$KEEP_VERDICT" || true
+        exit 0
+      fi
+      if [ "$land_rc" -eq 4 ]; then keep_step commit refused moved; else keep_step commit refused mint-failed; fi
+      exit 1
     fi
     if ! git diff --quiet -- "$LEDGER"; then
       git add "$LEDGER" && git commit -qm "mint: tick pass (welcome, bug stages)" || { keep_step commit refused commit-failed; exit 1; }
@@ -454,12 +650,15 @@ keep_settle_unlanded() {
       if git push -q; then
         rm -f -- "$KU_REC"
         keep_step push ok
+        # the landed head is the candidate's exact tree, verified whole off the lock: the sparks may sign on it (POS-1166)
+        git rev-parse HEAD > "$KEEP_VERDICT" || true
       else
         ku_settled="$(keep_settle_unlanded)"
         case "$ku_settled" in
           landed)
             echo "[office-keep] the mint commit's push answered no, but the town's main holds it: it landed, and nothing is minted again" >&2
-            keep_step push ok landed-unacked ;;
+            keep_step push ok landed-unacked
+            git rev-parse HEAD > "$KEEP_VERDICT" || true ;;
           unmade)
             echo "[office-keep] mint catch-up PUSH LOST — the town's main does not hold the commit, so it is UNMADE to the head it was made on and the clone can follow main again; its rows re-derive on the next tick's tail" >&2
             keep_step push refused push-failed
@@ -491,52 +690,77 @@ keep_settle_unlanded() {
     fi
     armed=0
     keep_step rollback ok not-needed
-  ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — run stamp-verify in the town clone" >&2
-  # ── the staked events that ended become sparks (POS-1035; call 22) ──────────
-  # Still under the town lock, and AFTER the mint has committed, pushed and
-  # synced: each completion signs its own two lines, lands them in its own
-  # store transaction and commits them itself, and one that cannot land puts
-  # its lines back — true only on a clean ledger, so the pass refuses a dirty
-  # one (exit 3) and the next tick asks again. And no completion signs onto a
-  # ledger the mint would not: with an event due, the pass first runs the
-  # mint's own arrival check (owed mints are not red) and a red ledger is
-  # refused (exit 4) — a quiet tick runs no verify of its own. Non-fatal.
-  # A free event (posted before events were staked) makes its rooms' drafts only when it ends after EVENT_DRAFTS_FROM, one UTC
-  # instant in the unit's env file (/etc/postmark-office.env), set once at deploy (POS-1035/e; Wright 04:58:48Z). Unset: none.
-  sparks_rc=0
-  node /srv/postmark-office/deploy/event-sparks-pass.mjs \
-      --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem --world "$WORLD_CLONE" --registry "$REGISTRY_FILE" \
-      ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || sparks_rc=$?
-  case "$sparks_rc" in
-    0) keep_step sparks ok ;;
-    3) keep_step sparks skip prereq:clean_ledger ;;
-    4) keep_step sparks refused ledger-red
-       echo "[office-keep] event sparks OFF — the ledger is red (stamp-verify above names the line), so no completion signs onto it; the next tick asks again" >&2 ;;
-    *) keep_step sparks refused "exit:$sparks_rc"
-       echo "[office-keep] event-sparks pass had refusals (non-fatal) — the next tick asks again" >&2 ;;
-  esac
-  # ── a merged Hearth design joins the Hearth ballot, and its entry pay is queued (STAR-237) ──
-  # Darko, 2026-11-22: "for the ballot, why doesn't it automatically appear?" / "yes pleae". Still under the town lock and
-  # AFTER the mint, the sparks and every other write to the clone have landed: each merged design on the town's main (a folder of
-  # PROJECTS/household-hearths with a hearth.html, its author bound to a resident) that is not yet a candidate of the Hearth ballot
-  # joins it through the ballot's own amend act (the office's hand, in the act log), in one amend and one town commit, but only
-  # while the ballot's join window allows: the design's merge day (New York) on or before its join-through day AND the run day on
-  # or before join-through + 1 day (a day's grace for a merge late on the last day); after that nothing joins. Then the Hearth quest's pass is PLANNED, never run (POS-632: Wright reads every owed entry and
-  # applies by hand; tools/quest-pay-plan.mjs refuses the tick by design): what it finds owed is raised as ONE row for the
-  # operator, a file beside the receipt log with the entries, the households and the digest, and the receipt says
-  # `ok owed:hearth_entry`. Exit 0 nothing owed · 4 owed, row raised (still ok) · anything else refused. Non-fatal: the next tick asks again.
-  hj_rc=0
-  node /srv/postmark-office/deploy/hearth-joins.mjs --town "$TOWN_CLONE" --owed "$(dirname "$KEEP_LOG")/hearth-entry-owed.json" || hj_rc=$?
-  case "$hj_rc" in
-    0) keep_step hearth_joins ok ;;
-    4) keep_step hearth_joins ok owed:hearth_entry
-       echo "[office-keep] the Hearth entry pay is OWED — the row and its digest are in $(dirname "$KEEP_LOG")/hearth-entry-owed.json; Wright reads each entry and applies by hand (POS-632)" >&2 ;;
-    *) keep_step hearth_joins refused "exit:$hj_rc"
-       echo "[office-keep] hearth joins had refusals (non-fatal) — the lines above name each one; the next tick asks again" >&2 ;;
-  esac
-  git clone --local --quiet "$TOWN_CLONE" "$SNAP/town" || { keep_rc=$?; keep_step snapshot refused "exit:$keep_rc"; exit "$keep_rc"; }
-  keep_step snapshot ok
+  ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the lines above name why; the town clone holds nothing of it (git -C $TOWN_CLONE status)" >&2
+  fi
+  keep_sparks
+  # no staked completion waits: this is the tick's last hold, and the Hearth joins and the published head close it. One that
+  # waits is asked again in the sparks rounds below, and the last of those holds closes the tick instead.
+  if [ "$sparks_rc" != 5 ]; then keep_last_hold; fi
+  keep_held landing "$held_from"
 ) 9>>"$LOCK"
+
+# ── THE SPARKS ROUNDS, THE DUE BATCH IN ONE TICK (POS-1166 FIX, Rivet 16:35Z) ──
+# A staked completion lands its own commit, so the next staked one meets a head the tick's verdict was not about, and waits
+# (the pass's exit 5) while the pass still takes every free, held or refused row. Each round verifies the clone's NEW head as
+# the old per-completion arrival check did (tools/stamp-verify-owed.mjs, the same predicate as src/event-sparks.mjs §
+# ledgerArrivalRed), but OFF the lock, on a snapshot of exactly that commit, then retakes the lock and runs the pass with that
+# verdict: so every staked completion signs onto a head verified whole, and no full verify runs under the lock. The rounds end
+# when nothing waits; when the clone is not a clean commit with no unlanded record (no verdict could stand for it); when the
+# verify did not give a verdict (a pin stop, a check the office could not prepare); or after two rounds in a row in which no
+# completion landed (another writer kept moving the clone): what still waits is asked on the next tick. The last hold closes
+# the tick (the Hearth joins, the published head), as the landing's would have.
+ks_round=0
+ks_idle=0
+while [ "$(cat "$SNAP/sparks.rc" 2>/dev/null || echo none)" = 5 ] && [ ! -e "$SNAP/sparks.done" ]; do
+  ks_round=$((ks_round + 1))
+  ks_final="" ks_head="" ks_clean="" ks_rec=""
+  keep_view > "$SNAP/sparks.view" 2>/dev/null || : > "$SNAP/sparks.view"
+  read -r ks_head ks_clean ks_rec < "$SNAP/sparks.view" || true
+  if [ -z "$ks_head" ] || [ "$ks_clean $ks_rec" != "clean none" ]; then
+    ks_final="the town clone is not a clean commit with no unlanded record, so no verdict could stand for it"
+  elif [ "$ks_idle" -ge 2 ]; then
+    ks_final="two rounds landed no completion (another writer keeps moving the clone)"
+  else
+    ks_dir="$SNAP/sparks-$ks_round"
+    ks_rc=0
+    if git clone --local --no-checkout --quiet "$TOWN_CLONE" "$ks_dir" && git -C "$ks_dir" checkout --quiet -B main "$ks_head"; then
+      ( cd "$ks_dir" && node /srv/postmark-office/tools/stamp-verify-owed.mjs --registry "$REGISTRY_FILE" ) || ks_rc=$?
+    else
+      ks_rc=prep
+    fi
+    # the round's checkout is done the moment its verify returns: only the verdict below is used after this
+    keep_release "$ks_dir"
+    case "$ks_rc" in
+      0) echo "$ks_head" > "$KEEP_VERDICT" ;;
+      1) echo red > "$KEEP_VERDICT" ;;
+      *) ks_final="the verify of the new head gave no verdict (exit $ks_rc: a pin stop, or a check the office could not prepare)" ;;
+    esac
+  fi
+  (
+    flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
+    held_from="$(keep_now_ms)"
+    if [ -n "$ks_final" ]; then
+      echo "[office-keep] event sparks WAIT — $ks_final; the staked completions left wait for the next tick" >&2
+      keep_last_hold
+      : > "$SNAP/sparks.done"
+    else
+      keep_sparks
+      # the second round in a row that landed nothing is the last; so is any round in which nothing waits any more
+      if [ "$sparks_rc" != 5 ] || { [ "$(cat "$SNAP/sparks.progress")" = idle ] && [ "$ks_idle" -ge 1 ]; }; then
+        keep_last_hold
+        : > "$SNAP/sparks.done"
+      fi
+    fi
+    keep_held "sparks round $ks_round" "$held_from"
+  ) 9>>"$LOCK"
+  if [ "$(cat "$SNAP/sparks.progress" 2>/dev/null)" = moved ]; then ks_idle=0; else ks_idle=$((ks_idle + 1)); fi
+  : > "$SNAP/sparks.progress"
+done
+# THE PUBLICATION SNAPSHOT, OFF THE LOCK (POS-1166): seconds of checkout that no resident's write waits on any more
+git clone --local --no-checkout --quiet "$TOWN_CLONE" "$SNAP/town" \
+  && git -C "$SNAP/town" checkout --quiet -B main "$(cat "$SNAP/published.head")" \
+  || { keep_rc=$?; keep_step snapshot refused "exit:$keep_rc"; exit "$keep_rc"; }
+keep_step snapshot ok
 
 # ── settlements-on-tick (postmark#2897, Wright-ruled 2026-09-17) ─────────────
 # The store's `settlements` row FOLLOWS the keeper's tag, and the world fetch
@@ -589,22 +813,6 @@ if snapped="$(node world2/tools/position-snapshot.mjs --apply --prod --quiet --w
 else
   keep_step positions refused "exit:$?"; echo "[office-keep] positions snapshot NOT written (non-fatal) — $snapped — the next tick tries again; world2/tools/position-snapshot.mjs --verify says where it stands" >&2
 fi
-
-# ── the durable rooms (POS-1203, CORE-170; migration 103) ────────────────────
-# Rooms, galleries and conversations are durable (Darko, 2026-11-23): a room that has truly closed and an event that has ended are FIXED as records by
-# the office's own recurring work, in THIS tick, no timer or service of its own. After the settlements rows above (it reads the World's published
-# settlements), after the sparks pass (a spark's production and a stake's return never wait on it), outside the town lock (it reads the store and
-# the World's refs, and writes insert-only rows as the pen). New only: what is already stored is never read back into a write. NON-FATAL like the
-# steps around it, and a failed write is asked again by the next tick (deploy/durable-rooms-pass.mjs says what it found, counts and ids only).
-# 0 ok; 3 skip (migration 103 not landed here, or no published settlement yet); anything else refused.
-durable_rc=0
-node deploy/durable-rooms-pass.mjs --world "$WORLD_CLONE" || durable_rc=$?
-case "$durable_rc" in
-  0) keep_step rooms ok ;;
-  3) keep_step rooms skip prereq:no_migration ;;
-  *) keep_step rooms refused "exit:$durable_rc"
-     echo "[office-keep] durable rooms pass had a refusal (non-fatal) — the next tick asks again" >&2 ;;
-esac
 
 # ── one household, one mint key: the alarm's log line (Darko, 2026-10-04) ────
 # The town's own predicate (tools/household-keys.mjs) over the frozen snapshot:
