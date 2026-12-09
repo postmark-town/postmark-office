@@ -1,0 +1,200 @@
+// settlement-shadow-verdict.test.mjs — THE ONLY THING PROD RECEIVES OF THE SHADOW, AND WHAT ITS READERS MAKE OF IT (POS-1462).
+//
+//   node --test test/settlement-shadow-verdict.test.mjs
+//
+// src/settlement-shadow/verdict.mjs is the contract between the Beelink's shadow (the producer), the Operations receiver
+// (POS-1463) and prod's readers (the sentinel and the World card). Rivet's plan on POS-1446, § 3: "fresh valid
+// would-settle is healthy; would-refuse warns; missing, invalid, incomplete or expired evidence is never green. Arrival
+// cannot rejuvenate an old snapshot." The brief adds wrong-copy and replayed to the never-green list.
+//
+// THE CAN-FAIL FLIPS: make statusOf answer would-settle over a failed stage (the derivation test goes red); measure age
+// from `received_at` (the arrival test goes red); drop the run_id or high-water check in acceptVerdict (the replay tests
+// go red); drop a wrong-copy consistency check (its row goes red); let an unknown key through (the closed-contract test).
+
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "./helpers/temp-dir.mjs";
+import {
+  acceptVerdict, canonical, composeVerdict, DELIVERED_FILE, MAX_AGE_MS, MAX_VERDICT_BYTES, readDelivered, readSlot,
+  REFUSAL_CODES, STAGES, verdictDigest, verdictProblems,
+} from "../src/settlement-shadow/verdict.mjs";
+
+const scratch = tempDir("postmark-shadow-verdict-");
+after(() => { try { rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); } catch { /* litter */ } });
+let seq = 0;
+const slot = () => join(scratch, `slot-${++seq}`);
+
+const H = (c) => c.repeat(64);
+const C = (c) => c.repeat(40);
+const CAPTURE_AT = "2026-12-20T16:10:00.000Z";
+const NOW = Date.parse("2026-12-20T17:00:00.000Z");
+const ok = (name) => ({ name, outcome: "ok", ms: 1000 });
+
+/** A whole run's parts, every stage passed; `over` replaces any. */
+function parts(over = {}) {
+  return {
+    run_id: "a".repeat(32),
+    window: { id: 401, opens_at: "2026-12-20T06:00:00.000Z", closes_at: "2026-12-20T18:00:00.000Z" },
+    capture: { id: H("c"), at: CAPTURE_AT, dump_sha256: H("d"), dump_bytes: 123456, manifest_sha256: H("e"), cost: { cpu_s: 42.5, wall_s: 61 } },
+    copy: { capture_id: H("c"), restored_at: "2026-12-20T16:14:00.000Z", policy: `shadow-policy/1@${H("f")}`, dropped: true },
+    pins: { office: C("1"), world: C("2"), town: C("3"), law: C("4") },
+    snapshot: { window_id: 401, digest: H("5") },
+    started_at: "2026-12-20T16:12:00.000Z",
+    completed_at: "2026-12-20T16:50:00.000Z",
+    stages: STAGES.map(ok),
+    refusal: null,
+    resources: { cpu_s: 1800, max_rss_bytes: 2_000_000_000, disk_peak_bytes: 5_000_000_000, wall_s: 2280,
+      budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3 * 3600 }, exhausted: false },
+    ...over,
+  };
+}
+const withStage = (name, outcome) => STAGES.map((s) => (s === name ? { name, outcome, ms: 10 } : ok(s)));
+const deliver = (dir, v, at = NOW) => acceptVerdict(dir, Buffer.from(JSON.stringify(v)), { now: at });
+
+// ── the producer: the status is derived, never passed ────────────────────────
+
+test("a run whose every stage passed, whose copy was dropped and whose snapshot was read is would-settle; the unseen span is the capture to the close", () => {
+  const v = composeVerdict(parts());
+  assert.equal(v.status, "would-settle");
+  assert.deepEqual(v.unseen, { from: CAPTURE_AT, to: "2026-12-20T18:00:00.000Z", minutes: 110 }, "Wright's condition 2: what the copy did not see");
+  assert.equal(v.expires_at, new Date(Date.parse(CAPTURE_AT) + MAX_AGE_MS).toISOString(), "it expires from the CAPTURE");
+  assert.deepEqual(verdictProblems(v), []);
+  assert.ok(Buffer.byteLength(JSON.stringify(v)) < MAX_VERDICT_BYTES);
+});
+
+test("the status follows the stages: a finding refuses, the machinery and the copy's faults are incomplete, never would-settle", () => {
+  const refuse = composeVerdict(parts({ stages: withStage("sweep", "refused"), refusal: { stage: "sweep", code: "sweep-refused", count: null } }));
+  assert.equal(refuse.status, "would-refuse");
+  const harm = composeVerdict(parts({ stages: withStage("harm", "refused"), refusal: { stage: "harm", code: "harm-named", count: 3 } }));
+  assert.equal(harm.status, "would-refuse");
+  for (const [stage, code] of [["verify-capture", "capture-stale"], ["open-window", "open-window-count"], ["restore", "restore-failed"], ["harm", "harm-could-not-gate"]]) {
+    const v = composeVerdict(parts({ stages: withStage(stage, "failed"), refusal: { stage, code, count: null }, snapshot: { window_id: null, digest: null } }));
+    assert.equal(v.status, "incomplete", `${stage}/${code} says nothing about the next crossing`);
+  }
+  assert.equal(composeVerdict(parts({ resources: { ...parts().resources, exhausted: true }, stages: withStage("suite", "budget") })).status, "incomplete",
+    "a budget that ran out is incomplete evidence, never fewer checks passed");
+  assert.equal(composeVerdict(parts({ copy: { ...parts().copy, dropped: false } })).status, "incomplete", "a copy not dropped is not green (Wright's condition 3)");
+  assert.equal(composeVerdict(parts({ stages: withStage("suite", "not-run") })).status, "incomplete");
+  assert.equal(composeVerdict(parts({ snapshot: { window_id: 401, digest: null } })).status, "incomplete", "no sealed snapshot read, no would-settle");
+});
+
+test("the contract is closed: an unknown key, a free-text field, a wrong stage order or an unsafe code is invalid", () => {
+  const good = composeVerdict(parts());
+  const cases = [
+    { ...good, detail: "stderr: password=hunter2" },
+    { ...good, refusal: { stage: "sweep", code: "a message from a tool", count: null } },
+    { ...good, stages: [...good.stages].reverse() },
+    { ...good, stages: good.stages.slice(1) },
+    { ...good, capture: { ...good.capture, claimant: "rei" } },
+    { ...good, schema: "postmark.settlement-shadow.verdict/2" },
+    { ...good, status: "would-settle", stages: withStage("sweep", "refused"), refusal: { stage: "sweep", code: "sweep-refused", count: null } },
+  ];
+  for (const v of cases) assert.notDeepEqual(verdictProblems(v), [], JSON.stringify(v).slice(0, 120));
+  assert.throws(() => composeVerdict(parts({ refusal: { stage: "sweep", code: "not-a-code", count: null } })), /composed no verdict/);
+  assert.ok(Object.values(REFUSAL_CODES).every((k) => ["input", "machinery", "finding"].includes(k)));
+});
+
+test("wrong-copy is detectable from the verdict alone: the copy, the snapshot and the capture must agree with the window", () => {
+  const good = composeVerdict(parts());
+  const wrong = [
+    { ...good, copy: { ...good.copy, capture_id: H("9") } },
+    { ...good, snapshot: { ...good.snapshot, window_id: 400 } },
+    { ...good, capture: { ...good.capture, at: "2026-12-20T18:30:00.000Z" }, unseen: { ...good.unseen, from: "2026-12-20T18:30:00.000Z" } },
+    { ...good, capture: { ...good.capture, at: "2026-12-20T05:00:00.000Z" }, unseen: { ...good.unseen, from: "2026-12-20T05:00:00.000Z" } },
+  ];
+  for (const v of wrong) assert.ok(verdictProblems(v).some((x) => x.startsWith("wrong-copy")), JSON.stringify(verdictProblems(v)));
+  assert.notDeepEqual(verdictProblems({ ...good, unseen: { ...good.unseen, minutes: 1 } }), [], "the unseen span cannot be understated");
+  assert.notDeepEqual(verdictProblems({ ...good, expires_at: "2026-12-30T00:00:00.000Z" }), [], "nor its life lengthened");
+});
+
+// ── the receiver: validate, refuse a replay, install whole ───────────────────
+
+test("the receiver installs a valid verdict whole, under one file, and refuses an invalid, oversize or future one, writing nothing", () => {
+  const dir = slot();
+  for (const [bytes, reason] of [
+    [Buffer.from("not json"), "not-json"],
+    [Buffer.from(JSON.stringify({ ...composeVerdict(parts()), extra: 1 })), "invalid"],
+    [Buffer.alloc(MAX_VERDICT_BYTES + 1, 32), "oversize"],
+  ]) assert.deepEqual(acceptVerdict(dir, bytes, { now: NOW }), { accepted: false, reason });
+  const future = composeVerdict(parts({ capture: { ...parts().capture, at: "2026-12-20T16:59:00.000Z" }, started_at: "2026-12-20T17:01:00.000Z", completed_at: "2026-12-20T17:20:00.000Z" }));
+  assert.deepEqual(acceptVerdict(dir, Buffer.from(JSON.stringify(future)), { now: NOW }), { accepted: false, reason: "future" });
+  assert.equal(existsSync(join(dir, DELIVERED_FILE)), false, "nothing written for a refusal");
+  const v = composeVerdict(parts());
+  const r = deliver(dir, v);
+  assert.equal(r.accepted, true);
+  const on = JSON.parse(readFileSync(join(dir, DELIVERED_FILE), "utf8"));
+  assert.deepEqual(on.verdict, v);
+  assert.equal(on.verdict_sha256, verdictDigest(v));
+  assert.equal(on.high_water_capture_at, CAPTURE_AT);
+  assert.deepEqual(readdirSync(dir), [DELIVERED_FILE], "no temporary file left beside it");
+});
+
+test("a replay never displaces: the same run, or any capture not newer than the slot's, is refused; a newer one replaces it", () => {
+  const dir = slot();
+  const first = composeVerdict(parts());
+  assert.equal(deliver(dir, first).accepted, true);
+  assert.deepEqual(deliver(dir, first), { accepted: false, reason: "replayed" });
+  const sameCapture = composeVerdict(parts({ run_id: "b".repeat(32) }));
+  assert.deepEqual(deliver(dir, sameCapture), { accepted: false, reason: "older" }, "a second verdict over the same capture is not news");
+  const older = composeVerdict(parts({ run_id: "c".repeat(32), capture: { ...parts().capture, at: "2026-12-20T07:00:00.000Z" }, started_at: "2026-12-20T07:05:00.000Z" }));
+  assert.deepEqual(deliver(dir, older), { accepted: false, reason: "older" });
+  const newer = composeVerdict(parts({ run_id: "d".repeat(32), capture: { ...parts().capture, at: "2026-12-20T16:30:00.000Z" }, started_at: "2026-12-20T16:31:00.000Z" }));
+  assert.equal(deliver(dir, newer).accepted, true);
+  const on = JSON.parse(readFileSync(join(dir, DELIVERED_FILE), "utf8"));
+  assert.equal(on.verdict.run_id, "d".repeat(32));
+  assert.equal(on.previous_run_id, "a".repeat(32));
+});
+
+// ── the readers: only a fresh, valid would-settle is green ───────────────────
+
+test("the readers: fresh would-settle is ok; would-refuse warns; missing, unreadable, invalid, incomplete, expired and replayed are never ok", () => {
+  const dir = slot();
+  assert.deepEqual([readSlot(dir, { now: NOW }).health, readSlot(dir, { now: NOW }).state], ["warn", "missing"]);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, DELIVERED_FILE), "{ half");
+  assert.equal(readSlot(dir, { now: NOW }).state, "unreadable");
+  rmSync(join(dir, DELIVERED_FILE));
+
+  assert.equal(deliver(dir, composeVerdict(parts())).accepted, true);
+  const green = readSlot(dir, { now: NOW });
+  assert.deepEqual([green.health, green.state], ["ok", "would-settle"]);
+  assert.match(green.why, /110 min of it not seen/);
+
+  const refusing = slot();
+  deliver(refusing, composeVerdict(parts({ stages: withStage("suite", "refused"), refusal: { stage: "suite", code: "suite-red", count: null } })));
+  assert.deepEqual([readSlot(refusing, { now: NOW }).health, readSlot(refusing, { now: NOW }).state], ["warn", "would-refuse"]);
+
+  const partial = slot();
+  deliver(partial, composeVerdict(parts({ stages: withStage("restore", "failed"), refusal: { stage: "restore", code: "restore-failed", count: null }, snapshot: { window_id: null, digest: null } })));
+  assert.deepEqual([readSlot(partial, { now: NOW }).health, readSlot(partial, { now: NOW }).state], ["warn", "incomplete"]);
+
+  // tampering after acceptance: a different verdict under the accepted digest, or an older one put back
+  const d = JSON.parse(readFileSync(join(dir, DELIVERED_FILE), "utf8"));
+  assert.deepEqual([readDelivered({ ...d, verdict: { ...d.verdict, status: "would-refuse" } }, { now: NOW }).state], ["invalid"]);
+  assert.equal(readDelivered({ ...d, verdict: { ...d.verdict, run_id: "e".repeat(32) } }, { now: NOW }).state, "invalid", "the digest binds the run");
+  assert.equal(readDelivered({ ...d, high_water_capture_at: "2026-12-20T16:40:00.000Z" }, { now: NOW }).state, "replayed");
+  const wrongCopy = { ...d, verdict: { ...d.verdict, copy: { ...d.verdict.copy, capture_id: H("9") } } };
+  wrongCopy.verdict_sha256 = verdictDigest(wrongCopy.verdict);
+  assert.match(readDelivered(wrongCopy, { now: NOW }).why, /different copy or window/);
+});
+
+test("ARRIVAL CANNOT REFRESH AN OLD CAPTURE: a verdict delivered just now about a copy older than its age limit is expired", () => {
+  const dir = slot();
+  const old = composeVerdict(parts());
+  const later = Date.parse(CAPTURE_AT) + MAX_AGE_MS + 60_000;
+  assert.equal(acceptVerdict(dir, Buffer.from(JSON.stringify(old)), { now: later }).accepted, true, "accepted (it is the newest the slot has seen)");
+  const r = readSlot(dir, { now: later });
+  assert.deepEqual([r.health, r.state], ["warn", "expired"], "received a minute ago, captured fourteen hours ago: expired");
+  const delivered = JSON.parse(readFileSync(join(dir, DELIVERED_FILE), "utf8"));
+  assert.equal(Date.parse(delivered.received_at), later, "the receipt time is recorded, and judged by nobody");
+  assert.equal(readSlot(dir, { now: Date.parse(CAPTURE_AT) + MAX_AGE_MS - 60_000 }).state, "would-settle", "the same file a minute inside its life is green");
+});
+
+test("canonical JSON is key-order independent, so the receipt's digest is of the content", () => {
+  assert.equal(canonical({ b: 1, a: [{ d: 2, c: 3 }] }), canonical({ a: [{ c: 3, d: 2 }], b: 1 }));
+  const v = composeVerdict(parts());
+  const shuffled = Object.fromEntries(Object.entries(v).reverse());
+  assert.equal(verdictDigest(shuffled), verdictDigest(v));
+});
