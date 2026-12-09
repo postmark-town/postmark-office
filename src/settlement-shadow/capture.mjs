@@ -11,7 +11,9 @@
 //   2. in that snapshot, the store must hold exactly one open window (the one the next crossing will clear): it is the
 //      manifest's window; none, or more than one, takes no capture at all;
 //   3. pg_dump --format=custom --snapshot=<that snapshot> writes the dump, so the dump IS that instant. Owners and grants
-//      are kept (no --no-owner, no --no-acl). A database dump carries no role passwords;
+//      are kept (no --no-owner, no --no-acl). A database dump carries no role passwords. The rows of every table the
+//      shadow's policy empties whole (policy.mjs § SOURCE_EXCLUDED_TABLES: the OAuth tokens, codes, pending grants and
+//      key claims) are left out of it, so those capabilities never leave prod;
 //   4. what the dump cost prod, measured (Wright's fit, condition 1: export cost beside the saved shadow cost): the CPU
 //      seconds pg_dump used, as this process's reaped children's (/proc/self/stat cutime + cstime), and its wall time;
 //   5. the pins the Beelink must hold to run it: the town and World commits the crossing would read (each clone's
@@ -26,6 +28,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildManifest, DUMP_FILE, MANIFEST_FILE } from "./manifest.mjs";
+import { SOURCE_EXCLUDED_TABLES } from "./policy.mjs";
 
 /** CPU seconds of this process's reaped children (Linux: /proc/self/stat's cutime and cstime); null where unreadable. */
 export function childCpuSeconds() {
@@ -73,7 +76,7 @@ export async function takeCapture({ client, pgDump = "pg_dump", dumpEnv, outDir,
 
     const cpu0 = childCpuSeconds(), t0 = process.hrtime.bigint();
     const code = await new Promise((resolve) => {
-      const c = spawn(pgDump, ["--format=custom", `--snapshot=${snap}`, `--file=${dumpPath}`], {
+      const c = spawn(pgDump, ["--format=custom", `--snapshot=${snap}`, ...SOURCE_EXCLUDED_TABLES.map((t) => `--exclude-table-data=public.${t}`), `--file=${dumpPath}`], {
         stdio: ["ignore", "ignore", "inherit"], env: { PATH: process.env.PATH, LANG: "C", ...dumpEnv },
       });
       c.on("error", () => resolve(-1));
