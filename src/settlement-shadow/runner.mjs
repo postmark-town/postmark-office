@@ -36,8 +36,8 @@
 // run's directory on the Beelink and are removed with it.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { childEnv } from "./bind.mjs";
 import { verifyCapture, MAX_RUN_LAG_MS } from "./manifest.mjs";
 import { policyPin, policySql, READBACK_SQL, readbackProblems } from "./policy.mjs";
@@ -97,6 +97,29 @@ export function unitMeter({ procCgroup = "/proc/self/cgroup", cgroupRoot = "/sys
     },
   };
 }
+/** A log file's first 8 and last 12 lines, read from at most 16 KiB at each end, as one line; "" when it is empty. */
+export function headTail(path, edge = 16 * 1024) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    if (!size) return "";
+    const read = (pos, n) => { const b = Buffer.alloc(n); return b.subarray(0, readSync(fd, b, 0, n, pos)).toString("utf8"); };
+    if (size <= 2 * edge) {
+      const lines = read(0, size).trim().split("\n");
+      return (lines.length > 24 ? [...lines.slice(0, 8), "…", ...lines.slice(-12)] : lines).join(" | ");
+    }
+    return [...read(0, edge).split("\n").slice(0, 8), "…", ...read(size - edge, edge).trim().split("\n").slice(-12)].join(" | ");
+  } catch { return ""; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** 0 when `sha` names a commit in `repo` (git cat-file -e, no network, no credential). */
+function catFile(repo, sha) {
+  return new Promise((res) => {
+    const c = spawn("git", ["-C", repo, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore", env: { PATH: process.env.PATH } });
+    c.on("close", res); c.on("error", () => res(1));
+  });
+}
 function dirBytes(dir) {
   let n = 0;
   const walk = (d) => {
@@ -144,29 +167,31 @@ export async function runShadow({
   const sample = () => { diskPeak = Math.max(diskPeak, dirBytes(workDir) + (scratchCtx?.diskBytes?.() ?? 0)); };
   const wallLeftMs = () => budget.wall_s * 1000 - (now() - startMs);
 
-  /** One child, its environment built, its output to a file in the run (never into the verdict). */
+  /**
+   * One child, its environment built. Its stdout goes to `out` (or a file of its own) and its stderr to `<out>.err`, both
+   * in the run's directory, as deploy/settlement-shadow.sh's `> "$WORK/…" 2>"$WORK/….err"`: nothing is buffered in
+   * this process, and neither ever enters the verdict.
+   */
+  let execSeq = 0;
   const exec = (cmd, args, { cwd, out = null }) => new Promise((resolve, reject) => {
     const left = wallLeftMs();
     if (left <= 0) return reject(new StageStop("budget-exhausted", { outcome: "budget" }));
-    const child = spawn(cmd, args, { cwd, env: env(), stdio: ["ignore", "pipe", "pipe"] });
-    const chunks = [];
-    let err = "";
-    child.stdout.on("data", (c) => chunks.push(c));
-    child.stderr.on("data", (c) => { if (err.length < 64 * 1024) err += c; });
+    const outPath = out ?? join(workDir, "logs", `${++execSeq}-${cmd.split("/").pop()}.out`);
+    mkdirSync(dirname(outPath), { recursive: true });
+    const fds = [openSync(outPath, "w", 0o600), openSync(`${outPath}.err`, "w", 0o600)];
+    let child;
+    try { child = spawn(cmd, args, { cwd, env: env(), stdio: ["ignore", fds[0], fds[1]] }); }
+    finally { for (const fd of fds) closeSync(fd); }
     let timedOut = false;
     const t = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, left);
     child.on("error", (e) => { clearTimeout(t); reject(e); });
     child.on("close", (code) => {
       clearTimeout(t);
-      const stdout = Buffer.concat(chunks);
-      if (out) writeFileSync(out, stdout);
-      // the stderr goes to the run's own log (the unit's journal on the Beelink), never into the verdict
-      if (err) {
-        const lines = err.trim().split("\n");
-        log(`[${cmd.split("/").pop()} ${args[0] ?? ""}] ${(lines.length > 24 ? [...lines.slice(0, 8), "…", ...lines.slice(-12)] : lines).join(" | ")}`);
-      }
+      // the stderr's head and tail go to the run's own log (the unit's journal on the Beelink), never into the verdict
+      const said = headTail(`${outPath}.err`);
+      if (said) log(`[${cmd.split("/").pop()} ${args[0] ?? ""}] ${said}`);
       if (timedOut) return reject(new StageStop("budget-exhausted", { outcome: "budget" }));
-      resolve({ code, stdout });
+      resolve({ code, stdout: readFileSync(outPath) });
     });
   });
 
@@ -209,11 +234,7 @@ export async function runShadow({
   await stage("verify-capture", async () => {
     if (!checked.ok) throw new StageStop(checked.code);
     for (const [repo, sha] of [[townRepo, m.pins.town], [worldRepo, m.pins.world]]) {
-      const r = await new Promise((res) => {
-        const c = spawn("git", ["-C", repo, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore", env: { PATH: process.env.PATH } });
-        c.on("close", res); c.on("error", () => res(1));
-      });
-      if (r !== 0) throw new StageStop("pin-missing");
+      if (await catFile(repo, sha) !== 0) throw new StageStop("pin-missing");
     }
   });
 
@@ -241,6 +262,9 @@ export async function runShadow({
       if (Number(rows[0].id) !== m.window.id) throw new StageStop("wrong-copy");
       const { rows: [law] } = await c.query("SELECT sha FROM projection_heads WHERE repo = 'world-law'");
       if (!law?.sha || !/^[0-9a-f]{40}$/.test(law.sha)) throw new StageStop("pin-missing");
+      // the law the copy was cleared under must be a World commit we hold: the fold reads its ruling there, and a law it
+      // cannot read leaves the settlement unread while every stage still exits 0
+      if (await catFile(worldRepo, law.sha) !== 0) throw new StageStop("pin-missing");
       pins.law = law.sha;
     });
   });

@@ -16,21 +16,23 @@
 // Testing's server, its databases and its users are never touched, and nothing here takes a credential.
 
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROLES } from "./bind.mjs";
 
 /** The cluster's own superuser: it exists only in this cluster, and only the unit's user can reach its socket. */
 export const SUPERUSER = "shadow_super";
 
-const run = (cmd, args, { env = {}, timeoutMs = 120_000 } = {}) => new Promise((resolve, reject) => {
-  const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, LANG: "C", ...env } });
-  let err = "";
-  child.stderr.on("data", (c) => { err += c; });
-  child.stdout.on("data", () => {});
+/** One cluster tool; its output goes to `<dir>/<tool>.log` (the cluster's own directory), and a failure names that file. */
+const run = (dir, cmd, args, { env = {}, timeoutMs = 120_000 } = {}) => new Promise((resolve, reject) => {
+  const logFile = join(dir, `${cmd.split("/").pop()}.log`);
+  const fd = openSync(logFile, "a", 0o600);
+  let child;
+  try { child = spawn(cmd, args, { stdio: ["ignore", fd, fd], env: { PATH: process.env.PATH, LANG: "C", ...env } }); }
+  finally { closeSync(fd); }
   const t = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
   child.on("error", (e) => { clearTimeout(t); reject(e); });
-  child.on("close", (code) => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`${cmd.split("/").pop()} exit ${code}: ${err.trim().split("\n").slice(-2).join(" | ")}`)); });
+  child.on("close", (code) => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`${cmd.split("/").pop()} exit ${code} (its output: ${logFile})`)); });
 });
 
 /**
@@ -47,10 +49,10 @@ export async function startPrivateCluster({ pgBin, dir, sockDir = join(dir, "soc
   const sock = sockDir;
   mkdirSync(sock, { recursive: true, mode: 0o700 });
   chmodSync(sock, 0o700);
-  await run(join(pgBin, "initdb"), ["-D", data, "-U", SUPERUSER, "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync", "--no-instructions"]);
+  await run(dir, join(pgBin, "initdb"), ["-D", data, "-U", SUPERUSER, "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync", "--no-instructions"]);
   // one line: the local socket, which only the unit's user can open; no host line, so not even loopback TCP would be allowed
   writeFileSync(join(data, "pg_hba.conf"), "local all all trust\n");
-  await run(join(pgBin, "pg_ctl"), ["-D", data, "-l", join(dir, "server.log"), "-w", "-o",
+  await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-l", join(dir, "server.log"), "-w", "-o",
     `-c listen_addresses='' -c unix_socket_directories='${sock}' -c unix_socket_permissions=0700 -c port=${port} -c fsync=off -c full_page_writes=off`, "start"]);
   const { default: pg } = await import("pg");
   const superClient = async (database = "postgres") => {
@@ -76,7 +78,7 @@ export async function startPrivateCluster({ pgBin, dir, sockDir = join(dir, "soc
     },
     async stop() {
       if (stopped) return;
-      await run(join(pgBin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      await run(dir, join(pgBin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
       stopped = true;
     },
     /** Stop if still running, then remove the whole directory. True when nothing of the cluster remains. */
