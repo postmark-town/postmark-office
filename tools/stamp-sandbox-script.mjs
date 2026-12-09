@@ -765,8 +765,14 @@ export function scenario(ctx) {
         // Starforge's attested dollars: one provisional entry for the pot-month, in the public record, and no ledger line of its own
         const prov = JSON.parse(readFileSync(join(ctx.town, "WHITE_PAGES", "starforge-provisional.json"), "utf8"));
         const att = STARFORGE[0];
-        const entries = (prov.entries ?? []).filter((e) => JSON.stringify(e).includes(att.pot) && JSON.stringify(e).includes(closeMonth()));
-        if (rest.includes(att.pot) && entries.length !== 1) p.push(`the provisional record holds ${entries.length} entr(ies) for ${att.pot} ${closeMonth()}, not 1`);
+        // the entry's own identity (pot, epoch) and the attested amount and reference (src/month-close.mjs § sameAttested)
+        const entries = (prov.entries ?? []).filter((e) => e.pot === att.pot && e.epoch === closeMonth());
+        if (rest.includes(att.pot)) {
+          if (entries.length !== 1) p.push(`the provisional record holds ${entries.length} entr(ies) for ${att.pot} ${closeMonth()}, not 1`);
+          else if (entries[0].usd !== att.usd || !String(entries[0].why ?? "").endsWith(`(ref: ${att.ref})`)) p.push(`the provisional entry for ${att.pot} ${closeMonth()} is not the attestation: ${JSON.stringify(entries[0]).slice(0, 200)}`);
+          // never minted: no ledger line names the attestation's reference
+          if (ctx.entries().some((e) => e.canonical.includes(att.ref))) p.push("the Starforge attestation reached the stamp ledger: it is provisional, never minted");
+        }
         if (ctx.git("rev-parse", "HEAD") !== ctx.git("rev-parse", "origin/main")) p.push("the close's last commit is not the remote's main");
         return p;
       },
