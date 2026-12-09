@@ -182,10 +182,30 @@ for (const [d, tools] of Object.entries(toolDays)) {
 const draftsAhead = drafts.reduce((s, d) => s + d.ahead, 0);
 const stakedTotal = stakes.reduce((s, x) => s + x.stamps, 0);
 
+const SHADOW_FILE = process.env.SHADOW_FILE || "/srv/postmark-harbor/settlement-shadow.json";
+const ROLLCALL_MANIFEST = process.env.ROLLCALL_MANIFEST || undefined; // undefined = box-rollcall's own DEFAULT_MANIFEST (deploy/ beside tools/)
 let shadow = null;
-try { shadow = JSON.parse(readFileSync("/srv/postmark-harbor/settlement-shadow.json", "utf8")); } catch { /* absent until the first run — the card says so */ }
+try { shadow = JSON.parse(readFileSync(SHADOW_FILE, "utf8")); } catch { /* absent until the first run — the card says so */ }
 const shadowAgeH = shadow ? (Date.now() - Date.parse(shadow.at)) / 3.6e6 : null;
 const shadowStatus = !shadow ? "warn" : shadow.status === "would-settle" ? (shadowAgeH > 2.5 ? "warn" : "ok") : "bad";
+// POS-1419/e (Darko, 2026-12-08: "Pause it until the move lands"): the roll-call manifest is where "paused on
+// purpose" is written, so the card asks it, and never infers a pause from the verdict file's age. A manifest
+// that cannot be read (or whose row is absent or live) leaves the card exactly as it was: a live warning is
+// never hidden by a read that failed.
+let shadowParked = false;
+try {
+  const { loadManifest } = await import("./box-rollcall.mjs");
+  const row = loadManifest(ROLLCALL_MANIFEST).units.find((r) => r.unit === "postmark-settlement-shadow.timer");
+  shadowParked = row?.stage === "parked";
+} catch { /* unreadable manifest: keep the live card */ }
+const shadowCard = shadowParked
+  ? { label: "settlement shadow — parked", value: "parked",
+      sub: `paused on purpose (POS-1419) · ${shadow
+        ? `last verdict ${esc(shadow.status)}, ${esc(String(shadow.at ?? "").slice(0, 16).replace("T", " "))} UTC${Number.isFinite(shadowAgeH) ? `, ${shadowAgeH.toFixed(1)}h old` : ""}`
+        : "no verdict on file"}` }
+  : { label: "next crossing (shadow)", value: !shadow ? "no verdict yet" : shadow.status,
+      sub: !shadow ? "the shadow has not run on this box" : `${shadowAgeH.toFixed(1)}h old · ${String(shadow.detail ?? "").slice(0, 80)}`,
+      status: shadowStatus };
 
 const kpiRow = V.kpis([
   { label: `marks left · last ${W7}d`, value: comma(markWin.cur),
@@ -196,9 +216,7 @@ const kpiRow = V.kpis([
   { label: "last crossing", value: lastTagAgeH == null ? "—" : `${lastTagAgeH.toFixed(1)}h`,
     sub: lastTag ? `${lastTag[0]} · ${lastTag[1].slice(0, 16)}` : "no settlement tag found",
     status: crossStatus },
-  { label: "next crossing (shadow)", value: !shadow ? "no verdict yet" : shadow.status,
-    sub: !shadow ? "the shadow has not run on this box" : `${shadowAgeH.toFixed(1)}h old · ${String(shadow.detail ?? "").slice(0, 80)}`,
-    status: shadowStatus },
+  shadowCard,
   { label: "drafts ahead of main", value: comma(draftsAhead),
     sub: `${drafts.filter((d) => d.ahead > 0).length} household branch(es) unsettled`,
     status: draftsAhead > 20 ? "warn" : "ok" },
