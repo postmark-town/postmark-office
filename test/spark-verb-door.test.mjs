@@ -186,6 +186,45 @@ test("POS-1474 · FLAT PARITY · A PARENT: a parent named at the flat entry neve
   assert.notEqual(flatAnswer.parent, "spark-fixture/the-first", "the answer's own parent is the ground it stands in, never the spark link");
 });
 
+// PUBLICATION ON RESOLVED GROUND (Jetto's ground row; the writer's own judgment, world.mjs § groundMinimumStake / putForwardVerdict). The ground rows below measure
+// DRAFT PLACEMENT only: leave-mark accepts a spark's draft anywhere. What the ground can decline is PUBLICATION: commons ground (anyone else's, or none) has a minimum
+// stake of ✦1, so a ✦0 put-forward there is not a putting-forward and the accepted mark stays a draft. That is a refused publication (an answer with
+// put_forward: false and the stake call to make), not a thrown refusal; the same ground judged at the minimum puts it forward. This pins the flat entry's
+// flat put_forward against leave-mark's own stamps on the same key and call, in preview, so nothing is written. It is the law's, already in force: no
+// restriction is added here, and no settlement or production reach is measured.
+test("POS-1474 · FLAT PARITY · PUBLICATION ON RESOLVED GROUND: a ✦0 put-forward on commons ground leaves a draft by the writer's own judgment, the same from the flat entry and leave-mark; at the ground's minimum both put it forward", { skip: SKIP }, async () => {
+  await sparkLaw();
+  const { __groundMinimumStakeForTest, canonForGuards } = await import("../src/world.mjs");
+  // THE GROUND, as the writer's own function resolves it for this key's maker and this point (not a labelled coordinate alone): it finds none of this
+  // household's own ground there (`own: []`; no household ground of any other holder is resolved in this fixture either, `ground: null`), so it is COMMONS for
+  // it, with the commons minimum of ✦1. This measures the writer's verdict at this point, not a settlement or production reach.
+  const AT = HERE;
+  const ground = await __groundMinimumStakeForTest({ by: "spark-fixture", kind: "spark", at: AT, extent: { w: 120, h: 120 }, household: KEY.household }, canonForGuards());
+  assert.deepEqual(ground.own, [], "none of this household's own ground");
+  assert.ok(ground.min >= 1, `it is commons for this household, minimum ${ground.min}: a ✦0 put-forward does not clear it`);
+  const before = await actsCount();
+  const answers = {};
+  for (const stake of [0, ground.min]) {
+    const f = fields({ preview: true, put_forward: stake, at: AT });
+    const viaFlat = await toolCall("world_spark", f);
+    assert.ok(viaFlat.ok, `a declined publication is an answer, not a thrown refusal: ${JSON.stringify(viaFlat).slice(0, 200)}`);
+    const { spark: block, ...flatAnswer } = viaFlat.ok;
+    const viaHand = await toolCall("world_leave_mark", hand(f, block.leave_mark.args.slug, { preview: true, stamps: stake }));
+    assert.ok(viaHand.ok, "leave-mark answers the same way (no thrown refusal)");
+    assert.deepEqual(timeless(flatAnswer), timeless(viaHand.ok), `stake ${stake}: the same answer from both entries, less the verb's own block`);
+    answers[stake] = flatAnswer;
+  }
+  // the declined publication: accepted as a draft, put_forward false, the stake that would put it forward named, nothing asked of the ledger
+  assert.equal(answers[0].put_forward, false, "✦0 on commons ground does not put it forward");
+  assert.equal(answers[0].publishing?.to_publish?.do, "stake");
+  assert.equal(answers[0].publishing?.to_publish?.args?.stamps, ground.min, "and it names the ground's own minimum");
+  assert.equal(answers[0].stamps, undefined, "no stake was asked of the ledger");
+  // the same ground at its minimum: put forward, with the stake it asks for
+  assert.equal(answers[ground.min].put_forward, true, "the ground's minimum puts it forward");
+  assert.equal(answers[ground.min].stamps?.this_act?.requested, ground.min);
+  assert.equal(await actsCount(), before, "previews: neither entry wrote anything");
+});
+
 // THE GROUND CASE, AS IT ACTUALLY STANDS. leave-mark's own law has NO ground refusal for a spark at a point of the maker's own (a spark is neither sited
 // nor anchored; the party's parcel answers its holder's welcomed/neutral/opposed later, not at the door), so there is no refusal to mirror for "out-of-reach
 // ground". The parity that holds, and is pinned here, is that the flat entry judges ground exactly as leave-mark does: a point on another household's parcel,

@@ -89,7 +89,8 @@ const actNumber = (v) => {
 /**
  * A TIED SPARK'S INTERVAL IS THE LAW'S (POS-1474; LOGOS § The spark, call 22): an event's doors-open to its end, a circle's first say to
  * its last. It is filled in whatever the maker sent; an explicit experienced_at / experienced_until that is not that same instant is
- * refused by name rather than silently changed (a circle with one say has no end to fill, so an explicit end is refused too).
+ * refused by name rather than silently changed. A circle with one say has no later end to fill, so an explicit end there is lawful only at that same
+ * instant (World refuses only an end before the start); a different end is refused.
  */
 function fillInterval(fields, props, filled, { from, to }, whose) {
   const want = { experienced_at: iso(from), ...(to != null ? { experienced_until: iso(to) } : {}) };
