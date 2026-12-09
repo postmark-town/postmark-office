@@ -13,7 +13,7 @@
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import {
@@ -190,6 +190,92 @@ test("ARRIVAL CANNOT REFRESH AN OLD CAPTURE: a verdict delivered just now about 
   const delivered = JSON.parse(readFileSync(join(dir, DELIVERED_FILE), "utf8"));
   assert.equal(Date.parse(delivered.received_at), later, "the receipt time is recorded, and judged by nobody");
   assert.equal(readSlot(dir, { now: Date.parse(CAPTURE_AT) + MAX_AGE_MS - 60_000 }).state, "would-settle", "the same file a minute inside its life is green");
+});
+
+// ── Rivet's contract read of fc614836: three corrections, each held here ─────
+
+/** A verdict written by hand, not composed: its status and flags are whatever the writer claims, its digest honest. */
+const forged = (over) => { const v = { ...composeVerdict(parts()), ...over }; return v; };
+const deliveryOf = (v) => ({ schema: "postmark.settlement-shadow.delivered/1", received_at: new Date(NOW).toISOString(), verdict_sha256: verdictDigest(v),
+  high_water_capture_at: v.capture.at, previous_run_id: null, verdict: v });
+
+test("(1) all-green stages never hide missing evidence: a null pin, a snapshot of no window, no restore or no peak measured is incomplete", () => {
+  for (const [what, over] of [
+    ["a null law pin", { pins: { ...parts().pins, law: null } }],
+    ["a null office pin", { pins: { ...parts().pins, office: null } }],
+    ["a snapshot of no window", { snapshot: { window_id: null, digest: H("5") } }],
+    ["no restore", { copy: { ...parts().copy, restored_at: null } }],
+    ["no peak memory measured", { resources: { ...parts().resources, max_rss_bytes: null } }],
+  ]) {
+    assert.equal(composeVerdict(parts(over)).status, "incomplete", `composed: ${what}`);
+    const claimed = forged({ ...over, status: "would-settle" });
+    assert.match(verdictProblems(claimed).join("; "), /the stages say incomplete/, `a hand-written would-settle with ${what} is invalid`);
+    assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(claimed)), { now: NOW }), { accepted: false, reason: "invalid" }, `the receiver refuses ${what}`);
+    assert.equal(readDelivered(deliveryOf(claimed), { now: NOW }).state, "invalid", `and a reader handed it says invalid: ${what}`);
+  }
+});
+
+test("(1) a measured overrun is exhaustion whatever the flag says: composed, it is marked and incomplete; claimed otherwise, it is invalid", () => {
+  for (const [what, r] of [
+    ["CPU over its budget", { cpu_s: 3601 }],
+    ["wall clock over its budget", { wall_s: 3 * 3600 + 1 }],
+    ["peak memory over its budget", { max_rss_bytes: 4 * 1024 ** 3 + 1 }],
+  ]) {
+    const v = composeVerdict(parts({ resources: { ...parts().resources, ...r, exhausted: false } }));
+    assert.deepEqual([v.status, v.resources.exhausted], ["incomplete", true], `composed: ${what}`);
+    const claimed = forged({ resources: { ...parts().resources, ...r, exhausted: false } });
+    assert.ok(verdictProblems(claimed).some((x) => /measured over budget/.test(x)), `a flag of false over ${what} is invalid`);
+    assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(claimed)), { now: NOW }), { accepted: false, reason: "invalid" });
+    assert.equal(readDelivered(deliveryOf(claimed), { now: NOW }).state, "invalid");
+  }
+  assert.equal(composeVerdict(parts()).status, "would-settle", "the control: within budget, all evidence, green");
+});
+
+test("(2) a damaged slot never resets the replay history: unreadable or invalid is left as it is and nothing installs; an expired valid one keeps its order", () => {
+  const newer = composeVerdict(parts());
+  for (const [what, bytes, reason] of [
+    ["half a file", "{ \"schema\": \"postmark.settlement", "slot-unreadable"],
+    ["not a delivery", JSON.stringify({ hello: 1 }), "slot-invalid"],
+    ["a verdict not the one accepted", JSON.stringify({ ...deliveryOf(newer), verdict_sha256: H("0") }), "slot-invalid"],
+    ["a high water not its verdict's", JSON.stringify({ ...deliveryOf(newer), high_water_capture_at: "2026-12-20T07:00:00.000Z" }), "slot-invalid"],
+    ["a verdict breaking its contract", JSON.stringify({ ...deliveryOf(newer), verdict: { ...newer, extra: 1 } }), "slot-invalid"],
+  ]) {
+    const dir = slot();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, DELIVERED_FILE), bytes);
+    assert.deepEqual(deliver(dir, newer), { accepted: false, reason }, what);
+    assert.equal(readFileSync(join(dir, DELIVERED_FILE), "utf8"), bytes, `${what}: the slot is left for an operator, byte for byte`);
+    assert.notEqual(readSlot(dir, { now: NOW }).health, "ok");
+  }
+  // a valid delivery that has since expired still holds its order: an older capture is refused, a newer one installs
+  const dir = slot();
+  const first = composeVerdict(parts());
+  assert.equal(deliver(dir, first).accepted, true);
+  const muchLater = Date.parse(CAPTURE_AT) + MAX_AGE_MS + 3600e3;
+  assert.equal(readSlot(dir, { now: muchLater }).state, "expired");
+  const older = composeVerdict(parts({ run_id: "f".repeat(32), capture: { ...parts().capture, at: "2026-12-20T07:00:00.000Z" }, started_at: "2026-12-20T07:05:00.000Z" }));
+  assert.deepEqual(acceptVerdict(dir, Buffer.from(JSON.stringify(older)), { now: muchLater }), { accepted: false, reason: "older" });
+});
+
+test("(3) the accept CLI reads at most the limit and one byte: a 2 GiB file is refused as oversize without being read", async () => {
+  const { main, readBounded } = await import("../tools/settlement-shadow.mjs");
+  const dir = slot();
+  mkdirSync(dir, { recursive: true });
+  const huge = join(dir, "huge.json");
+  writeFileSync(huge, "");
+  truncateSync(huge, 2 * 1024 ** 3); // sparse: two gigabytes the CLI must not load
+  assert.equal(readBounded(huge, MAX_VERDICT_BYTES).length, MAX_VERDICT_BYTES + 1, "the read stops at the sentinel byte");
+  const errs = [];
+  const t0 = Date.now();
+  const rc = await main(["accept", "--verdict", huge, "--slot", join(dir, "slot")], { log: () => {}, err: (l) => errs.push(l), now: NOW });
+  assert.equal(rc, 1);
+  assert.match(errs.join("\n"), /refused \(oversize\)/);
+  assert.ok(Date.now() - t0 < 5000, "refused at once, not after reading gigabytes");
+  assert.equal(existsSync(join(dir, "slot", DELIVERED_FILE)), false);
+  // and the control: a verdict at its true size installs through the same CLI
+  const ok = join(dir, "ok.json");
+  writeFileSync(ok, JSON.stringify(composeVerdict(parts())));
+  assert.equal(await main(["accept", "--verdict", ok, "--slot", join(dir, "slot")], { log: () => {}, err: () => {}, now: NOW }), 0);
 });
 
 test("canonical JSON is key-order independent, so the receipt's digest is of the content", () => {

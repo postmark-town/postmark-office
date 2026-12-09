@@ -178,36 +178,54 @@ export function verdictProblems(v) {
   if (ms(v.started_at) < ms(v.capture.at)) p.push("the run started before its capture was taken");
   if (ms(v.completed_at) < ms(v.started_at)) p.push("the run completed before it started");
   if (ms(v.expires_at) !== ms(v.capture.at) + MAX_AGE_MS) p.push("expires_at is not the capture's age limit");
-  const expected = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot);
+  // a measured overrun is exhaustion whatever the flag says (Rivet's contract read, finding 1): the flag cannot hide it
+  if (overBudget(v.resources) && v.resources.exhausted !== true) p.push("resources measured over budget, and not marked exhausted");
+  const expected = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window);
   if (expected !== v.status) p.push(`status says ${v.status}, the stages say ${expected}`);
   return p;
 }
 
 /**
- * THE STATUS, FROM THE STAGES. would-settle only when every stage passed, a snapshot digest was read, the budget held and
- * the copy was dropped; would-refuse only when a stage refused with a FINDING code; anything else is incomplete.
+ * WHETHER THE RUN'S OWN MEASUREMENTS EXCEED ITS BUDGET: CPU, wall clock, or peak memory (a peak not measured is not
+ * "within" anything; see statusOf).
  */
-export function statusOf(stages, refusal, resources, copy, snapshot) {
+export function overBudget(r) {
+  return r.cpu_s > r.budget.cpu_s || r.wall_s > r.budget.wall_s || (r.max_rss_bytes !== null && r.max_rss_bytes > r.budget.memory_bytes);
+}
+
+/**
+ * THE STATUS, FROM THE EVIDENCE. would-settle only with COMPLETE success evidence (Rivet's contract read, finding 1): every
+ * stage passed; every pin is a commit; the sealed snapshot is this window's, with its digest; the copy was restored and
+ * dropped; the budget held by the flag AND by the measurements, peak memory measured. would-refuse only when a stage
+ * refused with a FINDING code. Anything else is incomplete. Nulls stay lawful for an incomplete run, which is what they mean.
+ */
+export function statusOf(stages, refusal, resources, copy, snapshot, pins, window) {
   if (refusal && REFUSAL_CODES[refusal.code] === "finding") {
     const s = stages.find((x) => x.name === refusal.stage);
     return s?.outcome === "refused" ? "would-refuse" : "incomplete";
   }
   if (refusal) return "incomplete";
-  if (resources.exhausted) return "incomplete";
+  if (resources.exhausted || overBudget(resources) || resources.max_rss_bytes === null) return "incomplete";
   if (!stages.every((s) => s.outcome === "ok")) return "incomplete";
-  if (!snapshot.digest || copy.dropped !== true) return "incomplete";
+  if (!pins || !["office", "world", "town", "law"].every((k) => typeof pins[k] === "string" && /^[0-9a-f]{40}$/.test(pins[k]))) return "incomplete";
+  if (!snapshot.digest || snapshot.window_id !== window?.id) return "incomplete";
+  if (copy.dropped !== true || copy.restored_at === null) return "incomplete";
   return "would-settle";
 }
 
-/** The producer's verdict: the status derived, then the whole validated, so a producer can never emit what the receiver would refuse. */
+/**
+ * The producer's verdict: exhaustion and the status derived from the measurements and the evidence, then the whole
+ * validated, so a producer can never emit what the receiver would refuse.
+ */
 export function composeVerdict(parts) {
   const v = { schema: VERDICT_SCHEMA, producer: PRODUCER, ...parts };
+  v.resources = { ...v.resources, exhausted: v.resources.exhausted === true || overBudget(v.resources) };
   v.expires_at = new Date(ms(v.capture.at) + MAX_AGE_MS).toISOString();
   v.unseen = {
     from: v.capture.at, to: v.window.closes_at,
     minutes: Math.round(((ms(v.window.closes_at) - ms(v.capture.at)) / 60000) * 100) / 100,
   };
-  v.status = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot);
+  v.status = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window);
   const ordered = {};
   for (const k of ["schema", "run_id", "producer", "status", "window", "capture", "copy", "pins", "snapshot", "unseen",
     "started_at", "completed_at", "expires_at", "stages", "refusal", "resources"]) ordered[k] = v[k];
@@ -227,12 +245,40 @@ function currentDelivered(slotDir) {
 }
 
 /**
+ * Every problem with `d` as a delivery acceptVerdict wrote: the schema, a valid verdict, the digest it was accepted
+ * under, and its high water (the installed verdict IS the high water). [] when it is one.
+ */
+export function deliveredProblems(d) {
+  if (!d || typeof d !== "object" || d.unreadable) return ["the slot file does not read as JSON"];
+  const p = [];
+  if (d.schema !== DELIVERED_SCHEMA) p.push("not a delivery");
+  if (!d.verdict || verdictProblems(d.verdict).length) p.push("its verdict breaks the contract");
+  else {
+    if (d.verdict_sha256 !== verdictDigest(d.verdict)) p.push("its verdict is not the one accepted");
+    if (d.high_water_capture_at !== d.verdict.capture.at) p.push("its high water is not its verdict's capture");
+  }
+  if (!isIso(d.received_at)) p.push("its receipt time is not an instant");
+  return p;
+}
+
+/**
  * ACCEPT A VERDICT INTO THE SLOT (the receiver's step, POS-1463). `bytes` are the verdict as it arrived. Answers
  * `{ accepted: true, delivered }` or `{ accepted: false, reason }`, where reason is a word: `oversize`, `not-json`,
- * `invalid`, `future`, `replayed`, `older`. Nothing is written unless it is accepted, and then by one rename, so a reader
- * never sees half a delivery. A verdict that is already expired on arrival is still installed when it is newer than the
- * slot's (the reader then says `expired`, which is the truth); one that is not newer is refused as a replay, so an old
- * verdict sent again can never displace a newer one, and receipt time never enters a freshness judgment.
+ * `invalid`, `future`, `replayed`, `older`, `slot-unreadable`, `slot-invalid`. Nothing is written unless it is accepted,
+ * and then by one rename, so a reader never sees half a delivery. A verdict that is already expired on arrival is still
+ * installed when it is newer than the slot's (the reader then says `expired`, which is the truth); one that is not newer
+ * is refused as a replay, so an old verdict sent again can never displace a newer one, and receipt time never enters a
+ * freshness judgment.
+ *
+ * THE SLOT'S HISTORY IS NEVER RESET BY DAMAGE (Rivet's contract read, finding 2). An existing slot file that does not read,
+ * or is not a valid delivery, is left exactly as it is and nothing is installed (`slot-unreadable`, `slot-invalid`) until
+ * an operator repairs it: treating damage as "no delivery yet" would let an older verdict in as if it were the first. A
+ * valid delivery keeps its ordering whatever its health (an expired one still holds its high water).
+ *
+ * ONE WRITER (the same read, receiver requirement). This reads the slot, compares the high water and renames; the rename
+ * keeps a reader from seeing half a file, and does NOT keep two installers from interleaving between the compare and the
+ * rename. The receiver (POS-1463) must run every install, start to finish, under one serializing writer of its own; this
+ * function and the `accept` CLI provide no cross-process exclusion.
  */
 export function acceptVerdict(slotDir, bytes, { now = Date.now() } = {}) {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes));
@@ -241,12 +287,11 @@ export function acceptVerdict(slotDir, bytes, { now = Date.now() } = {}) {
   try { v = JSON.parse(buf.toString("utf8")); } catch { return { accepted: false, reason: "not-json" }; }
   if (verdictProblems(v).length) return { accepted: false, reason: "invalid" };
   if (ms(v.capture.at) > now + MAX_SKEW_MS || ms(v.completed_at) > now + MAX_SKEW_MS) return { accepted: false, reason: "future" };
-  const cur = currentDelivered(slotDir);
-  const was = cur && !cur.unreadable ? cur : null;
-  if (was?.verdict?.run_id === v.run_id) return { accepted: false, reason: "replayed" };
-  if (was && typeof was.high_water_capture_at === "string" && ms(v.capture.at) <= ms(was.high_water_capture_at)) {
-    return { accepted: false, reason: "older" };
-  }
+  const was = currentDelivered(slotDir);
+  if (was?.unreadable) return { accepted: false, reason: "slot-unreadable" };
+  if (was && deliveredProblems(was).length) return { accepted: false, reason: "slot-invalid" };
+  if (was?.verdict.run_id === v.run_id) return { accepted: false, reason: "replayed" };
+  if (was && ms(v.capture.at) <= ms(was.high_water_capture_at)) return { accepted: false, reason: "older" };
   const delivered = {
     schema: DELIVERED_SCHEMA,
     received_at: new Date(now).toISOString(),

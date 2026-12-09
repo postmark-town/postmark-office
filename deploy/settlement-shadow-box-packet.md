@@ -44,12 +44,23 @@ Install through the Office's own step, never by copying the file into place:
 node /srv/postmark-office/tools/settlement-shadow.mjs accept --verdict <received file> --slot /srv/postmark-harbor/settlement-shadow
 ```
 
-`accept` (`verdict.mjs § acceptVerdict`) exits 0 only when it installed the verdict. It refuses, writing nothing, when
-the verdict is:
+`accept` (`verdict.mjs § acceptVerdict`) exits 0 only when it installed the verdict. It reads at most 16 KiB and one
+byte of the received file, whatever its size, before parsing anything. It refuses, writing nothing, when the verdict is:
 - **oversize, not JSON, or invalid** under the contract, including internal consistency: the copy is the capture's, the
-  snapshot is the window's, the capture was taken inside the window, and the status matches the stages;
+  snapshot is the window's, the capture was taken inside the window, a measured overrun is marked exhausted, and the
+  status matches the evidence. A `would-settle` needs complete evidence: every stage ok, every pin a commit, this
+  window's sealed snapshot, the copy restored and dropped, and the budget held by measurement;
 - **from the future**: a capture or completion more than 5 minutes ahead of prod's clock;
 - **replayed or older**: the slot already holds this `run_id`, or a capture at least as new.
+
+It also refuses while **the slot itself is damaged** (`slot-unreadable`, `slot-invalid`). It leaves that file exactly as
+it is until an operator repairs it, so damage can never reset the replay history and let an older verdict in. A valid
+delivery that has merely expired keeps its order.
+
+**One writer.** `accept` reads the slot, compares the high water and renames. The rename keeps a reader from seeing half
+a file. It does **not** keep two installers from interleaving between the compare and the rename. The receiver must run
+every install, start to finish, under one serializing writer of its own (for example, one feed process, or a lock the
+receiver holds around the whole `accept` call). The Office's CLI provides no cross-process exclusion.
 
 An installed verdict lands as **one file**, `/srv/postmark-harbor/settlement-shadow/delivered.json`
 (`postmark.settlement-shadow.delivered/1`: `received_at`, `verdict_sha256`, `high_water_capture_at`,
