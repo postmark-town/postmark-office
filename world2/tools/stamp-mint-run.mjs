@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool, pinnedToolsDir } from "../../src/town-tool.mjs"; // POS-994: the town modules are the office pinned copies, checked against the clone
 
 import { mintInputsVia, keyBaseOf, sealedDatesOf, deliveriesOf } from "../../src/mint-inputs.mjs";
-import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia, lockStampLinesVia, insertStampRowsVia, landedNotRecorded } from "../../src/stamp-lines.mjs";
+import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia, lockStampLinesVia, insertStampRowsVia, landedNotRecorded, UNRECORDED_EXIT } from "../../src/stamp-lines.mjs";
 import { LOST_RACE, penCommit } from "../../src/write.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -298,13 +298,18 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
 
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 
+// POS-1309: UNRECORDED_EXIT (5, stamp-lines.mjs) is a pass that LANDED and that the store did NOT record (§ landedNotRecorded):
+// the keep tick reads it as landed-unrecorded and runs the recovery sync; the ferry's chain stops at its mint stage, as it did
+// on this window before.
+
 function arg(name, fallback = null) { const i = process.argv.indexOf(`--${name}`); return i === -1 ? fallback : process.argv[i + 1]; }
 
 async function main() {
   const clone = resolve(arg("clone", process.env.TOWN_CLONE ?? process.cwd()));
   // POS-1166: the keep tick's two halves. --prepare <plan> on a snapshot (no lock): exit 0 with the plan written (or nothing owed),
   // 1 refused. --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
-  // lost its race), nothing landed; 1 refused, nothing landed.
+  // lost its race), nothing landed; 1 refused, nothing landed; 5 LANDED and NOT recorded by the store (UNRECORDED_EXIT, POS-1309).
+  // --append (the ferry): 0 landed, 1 refused, 5 landed and not recorded.
   const prepare = arg("prepare"), land = arg("land");
   if (prepare || land) {
     if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 1; }
@@ -318,6 +323,7 @@ async function main() {
       } else {
         const out = await landPlannedMint(clone, JSON.parse(readFileSync(land, "utf8")), { message: arg("message", "mint: tick catch-up pass") });
         console.log(out.summary);
+        if (out.unrecorded) return UNRECORDED_EXIT;
       }
       return 0;
     } catch (e) { console.error(`FATAL: ${e.message}`); return e?.stale ? 4 : 1; }
@@ -329,7 +335,7 @@ async function main() {
   try {
     const out = await mintFromStore(clone, { keyPem: readFileSync(keyPath, "utf8"), message: arg("message", "mint: crossing pass") });
     console.log(out.summary);
-    return 0;
+    return out.unrecorded ? UNRECORDED_EXIT : 0;
   } catch (e) { console.error(`FATAL: ${e.message}`); return 1; }
 }
 

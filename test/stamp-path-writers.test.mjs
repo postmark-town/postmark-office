@@ -10,8 +10,9 @@
 //                    bug-stage-plan --land, the ferry's guard): it lands an append through the store with the switch on, and with
 //                    the switch off it is the pen commit and the store is never touched (the switch is never turned on here); a
 //                    ledger whose past moved, or a red verifier, lands nothing.
-//   THE ONE WINDOW   git lands and the store's COMMIT then fails: the act is answered LANDED, not refused or tripped (a caller would
-//                    retry and pay twice); the store is behind until a --sync records the line, which then appears ONCE.
+//   THE ONE WINDOW   git lands and the store's COMMIT then fails: the act is LANDED and UNRECORDED, at the helper and at its callers,
+//                    never a plain success and never a refusal a caller would retry (and pay twice); a refusal before git stays a
+//                    refusal; the store is behind until a --sync records the existing suffix, which then appears ONCE.
 //   THE WARM READER  the public bug history's chain memo (post-history.mjs), warm at 72 paid stage stamps with gifts beside them,
 //                    reads 77 after a stage line lands through the store, without the memo being reset (Lyra's regression).
 //   THE CENSUS       every office file that writes stamp lines (or drives a town verb that does) is named below with how its lines
@@ -30,7 +31,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { NO_STORE, startStore } from "./helpers/embedded-store.mjs";
-import { stampedCommit, syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
+import { LANDED_UNRECORDED, landStamped, landStampedTold, stampedCommit, syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
 import { landLedger, ledgerAppendOf } from "../src/stamp-landing.mjs";
 import { postPaymentsVia } from "../src/post-history.mjs";
 
@@ -147,35 +148,71 @@ test("THE LANDING · a ledger whose past moved, or a red verifier, lands nothing
 
 // ── THE ONE WINDOW: GIT LANDED, THE STORE'S COMMIT FAILED ────────────────────
 
-test("THE ONE WINDOW · git lands and the store's COMMIT fails: answered LANDED (never a refusal to retry); --sync records the line once; nothing is paid twice", async (t) => {
+test("THE ONE WINDOW · git lands and the store's COMMIT fails: LANDED and UNRECORDED at the helper and at its callers (never a success, never a refusal to retry); a pre-Git refusal stays a refusal; --sync records the existing suffix once", async (t) => {
   if (!needStore(t)) return;
   await reset();
-  // a COMMIT-time failure for one marked line: a deferred constraint trigger, the store's own way to fail at COMMIT
+  // a COMMIT-time failure for marked lines: a deferred constraint trigger, the store's own way to fail at COMMIT
   await owner.query(`CREATE OR REPLACE FUNCTION stamp_path_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.canonical LIKE '%FAIL-AT-COMMIT%' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
   await owner.query(`CREATE CONSTRAINT TRIGGER stamp_path_fail_at_commit AFTER INSERT ON stamp_lines DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION stamp_path_fail_at_commit()`);
+  const tip = (dir) => execFileSync("git", ["-C", `${dir}.git`, "rev-parse", "main"], { encoding: "utf8" }).trim();
   try {
     const dir = town([rules(0), rules(1), rules(2)]);
     await sync(dir);
-    const act = gift("2026-12-02", "ada", 7, "FAIL-AT-COMMIT-lamp");
-    engine.appendSigned(dir, [act], PRIV);
+    const acts = ["lamp", "kettle", "bell", "cup"].map((s, i) => gift(`2026-12-0${2 + i}`, "ada", 7, `FAIL-AT-COMMIT-${s}`));
+    const opts = (said) => ({ env: ON(), engine, log: (l) => said.push(l) });
+
+    // THE HELPER: the act's commit is on the town's main, and the answer is neither a sha (a success) nor a refusal
+    engine.appendSigned(dir, [acts[0]], PRIV);
     const said = [];
-    const commit = await stampedCommit(dir, [join(dir, LEDGER)], "gift: a lamp (the store's COMMIT will fail)", { env: ON(), engine, log: (l) => said.push(l) });
-    assert.match(String(commit), /^[0-9a-f]{40}$/, "answered with the landed commit, not thrown");
+    const thrown = await stampedCommit(dir, [join(dir, LEDGER)], "gift: a lamp", opts(said)).then(() => null, (e) => e);
+    assert.equal(thrown?.pen, LANDED_UNRECORDED, "stampedCommit never answers this window as a plain success");
+    assert.equal(thrown.commit, tip(dir), "it carries the commit that landed, which is the town's main");
+    assert.match(thrown.hint, /do NOT retry/);
     assert.match(said.join("\n"), /LANDED, NOT RECORDED: commit [0-9a-f]{40} .*invented COMMIT failure.* nothing is appended or paid again/);
-    assert.match(originLedger(dir), /FAIL-AT-COMMIT-lamp/, "the act is on the town's main");
     assert.equal(await held(), 3, "the store is behind its export by the one line");
-    // the store is well again (the trigger goes): the operator's --sync records it, once
+
+    // landStamped (the door execs' seam) never turns the window into the `{ error }` a door would answer as not-landed
+    engine.appendSigned(dir, [acts[1]], PRIV);
+    const viaDoorSeam = await landStamped(dir, [join(dir, LEDGER)], "gift: a kettle", opts([])).then((v) => ({ value: v }), (e) => ({ thrown: e }));
+    assert.equal(viaDoorSeam.thrown?.pen, LANDED_UNRECORDED, `not a refusal and not a success: ${JSON.stringify(viaDoorSeam.value ?? null)}`);
+    assert.equal(viaDoorSeam.thrown.commit, tip(dir));
+
+    // a caller that names the window: landed, with the unrecorded store said
+    engine.appendSigned(dir, [acts[2]], PRIV);
+    const told = await landStampedTold(dir, [join(dir, LEDGER)], "gift: a bell", opts([]));
+    assert.deepEqual(Object.keys(told), ["unrecorded"]);
+    assert.deepEqual([told.unrecorded.code, told.unrecorded.commit], [LANDED_UNRECORDED, tip(dir)]);
+
+    // THE ACTUAL CALLER of stamp-land, bug-stage-plan --land and the ferry's guard: landed, through git, and unrecorded
+    engine.appendSigned(dir, [acts[3]], PRIV);
+    const landed = await landLedger(dir, { message: "gift: a cup (by hand)", env: ON(), verify: GREEN, engine, log: () => {} });
+    assert.deepEqual([landed.landed, landed.through, landed.commit, landed.unrecorded?.code], [true, "git", tip(dir), LANDED_UNRECORDED],
+      "never `through: store`: the store did not record it");
+    assert.equal(await held(), 3, "four acts landed, none recorded: the store is behind by exactly those four lines");
+
+    // A PRE-GIT REFUSAL STAYS A REFUSAL: the town's remote refuses the push, so nothing lands and nothing is recorded
     await owner.query("DROP TRIGGER stamp_path_fail_at_commit ON stamp_lines");
-    assert.deepEqual(await sync(dir), { held: 3, inserted: 1 });
-    // the next act lands through the store as usual, and the first act's line is in both copies exactly once
-    engine.appendSigned(dir, [gift("2026-12-03", "ada", 5, "a-second")], PRIV);
-    await stampedCommit(dir, [join(dir, LEDGER)], "gift: a second", { env: ON(), engine, log: () => {} });
-    assert.equal(await held(), 5);
-    const inStore = (await office.query("SELECT count(*) n FROM stamp_lines WHERE canonical = $1", [act])).rows[0].n;
-    const inExport = originLedger(dir).split("\n").filter((l) => l.startsWith(`${act} · sig:`)).length;
-    assert.deepEqual([Number(inStore), inExport], [1, 1], "the act is recorded once and exported once: nothing was paid twice");
+    const hook = join(`${dir}.git`, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\necho 'invented: the town refuses this push' >&2\nexit 1\n", { mode: 0o755 });
+    const before = tip(dir);
+    engine.appendSigned(dir, [gift("2026-12-06", "ada", 5, "refused-before-git")], PRIV);
+    const refused = await landStampedTold(dir, [join(dir, LEDGER)], "gift: refused before git", opts([]));
+    assert.ok(refused?.error && !refused.unrecorded, `a refusal, not the window: ${JSON.stringify(refused)}`);
+    assert.equal(tip(dir), before, "nothing reached the town's main");
+    assert.equal(await held(), 3, "and nothing was recorded: the store rolled back with the push");
+    rmSync(hook);
+    git(dir, "checkout", "--", LEDGER);
+
+    // RECOVERY records the EXISTING signed suffix, once: nothing is appended or paid again
+    assert.deepEqual(await sync(dir), { held: 3, inserted: 4 });
+    for (const act of acts) {
+      const inStore = (await office.query("SELECT count(*) n FROM stamp_lines WHERE canonical = $1", [act])).rows[0].n;
+      const inExport = originLedger(dir).split("\n").filter((l) => l.startsWith(`${act} · sig:`)).length;
+      assert.deepEqual([Number(inStore), inExport], [1, 1], `${act.slice(0, 60)}… is recorded once and exported once`);
+    }
+    assert.equal(exported(dir), 7);
     assert.deepEqual((await verifyStampLinesVia(office, dir, { engine, pubkeyPem: PUB })).problems, []);
   } finally {
     await owner.query("DROP TRIGGER IF EXISTS stamp_path_fail_at_commit ON stamp_lines");
@@ -222,7 +259,7 @@ test("THE WARM READER · the bug history's chain memo, warm at 72 paid stage sta
 // src/, tools/, world2/tools/ or deploy/ without a row is red; a "lands" row whose file no longer names the seam is red.
 
 const APPENDS = /appendHouseKey\b|appendSigned\(|writeFirstIdeaSweep\(|signedRegistryLines\b|carryApply\b|clipApply\(|world(Stake|Unstake|TownReturn)Apply\(|--stage-mint|--stage-recredit|"--welcome"|--invite-mint|"--gift"|--quest-mint|--award-mint|--town-issuance|epoch-close|--meep-correction|"--first-idea"|town-tool\.mjs run stamp-mint\.mjs/;
-const SEAM = /landStamped\b|stampedCommit\b|landPlannedVia\b|landLedger\b|stamp-land\.mjs|stamp-mint-run|landPlannedMint\b|mintFromStore\b/;
+const SEAM = /landStamped(Told)?\b|stampedCommit\b|landPlannedVia\b|landLedger\b|stamp-land\.mjs|stamp-mint-run|landPlannedMint\b|mintFromStore\b/;
 
 const CENSUS = {
   // through the store's seam
@@ -258,7 +295,7 @@ const CENSUS = {
   "src/ledger-pen.mjs": { writes: "signedRegistryLines: signs, appends nothing", by: "its callers" },
   "src/post-stake-engine.mjs": { writes: "carryApply and post stake lines", by: "src/post-stake-exec.mjs, tools/convert-idea-marks.mjs" },
   "src/town-drain.mjs": { writes: "the drain's key lines", by: "src/town-bridge.mjs (the drain's commit)" },
-  "src/town-bridge.mjs": { writes: "the drain's commit and the first-idea commit", by: "POS-1309 scope request: stampedCommit at its two ledger commits, pending the lead's answer" },
+  "src/town-bridge.mjs": { lands: "the drain's commit and the first-idea commit with stampedCommit (POS-1309; landed-unrecorded named in stamp_unrecorded)" },
   "src/town-return.mjs": { writes: "worldTownReturnApply", by: "src/town-return-exec.mjs" },
   "tools/stamp-sandbox-script.mjs": { writes: "the sandbox's scripted events", by: "the sandbox's own throwaway clone (no remote, nothing pushes)" },
   "tools/stamp-sandbox.mjs": { writes: "the sandbox", by: "its throwaway clone (no remote, nothing pushes)" },

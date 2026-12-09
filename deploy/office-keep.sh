@@ -620,7 +620,7 @@ keep_release "$KEEP_WORK"
     # after the push. A store-mode candidate with no plan is refused, never committed raw.
     if [ "${STAMP_LINES:-}" = store ] && [ ! -s "$KEEP_MINT_PLAN" ]; then
       echo "[office-keep] mint catch-up NOT LANDED — STAMP_LINES=store and this tick has no store plan, so its lines are not committed raw (POS-1309); the rows re-derive on the next tick" >&2
-      keep_step commit refused no-plan
+      keep_step commit refused prep-failed
       exit 1
     fi
     if [ "${STAMP_LINES:-}" = store ]; then
@@ -637,6 +637,24 @@ keep_release "$KEEP_WORK"
         keep_step sync ok
         git rev-parse HEAD > "$KEEP_VERDICT" || true
         exit 0
+      fi
+      # POS-1309: 5 is LANDED and NOT RECORDED. The tick's lines are on the town (never re-planned or paid again), and the store
+      # is behind its export: said as its own step, then the recovery sync records the existing signed suffix from git.
+      # The receipt keeps `sync refused unconfirmed` and the run exits 1 even when the recovery sync then records the lines.
+      if [ "$land_rc" -eq 5 ]; then
+        armed=0
+        keep_step rollback ok not-needed
+        keep_step commit ok
+        keep_step push ok
+        echo "[office-keep] mint catch-up LANDED, NOT RECORDED — the store is behind its export; the recovery sync records the landed lines (nothing is paid again)" >&2
+        if node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE"; then
+          keep_step sync refused unconfirmed
+          echo "[office-keep] the recovery sync recorded the landed lines: the store is at its export again; this tick's own recording still failed" >&2
+        else
+          keep_step sync refused sync-failed
+        fi
+        git rev-parse HEAD > "$KEEP_VERDICT" || true
+        exit 1
       fi
       if [ "$land_rc" -eq 4 ]; then keep_step commit refused moved; else keep_step commit refused mint-failed; fi
       exit 1

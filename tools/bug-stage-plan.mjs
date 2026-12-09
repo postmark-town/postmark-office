@@ -494,6 +494,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   // commit together with STAMP_LINES=store), refused rows or not: what was written is the town's; what was refused stays owed.
   const landing = argv.includes("--land") ? await landWritten(town, { env, log, err }) : null;
   if (landing && !landing.landed && !landing.nothing) return 1;
+  if (landing?.unrecorded) return (await import("../src/stamp-lines.mjs")).UNRECORDED_EXIT;
   if (refused.length || rcRefused.length || rcBroken) {
     err(`[bug-stage-plan] ${parsed.owed.length - refused.length} of ${parsed.owed.length} stage line(s) and ${rcParsed.owed.length - rcRefused.length} of ${rcParsed.owed.length} correction(s) written; the town refused the rest — each stays owed, and the next reviewed pass names it again`);
     return 1;
@@ -506,7 +507,8 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
 async function landWritten(town, { env, log, err }) {
   const { landLedger } = await import("../src/stamp-landing.mjs");
   const out = await landLedger(town, { message: "mint: bug stage pass (by hand, via bug-stage-plan --land)", env, log: err });
-  if (out.landed) log(`[bug-stage-plan] landed ${out.lines} line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`);
+  if (out.unrecorded) err(`[bug-stage-plan] LANDED, NOT RECORDED: ${out.unrecorded.defect}. ${out.unrecorded.hint}`);
+  else if (out.landed) log(`[bug-stage-plan] landed ${out.lines} line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`);
   else if (out.nothing) log("[bug-stage-plan] nothing new on the ledger to land");
   else err(`[bug-stage-plan] NOT LANDED: ${out.refused ?? out.error?.defect ?? "the pen's push could not land"} — the lines stay on disk, uncommitted; land them with tools/stamp-land.mjs once that is fixed`);
   return out;

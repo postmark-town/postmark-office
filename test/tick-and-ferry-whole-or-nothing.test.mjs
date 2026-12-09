@@ -220,6 +220,31 @@ if (process.env.STUB_BALLOT) {
   writeFileSync("WHITE_PAGES/office/outbox/ballot-receipt.md", "your ballot was counted\\n");
 }
 `,
+  // POS-1309: the ferry's landstore guard. Its shell-facing contract is tools/stamp-land.mjs's: the ledger alone, when it holds new
+  // lines past HEAD, lands as ONE commit with --message, pushed; nothing new is exit 0 and no commit; a moved past or a red verify
+  // (a "RED" line) is exit 1 with nothing committed; STUB_LAND_UNRECORDED lands it and answers 5 (landed, the store not recorded).
+  // The store's own transaction is the real landing's, tested in test/stamp-path-writers.test.mjs.
+  "tools/stamp-land.mjs": `
+import { appendFileSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+const a = process.argv;
+const clone = a[a.indexOf("--clone") + 1];
+const msg = a[a.indexOf("--message") + 1];
+if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "stamp-land\\n");
+if (!clone || !msg || !a.includes("--clone") || !a.includes("--message")) { console.error("usage: stamp-land.mjs --clone <town clone> --message <commit message>"); process.exit(2); }
+const now = readFileSync(join(clone, "${LEDGER}"), "utf8");
+const committed = execFileSync("git", ["-C", clone, "show", "HEAD:${LEDGER}"], { encoding: "utf8" });
+if (now === committed) { console.log("[stamp-land] the ledger holds nothing new: nothing to land"); process.exit(0); }
+if (process.env.STUB_LAND_EXIT) { console.error("[stamp-land] NOT LANDED: the store refused (stub)"); process.exit(Number(process.env.STUB_LAND_EXIT)); }
+if (!now.startsWith(committed)) { console.error("[stamp-land] NOT LANDED: the stamp ledger on disk is not its committed bytes plus new lines"); process.exit(1); }
+if (now.slice(committed.length).includes("RED")) { console.error("[stamp-land] NOT LANDED: the town's stamp-verify is red over the ledger as it stands"); process.exit(1); }
+execFileSync("git", ["-C", clone, "add", "--", "${LEDGER}"]);
+execFileSync("git", ["-C", clone, "commit", "-qm", msg, "--", "${LEDGER}"]);
+execFileSync("git", ["-C", clone, "push", "-q"]);
+if (process.env.STUB_LAND_UNRECORDED) { console.error("[stamp-land] LANDED, NOT RECORDED: the store did not record it"); process.exit(5); }
+console.log("[stamp-land] landed through the store");
+`,
   // POS-349: the tick takes the ballot files in as posts, store-only and non-fatal.
   "tools/ballots-backfill.mjs": `process.exit(0);\n`,
   // POS-347: the standing drain renders the town's standing ledger from the
@@ -749,8 +774,26 @@ test("ferry · STAMP_LINES=store: the runner's commit is the crossing's mint com
   assert.equal(head(fx), originHead(fx), "everything pushed");
   assert.ok(calls(fx).includes("mint-run --append") && !calls(fx).includes("mint --append --repo"), `the switch took the runner: ${calls(fx).join(", ")}`);
   assert.ok(calls(fx).includes("quests-run") && !calls(fx).includes("quests"), `and the quest snapshot on the store's key base: ${calls(fx).join(", ")}`);
-  const log = fx.g("-C", fx.town, "log", "--format=%s", "-6").trim().split("\n");
-  assert.deepEqual(log.slice(0, 5), ["seal: re-seal at the crossing", "quests: crossing leaderboard", "ballot: crossing pass", "mint: crossing pass", FERRY_SUBJECT]);
+  // POS-1309: the ballot stub leaves its ledger row for the shell, so the landstore guard lands it, the ledger alone, before
+  // the catch-all commits the receipt: one more commit, every other subject in its place
+  const log = fx.g("-C", fx.town, "log", "--format=%s", "-7").trim().split("\n");
+  assert.deepEqual(log.slice(0, 6), ["seal: re-seal at the crossing", "quests: crossing leaderboard", "ballot: crossing pass",
+    "ballot: crossing pass (ledger)", "mint: crossing pass", FERRY_SUBJECT]);
+  assert.deepEqual(calls(fx).filter((c) => c === "stamp-land"), ["stamp-land"], "the guard ran once: only the ballot left ledger lines");
+  assert.equal(fx.g("-C", fx.town, "show", "--format=", "--name-only", "HEAD~3").trim(), LEDGER, "the landing carried the ledger and nothing else");
+  assert.equal(fx.g("-C", fx.town, "show", "--format=", "--name-only", "HEAD~2").trim(), "WHITE_PAGES/office/outbox/ballot-receipt.md", "the catch-all carried the receipt, never the ledger");
+});
+
+test("ferry · STAMP_LINES=store: a ballot row the landing refuses stops the crossing, and no catch-all commits it raw", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, ["-c", ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_LAND_EXIT: "1" });
+  assert.notEqual(r.status, 0, "a refused landing is the unit's `&&`: the crossing stops");
+  assert.match(r.stderr, /\[stamp-land\] NOT LANDED/);
+  assert.deepEqual(calls(fx).filter((c) => c === "stamp-land"), ["stamp-land"]);
+  const subjects = fx.g("-C", fx.town, "log", "--format=%s").split("\n");
+  assert.ok(!subjects.some((s) => s.startsWith("ballot: crossing pass")), `no ballot commit, raw or landed: ${subjects.slice(0, 4).join(" | ")}`);
+  assert.doesNotMatch(fx.g("-C", fx.origin, "show", `main:${LEDGER}`), /ballot row 3/, "the refused row never reached the town");
+  assert.match(fx.g("-C", fx.origin, "show", `main:${LEDGER}`), /mint row 2\n$/, "the runner's own landing stands");
 });
 
 test("ferry · STAMP_LINES=store: a crossing stopped after the runner keeps its committed rows", { skip: fskip }, () => {

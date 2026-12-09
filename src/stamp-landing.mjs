@@ -15,8 +15,8 @@
 //   3. THE LANDING IS stamp-lines.mjs § landStamped: with STAMP_LINES=store, one store transaction records every line past the
 //      store's head (each seal recomputed, each signature verified) and lands the commit inside it, so both land or neither
 //      does; with the switch off it is the plain pen commit, exactly as before (the switch is never turned on here). A push that
-//      cannot land is answered `{ error }` with nothing recorded. Git landed and the store's COMMIT failed is answered LANDED,
-//      with the stamp-lines line that says the store is behind (§ landedNotRecorded): never a refusal a caller would retry.
+//      cannot land is answered `{ error }` with nothing recorded. Git landed and the store's COMMIT failed is answered as its own
+//      outcome, landed AND `unrecorded` (§ landedNotRecorded): never a refusal a caller would retry, never a complete success.
 //
 // The caller holds the town lock (flock on town.lock), as for every pen commit.
 
@@ -24,7 +24,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { importTownTool, pinnedToolsDir } from "./town-tool.mjs";
-import { landStamped, stampLinesOn } from "./stamp-lines.mjs";
+import { landStampedTold, stampLinesOn } from "./stamp-lines.mjs";
 
 export const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 
@@ -58,6 +58,9 @@ export function ledgerAppendOf(clone) {
  *   `{ landed: false, refused }`               not an append, or the verifier is red: nothing was committed or recorded
  *   `{ landed: false, error }`                 the pen's push could not land (the pen's own not-landed answer)
  *   `{ landed: true, commit, lines, through }` `through` is "store" (recorded in stamp_lines with the commit) or "git" (switch off)
+ *   `{ landed: true, commit, lines, through: "git", unrecorded }`  Git landed and the store did NOT record (stamp-lines.mjs §
+ *                                              landedNotRecorded): the act happened, never to be landed again, and it is not a
+ *                                              complete store landing; the next stamped write or --sync records the lines
  */
 export async function landLedger(clone, { message, paths = [], env = process.env, verify = null, engine = null, log = (l) => console.error(l) } = {}) {
   if (!message) throw new Error("landLedger needs the commit's message");
@@ -71,7 +74,9 @@ export async function landLedger(clone, { message, paths = [], env = process.env
     if (!v.ok) return { landed: false, refused: `the town's stamp-verify is red over the ledger as it stands, so nothing lands: ${String(v.problems?.[0] ?? "no reason given").split("\n")[0]}` };
   }
   const ledger = join(clone, LEDGER_REL);
-  const out = await landStamped(clone, [...(change.changed ? [ledger] : []), ...others], message, { env, log, ...(engine ? { engine } : {}) });
+  const out = await landStampedTold(clone, [...(change.changed ? [ledger] : []), ...others], message, { env, log, ...(engine ? { engine } : {}) });
   if (out?.error) return { landed: false, error: out.error };
-  return { landed: true, commit: out ?? null, lines: change.changed ? change.appended.length : 0, through: stampLinesOn(env) && change.changed ? "store" : "git" };
+  const lines = change.changed ? change.appended.length : 0;
+  if (out?.unrecorded) return { landed: true, commit: out.unrecorded.commit, lines, through: "git", unrecorded: out.unrecorded };
+  return { landed: true, commit: out ?? null, lines, through: stampLinesOn(env) && change.changed ? "store" : "git" };
 }

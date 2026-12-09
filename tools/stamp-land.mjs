@@ -13,7 +13,8 @@
 // the switch off, as the plain pen commit (the git route, exactly as before; nothing here turns the switch on).
 //
 // The push follows the pen's TOWN_PUSH, as every pen commit does (/etc/postmark-office.env sets it on the box).
-// Exit 0 landed, or nothing to land; 1 refused or not landed (nothing committed, nothing recorded); 2 usage.
+// Exit 0 landed, or nothing to land; 1 refused or not landed (nothing committed, nothing recorded); 2 usage; 5 LANDED and NOT
+// recorded by the store (stamp-lines.mjs § landedNotRecorded): never run it again for the same lines, the next --sync records them.
 
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
@@ -28,10 +29,13 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
   const paths = [];
   argv.forEach((a, i) => { if (a === "--path" && argv[i + 1]) paths.push(resolve(clone, argv[i + 1])); });
   const { landLedger } = await import("../src/stamp-landing.mjs");
+  const { UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
   let out;
   try { out = await landLedger(resolve(clone), { message, paths, env, log: err }); }
   catch (e) { err(`[stamp-land] FATAL: ${String(e?.message ?? e).split("\n")[0]}`); return 1; }
   if (argv.includes("--json")) log(JSON.stringify(out));
+  // landed and NOT recorded (stamp-lines.mjs § landedNotRecorded): the act happened, so never land it again; not a complete landing
+  if (out.unrecorded) { err(`[stamp-land] LANDED, NOT RECORDED: ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
   if (out.landed) { if (!argv.includes("--json")) log(`[stamp-land] landed ${out.lines} ledger line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`); return 0; }
   if (out.nothing) { if (!argv.includes("--json")) log("[stamp-land] the ledger holds nothing new: nothing to land"); return 0; }
   err(`[stamp-land] NOT LANDED: ${out.refused ?? out.error?.defect ?? "the pen's push could not land"}`);

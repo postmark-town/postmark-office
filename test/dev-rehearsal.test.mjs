@@ -149,7 +149,8 @@ function jobsIn(text) {
   return out;
 }
 const boxFile = (rel) => readFileSync(join(OFFICE, rel), "utf8");
-const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).map((j) => j.box));
+// POS-1309: a job with `land` also runs the unit's landstore guard, tools/stamp-land.mjs, before its catch-all commit
+const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).flatMap((j) => [j.box, ...(j.land ? ["tools/stamp-land.mjs"] : [])]));
 const diff = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test("the rehearsal's crossing runs every job postmark-ferry.service runs, and no other", () => {
