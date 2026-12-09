@@ -71,15 +71,17 @@ export const CORE165 = Object.freeze([
 ]);
 
 /**
- * THE TABLES WHOSE ROWS NEVER LEAVE PROD: every capability statement that empties a whole table (`DELETE FROM <t>;`).
- * The copy would hold none of their rows after the policy anyway, so the capture leaves their data out of the dump
- * (pg_dump --exclude-table-data, capture.mjs) and they never travel at all. The policy still runs them on the copy, and
- * the readback still counts them, so a dump taken without the exclusion is caught on the Beelink, not trusted. A
- * capability held in COLUMNS (berth token hashes, harness secrets and addresses) cannot be left out of a pg_dump: those
- * rows travel and are rewritten on the copy before anything reads it (box packet § 2 names them).
+ * THE TABLES WHOSE ROWS NEVER LEAVE PROD: every applied statement that empties a whole table (`DELETE FROM <t>;`): the
+ * four OAuth capabilities, and the private records CORE-165 removes whole (notes, opens, arrivals, reports, blocks, the
+ * town journal …). The copy would hold none of their rows after the policy anyway, so the capture leaves their data out
+ * of the dump (pg_dump --exclude-table-data, capture.mjs) and they never travel at all. The policy still runs them on
+ * the copy, and the readback still counts what it counts, so a dump taken without the exclusion is made safe on the
+ * Beelink, not trusted. What CORE-165 rewrites in COLUMNS (berth token hashes and cards, harness secrets and addresses,
+ * pot payers, role notes) cannot be left out of a pg_dump, and the two retained statements are fold inputs: those rows
+ * travel, and the column rewrites happen on the copy before anything reads it (box packet § 2 names each).
  */
 export const SOURCE_EXCLUDED_TABLES = Object.freeze(CORE165
-  .filter((s) => s.capability && s.shadow === "apply")
+  .filter((s) => s.shadow === "apply")
   .map((s) => s.sql.match(/^DELETE FROM ([a-z_]+);$/)?.[1])
   .filter(Boolean));
 

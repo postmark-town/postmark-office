@@ -13,7 +13,7 @@
 //   3. pg_dump --format=custom --snapshot=<that snapshot> writes the dump, so the dump IS that instant. Owners and grants
 //      are kept (no --no-owner, no --no-acl). A database dump carries no role passwords. The rows of every table the
 //      shadow's policy empties whole (policy.mjs § SOURCE_EXCLUDED_TABLES: the OAuth tokens, codes, pending grants and
-//      key claims) are left out of it, so those capabilities never leave prod;
+//      key claims, and the private records CORE-165 removes whole) are left out of it, so they never leave prod;
 //   4. what the dump cost prod, measured (Wright's fit, condition 1: export cost beside the saved shadow cost): the CPU
 //      seconds pg_dump used, as this process's reaped children's (/proc/self/stat cutime + cstime), and its wall time;
 //   5. the pins the Beelink must hold to run it: the town and World commits the crossing would read (each clone's

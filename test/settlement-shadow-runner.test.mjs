@@ -457,8 +457,11 @@ test("CAPTURE: one snapshot holds the window and the dump; owners and grants kep
   assert.match(asked.argv.find((a) => a.startsWith("--snapshot=")) ?? "", /^--snapshot=[0-9A-F]+-[0-9A-F]+-\d+$/, "the dump is the exported snapshot");
   assert.ok(!asked.argv.some((a) => /no-owner|no-acl|no-privileges/.test(a)), "owners and grants are kept");
   assert.deepEqual(asked.argv.filter((a) => a.startsWith("--exclude-table-data=")),
-    ["oauth_tokens", "oauth_codes", "oauth_pending", "oauth_key_claims"].map((t) => `--exclude-table-data=public.${t}`),
+    ["oauth_tokens", "oauth_codes", "oauth_pending", "oauth_key_claims", "resident_notes", "letter_notes", "arrival_source_pending",
+      "arrival_sources", "arrival_heard", "berth_heard", "reports", "mail_blocks", "invite_holds", "letter_opens", "earpiece_wakes",
+      "refused_acts", "parcel_room_nonces", "office_town_journal"].map((t) => `--exclude-table-data=public.${t}`),
     "the rows of every table the policy empties whole never leave prod");
+  assert.ok(!asked.argv.includes("--exclude-table-data=public.claims"), "a retained statement's table travels: the drafts are a fold input");
   assert.ok(!asked.argv.some((a) => a.startsWith("--exclude-table=")), "no table's definition is dropped: the copy's schema is prod's");
   assert.deepEqual(asked.env, { PGDATABASE: "world2", PGUSER: "world2_owner" });
   assert.equal((await verifyCapture(r.dir)).ok, true, "the Beelink's check accepts what the capture wrote");
