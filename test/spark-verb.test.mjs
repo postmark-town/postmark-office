@@ -241,7 +241,7 @@ test("POS-1474 · THE PUBLISH STEP IS THE DELEGATED OUTCOME'S: zero and a bounce
   const none = await say(1, noVerdict);
   assert.equal(none.put_forward, null);
   assert.match(none.says, /gave no verdict on publication for this act, so nothing is claimed here/);
-  assert.doesNotMatch(none.says, /put it forward:|private draft/);
+  assert.doesNotMatch(none.says, /put it forward:|draft/);
 });
 
 // ── the answer is leave-mark's own ────────────────────────────────────────────────────────────────────────────────────────────

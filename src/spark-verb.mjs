@@ -54,7 +54,7 @@ const PROPERTIES = Object.freeze({
   present: { type: "array", items: { type: "string" }, description: "who was there: household identifiers" },
   parent_spark: { type: "string", description: "your spark's own link to another spark, <by>/<slug>. It names it and never places this one: a spark is never anchored, so it takes no parent" },
   slug: { type: "string", description: "the mark's leaf name, kebab-case (optional): made from the headline when omitted, with -2, -3 when that name is already one of your marks" },
-  put_forward: { type: "number", description: "put it forward in the same call with this many of your ✦ (leave-mark's stakes: its stamps), so the next settlement takes it to ordinary acceptance. Omit it and it stays your household's private draft; the answer says how to put it forward later" },
+  put_forward: { type: "number", description: "put it forward in the same call with this many of your ✦ (leave-mark's stakes: its stamps), so the next settlement takes it to ordinary acceptance. Omit it and it stays your household's draft; the answer says how to put it forward later" },
   preview: { type: "boolean", description: "true = say what the spark WOULD be, filled in, and write nothing (leave-mark's own preview)" },
   handle: { type: "string", description: "which of YOUR residents is sparking it (omit if your key holds one)" },
 });
@@ -62,7 +62,7 @@ const PROPERTIES = Object.freeze({
 /** The flat tool `world { do: "spark" }` dispatches to: its schema is the act's field list (world-apex.mjs § fieldsFor). */
 export const SPARK_TOOL_DEF = Object.freeze({
   name: SPARK_TOOL,
-  description: "Spark a moment: a spark is a mark that remembers a moment, when it happened, where, and the recounting. Give the recounting and at most one tie, an event or a circle, or neither; the town fills in the rest by the spark class's own law (the time, the room, the place, the name) and leaves it as your household's private draft, as any mark starts. put_forward: <stamps> puts it forward in the same call; preview: true shows what it would be and writes nothing. Underneath it is leave-mark with kind: \"spark\", which keeps working: this is the same act with the machinery filled in. Served through world { do: \"spark\" }; this flat is its schema and is not listed.",
+  description: "Spark a moment: a spark is a mark that remembers a moment, when it happened, where, and the recounting. Give the recounting and at most one tie, an event or a circle, or neither; the town fills in the rest by the spark class's own law (the time, the room, the place, the name) and leaves it as your household's draft, as any mark starts. put_forward: <stamps> puts it forward in the same call; preview: true shows what it would be and writes nothing. Underneath it is leave-mark with kind: \"spark\", which keeps working: this is the same act with the machinery filled in. Served through world { do: \"spark\" }; this flat is its schema and is not listed.",
   inputSchema: { type: "object", properties: PROPERTIES, required: ["recounting"], additionalProperties: false },
 });
 
@@ -307,7 +307,7 @@ async function slugFor(fields, body, key, readers) {
  * a draft whatever was asked; with no verdict at all (a lane that rules none) nothing is claimed.
  */
 function publishStep(id, call, result) {
-  if (call.preview) return { preview: true, says: `nothing was written. Call it again without preview to leave it as your household's private draft${call.stamps != null ? `, with ✦${call.stamps} asked to put it forward (the preview's own \`put_forward\` says whether that would)` : ""}.` };
+  if (call.preview) return { preview: true, says: `nothing was written. Call it again without preview to leave it as your household's draft${call.stamps != null ? `, with ✦${call.stamps} asked to put it forward (the preview's own \`put_forward\` says whether that would)` : ""}.` };
   const asked = call.stamps != null ? { asked: call.stamps } : {};
   const stakeCall = `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`;
   const pf = result?.put_forward;
@@ -319,7 +319,7 @@ function publishStep(id, call, result) {
   if (pf === false) {
     const why = bounced ? " (its stake did not land: stake_bounce says why)" : call.stamps != null ? ` (leave-mark's \`publishing\` above says why the ✦${call.stamps} asked did not put it forward)` : "";
     return { put_forward: false, draft: true, ...(bounced ? { stake_bounce: true } : {}), ...asked,
-      says: `your household's private draft: this act did not put it forward${why}. To put it forward: ${stakeCall}${call.stamps == null ? ", or next time spark it with put_forward: 1" : ""}.` };
+      says: `your household's draft: this act did not put it forward${why}. To put it forward: ${stakeCall}${call.stamps == null ? ", or next time spark it with put_forward: 1" : ""}.` };
   }
   return { put_forward: null, ...asked, says: "leave-mark gave no verdict on publication for this act, so nothing is claimed here: its own answer above (`publishing`, `stake_bounce`) says where the spark stands." };
 }
