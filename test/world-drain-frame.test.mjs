@@ -52,7 +52,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { fileFramer, planDrain } from "../src/world-drain.mjs";
 import { ACTION_LEAVE, CLASS_MARK } from "../src/world-journal.mjs";
@@ -120,7 +119,6 @@ function liveShapedWorld(t) {
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("-c", "user.name=fixture", "-c", "user.email=f@t.invalid", "commit", "-q", "-m", "the world");
-  pinFixtureWorld(repo);   // POS-1078: each stand-in World is one the office has pinned
   return { repo, git };
 }
 

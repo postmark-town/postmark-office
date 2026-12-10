@@ -113,10 +113,10 @@ import { readJournal as readUsdcJournal, appendJournal as appendUsdcJournal } fr
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Public Base RPCs cap an eth_getLogs range; 800 blocks is well inside every
-// one of the three the witness falls back across, and Base's ~2s blocks make
-// that ~27 minutes of chain per call — comfortably more than the 10-minute
-// timer needs on an ordinary run.
+// Public Base RPCs cap an eth_getLogs range, and not at one number: 800 blocks is inside the caps of mainnet.base.org, publicnode and
+// tenderly, but 1rpc.io refuses anything over 50 (POS-1080). The witness's `baseRpc` answers such a refusal by re-reading that
+// provider's range in pieces of the limit it names, so this span stays the LOGICAL read: one 800-block scan, complete or failed.
+// Base's ~2s blocks make it ~27 minutes of chain per scan — comfortably more than the 10-minute timer needs on an ordinary run.
 export const MAX_SPAN = 800;
 // A cold start (or a box that was down) should catch up, not stampede: one run
 // reads at most ~24h of chain and leaves the rest for the next tick.
@@ -495,7 +495,7 @@ export async function watch({
   } catch (e) {
     // the cursor is the caller's and it is untouched: this throws before any of
     // it is computed, so a chain the town cannot reach costs it nothing but a tick
-    throw new Error(`the town cannot reach Base right now (${String(e.message ?? e).slice(0, 160)}) — nothing was read, and the cursor has not moved`);
+    throw new Error(`the town cannot reach Base right now (${String(e.message ?? e).slice(0, 1200)}) — nothing was read, and the cursor has not moved`);
   }
 
   // Only blocks buried at least minConf deep are ever crossed. The door refuses
@@ -661,7 +661,10 @@ async function main() {
     for (const w of todo) {
       try {
         const out = await record({ pot: w.pot, usd: w.usd, from: w.from, ref: w.ref });
-        written.push({ kind: "witnessed", at: new Date().toISOString(), txhash: w.txhash, ref: w.ref, pot: w.pot, from: w.from, usd: w.usd, line: out?.line ?? null, commit: out?.commit ?? null });
+        // POS-1309: witnessed and NOT recorded by the store (stamp-lines.mjs § landedNotRecorded): the receipt stands, retired as
+        // witnessed (never recorded again), and the row says the store's record is behind
+        written.push({ kind: "witnessed", at: new Date().toISOString(), txhash: w.txhash, ref: w.ref, pot: w.pot, from: w.from, usd: w.usd, line: out?.line ?? null, commit: out?.commit ?? null,
+          ...(out?.unrecorded ? { unrecorded: out.unrecorded } : {}) });
       } catch (e) {
         // A refusal is an answer, not a crash: report it and keep going. The ref
         // is unspent, so the next tick tries again.
@@ -691,6 +694,7 @@ async function main() {
   if (report.rechecked) console.log(`  plus ${report.rechecked} seen-and-unresolved arrival(s) decided again from the journal, behind the cursor`);
   console.log(`  registry: ${report.registry.present ? `${report.registry.addresses} address(es)` : "ABSENT"} at ${report.registry.path}; ${report.registry.mapped_pots} pot address(es) mapped`);
   console.log(`  witnessed: ${witnessed.length}   recorded now: ${written.filter((w) => w.kind === "witnessed").length}   holding: ${hold.length}   needs-pot: ${needs_pot.length}   over-cap: ${over_cap.length}   unclaimed: ${unclaimed.length}   under $1: ${dust.length}`);
+  for (const w of written.filter((x) => x.unrecorded)) console.log(`  LANDED, NOT RECORDED by the store  $${w.usd}  ${w.txhash}  → ${w.pot} (${w.commit}); witnessed, never to be recorded again`);
   for (const h of hold)
     console.log(`  HOLD       $${h.plan.usd}  ${h.txhash}  → ${h.plan.pot} as ${h.plan.from}${h.witnesses_after ? `  after ${h.witnesses_after}` : `  (${h.why})`}`);
   for (const n of needs_pot)

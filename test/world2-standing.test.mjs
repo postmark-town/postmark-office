@@ -678,20 +678,6 @@ test("the town's sited furniture and things read constitution, even inside a res
   assert.equal(t.get("the-town/a-slice-to-take-home"), "constitution");
 });
 
-// POS-1293: marks-fold.mjs's preamble, `mk._cred = credHh(ownedBy(mk) ?? mk.household)`: a thing owned apart from its maker is judged
-// on its OWNER's ground. `marks.owner`/`household` stay the maker's; `data.owned_by` is the standing credential and nothing else.
-test("a thing owned apart from its maker is judged on its OWNER's ground (ownerHouseOf), and the maker's own walk is untouched without it", () => {
-  const gift = row({ slug: "rei/the-gift", kind: "sited", owner: "rei", household: REI, at: { x: 94, y: 94 }, extent: { w: 2, h: 2 } });
-  gift.data.owned_by = "wright";
-  const ownerHouseOf = (h) => ({ wright: WRIGHT }[h]);
-  assert.equal(computeStanding([...base(), gift], { ownerHouseOf }).get("rei/the-gift"), "home", "on wright's own parcel, wright's thing: home");
-  assert.equal(tierOf([...base(), gift]).get("rei/the-gift"), "market", "no resolver: the maker's walk, a guest on wright's parcel, as it always was");
-  const elsewhere = row({ slug: "rei/the-loan", kind: "sited", owner: "rei", household: REI, at: { x: 94, y: 94 }, extent: { w: 2, h: 2 } });
-  elsewhere.data.owned_by = "limen";
-  assert.equal(computeStanding([...base(), elsewhere], { ownerHouseOf: (h) => ({ limen: LIMEN }[h]) }).get("rei/the-loan"), "market", "owned by a house that does not hold the parcel: market");
-  assert.equal(gift.owner, "rei", "the row's maker is not rewritten");
-});
-
 test("admissionNotes counts every town mark as answered by the shortcut, tier line or none", () => {
   assert.deepEqual(admissionNotes([...base(),
     row({ slug: "the-town/a-slot", kind: "predicated", owner: "the-town", household: "solo:the-town",

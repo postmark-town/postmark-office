@@ -104,7 +104,6 @@ import { heardDoor } from "./arrival-heard.mjs"; // POS-292: how arrivals heard,
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { installRejectionGuard } from "./rejection-guard.mjs";
 import { PIN_STOP_HINT, isPinStop } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
-import { WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: and so is the World's
 
 // POS-709: a promise nobody awaited is logged loudly and the office keeps
 // serving; before this, Node's default exit took every resident's door down.
@@ -679,7 +678,7 @@ function missingResident(res, who) {
   return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
 }
 
-async function residentCard(who, key, { registry = null } = {}) {
+async function residentCard(who, key) {
   const fresh = await freshFor(who, { odb, clone: TOWN_CLONE, asOf: AS_OF });
   const got = await townIndexStore.storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, who, fresh)));
   if (got.refused) return { refused: got.refused };
@@ -708,10 +707,6 @@ async function residentCard(who, key, { registry = null } = {}) {
   // here. Garnish like the marks: a record that cannot be read leaves the card.
   const looks = await import("./entity-predicates.mjs").then((m) => m.appearanceFor(who)).catch(() => null);
   if (looks && !looks.unavailable) card.appearance = looks;
-  // POS-1201: the official sheet's pointer beside it (depictions.mjs § sheetPointerOf, the one helper both skins call), composed here, after the
-  // town-index lease above was released; absent when the record cannot be asked, never an invented "none"
-  const sheet = await import("./depictions.mjs").then((m) => m.sheetPointerOf(who, { registry })).catch(() => null);
-  if (sheet) card.official_sheet = sheet;
   // their pronouns beside the name, from their profile (profiles.mjs § pronounsOf);
   // absent when unwritten, never guessed
   const pronouns = pronounsOf(card);
@@ -737,10 +732,8 @@ async function mapLanes(items, fn) {
   return out;
 }
 async function withPublicCards(page) {
-  // POS-1201: the sheet pointer asks the registry once for the page, not once per card
-  const registry = await import("./likeness.mjs").then((m) => m.likenessRegistry()).catch(() => null);
   const cards = await mapLanes(page.residents ?? [], async (row) => {
-    const got = await residentCard(row.handle, null, { registry });
+    const got = await residentCard(row.handle, null);
     if (got.refused) throw new CardRefused(got.refused);
     return got.card;
   });
@@ -786,9 +779,7 @@ const bounce = (res, code, defect, hint, field, cause) => {
 // hint the office's own words, what differs in the log.
 const bounceFault = (res, defect, e, code = 500) => isPinStop(e)
   ? bounce(res, 503, "town-pin-mismatch", PIN_STOP_HINT, undefined, e)
-  : isWorldPinStop(e)   // POS-1078: the World's twin, in the office's own words; what differs is logged
-    ? bounce(res, 503, WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, undefined, e)
-    : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
+  : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
 
 // ── THE CONTRACT AT THE PLAIN API (POS-70 box 1) ─────────────────────────────
 //
@@ -2674,7 +2665,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return j(res, 202, withRenamed(result, judged.renamed)); // 202: the ask is accepted; a human merge admits you
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","full_address", optional: agent, household, architecture, since, note}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","card", optional: agent, household, architecture, since, note}');
           return bounceFault(res, "the office tripped", e);
         }
       }, (e) => bodyUnread(res, e));
@@ -2702,10 +2693,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const result = await declareViaOffice(TOWN_CLONE, judged.fields, key, { odb });
           // 201: a thing was created. The PR lane answers 202 because its ask is
           // still pending a merge; this one is not pending anything.
-          return j(res, 201, withRenamed(result, judged.renamed)); // POS-1237: card, full_address's old name, answers with its pointer
+          return j(res, 201, result);
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, e.field, e);
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","full_address","household", optional: agent, architecture, since, note, bio, pronouns, color, color_name, runtime}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","card","household", optional: agent, architecture, since, note}');
           return bounceFault(res, "the office tripped", e);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send JSON"));
@@ -2734,7 +2725,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const r = await householdApex(payload, key, { clone: TOWN_CLONE, odb, pen: PEN, rdb, canWrite, asOf: AS_OF, schemas: flatPropsFromTools(), schemaRequired: flatRequiredFromTools(), channel, strictFields: true, worldWriteBudget: (household) => bouncer.worldWriteBudget(household) });
           return j(res, r?.error ? (r.code ?? 400) : 200, r);
         } catch (e) {
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"do": "begin", "args": { "household": "…", "full_address": "…" }}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"do": "begin", "args": { "household": "…", "card": "…" }}');
           return bounceFault(res, "the household door tripped", e);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));

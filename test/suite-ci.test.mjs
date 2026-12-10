@@ -174,10 +174,10 @@ test("a row that names no Linear owner, no until, or a day that is not a day is 
   assert.deepEqual(rowShapeProblems(row("test/a.test.mjs", "fine")), []);
 });
 
-test("a row's owner is a Postmark Linear issue key: POS, WLD, CORE, CON and UI are accepted; lower case, other teams and a missing or non-numeric number are refused", () => {
-  for (const owner of ["POS-1", "WLD-199", "CORE-1", "CON-2", "UI-7"])
+test("a row's owner is a Postmark Linear issue key: POS, WLD, CORE and CON are accepted; lower case, other teams and a missing or non-numeric number are refused", () => {
+  for (const owner of ["POS-1", "WLD-199", "CORE-1", "CON-2"])
     assert.deepEqual(rowShapeProblems(row("test/a.test.mjs", "fine", { owner })), [], owner);
-  for (const owner of ["wld-199", "STAR-1", "POS-", "WLD-x", "WLD-199 ", "XWLD-1", "WLD-1x", "ui-7", "UI-", "XUI-7", "UI-7x"])
+  for (const owner of ["wld-199", "STAR-1", "POS-", "WLD-x", "WLD-199 ", "XWLD-1", "WLD-1x"])
     assert.equal(rowShapeProblems(row("test/a.test.mjs", "fine", { owner })).length, 1, JSON.stringify(owner));
 });
 
@@ -249,7 +249,8 @@ test("a declared cap under a second is no declaration: 0 would mean no timeout a
 
 test("the dev rehearsal's local proof declares its cap, and the shard and the summary read it", () => {
   const cap = fileTimeoutOf(readFileSync(join(ROOT, "test", "dev-rehearsal-local.test.mjs"), "utf8"));
-  assert.deepEqual(cap, { ms: 600_000, declared: 600_000, clamped: false });
+  // until 2026-12-07 (POS-1424) this asserted 600_000; the rehearsal's CI time had grown to 389..578 s
+  assert.deepEqual(cap, { ms: 1_500_000, declared: 1_500_000, clamped: false });
   const shard = readFileSync(join(ROOT, ".github", "scripts", "suite-shard.mjs"), "utf8");
   assert.match(shard, /`--test-timeout=\$\{cap\.ms\}`/, "the shard runs each file under fileTimeoutOf's answer");
   assert.doesNotMatch(shard, /--test-timeout=180000/, "no file is run under a fixed 180 s any more");

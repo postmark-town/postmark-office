@@ -44,6 +44,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   snapshotHeader, snapshotRows, snapshotRegisterRows, standingRowsNow, registerRowsNow,
   checkSnapshot, compareToStore, foldOfSnapshot, snapshotFoldInputs, foldDifference, foldComparison,
@@ -146,9 +147,9 @@ try {
   // 3 · the World, from the sources
   if (worldRepo) {
     if (!header.law_sha) throw new Error("the snapshot names no law sha, so there is no engine to derive its World with");
-    // POS-1078 /c: the snapshot's engine and consent under the World pins' at rule, the settlement's own (world-settlement.mjs § lawEngineAt)
-    const { lawEngineAt } = await import("../../src/world-settlement.mjs");
-    const { engine, consent } = await lawEngineAt(worldRepo, header.law_sha);
+    const { materializeAtRef } = await import("../../src/world-branches.mjs");
+    const tools = materializeAtRef(worldRepo, header.law_sha, "tools");
+    const engine = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
     const { fold } = engine;
     const { filingAt, inFilingOrder } = await import("../../src/world-filing-order.mjs");
     const filing = filingAt(worldRepo, header.law_sha);
@@ -176,6 +177,8 @@ try {
     const decided = stancesOf(header);
     console.log(`  · stances: ${decided.counts ? `counted (recorded at the seal: cutover ${decided.recorded.cutover}, S${decided.recorded.settlement_inferred}, ${decided.recorded.how})` : `not counted: ${decided.why}`}`);
     const words = decided.counts ? await wordsAtSeal(client, header, { worldRepo }) : NO_WORDS;
+    let consent = null;
+    try { consent = await import(pathToFileURL(join(tools, "tools", "consent.mjs")).href); } catch { consent = null; }
     const settled = foldWithWords({ fold, args, townWordsRead: consent ? consent.TOWN_WORDS instanceof Set : false, claimOrderRead: typeof engine.CLAIMED_AT_FIELD === "string", returnsAloneRead: consent ? consent.STANCE_RETURNS_ALONE === true : false }, words, derived);
     if (header.stance_through == null) console.log("  · words: none read at this seal (no stance_through: sealed before 069, or back-filled), so the settlement is the derived fold");
     else console.log(`  · words: the stance acts up to ${header.stance_through} — the town opposes ${settled.vetoes?.town?.length ?? 0} mark(s), holders ${settled.vetoes?.holders?.length ?? 0} word(s), the limits ${settled.vetoes?.limits?.length ?? 0} parcel(s)${settled.vetoes?.town_unread ? `; the engine at this law predates world#146, so the town's ${settled.vetoes.town_unread.length} are NOT carried` : ""}${settled.vetoes?.stance_returns_whole ? `; the engine at this law predates ruling B, so ${settled.vetoes.stance_returns_whole.join(", ")} left with the marks standing in them` : ""}; ${(derived.marks?.length ?? 0) - (settled.state.marks?.length ?? 0)} mark(s) leave the settlement`);

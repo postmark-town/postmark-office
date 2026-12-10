@@ -31,7 +31,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 import { __setStancePoolForTest } from "../src/world2-acts.mjs";
@@ -86,7 +85,6 @@ git("config", "user.email", "t@postmark.invalid");
 git("config", "user.name", "town stance falsifier");
 git("add", "-A");
 git("commit", "-qm", "canon");
-pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned (the cell Worlds carry the suite's engine)
 const MAIN_SHA = git("rev-parse", "HEAD").trim();
 
 // ── the store's claims, as the stance credential reads them ─────────────────

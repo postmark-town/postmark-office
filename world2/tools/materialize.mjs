@@ -442,17 +442,7 @@ export async function recomputeStanding(q) {
   // law of the commit the rows came from, and only when the pens agree on it
   // (standing.mjs § classLayerVia). W2's re-kinded rows (`kind: thing`, `town`, …) are ground by that chain.
   const classes = await classLayerVia(q);
-  // POS-1293: a thing owned apart from its maker is judged on its OWNER's ground (marks-fold.mjs's `_cred = credHh(ownedBy(mk) ??
-  // household)`). The recorded owner is resolved through the same current resolver as every claimant; `marks.owner` is untouched.
-  const ownerKeys = new Map();
-  for (const m of standing) {
-    const owned = m.data?.owned_by;
-    const handle = typeof owned === "string" ? owned.trim() : "";
-    if (!handle || ownerKeys.has(handle)) continue;
-    ownerKeys.set(handle, handle === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME
-      : ((await houseKeyOfVia(queryableFor(q), handle)) ?? `solo:${handle}`));
-  }
-  const tiers = computeStanding(standing, { containment, houseOf, classes, ...(ownerKeys.size ? { ownerHouseOf: (h) => ownerKeys.get(h) } : {}) });
+  const tiers = computeStanding(standing, { containment, houseOf, classes });
   const moved = [];
   for (const m of standing) {
     const next = tiers.get(m.slug);

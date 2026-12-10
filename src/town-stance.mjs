@@ -447,6 +447,9 @@ export function elderByFirstCover({ firstCoverOrder = null, recordOf, wholeMark 
   };
 }
 
+/** A spark, as the World's `standingOf` answers it first: by its own `kind` (world tools/mark-kind.mjs § isSparkIn). */
+const isSparkRecord = (m) => String(m?.kind ?? "") === "spark";
+
 /** A handle's household, with the town's own ground and pen folded into the town. */
 export const houseOf = (householdOf, h) => (h === TOWN || h === TOWN_SPEAKER ? TOWN : householdOf(h) ?? h);
 
@@ -476,6 +479,14 @@ export const houseOf = (householdOf, h) => (h === TOWN || h === TOWN_SPEAKER ? T
  * first-laid instant passes a comparison on that instead (POS-449: an amend
  * does not make an elder mark young). Only the yes or no crosses in, so no
  * date reaches anything this function returns.
+ *
+ * A spark is never ground either, and needs no reader: it says so on its own
+ * record. The World's law (world tools/mark-kind.mjs, "A SPARK HAS A PLACE AND
+ * IS NOT GROUND", WLD-173; CORE-70, Darko 2026-11-14) gives a spark an `at` and
+ * an `extent` frozen from its room and rules that it "never contains anything";
+ * `standingOf` there answers a spark by `kind: "spark"` before its place can.
+ * Without this, a large spark beside the Think Tank's cells handed its
+ * household a stance on other residents' ideas that never touched its ground.
  */
 export function awaitingOf(mark, { marks = [], overlaps, words = [], householdOf = (h) => h, townSeat = null, isThing = null, elder = before } = {}) {
   if (!mark?.id) return [];
@@ -492,6 +503,7 @@ export function awaitingOf(mark, { marks = [], overlaps, words = [], householdOf
     for (const g of marks) {
       if (!g?.id || g.id === mark.id || !g.at || !g.extent) continue;
       if (isThing && isThing(g)) continue;
+      if (isSparkRecord(g)) continue;
       const hh = houseOf(householdOf, g.by);
       // OVERLAP FIRST (POS-1057). Both are yes-or-no questions with no effect, so the order changes no answer. Overlap is rectangle
       // arithmetic and is false for nearly every pair; seniority reads footprints cell by cell since POS-571 and was asked of every

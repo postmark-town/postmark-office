@@ -6,7 +6,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const repo = tempDir("postmark-world-scope-");
 after(() => rmSync(repo, { recursive: true, force: true }));
@@ -151,7 +150,6 @@ git("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit"
 git("switch", "-q", "main");
 
 process.env.WORLD_CLONE = repo;
-pinFixtureWorld(repo);
 process.env.TOWN_CLONE = town;
 const {
   leaveMarkViaOffice,

@@ -167,47 +167,6 @@ test("present: the households with a public act at the place in the window — o
   assert.ok(!S.PRESENCE_ACTS.includes("rsvp"), "an RSVP is never presence (call 4)");
 });
 
-// ── POS-1217 (CORE-177): who was there, by the actor the record kept ──
-
-test("participants: the distinct actors of the same qualifying acts — each once, sorted; two of one household stay two; a human's own hand is flagged; no actor lists no one", () => {
-  const w = { window: { from: min(0), to: min(60) }, place: PLACE };
-  const at = (m, actor, household, point = { x: 100, y: 200 }) => ({ at: new Date(min(m)), actor, household, point });
-  const rows = [
-    at(5, "pica", "pica-house"), at(6, "pica", "pica-house"),                      // once
-    at(7, "pica2", "pica-house"),                                                   // a housemate with an act of their own: distinct
-    at(8, "human-of-otter", "otter-house", { x: 150, y: 220 }),                     // a human's own hand, at the companion's standing
-    at(9, "heron", "heron-house", { x: 400, y: 200 }),                              // beyond 60 m
-    at(-5, "early", "badger-house"),                                                // before doors
-    at(61, "late", "badger-house"),                                                 // after the window the read is scoped to
-    at(10, "berth", null),                                                          // no household: not today's `present`, so not here
-    { at: new Date(min(11)), actor: "unplaced", household: "mole-house", point: null },
-    at(12, "", "blank-house"), at(13, "   ", "blank-house"), at(14, null, "blank-house"), at(15, undefined, "blank-house"), at(16, 7, "blank-house"), // no recorded actor
-    at(17, "human-of-", "odd-house"),                                               // not a hand: no house after the prefix
-  ];
-  assert.deepEqual(S.participantsFrom(rows, w), [
-    { handle: "human-of-", household: "odd-house" },
-    { handle: "human-of-otter", household: "otter-house", human: true },
-    { handle: "pica", household: "pica-house" },
-    { handle: "pica2", household: "pica-house" },
-  ]);
-  assert.deepEqual(S.presentFrom(rows, w), ["blank-house", "odd-house", "otter-house", "pica-house"], "the household read is untouched by the new one, and still names a house whose act had no actor");
-  // the first qualifying act's household is the actor's
-  assert.equal(S.participantsFrom([at(5, "mover", "first-house"), at(6, "mover", "second-house")], w)[0].household, "first-house");
-});
-
-test("presentParticipants: a human's hand gains the public presentation a conversation's line has, a resident gains nothing, and no book (or no such house) is unknown — never guessed, never `beside`", () => {
-  const book = new Map([["starforge", { house: "Starforge", house_slug: "starforge", town_name: "DARKO", pronouns: "he/him" }], ["lantern-row", { house: "Lantern Row", house_slug: "lantern-row" }]]);
-  const list = [{ handle: "human-of-lantern-row", household: "lantern-row", human: true }, { handle: "human-of-nowhere", household: "nowhere", human: true },
-    { handle: "human-of-starforge", household: "starforge", human: true }, { handle: "rei", household: "starforge" }];
-  assert.deepEqual(S.presentParticipants(list, book), [
-    { handle: "human-of-lantern-row", household: "lantern-row", human: true, speaker: "the human of Lantern Row", house: "Lantern Row", house_slug: "lantern-row" },
-    { handle: "human-of-nowhere", household: "nowhere", human: true },
-    { handle: "human-of-starforge", household: "starforge", human: true, speaker: "DARKO, of Starforge", town_name: "DARKO", pronouns: "he/him", house: "Starforge", house_slug: "starforge" },
-    { handle: "rei", household: "starforge" },
-  ]);
-  assert.deepEqual(S.presentParticipants(list, null), list, "no registry read: the canonical handles, untouched");
-});
-
 // ── on a disposable store: the calendar's one-event evidence and the lasting list ──
 
 const { startStore } = await import("./helpers/embedded-store.mjs");
@@ -266,81 +225,6 @@ test("an event still on answers its evidence so far; one not yet open, or cancel
   await event("pica/called-off", 0, 60, { state: "cancelled" });
   const { event: off } = await calendarAtOffice({ event: "pica/called-off" }, { now: NOW, env: ENV, settlements: () => [] });
   assert.equal("evidence" in off, false);
-});
-
-// POS-1217: the whole fixture is invented, and one ground of its own (far from every other test's place), so the read below is the only thing that can fill it
-const GROUND = { x: -3000, y: -3000 };
-const REGISTRY = { households: { starforge: { name: "Starforge", residents: ["rei", "vex"], human: "Private Realname One", human_profile: { town_name: "DARKO", pronouns: "he/him", short_line: "a line" } } } };
-
-test("the calendar's one-event read names who was there: two actors of one house stay two, a walker who never spoke is there, a human is the human and not the resident they stood beside, and no member, RSVP or draft is added", async () => {
-  const sp = await import("../src/speaker-line.mjs");
-  const { penHeld } = await import("../src/store-pool.mjs");
-  const pen = await import("../src/world2-pen.mjs");
-  const post = (id, endMin) => owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
-    VALUES ($1, 'event', $2, '', 'pica', 'pica-house', NULL, $3, $4, $5, $6, 'announced', $7, 0, 1, 1)`,
-    [id, `the ${id}`, GROUND.x, GROUND.y, new Date(min(0)), new Date(min(endMin)), JSON.stringify({ doors_open: new Date(min(0)).toISOString() })]);
-  await post("pica/lantern-walk", 120);
-  await post("pica/lantern-on", 600);
-  const at = (action, actor, m, household, payload = {}, dx = 0, dy = 0) => act(action, actor, m, GROUND.x + dx, GROUND.y + dy, household, payload);
-  await at("say", "pica", 10, "pica-house", { text: "Welcome, everyone!" });
-  await at("walk", "pica2", 20, "pica-house", {}, 10, 5);                                      // a housemate, never speaks: a second recorded actor of the same house
-  await at("walk", "otter1", 30, "otter-house", {}, 20, 10);                                   // a walker who never spoke
-  await at("say", "human-of-starforge", 40, "starforge", { text: "we made it aboard", stood_with: "vex" }, 5, 0); // the human's own hand; vex lent the standing and did nothing
-  await at("say", "human-of-ghost", 41, "ghost", { text: "hello" });                           // a hand whose house the book does not know
-  await owner.query(`INSERT INTO acts (at, crossing, actor, action, class, payload, at_anchor, at_dx, at_dy, household) VALUES
-    ($1, 0, 'maker1', 'leave-mark', 'mark', '{"put_forward": true}', 'world', $3, $4, 'maker-house'),
-    ($2, 0, 'drafter', 'leave-mark', 'mark', '{}', 'world', $3, $4, 'drafter-house')`, [new Date(min(45)), new Date(min(46)), GROUND.x, GROUND.y]); // a put-forward mark is the town's, a private draft is not
-  await at("walk", "", 55, "blank-house");                                                     // an act with no recorded actor
-  await at("walk", "walker90", 90, "late-house");                                              // inside the first event's window, after the second read's `now`
-  await at("rsvp", "badger1", 5, "badger-house");                                              // an RSVP is not presence
-  await at("rsvp", "pica3", 6, "pica-house");                                                  // a household's member with no act at the place
-  await at("walk", "heron1", 50, "heron-house", {}, 900, 900);                                 // beyond 60 m
-  await at("walk", "early1", -5, "early-house");                                               // before the doors
-  await at("walk", "late1", 200, "late-house");                                                // after the event
-  const HANDLES = ["human-of-ghost", "human-of-starforge", "maker1", "otter1", "pica", "pica2"];
-
-  // the book is asked with no lease held, and the control shows the detector sees one when it is held
-  const asked = [];
-  sp.useRegistryLoader(() => { asked.push(penHeld() !== null); return Promise.resolve(REGISTRY); }); // penHeld: the lease's name, or null when none is held
-  const read = (id, now) => calendarAtOffice({ event: id }, { now, env: ENV, settlements: () => [min(-600)] });
-  const { event: ended } = await read("pica/lantern-walk", NOW);
-  const ev = ended.evidence;
-  const askedByTheRead = [...asked];
-
-  assert.deepEqual(ev.participants.map((p) => p.handle), [...HANDLES, "walker90"].sort(), "the actors of the qualifying acts, sorted: not RSVPs, members, drafts, the far, the early, the late or the companion");
-  const by = Object.fromEntries(ev.participants.map((p) => [p.handle, p]));
-  assert.deepEqual(by.pica, { handle: "pica", household: "pica-house" });
-  assert.deepEqual(by.pica2, { handle: "pica2", household: "pica-house" }, "two recorded actors of one household remain two");
-  assert.deepEqual(by.otter1, { handle: "otter1", household: "otter-house" }, "a qualifying actor who never spoke is there");
-  assert.deepEqual(by["human-of-starforge"], { handle: "human-of-starforge", household: "starforge", human: true, speaker: "DARKO, of Starforge", town_name: "DARKO", pronouns: "he/him", house: "Starforge", house_slug: "starforge" },
-    "the human is the human, presented as a conversation's line presents them");
-  assert.equal("vex" in by, false, "the companion lent standing, not authorship: it has no act of its own and is not listed");
-  assert.equal(JSON.stringify(ev.participants).includes("vex"), false, "nor named as the shoulder");
-  assert.deepEqual(by["human-of-ghost"], { handle: "human-of-ghost", household: "ghost", human: true }, "a hand whose house is unknown gains no line, never a guess");
-  assert.equal("beside" in by["human-of-starforge"], false);
-  assert.equal(JSON.stringify(ended).includes("Realname"), false, "the private human's name is nowhere in the read");
-  assert.deepEqual(by.maker1, { handle: "maker1", household: "maker-house" }, "a put-forward mark is a public act");
-  assert.equal("drafter" in by, false, "a private draft is not");
-  assert.match(ev.participants_basis, /never RSVPs, never a household's members/);
-  assert.deepEqual(askedByTheRead, [false], "the registry was asked once, outside the pen's leases");
-  await pen.officeRead(async () => { sp.forgetSpeakerBook(); await sp.speakerBook(); }, { env: ENV });
-  assert.deepEqual(asked, [false, true], "control: inside a lease the same ask is seen holding it");
-  // and the household read is the one it always was
-  assert.deepEqual(ev.present, ["blank-house", "ghost", "late-house", "maker-house", "otter-house", "pica-house", "starforge"],
-    "present: the households, untouched — including the one whose act had no actor, who lists no participant");
-
-  // an event still on: capped at now
-  const { event: on } = await read("pica/lantern-on", min(60));
-  assert.equal(on.evidence.complete, false);
-  assert.deepEqual(on.evidence.participants.map((p) => p.handle), HANDLES, "walker90 acts after now: not there yet");
-  assert.deepEqual(on.evidence.present, ["blank-house", "ghost", "maker-house", "otter-house", "pica-house", "starforge"]);
-
-  // an unreadable registry leaves the human's canonical hand, and nothing else of the read moves
-  sp.useRegistryLoader(() => Promise.resolve(null));
-  const { event: blind } = await read("pica/lantern-walk", NOW);
-  assert.deepEqual(blind.evidence.participants.find((p) => p.human && p.household === "starforge"), { handle: "human-of-starforge", household: "starforge", human: true }, "no book: unknown, not 'the human of starforge'");
-  assert.deepEqual({ ...blind.evidence, participants: null }, { ...ev, participants: null }, "every other field of the evidence is the same read");
-  sp.useRegistryLoader(null);
 });
 
 test("the lasting list: every ended event past the calendar's week, newest end first, paged with ties kept — the recent calendar stays short", async () => {
@@ -465,16 +349,17 @@ const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "u
 const ledgerText = (dir) => readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
 const verifies = (dir) => spawnSync(process.execPath, [join(dir, "tools", "stamp-verify.mjs"), "--repo", dir], { encoding: "utf8" });
 let townN = 0;
-function townInABottle() {
+function townInABottle({ rich = false } = {}) {
   const dir = join(bottle, `town-${++townN}`);
   mkdirSync(join(dir, "tools"), { recursive: true });
   mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
   copyTownTools(TOWN_SRC, dir);
   writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
   writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ wright: { login: "w", id: 7 }, ada: { login: "a", id: 9 } }));
-  // wright earns 25 stamps (five days of five letters), ada 10
+  // wright earns 25 stamps (five days of five letters), ada 10; a rich bottle gives wright 50, enough to host two staked events at once
   const lines = [];
   const days = { wright: ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"], ada: ["2026-06-07", "2026-06-08"] };
+  if (rich) days.wright.push("2026-06-09", "2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13");
   for (const [who, dates] of Object.entries(days))
     for (const date of dates) for (let i = 1; i <= 5; i++) lines.push(`- ${date} · ${who}-${date}-${i} · ${who} → pen-pal-${i} · thread: new`);
   writeFileSync(join(dir, "WHITE_PAGES", "mail-ledger.md"), `# ledger\n\n${lines.join("\n")}\n`);
@@ -539,6 +424,44 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
   const again = await stakedCancel({ handle: "wright", id, door: "town", date: "2026-11-14" }, { clone: dir, keyPem: readFileSync(KEY_FILE, "utf8"), env: stakeEnv(dir) });
   assert.match(again.error.defect, /already come home/);
   assert.equal(ledgerText(dir), lines, "no second return line");
+});
+
+// POS-1309 (the FIX of 82c668a5; Rivet 07:16Z, "choose B"): THE ONE WINDOW AT A STAKED EVENT. The hosting stake's line landed
+// inside the post's own store transaction, and that transaction then failed at its COMMIT (a deferred trigger, the store's own
+// failure point). The stake is on the town and the event is not in the office's record: the door ANSWERS that (no refusal, no
+// bounce), with the stake, its landed commit, `recorded: false` and `unrecorded`, and NEVER "safe to try again" (a second post
+// would stake the event again). It claims no event: no view, no act id.
+test("POS-1309 · a staked post whose stake landed and whose store COMMIT then failed answers the partial outcome — never 'safe to try again', never the event", async () => {
+  const dir = townInABottle();
+  // the town's remote, as the box has it: the stake's push LANDS there before the store's COMMIT fails
+  const origin = `${dir}.git`;
+  git(dir, "branch", "-M", "main");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  const tip = () => execFileSync("git", ["-C", origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  await owner.query(`CREATE OR REPLACE FUNCTION pos1309_event_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.title = 'Window night' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER pos1309_event_fail_at_commit AFTER INSERT ON posts DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1309_event_fail_at_commit()`);
+  try {
+    const out = await postAtTown(eventArgs("Window night"), keyOf("wright"), { env: { ...stakeEnv(dir), TOWN_PUSH: "1" } });
+    assert.equal(out.error, undefined, "an answer, not a bounce");
+    assert.equal(out.refused, undefined);
+    assert.deepEqual([out.recorded, out.landed], [false, true], "not recorded, and landed");
+    assert.equal(out.commit, tip(), "the landed commit is the town's main");
+    assert.deepEqual([out.stake.n, out.stake.by, out.stake.commit], [20, "wright", out.commit]);
+    assert.equal(out.unrecorded?.code, "landed-unrecorded");
+    assert.match(out.unrecorded.defect, /hosting stake landed in the town's ledger, and the office's record did not take it: the event is not on the calendar/);
+    assert.match(out.unrecorded.hint, /do not host it again/);
+    assert.doesNotMatch(JSON.stringify(out), /safe to try again/);
+    assert.equal(out.post ?? out.event ?? out.act_id, undefined, "it never claims the rolled-back event");
+    assert.match(git(dir, "show", "--format=", out.commit), /· wright → stake:post\/wright\/window-night · 20 · side: for/, "the stake's line is in that commit");
+    assert.equal((await owner.query("SELECT count(*)::int AS n FROM posts WHERE title = 'Window night'")).rows[0].n, 0, "the event is not in the record");
+  } finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1309_event_fail_at_commit ON posts");
+    await owner.query("DROP FUNCTION IF EXISTS pos1309_event_fail_at_commit()");
+  }
 });
 
 test("an interrupted staked post rolls back its coupled changes: the line it signed is put back, nothing committed, no row", async () => {
@@ -617,10 +540,11 @@ async function lightTheCandle() {
 const keyPem = () => readFileSync(KEY_FILE, "utf8");
 const completionEnv = (dir) => ({ ...stakeEnv(dir), WORLD2_CANDLE: "1", STAMP_LINES: "store" });
 /** A staked event posted in the bottle, read back as the store holds it, and the instant after it ended. */
-async function endedEvent(dir, title, { at = null } = {}) {
+async function endedEvent(dir, title, { at = null, fresh = true } = {}) {
   await lightTheCandle();
   // each bottle is its own town with its own ledger: the store's copy of the lines starts empty for it, as at a town's genesis
-  await owner.query("TRUNCATE stamp_lines");
+  // (a second event posted into the same bottle keeps the first's lines: fresh: false)
+  if (fresh) await owner.query("TRUNCATE stamp_lines");
   const posted = await postAtTown({ ...eventArgs(title), ...(at ? { place: { at } } : {}) }, keyOf("wright"), { env: completionEnv(dir) });
   // posting needs a window ahead; completing it must not need a FUTURE clock: the pen files a row by the real crossing
   // (world2-pen § lateCrossingGuard), so an act stamped at "now + 2h" fails whenever a crossing boundary falls in between.
@@ -974,6 +898,78 @@ test("completion never signs onto a RED ledger: the mint's own arrival predicate
   assert.equal(S.ledgerArrivalRed(townInABottle()), false, "a green ledger passes the same predicate");
 });
 
+// POS-1166: the keep tick verifies its arrival commit OFF the town lock and hands the verdict in; under the lock a completion
+// asks only whether the clone IS that clean commit, and never runs the whole-ledger verify there.
+test("POS-1166 · the keep tick's verdict: verified only on the very commit it read, clean; red as handed; anything else unverified", async () => {
+  const { arrivalOf } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  assert.equal(arrivalOf(head)(dir), "verified");
+  assert.equal(arrivalOf("red")(dir), "red");
+  for (const v of ["unverified", "", "HEAD", head.slice(0, 12), undefined]) assert.equal(arrivalOf(v)(dir), "unverified", String(v));
+  writeFileSync(join(dir, "a-resident-draft.md"), "untracked: in no commit, never landed\n");
+  assert.equal(arrivalOf(head)(dir), "verified", "an untracked file is not the commit's view");
+  appendFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "- uncommitted\n");
+  assert.equal(arrivalOf(head)(dir), "unverified", "a tracked change nobody committed is not the view that was verified");
+  git(dir, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qam", "another writer's commit");
+  assert.equal(arrivalOf(head)(dir), "unverified", "a moved head is not the verified commit");
+  assert.equal(arrivalOf(head)(join(dir, "no-such-clone")), "unverified", "a clone that cannot be read is never verified");
+});
+
+test("POS-1166 · a completion told `unverified` waits (unverified-head) and one told `red` refuses (ledger-red): nothing planned, signed, committed or claimed", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Sorbet on a moved head");
+  const lines = ledgerText(dir), head = git(dir, "rev-parse", "HEAD").trim();
+  const calls = plannerCalls.length;
+  const waited = await complete(dir, row, now, { arrival: () => "unverified" });
+  assert.equal(waited.error?.reason, "unverified-head", JSON.stringify(waited));
+  const refused = await complete(dir, row, now, { arrival: () => "red" });
+  assert.equal(refused.error?.reason, "ledger-red", JSON.stringify(refused));
+  assert.equal(ledgerText(dir), lines, "no line signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  assert.equal(plannerCalls.length, calls, "not even planned");
+  assert.equal((await claimOf(`wright/${row.id.split("/").slice(1).join("/")}`)).length, 0, "no spark claim");
+  assert.equal((await postRow(row.id)).fields.completed, undefined, "no receipt: the event is still due");
+  // the same event, told the verdict of the commit the clone IS: it completes, the town's own verifier green after it
+  const done = await complete(dir, row, now, { arrival: (await import("../deploy/event-sparks-pass.mjs")).arrivalOf(head) });
+  assert.equal(done.completed, true, JSON.stringify(done));
+  assert.equal(verifies(dir).status, 0);
+});
+
+// POS-1166 FIX (Rivet 16:35Z): two staked events due in one tick. The first completion moves the head, so the second meets a
+// head the tick's verdict was not about and waits, nothing written; the tick's sparks round verifies the NEW head whole (off
+// the lock: the same predicate) and hands that verdict in, and the second completes on it. Both in the tick, neither unverified.
+test("POS-1166 · two staked events due together: the first completes, the second waits on the moved head, then completes on that head's own verdict", async () => {
+  const { arrivalOf } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle({ rich: true });
+  const first = await endedEvent(dir, "Sorbet, the first of two");
+  const second = await endedEvent(dir, "Sorbet, the second of two", { fresh: false });
+  const now = second.after;
+  const arrived = git(dir, "rev-parse", "HEAD").trim();
+  const a = await complete(dir, first.row, now, { arrival: arrivalOf(arrived) });
+  assert.equal(a.completed, true, JSON.stringify(a));
+  const moved = git(dir, "rev-parse", "HEAD").trim();
+  assert.notEqual(moved, arrived, "the first completion landed its own commit");
+
+  const lines = ledgerText(dir);
+  const calls = plannerCalls.length;
+  const waited = await complete(dir, second.row, now, { arrival: arrivalOf(arrived) });
+  assert.equal(waited.error?.reason, "unverified-head", "the arrival's verdict is not about the moved head");
+  assert.equal(ledgerText(dir), lines, "nothing signed onto the head nobody verified");
+  assert.equal(plannerCalls.length, calls, "not even planned");
+  assert.equal((await postRow(second.row.id)).fields.completed, undefined, "still due");
+
+  // the sparks round: the moved head, verified whole (the same predicate as src/event-sparks.mjs § ledgerArrivalRed) ...
+  assert.equal(S.ledgerArrivalRed(dir), false, "the moved head is green to the arrival predicate");
+  // ... and its verdict handed in: the second completes, onto exactly that head
+  const b = await complete(dir, second.row, now, { arrival: arrivalOf(moved) });
+  assert.equal(b.completed, true, JSON.stringify(b));
+  assert.deepEqual([(await postRow(first.row.id)).fields.completed?.act != null, (await postRow(second.row.id)).fields.completed?.act != null], [true, true]);
+  const v = verifies(dir);
+  assert.equal(v.status, 0, `both batches verify: ${v.stdout}${v.stderr}`);
+  assert.deepEqual((await storeVerifies(dir)).problems, [], "the store's copy of the lines matches the ledger");
+});
+
 test("completion never adopts or guesses: a return that is not its batch is refused, a ledger's spark id already held is refused, and a fresh id taken is suffixed", async () => {
   // a foreign return: the stake came home without its backing — not this completion's batch
   const dir = townInABottle();
@@ -1067,39 +1063,53 @@ test("the pass never signs onto a RED ledger: an event due meets its completion'
   assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined, "the event waits for a green ledger");
 });
 
-test("POS-1204 (the falsifier): an ENDED event with zero rooms still reads its standing, directly named Sparks — beside the room-derived ones once each; another event's, a non-standing one and its root stay out", async () => {
-  await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (1204, now() - interval '3 days', now() - interval '2 days', 'closed') ON CONFLICT DO NOTHING");
-  const mark = (slug, data, status = "standing") => owner.query(
-    `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
-     VALUES (gen_random_uuid(), $1, 'spark', $2, $3, $4, $5, box(point(0,0), point(1,1)), $6, 1204, $7)`,
-    [slug, slug.split("/")[0], `${slug.split("/")[0]}-house`, `the ${slug}`, JSON.stringify({ at: { x: 0, y: 0 }, extent: { w: 0, h: 0 } }), status, JSON.stringify(data)]);
-  const base = { kind: "spark", recounting: "r", experienced_at: "2026-11-14T20:00:00.000Z" };
-  const EV = "pica/album-night";
-  await event(EV, 5000, 5120, { doors: 4970 });                                                  // ended, and nobody said a word there (its own hours: the store is shared)
-  await mark("amia/a-picture", { ...base, event: EV });
-  await mark("seth/b-picture", { ...base, event: EV });
-  await mark("liv/elsewhere", { ...base, event: "pica/another-night" });
-  await mark("noe/retired", { ...base, event: EV }, "retired");
-  await mark("pica/album-night-root", { ...base, event: EV });
-  await owner.query("UPDATE posts SET fields = fields || $2::jsonb WHERE id = $1", [EV, JSON.stringify({ completed: { act: 1, sparks: ["pica/album-night-root"], at: new Date(min(5121)).toISOString() } })]);   // the completion's own root
-  const read = async () => (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(-600)] })).event.evidence;
-  let ev = await read();
-  assert.equal(ev.complete, true);
-  assert.deepEqual(ev.rooms, [], "no conversation, no rooms — and still an album");
-  assert.deepEqual(ev.gallery.rooms, []);
-  assert.deepEqual(ev.gallery.sparks.map((s) => s.id), ["amia/a-picture", "seth/b-picture"], "the standing, directly named Sparks, in accepted order; never another event's, a retired one, or a completion root");
-  // a room-derived Spark and a dual match (named AND in the room) — once each
-  await act("say", "pica", 4980, 100, 200, "pica-house", { text: "Welcome!", place: "the cave" });
-  await act("say", "seth", 5010, 131, 200, "seth-house", { text: "Hello!", place: "the cave", reply_to: 1 });
-  ev = await read();
-  assert.equal(ev.rooms.length, 1);
-  const room = ev.rooms[0].id;
-  await mark("dee/room-only", { ...base, rooms: [room], circle: 1, circle_path: [1] });
-  await mark("fay/dual", { ...base, event: EV, rooms: [room], circle: 1, circle_path: [1] });
-  ev = await read();
-  assert.deepEqual(ev.gallery.sparks.map((s) => s.id), ["amia/a-picture", "dee/room-only", "fay/dual", "seth/b-picture"], "named and room-derived as one list in accepted order, the dual match once");
-  // unknown rooms stay unknown, even with Sparks naming the event
-  const lost = (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(6000)] })).event.evidence;
-  assert.equal(lost.room_history, "unavailable");
-  assert.equal(lost.gallery, null, "rooms that cannot be told: the gallery is unknown, not none");
+test("POS-1166 · the pass, handed the keep tick's verdict: a clone that is not the verified commit waits (exit 5), a red verdict refuses (exit 4); nothing signed", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  const lines = ledgerText(dir);
+  // the earlier test's event is still due (it waits for a green ledger); this town is green
+  assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined);
+  const quiet = [console.error, console.log]; console.error = () => {}; console.log = () => {};
+  try {
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "f".repeat(40)], ENV), 5, "another commit's verdict: wait a tick");
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "unverified"], ENV), 5, "no verdict: wait a tick");
+    assert.equal(await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "red"], ENV), 4);
+  } finally { [console.error, console.log] = quiet; }
+  assert.equal(ledgerText(dir), lines, "nothing signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined, "still due");
+});
+
+test("POS-1166 FIX · the pass goes on past a staked wait: every staked event due waits, a free event due is still taken in the same pass, then exit 5", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  const dir = townInABottle();
+  const lines = ledgerText(dir), head = git(dir, "rev-parse", "HEAD").trim();
+  const ended = new Date(Date.now() - 3_600_000), opened = new Date(Date.now() - 7_200_000);
+  const post = (id, title, fields) => owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', $2, '', 'wright', 'wright-house', NULL, 10, 20, $3, $4, 'announced', $5, 0, 1, 1)`, [id, title, opened, ended, JSON.stringify(fields)]);
+  // two staked events due, then a free one (the due order is the ends' order, and the free one ends last)
+  await post("wright/staked-one-of-two", "Staked one of two", { doors_open: opened.toISOString(), stake: { n: 20, by: "wright" } });
+  await post("wright/staked-two-of-two", "Staked two of two", { doors_open: opened.toISOString(), stake: { n: 20, by: "wright" } });
+  await owner.query("UPDATE posts SET ends = ends + interval '1 second' WHERE id = 'wright/staked-two-of-two'");
+  await post("wright/free-after-the-staked", "Free, after the staked", { doors_open: opened.toISOString() });
+  await owner.query("UPDATE posts SET ends = ends + interval '2 seconds' WHERE id = 'wright/free-after-the-staked'");
+  const said = [], told = [];
+  const quiet = [console.error, console.log]; console.error = (s) => said.push(String(s)); console.log = (s) => told.push(String(s));
+  let rc;
+  try {
+    rc = await main(["--town", dir, "--key", KEY_FILE, "--verified-head", "f".repeat(40), "--drafts-from", opened.toISOString()], ENV);
+  } finally { [console.error, console.log] = quiet; }
+  assert.equal(rc, 5, said.join("\n"));
+  const outs = told.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  // the pass printed one line per due row: both staked ones (and any earlier test's still-due staked event) waited
+  assert.ok(outs.filter((o) => o.error?.reason === "unverified-head").length >= 2, `both staked events waited: ${told.join("\n")}`);
+  // and the free one after them was still taken (completed or held by its own rules, with its id), never stopped by the wait
+  const free = outs.find((o) => o.event === "wright/free-after-the-staked");
+  assert.ok(free, `the free event after the staked waits was still taken in this pass: ${told.join("\n")}`);
+  assert.equal(free.error, undefined, JSON.stringify(free));
+  assert.ok(said.some((s) => /staked completion\(s\) wait for a verified head/.test(s)), said.join("\n"));
+  assert.equal(ledgerText(dir), lines, "nothing signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
+  for (const id of ["wright/staked-one-of-two", "wright/staked-two-of-two"]) assert.equal((await postRow(id)).fields.completed, undefined, `${id} still due`);
 });

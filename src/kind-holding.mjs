@@ -79,11 +79,24 @@ export function makeableKind(kind, view, { named = false } = {}) {
 // ── THE HOLDER ──────────────────────────────────────────────────────────────
 
 /**
+ * Is `className` a class whose marks the law lets hold? A thing, and a DOOR: WLD-253 (2026-11-25) "A door may hold
+ * (`the-town/door-holder`, with its capacity and its open), so a fed door still opens", and the 44 re-kinded doors kept
+ * their holder values (POS-1361: Little Bird's evidence bag and two rings). Door and thing are siblings under sited, so the
+ * check reads the declared class graph, a door's subclass included; it names no id. Holding is not portability: a
+ * door that holds is still no thing to pick up, carry or drop (usable-verbs keeps the whole-mark verbs to a thing).
+ */
+export function mayHold(className, view) {
+  if (className == null) return false;
+  const line = lineageOf(className, view.extendsOf);
+  return line.includes("thing") || line.includes("door");
+}
+
+/**
  * What a holder is by law. A resident (a handle, no "/"): holder, its class's
  * capacity (24, constitution), no `open` (a give to a resident follows the
  * general consent law). A mark: its class's `holder`, `capacity` and `open`,
  * the mark's own sovereign fields counting (holding-law § holdingOf). A mark
- * that names no thing class holds nothing.
+ * whose class is neither a thing nor a door (`mayHold`) holds nothing.
  */
 export function holderLawOf({ holder, mark = null, view }) {
   if (!String(holder).includes("/")) {
@@ -91,8 +104,7 @@ export function holderLawOf({ holder, mark = null, view }) {
     return { resident: true, holder: true, capacity: r.capacity, open: null, className: "resident" };
   }
   const className = markClassOf(mark);
-  const thing = className != null && lineageOf(className, view.extendsOf).includes("thing");
-  if (!thing) return { resident: false, holder: false, capacity: null, open: null, className };
+  if (!mayHold(className, view)) return { resident: false, holder: false, capacity: null, open: null, className };
   const h = holdingOf({ mark, className, classProperty: propertyOf(view) });
   return { resident: false, holder: h.holder === true, capacity: h.capacity, open: h.open !== false, accepts: h.accepts, keeps: h.keeps, accepts_shown: h.accepts_shown, className,
     // an own capacity outside its class's bounds is refused, never clamped (holding-law § holdingOf, O1 review-606)
@@ -169,12 +181,12 @@ export function portableMark(mark, classProperty) {
   const p = className == null ? null : classProperty(className, "portable") ?? null;
   const own = p?.tier === "sovereign" && mark?.portable !== undefined ? truth(mark.portable) : null;
   // #499's chest marks said portable on themselves, with no property behind them
-  const legacy = p == null ? truth(mark?.portable) : null; // POS-1260: the stored word "false" is not-portable, as the Boolean was
+  const legacy = p == null && typeof mark?.portable === "boolean" ? mark.portable : null;
   return own ?? legacy ?? truth(p?.value) ?? true;
 }
 
 /** The fields a holder's maker may send at the leave door; `holderWordOf` reads them. */
-export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "portable"]);
+export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "portable", "accepts"]);
 
 /**
  * THE HOLDER'S OWN WORD AT THE LEAVE DOOR (LOGOS v2, O2; review-610 S8; ruled
@@ -185,7 +197,9 @@ export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "porta
  * sovereign: a constitution property is the town's, and no instance writes it
  * (classes.md § What an instance writes). An own capacity outside its bounds is
  * refused with the holding law's own sentence (holding-law § holdingOf), never
- * clamped. Returns the fields the record carries, or null when none were sent.
+ * clamped. `accepts` (POS-1422) is the ids a holder takes in, sovereign on thing (the-town/thing-accepts), a list of
+ * mark-id strings and nothing else: judged as a list here, never coerced and never routed through `properties`.
+ * Returns the fields the record carries, or null when none were sent.
  */
 export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) {
   const sent = HOLDER_FIELDS.filter((f) => payload[f] !== undefined);
@@ -199,6 +213,13 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
     if (f === "capacity") {
       if (whole(payload.capacity) == null) throw bounce(422, "capacity is a whole number", `got ${JSON.stringify(payload.capacity)}`);
       out.capacity = whole(payload.capacity);
+    } else if (f === "accepts") {
+      const a = payload.accepts;
+      // the law's own list reader (holding-law § idList) takes an array of non-empty strings, and [] is its existing empty allow-list (a lock
+      // that takes nothing in), a different policy from an absent accepts (whatever its room allows): [] is kept, never dropped or refused
+      if (!Array.isArray(a) || !a.every((x) => typeof x === "string" && x !== ""))
+        throw bounce(422, "accepts is a list of mark ids", `got ${JSON.stringify(a)}: send an array of id strings, like ["<by>/<slug>"], or leave accepts off to take whatever its room allows`);
+      out.accepts = [...a];
     } else {
       if (truth(payload[f]) == null) throw bounce(422, `${f} is true or false`, `got ${JSON.stringify(payload[f])}`);
       out[f] = truth(payload[f]);
@@ -208,18 +229,10 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
   if (law.capacity_refused) throw bounce(422, law.capacity_refused, `leave capacity off for its class's ${holdingOf({ className: klass, classProperty }).capacity ?? "default"}`);
   if ((out.capacity !== undefined || out.open !== undefined) && !law.holder)
     throw bounce(422, "capacity and open belong to a holder", "add holder: true, or leave them off: a thing holds nothing unless its maker says so");
-  return wordsOf(out);
+  if (out.accepts !== undefined && !law.holder)
+    throw bounce(422, "accepts belongs to a holder", "add holder: true, or leave it off: a thing holds nothing unless its maker says so");
+  return out;
 }
-
-/**
- * CANON'S WORDS FOR THE THREE TRUTH FIELDS (POS-1260, WLD-258's office half). A mark file says `open: true` and the world's parser keeps the
- * word "true"; the office wrote the Boolean true into the claim, the act and the store, so a record and the file it becomes disagreed in type
- * (Worldkeeper 2026-11-26: three marks, eight fields). Judged above as Booleans, so every refusal and the holding law read what they always
- * read, then WRITTEN as the words, at the pen. A capacity stays the whole number it is. A word sent stays that word.
- */
-export const TRUTH_FIELDS = Object.freeze(["holder", "open", "portable"]);
-export const wordOfTruth = (b) => (b === true ? "true" : b === false ? "false" : b);
-const wordsOf = (fields) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, TRUTH_FIELDS.includes(k) ? wordOfTruth(v) : v]));
 
 /** Room left in a holder: its capacity less everything it holds (both maps, plus whole things). */
 export const roomIn = ({ capacity, fold, holder, things = 0, inFlight = 0 }) =>

@@ -149,7 +149,8 @@ function jobsIn(text) {
   return out;
 }
 const boxFile = (rel) => readFileSync(join(OFFICE, rel), "utf8");
-const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).map((j) => j.box));
+// POS-1309: a job with `land` also runs the unit's landstore guard, tools/stamp-land.mjs, before its catch-all commit
+const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).flatMap((j) => [j.box, ...(j.land ? ["tools/stamp-land.mjs"] : [])]));
 const diff = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test("the rehearsal's crossing runs every job postmark-ferry.service runs, and no other", () => {
@@ -183,9 +184,11 @@ test("the seal job skips, naming the uninstalled socket, and runs once the socke
   }
 });
 
-test("the rehearsal's tick runs every job the keep tick runs under its lock, and no other", () => {
+// POS-1166: the tick's mint is three parts now, the arrival (locked), the plan (off the lock) and the landing (locked again);
+// the census spans all three, from the first lock to the landing's own failure line, so a job moved off the lock still counts.
+test("the rehearsal's tick runs every job the keep tick runs from its arrival through its landing, and no other", () => {
   const keep = boxFile("deploy/office-keep.sh");
-  const from = keep.indexOf("flock -w 300 9"), to = keep.indexOf("mint catch-up FAILED");
+  const from = keep.indexOf("flock -w 300 9"), to = keep.indexOf("the town clone holds nothing of it");
   assert.ok(from > 0 && to > from, "the keep tick's locked section moved: re-anchor this census");
   const box = jobsIn(keep.slice(from, to));
   const mine = crossingJobs("keep");

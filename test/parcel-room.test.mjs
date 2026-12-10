@@ -35,7 +35,6 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node
 import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld, withWorldUnpinned, worldPinStopAnswerProblems } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { houseKeyCanon, parcelBurnsOf, houseFactsOf, houseFactsAt, parcelRoomNoteOf, parcelRoomQuote, parcelRoomOffer, parcelRoomOfferNow, roomPastResidentsHeadsUp, buyParcelRoomViaOffice } from "../src/parcel-room.mjs";
 import { foldHouseholds } from "../src/world-snapshot.mjs";
@@ -586,27 +585,8 @@ function worldRepo(steps) {
     g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", `step ${i}`);
     if (tag) g("tag", tag);
   }
-  pinFixtureWorld(repo);   // POS-1078: each stand-in World is one the office has pinned, at its own HEAD
   return repo;
 }
-
-// POS-1078 · THE WORLD PIN AT THE MONEY GATE (the parcel room's one unpinned case). LAW (POS-994 /b, for the World's
-// marks-fold and consent by POS-1078 /a /c): "a mismatch stops that part by name". Over a blessing the office has NOT pinned,
-// the purchase and its preview answer the office's own words under 503 world-pin-mismatch (never "not yet open", which would
-// say the law is not blessed), burn nothing, and leak no path or raw sentence (the leak test).
-test("POS-1078 · over a World the office has not pinned, the purchase and its preview answer 503 world-pin-mismatch, and nothing burns", async () => {
-  const town = standInTown();
-  const world = worldRepo([{ law: true, tag: "settlement/S1" }]);
-  try {
-    const before = readFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
-    const [buy, look] = await withWorldUnpinned(() => withExecEnv(town, {}, async () => [
-      await buyParcelRoomViaOffice(town, { from: "ash" }, KEY3, { worldClone: world, date: "2026-11-03" }),
-      await buyParcelRoomViaOffice(town, { from: "ash", preview: true }, KEY3, { worldClone: world, date: "2026-11-03" }),
-    ]));
-    assert.equal(readFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "utf8"), before, `nothing burned; it answered: ${JSON.stringify(buy)}`);
-    for (const r of [buy, look]) assert.deepEqual(worldPinStopAnswerProblems(r, { folders: [world, town] }), [], JSON.stringify(r).slice(0, 600));
-  } finally { rmSync(town, { recursive: true, force: true }); rmSync(world, { recursive: true, force: true }); }
-});
 
 test("11 · F2: the law merged to main but not blessed: the purchase and its preview refuse not-yet-open, and nothing burns", async () => {
   const town = standInTown();
@@ -683,7 +663,6 @@ test("11 · N1: a blessing whose engine can't be materialised refuses rather tha
 const LONE_BURN = "- 2026-11-03 · ash → BURN · 50 · for: parcel:2/hh:the-rowan";
 
 test("12 · the act past the residents: the burn goes through once, and the answer carries the heads-up (POS-849)", async () => {
-  pinFixtureWorld(LAW_WORLD);   // POS-1078: the tests above pinned their own Worlds
   const town = standInTown({ residents: ["ash"] });
   try {
     const r = await withExecEnv(town, {}, () => buyParcelRoomViaOffice(town, { from: "ash" }, KEY3, { worldClone: LAW_WORLD, date: "2026-11-03" }));
@@ -695,7 +674,6 @@ test("12 · the act past the residents: the burn goes through once, and the answ
 });
 
 test("12 · control: a house with a resident for the room buys it with no heads-up, on the same door and the same exec", async () => {
-  pinFixtureWorld(LAW_WORLD);   // POS-1078: the tests above pinned their own Worlds
   const town = standInTown(); // ash, birch, cedar
   try {
     const r = await withExecEnv(town, {}, () => buyParcelRoomViaOffice(town, { from: "ash" }, KEY3, { worldClone: LAW_WORLD, date: "2026-11-03" }));

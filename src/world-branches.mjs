@@ -26,7 +26,6 @@ import { createHash } from "node:crypto";
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
 import { ENGINE_CHECKOUTS, ownedRoot, pinEntry, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the cache prunes itself
-import { WorldPinMismatch, gitEnvNoReplace, importWorldTool, importWorldToolAt, importWorldToolAtHead, isWorldPinStop, logWorldPinStop, worldCommitOf, worldToolAtHeadSaid } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 
 const HOUSEHOLD_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const viewCache = new Map();
@@ -487,29 +486,6 @@ function blessedUncached(repo) {
 /** The READ tier's ref: the newest blessing, or main when there is none (see `blessed`). */
 export function blessedRef(repo) { return blessed(repo).ref; }
 
-// THE BLESSING, HELD TO ITS OWN REF WITH REPLACEMENTS OFF (POS-1078; Truey's R1 on #1281). `blessed()` peels the settlement tag
-// through `for-each-ref %(*objectname)`, which reads through refs/replace: a replace ref on the TAG OBJECT would make its sha a
-// commit the tag does not name (a pin-equal P standing in for a later, differing X), and the at rule, handed that sha, would hold
-// the folder to P's own blobs and run it as the blessing. So every caller that hands the at rule `blessed().sha` asks this first:
-// the ref's commit resolved with replacements off must BE that sha, or the step stops by name. A match is kept per (repo, ref,
-// sha); a mismatch is asked again every time.
-const BLESSING_HELD = new Set();
-export function blessedHeld(repo) {
-  const b = blessed(repo);
-  const key = `${repo}\0${b.ref}\0${b.sha}`;
-  if (BLESSING_HELD.has(key)) return b;
-  const real = worldCommitOf(repo, b.ref);
-  if (real !== b.sha) {
-    const e = new WorldPinMismatch({ file: b.ref, world: String(repo),
-      reason: `the blessing names ${real ?? "no commit git can read"} with replacements off, and ${b.sha} through refs/replace` });
-    logWorldPinStop(e);   // said by name here, whatever the caller does next (a fail-closed gate included)
-    throw e;
-  }
-  if (BLESSING_HELD.size >= 512) BLESSING_HELD.delete(BLESSING_HELD.values().next().value);
-  BLESSING_HELD.add(key);
-  return b;
-}
-
 /** The READ tier's sha — what the store must be hydrated at to be fresh. */
 export function blessedSha(repo) { return blessed(repo).sha; }
 
@@ -531,23 +507,6 @@ export function blessedSha(repo) { return blessed(repo).sha; }
 // imports inside the modules keep working because the whole subtree is written
 // out together — which is why this copies a DIRECTORY rather than one file.
 const ENGINE_CACHE = join(tmpdir(), "postmark-engine");
-// A FULL SHA PEELS TO THE SAME COMMIT FOREVER (POS-1078, Jetto's review: the at rule's hot reads materialise by sha on every
-// call), so its answer is kept per (repository, sha); any other ref moves and is asked every time, and a failure is never kept.
-const PEELED = new Map();
-function peeledCommit(repo, ref) {
-  const key = /^[0-9a-f]{40}$/.test(String(ref)) ? `${repo}\0${ref}` : null;
-  if (key && PEELED.has(key)) return PEELED.get(key);
-  // WHAT IS AND IS NOT REPLACEMENT-FREE (POS-1078; Rivet's P2a, Truey's R1). This peel is a plain question, read THROUGH
-  // refs/replace, so the refresher can answer it from memory (world-refresher.mjs); so is `blessed()`'s for-each-ref peel. Every
-  // other read the World pins rest on runs with replacements off: the content reads below (ls-tree, cat-file, show), every git
-  // call in world-tool.mjs and tools/world-pins.mjs, and § blessedHeld's ref read. A replace ref read through here is caught
-  // downstream: a caller that hands the at rule a REF has it re-resolved with replacements off, and the folder held to that real
-  // commit's blobs (world-tool.mjs § worldToolAt); a caller that hands it `blessed().sha` asks § blessedHeld first, which stops
-  // when the ref's real commit is not that sha.
-  const sha = git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
-  if (key) { if (PEELED.size >= 512) PEELED.delete(PEELED.keys().next().value); PEELED.set(key, sha); }
-  return sha;
-}
 export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // ^{commit}: a settlement tag is an ANNOTATED tag object, and a cache keyed on
   // the tag object rather than the commit it blesses would be keyed on a thing
@@ -556,7 +515,7 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // from git's own ref file (refShaFromDisk, the w39.14 relief) with no process;
   // a tag still asks git, because a cache key must be the PEELED commit.
   const onDisk = /^refs\/(heads|remotes)\//.test(ref) ? refShaFromDisk(repo, ref) : undefined;
-  const sha = onDisk || peeledCommit(repo, ref);
+  const sha = onDisk || git(repo, ["rev-parse", `${ref}^{commit}`]).trim();
   // THE PRUNABLE AREA IS A VERSIONED SUBFOLDER OF THE EXISTING ROOT (POS-989, lead review of d995401f): same sha/subdir keys, one
   // level down (`<cacheRoot>/lease-v1/<key>`). An older helper (a staged or one-shot process on the same host's tmp) reads
   // `<cacheRoot>/<key>` with no lease, so those paths are never read, copied or pruned here: only entries this code made, and
@@ -571,8 +530,7 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
   // (engineDirAt's existing fallback then takes its working tree, as for any failed materialisation).
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!existsSync(stamp)) {
-      // POS-1078 (Rivet's P2a): a materialised tree is the commit's REAL bytes, never a replace ref's
-      const listing = git(repo, ["ls-tree", "-r", "--name-only", "-z", sha, "--", subdir], { env: gitEnvNoReplace() });
+      const listing = git(repo, ["ls-tree", "-r", "--name-only", "-z", sha, "--", subdir]);
       const files = listing.split("\0").filter(Boolean);
       if (!files.length) throw new Error(`no files under ${subdir} at ${ref}`);
       for (const [rel, bytes] of blobsAt(repo, sha, files)) {
@@ -598,10 +556,9 @@ export function materializeAtRef(repo, ref, subdir, cacheRoot = ENGINE_CACHE) {
 // pen connections their transactions held went idle until Postgres ended them. `git cat-file --batch` streams every blob of the list through one child: the
 // same bytes, two forks in all (this and the listing). A path git cannot name on one line of that input (a newline in it) takes the per-file route.
 function blobsAt(repo, sha, files) {
-  if (files.some((rel) => /[\r\n]/.test(rel))) return files.map((rel) => [rel, git(repo, ["show", `${sha}:${rel}`], { encoding: "buffer", env: gitEnvNoReplace() })]);
+  if (files.some((rel) => /[\r\n]/.test(rel))) return files.map((rel) => [rel, git(repo, ["show", `${sha}:${rel}`], { encoding: "buffer" })]);
   const out = execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
     input: files.map((rel) => `${sha}:${rel}`).join("\n") + "\n", stdio: ["pipe", "pipe", "pipe"], maxBuffer: GIT_MAX_BUFFER,
-    env: gitEnvNoReplace(),   // POS-1078 (Rivet's P2a): replacements off
   });
   const got = [];
   let pos = 0;
@@ -654,30 +611,6 @@ export function engineDirAt(repo) {
 
 /** Import one engine module from the newest blessing (engineDirAt). */
 export const importEngineAt = (repo, file) => import(pathToFileURL(join(engineDirAt(repo), "tools", file)).href);
-
-/**
- * marks-fold.mjs or consent.mjs FROM THE NEWEST BLESSING, UNDER THE AT RULE (POS-1078 /a /c; src/world-tool.mjs): the
- * blessing's sha, materialised by that sha (so the folder is that commit), runs its own code inside the pins' history and
- * the pinned copy after it, and a copy that differs stops by name. Where engineDirAt would fall back to the tree (a
- * blessing that cannot be materialised), the tree runs under the rule at its HEAD; a folder that is not a git repository
- * (a test's stub engine) has no commit, and is checked against the pins as a folder.
- */
-export async function importBlessedWorldTool(repo, file) {
-  const root = String(repo);
-  if (!existsSync(join(root, ".git"))) return importWorldTool(root, file);
-  let dir, sha;
-  try { sha = blessedHeld(root).sha; dir = materializeAtRef(root, sha, "tools"); }
-  catch (e) {
-    // a blessing that is not its own ref's commit (Truey's R1) stops by name; it never falls back to the tree
-    if (isWorldPinStop(e)) { logWorldPinStop(e); throw e; }
-    if (!engineFallbackSaid.has(root)) {
-      engineFallbackSaid.add(root);
-      console.error(`[world] engine at the blessing could not be materialised for ${root} (${String(e?.message ?? e).slice(0, 120)}) — falling back to its working tree, under the World pins' rule at its HEAD`);
-    }
-    return importWorldToolAtHead(root, file, { materialize: materializeAtRef });   // Truey's F4: HEAD's bytes by sha, not the live tree
-  }
-  return importWorldToolAt(dir, sha, file, { gitRepo: root });
-}
 
 // IS THIS PATH IN THE TREE AT THIS REF? `true` / `false`, or `null` when the
 // ref itself cannot be resolved: a question this clone could not ask is not a
@@ -959,13 +892,7 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
     const prev = existsSync(prevPath) ? JSON.parse(readFileSync(prevPath, "utf8")) : null;
     const stakesPath = join(dir, "settled-stakes.json");
     writeFileSync(stakesPath, JSON.stringify(stakes ?? settledStakes(prev)));
-    // POS-1078 /a: the clone's working marks-fold (the code this forecast ran before) under the at rule at the clone's
-    // HEAD (src/world-tool.mjs): inside the pins' history, the clone's own; after it, the pinned copy, or a stop by name.
-    // The pinned copy is safe as a child because every path is named below and --no-write is passed: its own folder (its
-    // ROOT) is never read or written.
-    // Truey's F4: inside the pins' history the child runs HEAD's marks-fold materialised by sha, the bytes the check held,
-    // never the live tree a draft checkout can change before the child starts (the forecast takes no lock)
-    const fold = worldToolAtHeadSaid(repo, "marks-fold.mjs", { materialize: materializeAtRef });
+    const fold = join(repo, "tools", "marks-fold.mjs");
     const args = [
       fold,
       "--marks-dir", join(dir, "WORLD", "marks"),

@@ -31,7 +31,6 @@ import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const repo = tempDir("postmark-proposed-world-");
 const town = tempDir("postmark-proposed-town-");
@@ -159,7 +158,6 @@ const PENDING_BOOK = [...SETTLED_BOOK, { tick: 0, holder: "dot", mark: PEAK, n: 
 
 writeBook(PENDING_BOOK);
 process.env.WORLD_CLONE = repo;
-pinFixtureWorld(repo);
 process.env.TOWN_CLONE = town;
 const { worldStakeRead } = await import("../src/world-stake.mjs");
 const { foldedStateAtRef } = await import("../src/world-branches.mjs");

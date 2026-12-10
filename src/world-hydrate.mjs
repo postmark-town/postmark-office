@@ -53,8 +53,7 @@ import {
   git, materializeWorldAtSha, geometryIndex, graphFromTables,
 } from "./world-store.mjs";
 import { createGraphRows, graphTablesOf, graphCounts, writeRowsFile } from "./world-graph-rows.mjs";
-import { blessedHeld } from "./world-branches.mjs";
-import { importWorldToolAt, isWorldPinStop, logWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
+import { blessed } from "./world-branches.mjs";
 import { readReleaseStamp } from "./release.mjs";
 import { classFieldOf, classNodeNameOf, dialsOfClassNode, kindFieldOf, standingOf } from "./world-grants.mjs"; // the kind rung: one answer for both forms (LOGOS v2, O1)
 import { truth, whole } from "./holding-law.mjs"; // a record's true/false and whole number, in the spellings the parser leaves them
@@ -80,11 +79,10 @@ const ROWS_OUT = argOf("--rows-out", null);
 // Resolved ONCE here and passed down as a sha, because `blessed` is a law that
 // is deliberately not memoised and the gates below would otherwise ask twice.
 let BLESSED = null;
-let BLESSING_STOP = null;   // POS-1078 (Truey's R1): a blessing whose sha is not its own ref's commit with replacements off
 const REF = (() => {
   if (REF_ARG !== "blessed") return REF_ARG;
-  try { BLESSED = blessedHeld(WORLD); }
-  catch (e) { if (isWorldPinStop(e)) { logWorldPinStop(e); BLESSING_STOP = e; } return "blessed"; }   // the gates below name the failure
+  try { BLESSED = blessed(WORLD); }
+  catch (e) { return "blessed"; }   // the world-git gate names the failure below
   return BLESSED.sha;
 })();
 
@@ -104,8 +102,6 @@ const gateRefuse = (gate, input, detail) => { GATES.push({ gate, input, status: 
 // deletes a good index and then discovers it cannot build a new one has turned
 // a refusal into an outage.
 const requiredGates = () => {
-  // the blessing the World pins could not hold (Truey's R1): the world-tools gate refuses it by name, before anything is read
-  if (BLESSING_STOP) gateRefuse("world-tools", WORLD, `the blessing ${BLESSING_STOP.file} could not be held to its own ref's commit (the [world-tool] line above names both)`);
   if (!existsSync(join(WORLD, "WORLD", "marks")))
     gateRefuse("world-clone", WORLD, `not a world checkout — no WORLD/marks under ${WORLD}`);
   gatePresent("world-clone", WORLD, "WORLD/marks present");
@@ -189,9 +185,7 @@ const TOOLS_DIR = join(TREE, "tools");
 // index read the tree by one set of rules or they are indexing different worlds.
 let fold, geom;
 try {
-  // POS-1078 /a /c: the tree's marks-fold under the World pins' at rule at worldSha (src/world-tool.mjs); a copy that differs
-  // refuses this gate by name below (the World's sentence: "is not the copy the office pinned … this step stops").
-  fold = await importWorldToolAt(TREE, worldSha, "marks-fold.mjs", { gitRepo: WORLD });
+  fold = await import(pathToFileURL(join(TOOLS_DIR, "marks-fold.mjs")));
   geom = await import(pathToFileURL(join(TOOLS_DIR, "geometry.mjs")));
 } catch (e) {
   console.error(`\nGATE REFUSED world-tools — cannot import the world's own fold at ${worldSha.slice(0, 12)} (${String(e.message).split("\n")[0]})`);

@@ -52,6 +52,7 @@ import { makePool } from "./registry-pool-stub.mjs";
 import { __setPoolForTest } from "../src/world2-acts.mjs";
 import { requestResidency, REGISTRY_PATH, PINS_PATH, serializeRegistry, serializePins } from "../src/residency.mjs";
 import { bindUnderLock } from "../src/join-bind.mjs";
+import { LANDED_UNRECORDED, landedNotRecorded, unrecordedOf } from "../src/stamp-lines.mjs";
 import { rowsFromRegistry } from "../src/registry-rows.mjs";
 import { pendingRows, appendTownJournal } from "../src/town-journal.mjs";
 import { planTownDrain } from "../src/town-drain.mjs";
@@ -206,6 +207,29 @@ test('2a · FINDING 3: a bind that lands inside the bound answers the base\'s wh
     assert.match(out.commit, /^[0-9a-f]{7,40}$/);
     assert.equal(JSON.stringify(out), JSON.stringify(expected), "the whole door answer, keys and order");
     assert.equal(git(clone, "rev-parse", "HEAD").startsWith(out.commit.slice(0, 7)), true);
+  });
+});
+
+test("2a' · POS-1309: a bind that LANDED and was not recorded by the store answers the admission with the landing's `unrecorded`, never dropped, never a refusal", async () => {
+  await withTown(async ({ clone }) => {
+    // the real locked writer lands the resident; its landing then carries the window's outcome, as the stamped seam answers it
+    // (stamp-lines.mjs § landedNotRecorded → landStampedTold → join-bind's landing)
+    const g = { binds: 0 };
+    g.bind = async (payload, { clone: c }) => {
+      g.binds += 1;
+      const landed = await bindUnderLock({ ...payload, clone: c, db, date: "2026-11-16" });
+      return { ...landed, unrecorded: unrecordedOf(landedNotRecorded(landed.commit, new Error("invented COMMIT failure"), () => {})) };
+    };
+    const out = await ask({ handle: "tulip", card: "Second agent of this house." }, HOUSE_KEY, { clone, bind: g.bind, bindWaitMs: 20_000 });
+    assert.equal(out.error, undefined, `an admission, not a refusal: ${JSON.stringify(out)}`);
+    assert.equal(out.admitted, "tulip");
+    assert.match(out.commit, /^[0-9a-f]{7,40}$/);
+    assert.deepEqual(Object.keys(out.unrecorded ?? {}).sort(), ["code", "commit", "defect", "hint"], "the safe fields only");
+    assert.deepEqual([out.unrecorded.code, out.unrecorded.commit], [LANDED_UNRECORDED, out.commit]);
+    assert.match(out.unrecorded.hint, /do NOT retry/);
+    assert.doesNotMatch(JSON.stringify(out), /invented COMMIT failure/, "the store's cause is the journal's, never the answer's");
+    assert.equal(stands(clone, "tulip"), true, "the resident landed");
+    assert.equal(g.binds, 1);
   });
 });
 
@@ -385,7 +409,7 @@ test('5c · WIRING: no door hands requestResidency the town log (the apex, the f
 
 test('6a · the contract: request_residency takes the nonce for the apex and POST /residency alike, and still names a stranger field', () => {
   assert.deepEqual([...DOOR_FIELDS.request_residency], ["nonce"]);
-  const declared = { handle: {}, full_address: {} }; // POS-1237: the field is full_address; `card` below is read as it (one-contract.mjs § FIELD_ALIASES)
+  const declared = { handle: {}, card: {} };
   const ok = judgeActFields({ tool: "request_residency", declared, fields: { handle: "a", card: "b", nonce: "n" }, exempt: ["handle"] });
   assert.equal(ok.bounce, undefined);
   assert.equal(ok.fields.nonce, "n");

@@ -25,7 +25,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import { pathToFileURL } from "node:url";
 import { copyEngineFiles } from "./helpers/engine-closure.mjs";
 
@@ -103,7 +102,6 @@ git("init", "-q", "-b", "main");
 git("add", "-A"); git("-c", "user.name=WLD-38 falsifier", "-c", "user.email=test@postmark.town", "commit", "-qm", "a bottled world with a synthetic Mists season");
 
 process.env.WORLD_CLONE = repo;
-pinFixtureWorld(repo);
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_DYNAMIC_DB = join(scratch, "dynamic.db");
 process.env.W2_GUARDS = ""; process.env.W2_PEN = ""; process.env.TOWN_PUSH = "";

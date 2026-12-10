@@ -64,11 +64,11 @@ import { worldFreezeBounce } from "./freeze.mjs";
 import { readAttachments, declareAttachment } from "./dynamic-entities.mjs";
 import { holdEdgeOnActs } from "./hold-edge.mjs";
 import { IN_READ_WORKER } from "./read-workers.mjs";
-import { classDials, classProperty } from "./world-classes.mjs";
+import { classDials, classProperty, classExtendsOf } from "./world-classes.mjs";
 import { holdingOf } from "./holding-law.mjs"; // the resident's capacity, read from the class tree (LOGOS v2, O1)
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
-import { markClassOf, kindFieldOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
+import { markClassOf, kindFieldOf, lineageOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { heldBy } from "./held.mjs"; // POS-688: a held thing is published but unplaced
 
 /** The thing class's own params, read from the record every time (never cached here). */
@@ -757,11 +757,15 @@ export function latestDrop(rows, thingId) {
 export const COMMONS_MIN_STAKE = 1;
 
 /** The docket's amend filed from THIS drop (pending or locked), or null. PURE. */
-export function setDownAmendOf(amends, thingId, dropSeq) {
+function findSetDownAmend(amends, thingId, dropSeq) {
   if (!Array.isArray(amends) || dropSeq == null) return null;
-  const hit = amends.find((a) => (a.thing == null || String(a.thing) === String(thingId))
-    && String(a.act_id) === String(dropSeq) && (a.status === "pending" || a.status === "locked"));
-  return hit ? { act_id: String(hit.act_id), status: hit.status } : null;
+  return amends.find((a) => (a.thing == null || String(a.thing) === String(thingId))
+    && String(a.act_id) === String(dropSeq) && (a.status === "pending" || a.status === "locked")) ?? null;
+}
+
+export function setDownAmendOf(amends, thingId, dropSeq) {
+  const row = findSetDownAmend(amends, thingId, dropSeq);
+  return row ? { act_id: String(row.act_id), status: row.status } : null;
 }
 
 /** The author's one call that moves a set-down mark to where it stands, as a preview. PURE. */
@@ -782,14 +786,16 @@ export function amendCallFor(thingId, at) {
  * `declareHolding` takes for `rows`, and for the same reason.
  *
  * `amends` are the docket's set-down amends (`world2-guards.mjs §
- * standsRowsFromStore`): `{ thing, act_id, status }`, pending or locked.
+ * setDownAmendRows`): `{ thing, act_id, status, window_id }`, pending or locked.
  * Null is "not read", and the read then promises no move (POS-451).
+ * The ground read supplies `acceptedAmendsOf` to look up only cross-house
+ * accepted drops. `settledWindowOf` is needed only for a locked amend.
  * `escrowOf(id)` answers the escrow behind a mark (the stake read), asked only
  * for an accepted stranger's set-down with no amend on the docket.
  */
 export async function whereThingStands(thingId, {
   attachments = null, journal = null, fold = null, standpointOf = null, centreOf = null, householdOf = null, stances = [],
-  amends = null, escrowOf = null,
+  amends = null, acceptedAmendsOf = null, settledWindowOf = null, escrowOf = null,
 } = {}) {
   const id = String(thingId);
   if (attachments == null) return { where: null, source: "unreadable", says: "the office could not read the holding record — this is not an answer about where it stands" };
@@ -874,17 +880,30 @@ export async function whereThingStands(thingId, {
           // author's household's an amend with no escrow behind it is the
           // author's PRIVATE DRAFT, and a draft never publishes until it is put
           // forward. Wildcat's two charms read "canon follows" for days at ✦0.
-          // So the promise rides an amend from this drop on the docket (pending
-          // or locked); without one the read says where canon stays and what
+          // The promise needs a pending amend or a locked amend whose window
+          // is still open. Without a filing the read says where canon stays and what
           // puts a draft forward: a stake on the mark (`promoteDraftOnStake`).
           // It never says a draft exists: the amend door may have refused.
           const accepted = { ...base, accepted: true, accepted_by: answer.by, canon_at: foldAt };
-          const filed = setDownAmendOf(amends, id, drop.seq);
-          if (filed)
-            return { ...accepted, amend: filed,
-              says: `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house; canon follows when ${madeBy}'s amend publishes at a crossing` };
           const lead = `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house`;
-          if (amends == null)
+          const docket = acceptedAmendsOf ? await acceptedAmendsOf(id) : amends;
+          const row = findSetDownAmend(docket, id, drop.seq);
+          if (row) {
+            const amend = { act_id: String(row.act_id), status: row.status };
+            if (row.status === "locked") {
+              const settledWindow = await settledWindowOf?.();
+              if (settledWindow == null || !Number.isFinite(Number(settledWindow))
+                  || row.window_id == null || !Number.isFinite(Number(row.window_id)))
+                return { ...accepted, amend,
+                  says: `${lead}; whether the amend has printed could not be read here` };
+              if (Number(row.window_id) <= Number(settledWindow))
+                return { ...accepted, amend,
+                  says: `${lead}; the amend has printed, canon has it at ${canonText}, and it stands at ${placeText(at)}` };
+            }
+            return { ...accepted, amend,
+              says: `${lead}; canon follows when ${madeBy}'s amend publishes at a crossing` };
+          }
+          if (docket == null)
             return { ...accepted, amend: null,
               says: `${lead}; the docket could not be read here, so whether ${madeBy}'s amend can publish is not known — canon has it at ${canonText}` };
           const escrow = typeof escrowOf === "function" ? await Promise.resolve(escrowOf(id)).catch(() => null) : null;
@@ -1223,10 +1242,6 @@ export function setDownAmend({ thing, mark, stood, actor, actId = null, writtenA
   const setDown = { act_id: actId == null ? null : String(actId), by: String(actor), at, written_at: writtenAt ?? null };
   const payload = { by: madeBy, slug, amend: true, at };
   for (const k of AMEND_CARRIES) if (mark[k] !== undefined && mark[k] !== null) payload[k] = mark[k];
-  // POS-1260: a record stores portable as canon's WORD, but a chest's door takes it only as a Boolean (world.mjs § the chest grammar: the public
-  // input stays strict). This payload is the door's INPUT, so it speaks the input's grammar: the two words become the Booleans they spell, for a
-  // chest only (a thing's door takes the words). Any other value is carried as it stands and refused as before, never guessed into a Boolean.
-  if (String(mark.class ?? mark.kind) === "chest" && (payload.portable === "true" || payload.portable === "false")) payload.portable = payload.portable === "true";
   return { payload, setDown };
 }
 
@@ -1699,6 +1714,14 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       // "classless"; only the sited kind, only the take, before any holding act is written. Classed things (portable or not) and other kinds are untouched.
       if (m && kindFieldOf(m) === "sited" && markClassOf(m) == null)
         throw bounce(409, `${args.thing} is a fixed piece, not a thing`, "a sited mark with no class is part of what its maker built, so it stays where it stands and stays theirs: it is not taken. Nothing was recorded.");
+      // A DOOR IS NOT PICKED UP (POS-1364; Darko, POS-1364/b: "Yes, the Office refusal"; Wright: "the Office's pick-up act refuses to take a door
+      // whole, whatever its record says, read by declared class (a door subclass included) and naming no id"). LOGOS gives carrying to a thing
+      // (`portable` is thing's sovereign property, default true) and declares none on door, a sibling of thing under sited; the World's own
+      // lint holds only a thing (mark-lint § carriable). This executor read a door's absent `portable` as the thing default and took it whole. The veto
+      // is by the declared class's lineage, before the `portable` read, so no record can say otherwise; it takes no holder's contents (that is the
+      // `from:` route, untouched) and a classless or classed non-door mark is as it was.
+      if (m && markClassOf(m) != null && lineageOf(markClassOf(m), classExtendsOf()).includes("door"))
+        throw bounce(409, `${args.thing} is a door, not a thing`, "a door is part of what its maker built, so it stays where it stands: it is not picked up or carried; if it holds things, take from it instead: world { do: \"take\", args: { from: \"" + args.thing + "\" } }. Nothing was recorded.");
       // FROM THE thing/portable PROPERTY (sovereign, default true), for any thing (LOGOS v2, O2; review-610 B2)
       if (m && !(await import("./kind-holding.mjs")).portableMark(m, classProperty))
         throw bounce(409, `${args.thing} is fixed where it stands`, "its maker made it portable: false, so it is not carried; if it holds things, take from it instead: world { do: \"take\", args: { from: \"" + args.thing + "\" } }. Nothing was recorded.");

@@ -63,7 +63,7 @@ import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { HANDLE_RE, joinBranch, houseForName, houseForAccount, planRegistryJoin, ghFetch } from "./residency.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } from "./ceremony.mjs";
 import { planHouseKey, planHouseKeyBeforeSigning, appendHouseKey, houseKeyBounce, registryWith } from "./house-key.mjs";
-import { penCommit, landOrRefuse } from "./write.mjs";
+import { landStampedTold } from "./stamp-lines.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
 import { holdsHand, REGISTRAR_HANDS } from "./named-hand.mjs";
 import { refuse } from "./fault-words.mjs"; // a refusal from SETTLE_REFUSALS, as the error the door sends
@@ -389,11 +389,16 @@ export async function joinOfMergedPR(pen, pr) {
   return { pr: pr.number, ...found, cardLogin };
 }
 
-// A line of the card's frontmatter, read from its frontmatter only.
-function cardField(text, field) {
+// A line of the card's frontmatter, read from its frontmatter only. The value is read the way the town's shared parser reads it (postmark
+// tools/envelope.mjs): ONE matching pair of surrounding quotes, single or double, is removed and nothing inside them is touched, so a hand-written
+// `household: "Name"` gives `Name` and not the quote marks as part of the name (POS-1304). Not a YAML reading: an unmatched or mismatched
+// quote, a lone quote and a second pair are left exactly as written.
+export function cardField(text, field) {
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text ?? ""));
   const m = fm && new RegExp(`^${field}:[ \\t]*(.*)$`, "m").exec(fm[1]);
-  return m ? m[1].trim() : null;
+  if (!m) return null;
+  const v = m[1].trim();
+  return v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.at(-1) === v[0] ? v.slice(1, -1) : v;
 }
 const cardHousehold = (text) => cardField(text, "household");
 const cardGithub = (text) => cardField(text, "github")?.replace(/^@/, "") || null;
@@ -516,9 +521,14 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
     ...(adopt ? { adopt } : {}),
   });
   const ledger = appendHouseKey(clone, keyed?.signed);
-  const commit = landOrRefuse(() => penCommit(clone, [...paths, ...(ledger ? [ledger] : [])],
-    `address: ${h} settled · bound to ${slug} at the merge of #${pr} (via postmark-office, settle-join)`));
-  if (commit?.error) return commit;
+  // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped), from
+  // the door and from the keep tick's settle pass alike.
+  // Git landed and the store did not record: the settle happened (no retry is invited), and the answer says `unrecorded`.
+  const landing = await landStampedTold(clone, [...paths, ...(ledger ? [ledger] : [])],
+    `address: ${h} settled · bound to ${slug} at the merge of #${pr} (via postmark-office, settle-join)`, { env });
+  if (landing?.error) return landing;
+  const unrecorded = landing?.unrecorded ?? null;
+  const commit = unrecorded ? unrecorded.commit : landing;
   const name = founded ?? registry.households[slug]?.name ?? slug;
   return {
     settled: true,
@@ -528,6 +538,7 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
     house: { slug, name },
     pr,
     commit,
+    ...(unrecorded ? { unrecorded } : {}),
     registry: joined.registry,
     note: `${h} is bound to @${ghLogin} (id ${ghId}) and is a resident of ${name}; both files are re-rendered from the record`,
   };

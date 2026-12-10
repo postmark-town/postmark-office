@@ -52,11 +52,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { deriveSeed } from "./seed-import.mjs";
 import { deriveEscrow } from "./escrow-ingest.mjs";
 import { stakesFromStore } from "./fold-input.mjs";
 import { rowsFromRegistry } from "../../src/registry-rows.mjs";
 import { canonicalJson, foldDifference } from "../../src/world-snapshot.mjs";
+import { materializeAtRef } from "../../src/world-branches.mjs";
 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 }).trim();
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -194,12 +196,7 @@ export async function deriveTag({ W: base, T: townBase, townRepo, number, scratc
 }
 
 /** The reads of one tag: its marks, the register at the ledger position, and the fold's proof. */
-export async function readTag({ W, T, base, tag_sha, town_sha }) {
-  // POS-1078 /c: the tag's engine under the World pins' at rule (world-settlement.mjs § lawEngineAt), FIRST: a tag inside the
-  // pins' history (every backfilled one so far) runs its own code at its own sha, held to git's blobs, as before; a later tag
-  // whose closure differs stops by name before anything of this tag is read (Truey's F2 on #1281 drives this line).
-  const { lawEngineAt } = await import("../../src/world-settlement.mjs");
-  const mf = (await lawEngineAt(base, tag_sha)).engine;
+async function readTag({ W, T, base, tag_sha, town_sha }) {
   // The seed's window is not the snapshot's: S1–S26 predate STATE/log, so no
   // town clock exists to read, and no canonical row carries a window id.
   const seed = await deriveSeed({ worldRepo: W, lawSha: tag_sha, townSha: town_sha, window: { id: 0, receipts: null } });
@@ -215,7 +212,9 @@ export async function readTag({ W, T, base, tag_sha, town_sha }) {
     } catch (e) { register_note = `the registry at ${town_sha.slice(0, 12)} has no row shape today: ${String(e.message).slice(0, 160)}`; }
   } else register_note = `the town at ${town_sha.slice(0, 12)} has no tools/households.json`;
 
-  // The proof: the tag's own engine (`mf`, loaded at the top under the World pins) over the tag's own inputs, stakes replayed.
+  // The proof: the tag's own engine over the tag's own inputs, stakes replayed.
+  const tools = materializeAtRef(base, tag_sha, "tools");
+  const mf = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
   const read = (p) => (existsSync(join(W, p)) ? JSON.parse(readFileSync(join(W, p), "utf8")) : null);
   let stakes = [], stakes_note = null;
   try {

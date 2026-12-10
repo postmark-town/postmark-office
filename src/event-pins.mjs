@@ -45,8 +45,14 @@ export function untilText(ends, now) {
   return ms(ends) - now <= 86_400_000 ? `${iso.slice(11, 16)}Z` : `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
 }
 
-/** "21:40Z": when an announcement was made. */
-export const clockText = (v) => `${new Date(ms(v)).toISOString().slice(11, 16)}Z`;
+/**
+ * "2026-11-26 14:06Z": when an announcement was made, always with its UTC
+ * day. A clock alone let a superseded notice read as the newest (postmark#5243).
+ */
+export const postedText = (v) => {
+  const iso = new Date(ms(v)).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}Z`;
+};
 
 /** The place as a line says it: the mark's name, or the point. */
 export function placeText(event) {
@@ -93,7 +99,7 @@ export function publicPin(e, t) {
 /** The 📌 lines one pin puts on a reply: the event, then its announcements, newest first. */
 export function boardLines(e, t) {
   const p = publicPin(e, t);
-  return [`📌 ${p.title}`, ...p.announcements.map((a) => `📌 ${e.host}, ${clockText(a.at)}: ${a.text}`)];
+  return [`📌 ${p.title}`, ...p.announcements.map((a) => `📌 ${e.host}, ${postedText(a.at)}: ${a.text}`)];
 }
 
 /**

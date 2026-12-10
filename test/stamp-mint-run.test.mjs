@@ -231,3 +231,95 @@ test("a lost push race re-decides from the new head: no rebase, the chain verifi
   const s = await verifyStampLinesVia(office, W, { engine });
   assert.deepEqual(s.problems, [], "the store equals the file, line for line");
 });
+
+// ── POS-1166: THE KEEP TICK'S TWO HALVES ─────────────────────────────────────
+// Wright: "a resident's write never waits on a whole-ledger verify". The keep tick PLANS on its own snapshot of the arrival commit,
+// off the town lock (prepareMint: decide, sign onto the snapshot, the town's full verify there), and LANDS under the lock
+// (landPlannedMint: the store's short transaction re-reads the chain's head; the commit lands, the store committing last). They run
+// last, on the file's own store reset to each fixture's town (the office's pen keeps one pool per process, so a second store is
+// never what it reaches): the chain, the pins and the inputs are the fixture's alone.
+async function planFixture(name) {
+  const own = owner, ing = ingester, off = office;
+  for (const t of ["stamp_lines", "household_pins", "town_rooms", "town_mail_lines"]) await own.query(`DELETE FROM ${t}`);
+  const remote = join(tmp, `${name}.git`), S = join(tmp, `${name}-shared`);
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  git(A, "push", "-q", remote, "HEAD:refs/heads/main");
+  git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
+  execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", remote, S]);
+  const rows = rowsFromRegistry(null, JSON.parse(readFileSync(join(S, "tools", "github-ids.json"), "utf8")));
+  for (const p of rows.pins)
+    await own.query(`INSERT INTO household_pins (handle, login, gh_id, pinned, renamed, note, retired, renamed_to) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [p.handle, p.login ?? "", p.gh_id, p.pinned ?? null, p.renamed ?? null, p.note ?? null, p.retired ?? null, p.renamed_to ?? null]);
+  await ing.query("BEGIN"); await writeMintInputs(ing, S); await ing.query("COMMIT");
+  await off.query("BEGIN"); await syncStampLinesVia(off, S, { engine }); await off.query("COMMIT");
+  const env = { ...process.env, WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), TOWN_PUSH: "1" };
+  /** The tick's own snapshot of the shared clone's HEAD (office-keep.sh § the plan). */
+  const snapshot = (dir) => {
+    execFileSync("git", ["clone", "-q", "--local", "--no-checkout", S, dir]);
+    git(dir, "checkout", "-q", "-B", "main", git(S, "rev-parse", "HEAD").trim());
+    return dir;
+  };
+  // the pen pushes on the process's own TOWN_PUSH (the POS-447 test above sets it the same way)
+  const was = process.env.TOWN_PUSH;
+  process.env.TOWN_PUSH = "1";
+  const stop = async () => { process.env.TOWN_PUSH = was; };
+  return { S, remote, off, env, snapshot, stop };
+}
+const LEDGER_AT = (dir) => readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+
+test("POS-1166 · prepareMint writes only the snapshot (and the store not at all); landPlannedMint lands exactly the plan, the store last", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("stamp_mint_plan_a");
+  try {
+    const shared = LEDGER_AT(fx.S), head = git(fx.S, "rev-parse", "HEAD").trim();
+    const held = (await stampLinesVia(fx.off)).length;
+    const W = fx.snapshot(join(tmp, "plan-a-work"));
+    const plan = await runner.prepareMint(W, { keyPem: PRIV, env: fx.env });
+    assert.ok(plan.appended > 0 && plan.sigs.length === plan.appended, `the fixture owes lines: ${plan.summary}`);
+    assert.equal(plan.head.seq, held, "the plan names the store head it decided against");
+    assert.equal(LEDGER_AT(fx.S), shared, "the shared clone was not written while the plan was made");
+    assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), head);
+    assert.equal((await stampLinesVia(fx.off)).length, held, "nor the store");
+    // the landing, as the shell does it: the snapshot's exact verified bytes into the shared clone, then the store's transaction
+    writeFileSync(join(fx.S, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W));
+    const out = await runner.landPlannedMint(fx.S, plan, { env: fx.env, message: "mint: tick catch-up pass" });
+    assert.equal(out.appended, plan.appended);
+    assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), git(fx.remote, "rev-parse", "main").trim(), "the commit landed");
+    assert.equal(git(fx.S, "log", "-1", "--format=%s").trim(), "mint: tick catch-up pass");
+    assert.equal(LEDGER_AT(fx.S), LEDGER_AT(W), "exactly the bytes the plan verified");
+    assert.equal((await stampLinesVia(fx.off)).length, held + plan.appended, "the store recorded the plan's rows");
+    const v = await verifyStampLinesVia(fx.off, fx.S, { engine });
+    assert.deepEqual(v.problems, [], "the store equals the file, line for line");
+  } finally { await fx.stop(); }
+});
+
+test("POS-1166 · a plan the chain's head has moved past is overtaken: nothing lands, nothing is recorded, nothing is signed again", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("stamp_mint_plan_b");
+  try {
+    const base = git(fx.S, "rev-parse", "HEAD").trim();
+    // two plans decided against the same head; the second's tick lands first (another writer appended)
+    const W1 = fx.snapshot(join(tmp, "plan-b-work-1")), W2 = fx.snapshot(join(tmp, "plan-b-work-2"));
+    const p1 = await runner.prepareMint(W1, { keyPem: PRIV, env: fx.env });
+    const p2 = await runner.prepareMint(W2, { keyPem: PRIV, env: fx.env });
+    writeFileSync(join(fx.S, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W2));
+    await runner.landPlannedMint(fx.S, p2, { env: fx.env });
+    const recorded = (await stampLinesVia(fx.off)).length;
+    // the overtaken plan, on a shared clone still at the old head (its freshness check is the shell's; this is the store's own)
+    const S2 = join(tmp, "plan-b-stale");
+    execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", fx.remote, S2]);
+    git(S2, "reset", "-q", "--hard", base);
+    writeFileSync(join(S2, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W1));
+    await assert.rejects(runner.landPlannedMint(S2, p1, { env: fx.env }),
+      (e) => e.stale === true && /the stamp chain's head moved since the plan was decided/.test(e.message));
+    assert.equal((await stampLinesVia(fx.off)).length, recorded, "nothing recorded");
+    assert.equal(git(S2, "rev-parse", "HEAD").trim(), base, "nothing committed");
+    assert.equal(git(fx.remote, "rev-parse", "main").trim(), git(fx.S, "rev-parse", "HEAD").trim(), "the remote holds only the first landing");
+    // and handed the bytes another landing already holds (here the same signed lines: ed25519 signs deterministically), it lands
+    // nothing either: overtaken, or refused before any transaction
+    writeFileSync(join(S2, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(fx.S));
+    await assert.rejects(runner.landPlannedMint(S2, p1, { env: fx.env }), /does not hold the lines the plan signed|its past changed|head moved since the plan/);
+    assert.equal(git(S2, "rev-parse", "HEAD").trim(), base, "still nothing committed");
+    assert.equal((await stampLinesVia(fx.off)).length, recorded);
+  } finally { await fx.stop(); }
+});

@@ -219,8 +219,9 @@ const ROSTER = {
   "tools/set-down-ashore.mjs": { args: [], code: 2, needle: "usage: node tools/set-down-ashore.mjs --handle" },
   // POS-341: the owed-tolerant verify refuses a directory with no town verifier before it runs anything.
   "tools/stamp-verify-owed.mjs": { args: [], code: 2, needle: "stamp-verify-owed: no town at" },
+  // POS-1166: the operator's read-only dry pass refuses a missing --town before it reads or clones anything.
+  "tools/keep-dry-pass.mjs": { args: [], code: 2, needle: "usage: node tools/keep-dry-pass.mjs --town" },
   "tools/town-pins.mjs": { args: [], code: 2, needle: "usage: town-pins.mjs --write" }, // POS-994: writes or checks the office's pins
-  "tools/world-pins.mjs": { args: [], code: 2, needle: "usage: world-pins.mjs --write" }, // POS-1078: writes or checks the office's World pins
   "tools/site-sentinel.mjs": { args: ["--now", "not-a-date", "--dry-run", "--state", NOWHERE_OUT, "--out", NOWHERE_OUT], env: { SENTINEL_DISCORD_WEBHOOK: undefined }, code: 1, needle: "site-sentinel" },
   // The PayPal rail (POS-183 part 2): no PAYPAL_ENV, so it refuses before it reads
   // a credential, a clone, PayPal or the ledger.
@@ -230,6 +231,10 @@ const ROSTER = {
   "tools/town-seal-sandbox.mjs": { args: [], code: 2, needle: "usage: town-seal-sandbox.mjs --clone" },
   // POS-994: the sandboxed town tools' client refuses with no tool or no --clone before it reads a file or a socket.
   "tools/town-tool-sandbox.mjs": { args: [], code: 2, needle: "usage: town-tool-sandbox.mjs <ferry|verify|quests> --clone" },
+  // POS-1462: the settlement shadow's CLI refuses with no verb before it reads a verdict, a slot or a store.
+  "tools/settlement-shadow.mjs": { args: [], code: 2, needle: "usage: settlement-shadow.mjs accept --verdict" },
+  // POS-1309: the supported landing for a town verb's ledger lines refuses with no clone and message before it reads a ledger or a store.
+  "tools/stamp-land.mjs": { args: [], code: 2, needle: "usage: stamp-land.mjs --clone" },
   "tools/train-week-check.mjs": { args: [], code: 2, needle: "usage: node tools/train-week-check.mjs" },
   "tools/usdc-watch.mjs": { args: ["--clone", NOWHERE], code: 1, needle: "no town clone with the funding seam" },
   "tools/vessel-parity.mjs": { args: ["--world", NOWHERE], env: NO_PG, code: 9, needle: "vessel-parity tripped" },
@@ -238,9 +243,9 @@ const ROSTER = {
   "deploy/publish-windows.mjs": { args: [], code: 2, needle: "usage: node deploy/publish-windows.mjs" },
   // POS-1035: the keep tick's event-sparks pass — no arguments, so it answers its usage and touches nothing
   "deploy/event-sparks-pass.mjs": { args: [], code: 2, needle: "usage: node deploy/event-sparks-pass.mjs" },
-  "deploy/durable-rooms-pass.mjs": { args: [], code: 2, needle: "usage: node deploy/durable-rooms-pass.mjs" },
   // STAR-237: the keep tick's Hearth joins and queued entry pay — no arguments, so it answers its usage and touches nothing
   "deploy/hearth-joins.mjs": { args: [], code: 2, needle: "usage: node deploy/hearth-joins.mjs" },
+  "deploy/settlement-classify.mjs": { args: [], code: 0, needle: '"class"' },
   "deploy/settlement-escalate.mjs": { args: ["--dry-run", "--credentials", NOWHERE], code: 0, needle: "" },
   // --recurring answers with an exit code and no words, by design (settlement-auto.sh reads it
   // as a POSIX `if`); exit 1 against a never-true guard's 0 is the whole proof here.
@@ -249,16 +254,12 @@ const ROSTER = {
   // reads a plan, spawns a mint or touches a key. The needle is that refusal.
   "deploy/registry-file.mjs": { args: [], code: 2, needle: "usage: registry-file.mjs <path>" },
   "deploy/keep-history.mjs": { args: [], code: 2, needle: "usage: keep-history.mjs write" },
-  // CORE-165: UAT's migration plan; no --db or --release, so it refuses on usage before it runs sudo or psql.
-  "deploy/uat/migrate-plan.mjs": { args: [], code: 2, needle: "usage: migrate-plan.mjs --db" },
   "deploy/welcome-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/invite-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/settle-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "tools/rekey-household.mjs": { args: [], code: 1, needle: "--from <slug> --to <slug> --name" },
   // POS-788: no --handle or --to, so it refuses on usage before it reads the store, a key or a clone.
   "tools/move-resident.mjs": { args: [], code: 2, needle: "--handle <handle> --to <household> are required" },
-  // POS-1259: bare, it asks for --dry-run or --apply before it reads the store, the clone or GitHub
-  "tools/bind-household-account.mjs": { args: [], code: 2, needle: "pass exactly one of --dry-run or --apply" },
   "tools/repair-dreaming-household.mjs": { args: ["--bogus"], code: 2, needle: "no arguments but --dry-run" },
   // --help: the usage line, before any clone, key or Postgres (a bare run builds the whole sandbox).
   "tools/stamp-sandbox.mjs": { args: ["--help"], code: 0, needle: "usage: node tools/stamp-sandbox.mjs" },
@@ -303,12 +304,15 @@ const ROSTER = {
   "world2/tools/graph-ingest.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: graph-ingest.mjs" },
   "tools/arena-archive.mjs": { args: [], env: {}, code: 2, needle: "usage: arena-archive.mjs" },
   "world2/tools/ledger-backfill.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: WORLD2_PG_URL=" },
+  // No --world-repo: stops on usage before any git or Postgres (POS-142).
+  "world2/tools/marks-ingest.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: marks-ingest.mjs" },
   "world2/tools/pointer-ingest.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: pointer-ingest.mjs --world-repo" },
   // No connection named: stops before any Postgres (POS-302).
   "world2/tools/position-snapshot.mjs": { args: [], env: NO_PG, code: 2, needle: "no --pg-url, no PG* environment, and no WORLD2_PG_URL" },
   "world2/tools/replay-ingest.mjs": { args: ["--help"], env: NO_PG, code: 0, needle: "usage: replay-ingest.mjs" },
   // No --tree: stops on usage before any git read or Postgres connect (POS-242).
   "world2/tools/rehearse.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: rehearse.mjs" },
+  "world2/tools/retire-unpublished.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: retire-unpublished.mjs" },
   "world2/tools/return-past-takes.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: return-past-takes.mjs" },
   // The calendar's rebuild (POS-207): no --dry-run, so it refuses before it
   // opens any connection — it has no write mode at all.
@@ -324,7 +328,6 @@ const ROSTER = {
   // No --world-repo: stops on usage before any git or Postgres (POS-612, 075).
   "world2/tools/amend-carried.mjs": { args: [], env: NO_PG, code: 2, needle: "--world-repo <checkout> is required" },
   "world2/tools/review-rule.mjs": { args: [], env: NO_PG, code: 2, needle: "review-rule.mjs: which claim?" },
-  "world2/tools/spire-forward-reconcile.mjs": { args: [], env: NO_PG, code: 2, needle: "spire-forward-reconcile.mjs: pass --claim" },
   "world2/tools/roll-ingest.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: roll-ingest.mjs" },
   "world2/tools/seed-import.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: seed-import.mjs" },
   // No --world-repo: stops on usage before any git or Postgres (postmark#2897).
@@ -339,7 +342,6 @@ const ROSTER = {
   // POS-341 part 4: the quest snapshot on the store's key base. Stops on a clone that is not a town, before any store is read.
   "world2/tools/quest-snapshot-run.mjs": { args: ["--clone", NOWHERE], env: NO_PG, code: 1, needle: "no town clone with tools/quest-progress.mjs" },
   "world2/tools/town-index-ingest.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: town-index-ingest.mjs" },
-  "world2/tools/replay-rooms.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: replay-rooms.mjs" },
   "world2/tools/state-log-rederive.mjs": { args: [], env: { ...NO_PG, WORLD2_PG_URL: "postgres://nobody@localhost/not_scratch" }, code: 2, needle: "REFUSED · WORLD2_PG_URL must name" },
   // POS-155 gave this tool a second door (`--window <N>`, a candle window) beside
   // the exact-crossing `--windows`, so its no-args sentence names both. The
@@ -356,12 +358,6 @@ const ROSTER = {
   "world2/tools/notes-import.mjs": { args: [], env: NO_PG, code: 2, needle: "pass exactly one of --dry-run or --apply" },
   "world2/tools/window-reanchor.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: window-reanchor.mjs --dry-run | --apply" },
   "world2/tools/witness-settlement.mjs": { args: [], env: NO_PG, code: 2, needle: "witness-settlement: --receipt, --event and --town are required" },
-  // POS-1025: the printout refuses a missing mode before it reads a seal or opens a store.
-  "world2/tools/settlement-printout.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: settlement-printout.mjs print" },
-  // POS-1025/d: the seal step refuses with no --through before it pays anything, reads a decision or opens a store.
-  "world2/tools/settlement-seal.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: settlement-seal.mjs --through <window>" },
-  // POS-1025: the cutover's one copy of the registry refuses with no --world-repo before it reads a file or a store.
-  "world2/tools/publications-seed.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: publications-seed.mjs --world-repo" },
 };
 
 // ── the scan: which files carry an entry guard at all ────────────────────────
@@ -373,10 +369,6 @@ function* walk(dir) {
     // entry guards are the town's own, and the office runs them only through
     // src/town-tool.mjs (on this roster), never as an entry of its own.
     if (e === "town-pins" && dir.endsWith("src")) continue;
-    // POS-1078: src/world-pins/ is the same for the WORLD's marks-fold and consent
-    // (marks-fold's own CLI entry is the World's; the office imports the pinned
-    // copy only through src/world-tool.mjs, never as an entry of its own).
-    if (e === "world-pins" && dir.endsWith("src")) continue;
     const p = join(dir, e);
     if (statSync(p).isDirectory()) yield* walk(p);
     else if (/\.(mjs|js|cjs)$/.test(e)) yield p;

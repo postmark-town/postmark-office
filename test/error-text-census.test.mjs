@@ -80,7 +80,6 @@ const ALLOWED = {
   "settle-join-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],
   "standing-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],
   "static-keys-retire.mjs": [1, `${OWN}: a tool's own printout`],
-  "stamp-lines.mjs": [1, `${OWN}: StampTrustUnusable's own sentence (POS-1214, src/stamp-trust.mjs), as one of the store verifier's problems, which month-close's operator report and the stamp-lines tool print; the class carries no HTTP code, so a door that meets it thrown answers FAULT_LOGGED`],
   "store-pool.mjs": [2, `${OWN}: classifiers`],
   "store-txn-watch.mjs": [1, `${OWN}: a status row`],
   "store-writedown.mjs": [1, `${OPERATOR} (the write-down pass's report)`],
@@ -88,11 +87,10 @@ const ALLOWED = {
   "town-drain.mjs": [1, `${OPERATOR} (the drain's stalled rows)`],
   "town-lock.mjs": [2, `${OWN}: plumbing (stderr onto the error; the busy test)`],
   "town-posts.mjs": [1, `${OWN}: a refusal's \`cause\` field, never sent`],
-  "usdc-witness.mjs": [2, `${OWN}: the RPC's own error, rethrown inside baseRpc, and the last one onto "all RPCs failed" (Base unreachable answers BASE_BLIND and logs the RPC's words since POS-617)`],
+  "usdc-witness.mjs": [3, `${OWN}: the RPC's own error, rethrown inside baseRpc; the same text read once to tell a range refusal from any other failure (POS-1080, rangeLimitOf); and EVERY attempted provider's, not only the last, onto "all RPCs failed" (POS-1080; Base unreachable answers BASE_BLIND and logs the RPC's words since POS-617)`],
   "walk-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "snapshot-loads.mjs": [1, `${OWN}: plainRefreshError hands back an ownWordsError's sentence (the office's own words); a store's own text goes to the log only (POS-680, /release is keyless)`],
   "set-down.mjs": [3, `${OPERATOR} (POS-740: a set-down's why, logged by the co-sign and printed by tools/set-down-ashore.mjs; the co-sign's page says only that the place did not record)`],
-  "settlement-preflight.mjs": [1, "an operator diagnostic, PUBLISHED (POS-1292): the settlement preflight's could-not-measure reason, the error's first line bounded to 240 characters, on the seal's answer and the crossing's receipt, and filed in the public postmark-town/postmark issue `settlement warning: preflight-warning`; no other error text"],
   "world-apex.mjs": [1, `${OWN}: HouseholdsUnreadable's message (its code is foreign, so it is classified)`],
   "world-branches.mjs": [2, `${OWN}: plumbing; a thrown Error with no code, which the last-resort catch logs`],
   "world-drain.mjs": [1, `${OPERATOR} (the drain's archive report)`],
@@ -116,8 +114,6 @@ const walk = (d) => readdirSync(d).flatMap((n) => {
   const p = join(d, n);
   // POS-994: src/town-pins/ holds byte copies of the TOWN's modules; their words are the town's, not the office's doors.
   if (n === "town-pins" && d === SRC) return [];
-  // POS-1078: src/world-pins/ holds byte copies of the WORLD's marks-fold and consent; their words are the World's.
-  if (n === "world-pins" && d === SRC) return [];
   return statSync(p).isDirectory() ? walk(p) : p.endsWith(".mjs") ? [p] : [];
 });
 const census = {};

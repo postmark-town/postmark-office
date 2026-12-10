@@ -22,7 +22,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 const repo = tempDir("wld7-world-");
@@ -102,7 +101,6 @@ git("init", "-q", "-b", "main");
 git("-c", "user.email=test@postmark.town", "-c", "user.name=wld7 fixture", "add", "-A");
 git("-c", "user.email=test@postmark.town", "-c", "user.name=wld7 fixture", "commit", "-qm", "synthetic canon");
 git("branch", "-q", "draft/cyhouse");
-pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
 const { rowsFromRegistry } = await import("../src/registry-rows.mjs");
 const REGISTRY_ROWS = rowsFromRegistry({ households: {

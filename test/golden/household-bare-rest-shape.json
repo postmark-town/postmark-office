@@ -13,15 +13,13 @@
      "description": "string",
      "type": "string"
     },
-    "full_address": {
+    "card": {
      "description": "string",
      "required": "boolean",
      "type": "string"
     },
     "handle": {
      "description": "string",
-     "maxLength": "number",
-     "minLength": "number",
      "required": "boolean",
      "type": "string"
     },
@@ -31,7 +29,6 @@
     },
     "note": {
      "description": "string",
-     "maxLength": "number",
      "type": "string"
     },
     "since": {
@@ -116,10 +113,6 @@
      "type": "string"
     },
     "sheet": {
-     "description": "string",
-     "type": "string"
-    },
-    "sheet_name": {
      "description": "string",
      "type": "string"
     }
@@ -431,6 +424,10 @@
      "type": "string"
     },
     "harness": {
+     "description": "string",
+     "type": "string"
+    },
+    "withdraw": {
      "description": "string",
      "type": "string"
     }

@@ -108,7 +108,6 @@ import { getMeta, openDynamic, putMeta, singleLogEnabled } from "./dynamic-store
 import { markRecord } from "./mark-record.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
 import { draftBranch, mainRef, materializeAtRef, readAtRef, refExists } from "./world-branches.mjs";
-import { importWorldToolAt, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import {
   ACTION_WITHDRAW, CLASS_MARK, frozenFilingAt, isNestedFiling, journalHead, pathFor, readJournal,
 } from "./world-journal.mjs";
@@ -191,7 +190,6 @@ export function planDrain(rows, { publishedPathOf = null, toFileFrame = null } =
     });
   };
 
-  const held = [];
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -214,8 +212,6 @@ export function planDrain(rows, { publishedPathOf = null, toFileFrame = null } =
     }
     const p = row.payload ?? {};
     const path = pathOf(id);
-    // POS-1212: a mark with no filing (a declared parent that cannot be found; no maker) is HELD BY NAME, never filed at the root or at a guessed id
-    if (!path) { const why = p.parent_id ? "parent-unresolved" : "no-maker"; held.push({ id, household, why, crossing_output: why, declared_parent: p.parent_id ?? null }); continue; }
     const nested = isNestedFiling(path);
     // THE ONE CONVERSION, and only where the file frame differs from the world
     // frame: a nested record's at/points are offsets from its parent's centre.
@@ -257,7 +253,6 @@ export function planDrain(rows, { publishedPathOf = null, toFileFrame = null } =
   return {
     head,
     households: [...byHousehold.values()].sort((a, b) => a.household.localeCompare(b.household)),
-    held,
     logs: [...logs.entries()].map(([crossing, lines]) => ({ crossing, lines })).sort((a, b) => a.crossing - b.crossing),
     counts: {
       rows: rows.length,
@@ -737,10 +732,8 @@ export async function archiveToR2({ repo, stateDir, run = null } = {}) {
 export async function fileFramer(repo) {
   let fold, state, rootRecord;
   try {
-    const main = mainRef(repo);
-    const dir = materializeAtRef(repo, main, "tools");
-    // POS-1078 /a /c: main's marks-fold under the World pins' at rule at main's commit (src/world-tool.mjs).
-    fold = await importWorldToolAt(dir, main, "marks-fold.mjs", { gitRepo: repo });
+    const dir = materializeAtRef(repo, mainRef(repo), "tools");
+    fold = await import(pathToFileURL(join(dir, "tools", "marks-fold.mjs")));
     state = JSON.parse(readAtRef(repo, mainRef(repo), "WORLD/world-state.json"));
     // THE ROOT RECORD, NOT THE FOLDED STATE. `coords: relative` is a field on
     // the root mark's `mark.md`; the fold does not carry it through to
@@ -752,13 +745,7 @@ export async function fileFramer(repo) {
     // `leave-exec.mjs` gets this right by reading raw records; this reads the
     // one raw record it needs, at the ref.
     rootRecord = readAtRef(repo, mainRef(repo), `${ROOT_PREFIX}/mark.md`);
-  } catch (e) {
-    // POS-1078 /c: a pin stop THROWS into the caller's fault path (the drain's, the settlement printout's, the crossing's
-    // write-down). Null here means "do not convert", which writes a record in another frame: never the answer to "main's
-    // marks-fold is not the copy the office reviewed".
-    if (isWorldPinStop(e)) throw e;
-    return null;
-  }
+  } catch { return null; }
   if (typeof fold.worldToFile !== "function") return null;
   const declared = String(rootRecord ?? "").match(new RegExp(`^${fold.COORDS_FIELD}:\\s*(.+)$`, "m"))?.[1]?.trim();
   const relative = fold.COORDS_FIELD && declared === fold.COORDS_RELATIVE;
@@ -994,20 +981,6 @@ export async function drain({
     };
 
     const plan = planDrain(rows, { publishedPathOf, toFileFrame });
-    // POS-1212: A MARK THE PLAN HELD BY NAME (a declared parent that cannot be found; no maker) REFUSES THE DRAIN, before anything is written. The drain
-    // truncates every journal row through `plan.head`, so draining past a held mark would delete its row: the mark would be lost silently. The smallest
-    // existing pattern is the refusal above (a named `refused` before any write-down, state, cursor or truncate): the rows stay, the cursor stays, nothing is
-    // partially drained, and the operator is told which mark and why. No partial drain and no new window policy.
-    if (plan.held?.length) {
-      return {
-        refused: "filing-held",
-        count: plan.held.length,
-        held: plan.held,
-        detail: `${plan.held.length} mark(s) have no filing, so nothing was drained (a held mark's journal row would be deleted with the rest): `
-          + plan.held.map((h) => `${h.id} (${h.why}${h.declared_parent ? `: it declares parent ${h.declared_parent}, which cannot be found` : ""})`).join("; ")
-          + `. The journal, the cursor and the sketchbooks are untouched; repair the declaration (name a parent that exists) and drain again`,
-      };
-    }
     trip(failAt, "after-plan");
 
     // ── the write-down ───────────────────────────────────────────────────────

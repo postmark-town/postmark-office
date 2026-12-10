@@ -22,7 +22,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -136,58 +136,4 @@ test("ancestryIn: a shallow checkout that holds the old pin, cut off from it, sa
   const v = pinMove(s1, s2, ancestryIn(dir));
   assert.equal(v.move, false);
   assert.match(v.why, /this checkout cannot place the pin/, "git answered 1 at the cut, which is not a fact about the law");
-});
-
-// ── W2_*_URL: A BOX THAT IS NOT PROD READS ITS OWN REPOS (CORE-165, 2026-11-28) ──
-// UAT's clearing ingested prod's live town, and its blessed checkout chose prod's
-// newest settlement tag, because the URL was GitHub's with no way to say
-// otherwise. Here GitHub's URL is pointed at a path that does not exist, so any
-// read of it fails: the run passes only if it read the override.
-// The flip: put the hardcoded URL back on any arm and these go red.
-function refreshVia(o, which, envUrl) {
-  const env = {
-    ...process.env,
-    WORLD2_LAB: o.lab,
-    GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: `url.${pathToFileURL(join(o.dir, "no-such-github")).href}.insteadOf`,
-    GIT_CONFIG_VALUE_0: "https://github.com/",
-    GIT_CONFIG_KEY_1: "advice.detachedHead",
-    GIT_CONFIG_VALUE_1: "false",
-    ...envUrl,
-  };
-  return spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env });
-}
-
-test("EXECUTED: W2_WORLD_URL wins for world-blessed: the newest tag is read from it, never GitHub's", { skip }, (t) => {
-  const o = origin(t);
-  o.commit("S1"); o.tag(1);
-  const s2 = o.commit("S2"); o.tag(2);
-  const unset = refreshVia(o, "world-blessed", {});
-  assert.notEqual(unset.status, 0, "the control: with no override the script reads GitHub's URL, which this test makes unreadable");
-  const r = refreshVia(o, "world-blessed", { W2_WORLD_URL: o.src });
-  assert.equal(r.status, 0, `the refresh script failed: ${r.stderr}`);
-  assert.equal(r.stdout.trim().split("\n").pop(), s2, "the blessed checkout is the override's newest settlement");
-  const url = execFileSync("git", ["-C", join(o.lab, "ingest-clones", "world-blessed"), "remote", "get-url", "origin"], { encoding: "utf8" }).trim();
-  assert.equal(url, o.src, "the first clone's origin is the override");
-});
-
-test("EXECUTED: W2_TOWN_URL and W2_WORLD_URL win for town and world", { skip }, (t) => {
-  const o = origin(t);
-  const tip = o.commit("main tip");
-  execFileSync("git", ["-C", o.src, "branch", "-M", "main"]);
-  // first, on a fresh lab: the world's override is not the town's, so a first town clone still reads its own URL
-  assert.notEqual(refreshVia(o, "town", { W2_WORLD_URL: o.src }).status, 0, "town must not take W2_WORLD_URL");
-  for (const [which, envUrl] of [["town", { W2_TOWN_URL: o.src }], ["world", { W2_WORLD_URL: o.src }]]) {
-    const r = refreshVia(o, which, envUrl);
-    assert.equal(r.status, 0, `${which}: ${r.stderr}`);
-    assert.equal(r.stdout.trim().split("\n").pop(), tip, `${which} checks out the override's main`);
-  }
-});
-
-test("TEXT PIN (weak): town-index-ingest.sh takes W2_TOWN_URL, defaulting to prod's origin", () => {
-  const sh = readFileSync(join(ROOT, "deploy", "town-index-ingest.sh"), "utf8");
-  assert.match(sh, /^URL="\$\{W2_TOWN_URL:-https:\/\/github\.com\/postmark-town\/postmark\.git\}"$/m);
-  const rc = readFileSync(SCRIPT, "utf8");
-  assert.match(rc, /^TOWN_URL="\$\{W2_TOWN_URL:-https:\/\/github\.com\/postmark-town\/postmark\.git\}"$/m, "prod's town default unchanged");
-  assert.match(rc, /^WORLD_URL="\$\{W2_WORLD_URL:-https:\/\/github\.com\/postmark-town\/postmark-world\.git\}"$/m, "prod's world default unchanged");
 });

@@ -72,23 +72,6 @@
 // already the finding, and a transport that could turn a refusal into a crash
 // would be a second, worse outage on top of the first.
 //
-// ── AND THE PRINTOUT'S THREE (POS-1025, 2026-11-13) ─────────────────────────
-//
-// Since the settlement prints its sealed snapshot, what publishes is decided
-// before the seal, and after it the checks only raise alarms (POS-1025/c "Report
-// only"). Three classes carry those alarms, each gated on its own receipt:
-//
-//   · `printout`      the printout REFUSED: the settlement is sealed and
-//                     unprinted, and the next crossing composes the same refusal
-//                     until the record is repaired. Terminal, so it files on the
-//                     first occurrence;
-//   · `harm-warning`  the town PUBLISHED and the harm gate named harm over the
-//                     printed tree, or could not gate: the crisis class of
-//                     2026-09-16, now an alarm over a publication that landed;
-//   · `tag`           the town PUBLISHED and its tag or the store's record of the
-//                     printout refused: a settlement/S<n> that stands elsewhere is
-//                     never moved, so a person decides.
-//
 // Usage:
 //   node deploy/settlement-escalate.mjs --class canon-bad --receipt /srv/postmark-harbor/settlement-auto.json
 //   node deploy/settlement-escalate.mjs --class suite-red --receipt <path> \
@@ -106,11 +89,8 @@ export const DEFAULT_CRED = "/srv/postmark-office/.git-credentials";
 export function titleFor(klass) {
   // a warning is not a refusal, and its standing issue must not be found under
   // a refusal's name: the town published, and the title says so
-  return WARNING_CLASSES.has(klass) ? `settlement warning: ${klass}` : `settlement refusal: ${klass}`;
+  return klass === "suite-warning" ? `settlement warning: ${klass}` : `settlement refusal: ${klass}`;
 }
-
-/** The classes filed as a warning, never a refusal: over a crossing that PUBLISHED, and the settlement preflight's (POS-1292), which refused nothing. */
-export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning"]);
 
 /** The token out of a git credential store, or null. Never logged, never returned in a body. */
 export function tokenFrom(text) {
@@ -158,31 +138,6 @@ export function isHarmRefusal(receipt) {
 }
 export function isSuiteWarning(receipt) {
   return receipt?.status === "published" && receipt?.suite?.red === true;
-}
-
-/**
- * THE PRINTOUT'S THREE (POS-1025), gated the same way: each must be what its
- * class says, on the receipt's own fields, or nothing is filed.
- */
-const LANDED = new Set(["published", "quiet"]);
-export function isPrintoutRefusal(receipt) {
-  return receipt?.status === "refused" && (receipt?.printout?.status === "refused" || receipt?.class === "printout-refused");
-}
-export function isHarmWarning(receipt) {
-  return LANDED.has(receipt?.status) && receipt?.harm != null && receipt.harm.ok === false;
-}
-export function isTagWarning(receipt) {
-  return LANDED.has(receipt?.status) && (receipt?.tag?.status === "refused" || receipt?.record?.status === "refused");
-}
-/** A BLOCKED settlement (POS-1025/d; Wright 2026-11-22 03:26Z: "A held seal is a blocked settlement, and it alarms like one"). */
-export function isSealBlocked(receipt) {
-  return receipt?.status === "refused" && receipt?.seal?.status === "blocked" && receipt?.seal?.blocked != null;
-}
-/** The settlement preflight's warnings (POS-1292/a point 2: "Everything else warns, and we fix it"): the receipt carries one or more. */
-export const preflightWarningsOf = (receipt) =>
-  (Array.isArray(receipt?.seal?.preflight) ? receipt.seal.preflight : []).filter((w) => typeof w?.words === "string" && w.words.length > 0);
-export function isPreflightWarning(receipt) {
-  return preflightWarningsOf(receipt).length > 0;
 }
 
 /**
@@ -237,7 +192,7 @@ export function isolateVerdict(word) {
  * to do with it. The receipt goes in verbatim — a summary of a refusal is how
  * an operator ends up debugging the summary.
  */
-export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLog = null, isolate = null, receiptPath = null } = {}) {
+export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLog = null, isolate = null } = {}) {
   // TWO CLASSES SPEAK OVER THE RECEIPT'S OWN next_step, because for those two
   // the per-crossing advice has stopped being true and repeating it is what
   // wasted the three days this exists to end.
@@ -270,70 +225,18 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "pull request (the sweep or the record, whichever the rows name); the next crossing carries the town. If "
       + "the gate COULD NOT RUN (no report, no fold, no tool at this world sha), that is the finding, and the "
       + "repair is the crossing's own chain.",
-    printout:
-      "THE PRINTOUT REFUSED (POS-1025). The settlement was decided and sealed in the clearing; its printout onto "
-      + "world main could not be made, so it is SEALED AND UNPRINTED — no world commit, no settlement tag, nothing "
-      + "recorded. The receipt's `printout` block names why (a frame whose leaving cannot keep a nested mark's world "
-      + "position, a stale replay, a seal with no number or no base). The next crossing measures from the last "
-      + "printout that succeeded and composes the same refusal until the record is repaired; once it is, `sudo "
-      + "systemctl start postmark-settlement-by-hand.service` prints the newest unprinted settlement under its own number.",
-    "seal-blocked":
-      "A BLOCKED SETTLEMENT, TOP PRIORITY (SHIPPING § 9; Wright 2026-11-22 03:26Z: \"A held seal is a blocked "
-      + "settlement, and it alarms like one\"). The clearing saved this settlement's decision and its removal; the "
-      + "crossing paid the town's return, but the gate (POS-1138) holds it: a mark it takes still carries stamps, or "
-      + "the ledger could not be read. Its seal waits, every later saved decision waits behind it in number order, and "
-      + "nothing prints until it clears. The decision is never changed and its return is never paid twice (the town's "
-      + "once-only id). The blocked removal, each held mark with its stakers, and the reason are below. Once the reason "
-      + "is repaired, `sudo systemctl start postmark-settlement-by-hand.service` retries the SAME decision.",
-    "harm-warning":
-      "THE TOWN IS PUBLISHED, AND THE HARM GATE NAMED HARM OVER IT (POS-1025/c: after the seal the checks only "
-      + "raise alarms). The gate compared the printed tree with the one it started from and found a resident's mark "
-      + "moved or lost with no act naming it, the printout's word not matching the tree, a stampless fold, or two "
-      + "parcels on one ground — or it could not gate at all. What published was what the settlement sealed, so "
-      + "the repair is the record or the printout itself (a world or office pull request), and the next settlement "
-      + "carries it. The checks and the marks are named below.",
-    tag:
-      "THE TOWN IS PUBLISHED, AND ITS SETTLEMENT IS NOT RECORDED AS PRINTED. World main carries the printout, but "
-      + "the `settlement/S<n>` tag or the store's record of it refused (the receipt's `tag` and `record` blocks say "
-      + "which, in their own words). A settlement tag is never moved or rewritten: a tag-conflict means S<n> already "
-      + "stands on another commit, and a person decides which is canon. A record that tripped is usually the store "
-      + "pen; once repaired, `sudo systemctl start postmark-settlement-by-hand.service` finishes it under the same number.",
     "suite-warning":
       "THE TOWN IS PUBLISHED. The grammar suite ran after the push and went red — a WARNING, not a refusal "
       + "(founder-ruled 2026-09-16: the suite holds no crossing; harm does). Every resident's mark stands where "
       + "the harm gate proved it stands. Read the `not ok` lines below and repair the test or the record by a "
       + "world pull request, whose CI runs the same suite; no crossing waits on it.",
-    "preflight-warning":
-      "THE SETTLEMENT'S PREFLIGHT WARNED, AND REFUSED NOTHING (POS-1292/a: \"Everything else warns, and we fix it\"). Before a saved "
-      + "removal paid stamps back, its town returns were checked against the World's own verdict, rebuilt from its frozen header and "
-      + "pinned law. Each warning below names the decision and what it found: a mark taken away that the verdict keeps, with no "
-      + "stamps on it (nothing paid back); a return the verdict makes that the decision does not; or a verdict that could not be "
-      + "rebuilt, so the returns paid as decided. Repair the cause, and the mark if one was wrongly taken away, by the usual "
-      + "operator route. A funded wrong removal is never a warning: it blocks, as `seal-blocked`.",
   };
-  // A FUNDED WRONG REMOVAL (POS-1292) blocks before any return is paid, so seal-blocked's usual words ("the crossing paid the
-  // town's return") are not true of it: its own sentence instead
-  const funded = klass === "seal-blocked" && receipt?.seal?.blocked?.funded_wrong_removal != null;
-  const nextStep = (funded
-    ? "A BLOCKED SETTLEMENT, TOP PRIORITY (POS-1292/a: \"a settlement about to pay stamps back on a mark it shouldn't be removing. "
-      + "That blocks, before the seal\"). The saved decision would return stamps on a mark the World's own verdict, rebuilt from its "
-      + "frozen header and pinned law, keeps. Nothing was paid back and nothing is sealed for it or after it; every later saved "
-      + "decision waits in number order. A person reads the decision against the verdict; the crossing asks the same decision again "
-      + "and blocks again until it is resolved."
-    : null) ?? OVERRIDE[klass] ?? receipt?.next_step ?? "read the refusal below and decide the removal lane.";
+  const nextStep = OVERRIDE[klass] ?? receipt?.next_step ?? "read the refusal below and decide the removal lane.";
 
-  const S = receipt?.settlement != null ? ` S${receipt.settlement}` : "";
-  const FIRST = {
-    "suite-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and its grammar suite went red afterwards.`,
-    "harm-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and the harm gate named harm over its printout.`,
-    tag: `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and is not recorded as printed.`,
-    printout: `**${klass}** — the settlement${S} is sealed and its printout refused at \`${receipt?.at ?? at}\`.`,
-    "seal-blocked": `**${klass}** — S${receipt?.seal?.blocked?.settlement ?? "?"} is BLOCKED at \`${receipt?.at ?? at}\`: its town return is held, so it and every later settlement wait unsealed.`,
-    // no clock and no publication claim: the warnings are the settlement's own, whatever the crossing went on to do
-    "preflight-warning": `**${klass}** — the settlement preflight warned on ${[...new Set(preflightWarningsOf(receipt).map((w) => `S${w.settlement}`))].join(", ") || "a saved decision"} (POS-1292).`,
-  };
   const lines = [
-    FIRST[klass] ?? `**${klass}** — the settlement refused at \`${receipt?.at ?? at}\` and cannot clear itself.`,
+    klass === "suite-warning"
+      ? `**${klass}** — the settlement PUBLISHED at \`${receipt?.at ?? at}\` and its grammar suite went red afterwards.`
+      : `**${klass}** — the settlement refused at \`${receipt?.at ?? at}\` and cannot clear itself.`,
     "",
     "### What to do",
     "",
@@ -341,31 +244,9 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     "",
   ];
 
-  // THE PRINTOUT'S OWN WORDS (POS-1025): why it refused, or which of the tag and
-  // the record did, above the receipt.
-  if (klass === "seal-blocked") {
-    const b = receipt?.seal?.blocked ?? {};
-    lines.push("### The blocked return", "", `- removal: \`${b.removal ?? "?"}\` (window ${b.window ?? "?"}, day ${b.day ?? "?"})`, `- reason: ${b.reason ?? "(none carried)"}`);
-    for (const h of b.held ?? []) {
-      const who = Object.entries(h.stakers ?? {}).flatMap(([m, xs]) => xs.map((x) => `${x.handle} ${x.n}✦ on ${m}`));
-      lines.push(`- held: \`${h.mark}\` — ${h.open ? Object.entries(h.open).map(([m, n]) => `${m} ${n}✦ open`).join(", ") : "open stamps unknown"}${who.length ? `; stakers: ${who.join(", ")}` : ""}`);
-    }
-    const waiting = receipt?.seal?.waiting ?? [];
-    if (waiting.length) lines.push(`- waiting behind it: ${waiting.map((w) => `S${w.settlement} (window ${w.window})`).join(", ")}`);
-    lines.push("");
-  }
-  if (klass === "printout") {
-    const p = receipt?.printout ?? {};
-    lines.push("### The printout's refusal", "", "```", `${p.refused ?? "(no reason carried)"}: ${p.detail ?? ""}`, "```", "");
-    if (p.reframe) lines.push("The mark it could not keep:", "", "```json", JSON.stringify(p.reframe, null, 1), "```", "");
-  }
-  if (klass === "tag") {
-    lines.push("### The tag and the record", "", "```json", JSON.stringify({ tag: receipt?.tag ?? null, record: receipt?.record ?? null }, null, 1), "```", "");
-  }
-
   // THE HARM GATE'S OWN ROWS, above the receipt: the checks that tripped and the
   // marks each one named, which is the whole of what a person acts on.
-  if (klass === "harm" || klass === "harm-warning") {
+  if (klass === "harm") {
     const tripped = (receipt?.harm?.checks ?? []).filter((c) => c && c.ok !== true);
     lines.push("### The harm gate's own rows", "");
     if (tripped.length) {
@@ -373,10 +254,9 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
         lines.push(`**${c.name}** — ${c.count ?? (c.rows ?? []).length} row(s)${c.note ? ` (${c.note})` : ""}`, "", "```",
           ...((c.rows ?? []).length ? c.rows : ["(no rows carried)"]), "```", "");
       }
-    } else if (receipt?.harm == null || receipt.harm.ran === false) {
-      lines.push("The gate did not produce a report: it could not run. "
-        + (receipt?.harm?.could_not_gate ? `It said: ${receipt.harm.could_not_gate}. ` : "The receipt's `detail` says why (no report, "
-        + "no fold, or no `tools/harm-gate.mjs` at this world sha). ") + "That is the finding.", "");
+    } else if (receipt?.harm == null) {
+      lines.push("The gate did not produce a report: it could not run. The receipt's `detail` says why (no report, "
+        + "no fold, or no `tools/harm-gate.mjs` at this world sha). That is the finding.", "");
     } else {
       lines.push("The receipt carries a harm report with no tripped check — the caller escalated `harm` over a "
         + "gate that found none. Read the receipt's `detail`.", "");
@@ -412,24 +292,13 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     lines.push("", "### The isolation pass", "", isolateVerdict(isolate), "");
   }
 
-  // THE PREFLIGHT'S OWN WARNINGS (POS-1292), short: the decision, the marks and the reason, then where the receipt is. It refused
-  // nothing, so no refusal is quoted, and no clock is printed.
-  if (klass === "preflight-warning") {
-    lines.push("### The warnings", "");
-    for (const w of preflightWarningsOf(receipt)) {
-      const marks = [...(w.keeps ?? []), ...(w.missing ?? [])];
-      lines.push(`- S${w.settlement} (window ${w.window}), ${w.status}${marks.length ? `, marks: ${marks.map((m) => `\`${m}\``).join(", ")}` : ""}: ${w.words}`);
-    }
-    lines.push("", `The receipt: \`${receiptPath ?? "(not named)"}\``, "");
-  } else lines.push(
+  lines.push(
     "### The refusal, verbatim",
     "",
     "```json",
     JSON.stringify(receipt ?? { note: "no receipt was readable at escalation time" }, null, 1),
     "```",
     "",
-  );
-  lines.push(
     "---",
     "",
     "Filed by `deploy/settlement-escalate.mjs` on the box. This issue is UPDATED, never duplicated:",
@@ -470,7 +339,7 @@ export async function findOpen(title, { token, repo }) {
 }
 
 export async function escalate({
-  klass, receipt, token, repo, dryRun = false, log = console.error, suiteLog = null, isolate = null, receiptPath = null,
+  klass, receipt, token, repo, dryRun = false, log = console.error, suiteLog = null, isolate = null,
 }) {
   const title = titleFor(klass);
 
@@ -490,19 +359,6 @@ export async function escalate({
       + `(status ${JSON.stringify(receipt?.status ?? null)}). Nothing was filed.`);
     return { filed: false, reason: "not-a-harm-refusal", title };
   }
-  // The printout's three (POS-1025), the same gate for the same reason.
-  const PRINTOUT_GATES = {
-    printout: [isPrintoutRefusal, "a refused printout"],
-    "harm-warning": [isHarmWarning, "a published crossing whose harm gate named harm or could not gate"],
-    tag: [isTagWarning, "a published crossing whose tag or record refused"],
-    "seal-blocked": [isSealBlocked, "a blocked settlement"],
-    "preflight-warning": [isPreflightWarning, "a settlement whose preflight warned"],
-  };
-  if (PRINTOUT_GATES[klass] && !PRINTOUT_GATES[klass][0](receipt)) {
-    log(`[settlement-escalate] NOT FILED — \`--class ${klass}\` was asked over a receipt that is not ${PRINTOUT_GATES[klass][1]} `
-      + `(status ${JSON.stringify(receipt?.status ?? null)}). Nothing was filed.`);
-    return { filed: false, reason: `not-a-${klass}`, title };
-  }
   if (klass === "suite-warning" && !isSuiteWarning(receipt)) {
     log("[settlement-escalate] NOT FILED — `--class suite-warning` was asked over a receipt that is not a published "
       + `crossing with a red suite (status ${JSON.stringify(receipt?.status ?? null)}, suite.red `
@@ -510,7 +366,7 @@ export async function escalate({
     return { filed: false, reason: "not-a-suite-warning", title };
   }
 
-  const body = bodyFor(klass, receipt, { suiteLog, isolate, receiptPath });
+  const body = bodyFor(klass, receipt, { suiteLog, isolate });
 
   if (!token) {
     log(`[settlement-escalate] ISSUE-WANTED — no usable GitHub credential, so this terminal refusal reaches nobody.`);
@@ -591,7 +447,7 @@ export async function run() {
 
   try {
     await escalate({
-      klass, receipt, token, repo, suiteLog, isolate, receiptPath, dryRun: process.argv.includes("--dry-run"),
+      klass, receipt, token, repo, suiteLog, isolate, dryRun: process.argv.includes("--dry-run"),
     });
   } catch (err) {
     // Network down, DNS gone, GitHub throwing 502s. The refusal still happened

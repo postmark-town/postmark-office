@@ -33,12 +33,11 @@ import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { validateResidencyRequest, planRegistryJoin, buildJoinFiles, berthAshore } from "./residency.mjs";
 import { handleTaken } from "./declare.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN, REFUSALS } from "./ceremony.mjs";
-import { penCommit, landOrRefuse } from "./write.mjs";
+import { landStampedTold } from "./stamp-lines.mjs";
 import { planHouseKey, appendHouseKey, houseKeyBounce, registryWith } from "./house-key.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
-import { fullAddressOf } from "./join-fields.mjs"; // POS-1237: the full address, under its old name too
 
 export const BIND_REFUSALS = Object.freeze({
   NO_RECORD: Object.freeze({
@@ -110,8 +109,7 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
   // The card and its mailboxes go down first, as declare-exec's berth does, so
   // the one commit below holds the address and both printed registers.
   const files = buildJoinFiles({
-    // the full address under either name (POS-1237: card is full_address's old name)
-    handle, card: fullAddressOf(args).value, agent: args.agent, household: plan.houseLine,
+    handle, card: args.card, agent: args.agent, household: plan.houseLine,
     architecture: args.architecture, since: args.since, note: args.note, ghLogin: key.ghLogin,
   });
   const card = files[0].content;
@@ -177,9 +175,13 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
   const ledger = appendHouseKey(clone, keyed?.signed);
   if (ledger) paths.push(ledger);
 
-  const commit = landOrRefuse(() => penCommit(clone, paths,
-    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`));
-  if (commit?.error) return commit;
+  // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped).
+  // Git landed and the store did not record: the admission happened (no retry is invited), and the answer says `unrecorded`.
+  const landing = await landStampedTold(clone, paths,
+    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`, { env });
+  if (landing?.error) return landing;
+  const unrecorded = landing?.unrecorded ?? null;
+  const commit = unrecorded ? unrecorded.commit : landing;
 
   // ASHORE, IN THIS ACT (POS-444, 071): the card is on the record as of
   // `commit`, so the store records the handle ashore now, after the commit
@@ -193,6 +195,7 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
       ...(plan.action === "chosen" ? { formerly: plan.from } : {}),
     },
     commit,
+    ...(unrecorded ? { unrecorded } : {}),
     registry: joined.registry,
     files: files.map((f) => f.path),
     ashore: ashore.recorded,

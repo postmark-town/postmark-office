@@ -137,7 +137,7 @@ export function herePart(w) {
 /** The first event on a calendar list that is not cancelled. A cancelled event stays on
  * the calendar, marked (events.test.mjs § cancel); the doorstep never names it, as the
  * earpiece and the pins don't (earpiece.mjs § 130, event-pins.mjs § 58). Bugpost #4171. */
-export const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
+const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
 
 /** TOWN: open quest posts, the event on now or next, open votes, the bulletin's headline. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null } = {}) {

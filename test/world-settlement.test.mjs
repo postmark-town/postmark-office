@@ -15,7 +15,6 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { foldOfSnapshot, canonicalJson } from "../src/world-snapshot.mjs";
@@ -155,7 +154,6 @@ test("a later word revises an earlier one: latest wins, and a welcomed takes not
 test("the town's opposed word reaches the engine as its own `townWords`; an engine older than world#146 is disclosed, never pretended", { skip }, async () => {
   // A stand-in engine at a law sha of its own: it returns whatever the town opposes.
   const repo = tempDir("settlement-engine-");
-  const pinsBefore = process.env.WORLD_PINS_DIR;   // POS-1078: the stand-in engine is pinned for this test only
   try {
     mkdirSync(join(repo, "tools"));
     writeFileSync(join(repo, "tools", "consent.mjs"), 'export const TOWN_WORDS = new Set(["neutral", "opposed"]);\n');
@@ -168,7 +166,6 @@ test("the town's opposed word reaches the engine as its own `townWords`; an engi
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine");
     const stand = git(repo, "rev-parse", "HEAD");
-    pinFixtureWorld(repo);
     await seed({ lawSha: stand });
     const { TOWN_SPEAKER } = await import("../src/town-stance.mjs");
     await speak({ actor: TOWN_SPEAKER, on: "cy/bench", stance: "opposed", as: "town" });
@@ -177,10 +174,7 @@ test("the town's opposed word reaches the engine as its own `townWords`; an engi
     assert.ok(!ids(r).includes("cy/bench"), "the town's opposition took the bench away");
     assert.deepEqual(r.meta.opposed.town, ["cy/bench"]);
     assert.equal(r.meta.opposed_unread, undefined);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-    if (pinsBefore === undefined) delete process.env.WORLD_PINS_DIR; else process.env.WORLD_PINS_DIR = pinsBefore;
-  }
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 
   // The pinned clone's engine has no TOWN_WORDS: the word is named as not carried.
   await seed();
@@ -447,8 +441,7 @@ test("--verify derives a settlement carrying stance_through: the seal's words, a
   const { s11 } = await seed({ sealWords: [{ actor: "ann", on: "bo/shed", stance: "opposed" }] });
   await serve({ settlement: "S11" });                     // the office keeps S11's World under its digest
   const r = spawnSync(process.execPath, [join(WORLD, "..", "world2", "tools", "world-snapshot.mjs"), "--verify", "--window", "501", "--world-repo", WORLD],
-    // WORLD_PINS_DIR: the World pins in force (POS-1078), handed to the verify as the box hands it the office's own
-    { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api"), WORLD_PINS_DIR: process.env.WORLD_PINS_DIR } });
+    { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api") } });
   const out = `${r.stdout}\n${r.stderr}`;
   assert.match(out, /digests: .* hash to what they say/, out);
   assert.match(out, /words: the stance acts up to \d+ — the town opposes 0 mark\(s\), holders 1 word\(s\)/, out);
@@ -457,7 +450,6 @@ test("--verify derives a settlement carrying stance_through: the seal's words, a
 
 test("the town's word at the seal reaches the engine as `townWords`, and the asked settlement serves it", { skip }, async () => {
   const repo = tempDir("settlement-engine-");
-  const pinsBefore = process.env.WORLD_PINS_DIR;   // POS-1078: the stand-in engine is pinned for this test only
   try {
     mkdirSync(join(repo, "tools"));
     writeFileSync(join(repo, "tools", "consent.mjs"), 'export const TOWN_WORDS = new Set(["neutral", "opposed"]);\n');
@@ -470,16 +462,12 @@ test("the town's word at the seal reaches the engine as `townWords`, and the ask
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine");
     const stand = git(repo, "rev-parse", "HEAD");
-    pinFixtureWorld(repo);
     const { TOWN_SPEAKER } = await import("../src/town-stance.mjs");
     await seed({ lawSha: stand, sealWords: [{ actor: TOWN_SPEAKER, on: "cy/bench", stance: "opposed", as: "town" }] });
     const r = await serve({ worldRepo: repo, settlement: "S11" });
     assert.ok(!ids(r).includes("cy/bench"), "the town's opposition at the seal took the bench out of S11");
     assert.deepEqual(r.meta.opposed.town, ["cy/bench"]);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-    if (pinsBefore === undefined) delete process.env.WORLD_PINS_DIR; else process.env.WORLD_PINS_DIR = pinsBefore;
-  }
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
 // ── R14 (POS-364 delta review): NO STANCE TAKES A MARK OUT OF GIT BEFORE THE CUTOVER ──

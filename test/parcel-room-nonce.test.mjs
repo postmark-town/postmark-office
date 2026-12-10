@@ -44,7 +44,6 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: the stand-in World is one the office has pinned
 
 const { startStore } = await import("./helpers/embedded-store.mjs");
 const { __setPoolForTest } = await import("../src/world2-pen.mjs");
@@ -165,7 +164,6 @@ function lawWorld() {
   g("init", "-q", "-b", "main");
   writeFileSync(join(repo, "tools", "marks-fold.mjs"), "export const PARCEL_CLAIM_CAP = 3;\nexport function parcelRoomOf() { return 3; }\n");
   g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "law"); g("tag", "settlement/S1");
-  pinFixtureWorld(repo);   // POS-1078: the stand-in World is one the office has pinned
   return repo;
 }
 const LAW_WORLD = lawWorld();

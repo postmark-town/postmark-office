@@ -2001,48 +2001,6 @@ test("§11 judgeQuietRange: a range of saves, merges and registry commits is cov
   assert.equal(isSweepPublication("settlement: sweep 0 published, 2 unpublished, 0 left drafted"), true, "an unpublication moves the record too");
   assert.equal(isSweepPublication("settlement: household registry re-derived from the town at dcb5dbc89"), false);
   assert.equal(isSweepPublication("crossing-save 243: 152 entities, 189 events"), false);
-  // POS-1025: the printout's subject. The settlement's own number is not a count, so S214 alone never makes it one.
-  assert.equal(isSweepPublication("settlement: S214 printout — 3 written, 0 removed, 0 re-framed"), true);
-  assert.equal(isSweepPublication("settlement: S214 printout — 0 written, 1 removed, 0 re-framed"), true, "a removal moves the record too");
-  assert.equal(isSweepPublication("settlement: S214 printout — 0 written, 0 removed, 0 re-framed"), false);
-});
-
-// ── §11 THE PRINTOUT'S REPORT-ONLY FINDINGS (POS-1025/c) ────────────────────
-test("§11 a published printout whose harm gate named harm is DOWN at once, naming the check and the marks — no grace", () => {
-  const receipt = RECEIPT({
-    settlement: 214,
-    harm: { ok: false, checks: [{ name: "moved", ok: false, count: 1, rows: ["neth/warm-stone: 10,10 -> 64,10 (no act names it)"] }, { name: "lint", ok: true, count: 0, rows: [] }] },
-  });
-  // the tag covers the world, and it is only five minutes after the sweep: neither saves it
-  const r = classifySettlement({ receipt, newestTag: { n: 214, sha: W_1011 }, covered: true, nowMs: at("2026-10-11T18:05:00Z") });
-  assert.equal(r.verdict, "DOWN");
-  assert.match(r.reason, /published S214, and the harm gate named harm over its printout: moved: neth\/warm-stone: 10,10 -> 64,10/);
-  assert.match(r.reason, /SHIPPING\.md § 9/);
-  const couldNot = classifySettlement({ receipt: RECEIPT({ harm: { ok: false, ran: false, could_not_gate: "world 1234567 carries no tools/harm-gate.mjs" } }), newestTag: S102, covered: true, nowMs: at("2026-10-11T18:05:00Z") });
-  assert.equal(couldNot.verdict, "DOWN");
-  assert.match(couldNot.reason, /could not gate \(world 1234567 carries no tools\/harm-gate\.mjs\)/);
-});
-
-test("§11 a published printout whose tag or record refused is DOWN at once, and says a tag is never moved", () => {
-  const tagged = classifySettlement({
-    receipt: RECEIPT({ settlement: 214, tag: { status: "refused", refused: "tag-conflict", detail: "settlement/S214 already stands at 0cca7f2b08a3" } }),
-    newestTag: S102, covered: false, nowMs: at("2026-10-11T18:05:00Z"),
-  });
-  assert.equal(tagged.verdict, "DOWN");
-  assert.match(tagged.reason, /published S214, and its tag refused \(tag-conflict: settlement\/S214 already stands at 0cca7f2b08a3\); a settlement tag is never moved/);
-  const recorded = classifySettlement({
-    receipt: RECEIPT({ settlement: 214, tag: { status: "tagged" }, record: { status: "refused", refused: "record-tripped", detail: "no pen" } }),
-    newestTag: { n: 214, sha: W_1011 }, covered: true, nowMs: at("2026-10-11T18:05:00Z"),
-  });
-  assert.equal(recorded.verdict, "DOWN");
-  assert.match(recorded.reason, /the store's record of it refused \(record-tripped: no pen\)/);
-});
-
-test("§11 CONTROL: a published printout with no harm, tagged and recorded, under its own tag, is OK", () => {
-  const receipt = RECEIPT({ settlement: 214, harm: { ok: true, checks: [] }, tag: { status: "tagged" }, record: { status: "recorded" } });
-  const r = classifySettlement({ receipt, newestTag: { n: 214, sha: W_1011 }, covered: true, nowMs: at("2026-10-11T18:05:00Z") });
-  assert.equal(r.verdict, "OK");
-  assert.match(r.reason, /S214 covers the 18:00Z sweep/);
 });
 
 test("§11 a QUIET sweep on a world past the tag, with no publication in between, is OK — never a page", () => {
@@ -3212,4 +3170,79 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
   let body = null;
   await postDiscord("https://discord.test/hook", full, { fetchImpl: async (_u, init) => { body = JSON.parse(init.body).content; return { ok: true, status: 204 }; } });
   assert.equal(body, cut);
+});
+
+// ── §22: the settlement shadow, after the move (POS-1462) ───────────────────
+//
+// Before the cutover there is no probe at all (the prod shadow's row is parked or live, and its retired-to-be file is
+// never read here). After it (the row retired), the receiver's delivered slot is read through verdict.mjs § readSlot:
+// only a fresh would-settle is OK. Freshness is the capture's: a delivery that arrived a minute ago with an old capture
+// is expired. CAN-FAIL FLIPS: answer OK for any state (the refusing and expired cases go green); judge the slot while the
+// row is parked (the parked tick grows a probe).
+
+import { acceptVerdict as _accept, composeVerdict as _compose, STAGES as _STAGES } from "../src/settlement-shadow/verdict.mjs";
+import { classifyShadowSlot } from "../tools/site-sentinel.mjs";
+
+/** A delivered slot at T0: the verdict composed around T0 (captured `capturedAgoH` before it), installed by the receiver's step. */
+function shadowSlot({ capturedAgoH = 2, refuse = false } = {}) {
+  const at = (h) => new Date(T0 - h * HOUR).toISOString();
+  const H64 = (c) => c.repeat(64), C40 = (c) => c.repeat(40);
+  const stages = _STAGES.map((name) => ({ name, outcome: refuse && name === "sweep" ? "refused" : refuse && _STAGES.indexOf(name) > _STAGES.indexOf("sweep") && name !== "drop" ? "not-run" : "ok", ms: 1000 }));
+  const v = _compose({
+    run_id: (refuse ? "b" : "a").repeat(32),
+    window: { id: 401, opens_at: at(capturedAgoH + 9), closes_at: at(capturedAgoH - 3) },
+    capture: { id: H64("c"), at: at(capturedAgoH), dump_sha256: H64("d"), dump_bytes: 1, manifest_sha256: H64("e"), cost: { cpu_s: 1, wall_s: 1 } },
+    copy: { capture_id: H64("c"), restored_at: at(capturedAgoH - 0.2), policy: `shadow-policy/1@${H64("f")}`, dropped: true },
+    pins: { office: C40("1"), world: C40("2"), town: C40("3"), law: C40("4") },
+    snapshot: refuse ? { window_id: null, digest: null } : { window_id: 401, digest: H64("5") },
+    started_at: at(capturedAgoH - 0.1), completed_at: at(capturedAgoH - 0.9),
+    stages, refusal: refuse ? { stage: "sweep", code: "sweep-refused", count: null } : null,
+    resources: { cpu_s: 10, max_rss_bytes: 1e9, disk_peak_bytes: 1e9, wall_s: 10, budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3600 }, exhausted: false },
+  });
+  const dir = join(tempDir("sentinel-shadow-"), "slot");
+  const r = _accept(dir, Buffer.from(JSON.stringify(v)), { now: T0 - 60_000 });
+  assert.equal(r.accepted, true, JSON.stringify(r));
+  return dir;
+}
+/** The real manifest with the prod shadow's row at `stage` (retired carries its retired_because, as the roll-call requires). */
+function shadowManifest(stage) {
+  const m = JSON.parse(readFileSync(_CFG.settlementShadow.manifest, "utf8"));
+  const row = m.units.find((r) => r.unit === _CFG.settlementShadow.retiredUnit);
+  assert.ok(row, "the manifest has the prod shadow's row");
+  row.stage = stage;
+  if (stage === "retired") row.retired_because = "POS-1446's cutover (fixture)";
+  const p = join(tempDir("sentinel-shadow-manifest-"), "box-rollcall-manifest.json");
+  _wf(p, JSON.stringify(m));
+  return p;
+}
+
+test("§22 classifier: no probe before the cutover; after it, only a fresh would-settle is OK, and an unread manifest is STALE", () => {
+  assert.equal(classifyShadowSlot({ stage: "parked" }), null);
+  assert.equal(classifyShadowSlot({ stage: "live" }), null);
+  assert.equal(classifyShadowSlot({ stage: null }), null, "a manifest without the row: nothing has moved");
+  assert.equal(classifyShadowSlot({ manifestError: "ENOENT" }).verdict, "STALE");
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "ok", state: "would-settle", why: "window 401 would settle" } }).verdict, "OK");
+  for (const state of ["missing", "unreadable", "invalid", "replayed", "incomplete", "expired", "would-refuse"]) {
+    const r = classifyShadowSlot({ stage: "retired", read: { health: "warn", state, why: "w" } });
+    assert.deepEqual([r.verdict, r.finding], ["WARN", state], state);
+  }
+});
+
+test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe, and freshness is the capture's", async () => {
+  const run = async (manifest, slot) => {
+    const config = { ...FIXTURE_CONFIG, settlementShadow: { ..._CFG.settlementShadow, manifest, slot } };
+    const { probes } = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config, readDisk: GREEN_DISK });
+    return probes.find((p) => p.key === "settlement_shadow") ?? null;
+  };
+  const fresh = shadowSlot();
+  assert.equal(await run(shadowManifest("parked"), fresh), null, "before the cutover the slot is not judged");
+  assert.equal((await run(shadowManifest("retired"), fresh)).verdict, "OK");
+  const refusing = await run(shadowManifest("retired"), shadowSlot({ refuse: true }));
+  assert.equal(refusing.verdict, "WARN");
+  assert.match(refusing.reason, /would-refuse: the next crossing would refuse at sweep: sweep-refused/);
+  const old = await run(shadowManifest("retired"), shadowSlot({ capturedAgoH: 20 }));
+  assert.deepEqual([old.verdict, old.detail.state], ["WARN", "expired"], "delivered a minute ago, captured 20 h ago: expired");
+  const none = await run(shadowManifest("retired"), join(tempDir("sentinel-shadow-empty-"), "slot"));
+  assert.deepEqual([none.verdict, none.detail.state], ["WARN", "missing"]);
+  assert.equal((await run(join(tempDir("sentinel-shadow-nomanifest-"), "none.json"), fresh)).verdict, "STALE");
 });

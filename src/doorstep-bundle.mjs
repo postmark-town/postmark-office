@@ -216,8 +216,7 @@ async function doorstepBundleOf(handle, ctx = {}) {
       : { serves: "household.stances", args, ...whole };
   } catch (e) {
     d.stances = { serves: "household.stances", args: { handle, limit: DOORSTEP_STANCES },
-      // POS-1078: a World pin stop is the office's own words under 503 world-pin-mismatch
-      unavailable: (await import("./world-tool.mjs")).worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the doorstep's consent inbox")})`,
+      unavailable: `the consent inbox could not be read (${plainReason(e, "record", "the doorstep's consent inbox")})`,
       awaiting: [], standing: [] };
   }
   // ── THE EIGHTH SEGMENT · the last crossing's verdict on your things ──────

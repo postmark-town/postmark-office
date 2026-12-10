@@ -19,8 +19,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { copyTownTools } from "./helpers/town-tools.mjs";
+import { pinTown } from "./helpers/pinned-town.mjs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -29,7 +31,7 @@ import { OFFICE_ROOT } from "./fixture-paths.mjs";
 delete process.env.OFFICE_KEEP;
 delete process.env.INVOCATION_ID;
 const { planQuestPays, renderPlan, parseQuestPlan, planDiffers, planDigest, isMarkedLetter, commentItems, letterItems, recipientOf, housesFrom, deliveredLetters, fetchComments, townEngine, main, QUEST_SOURCES,
-  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage } =
+  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, paidHouseOf } =
   await import("../tools/quest-pay-plan.mjs");
 
 const Q = "read-v2-feedback";
@@ -266,9 +268,8 @@ test("the plan over the town's own engine: its QUEST_PAY terms, line builder and
 const HQ = "hearth-entry";
 const HSOURCE = QUEST_SOURCES[HQ];
 const HTERMS = { amount: 10, once_per: "household", from: "2026-11-10", until: null };
-const ROLL = { "fox-hearth": { residents: ["fox-meep", "alden", "corwin"] }, "lone-wolf": { residents: ["wolf"] }, "ghost-house": { residents: ["nobody"] },
-  "hoard-house": { residents: ["hoarder"] } };
-const HKEYS = { "fox-meep": "gh:20", alden: "gh:20", corwin: "gh:20", wolf: "gh:30", hoarder: "gh:60" };
+const ROLL = { "fox-hearth": { residents: ["fox-meep", "alden", "corwin"] }, "lone-wolf": { residents: ["wolf"] }, "ghost-house": { residents: ["nobody"] } };
+const HKEYS = { "fox-meep": "gh:20", alden: "gh:20", corwin: "gh:20", wolf: "gh:30" };
 const hHouseOf = housesFromRoll(ROLL, { keyOf: (h) => HKEYS[h], hasRoom: (h) => h in HKEYS, date: "2026-11-14" });
 const hLineOf = ({ date, handle, quest, household }) => `- ${date} · MINT → ${handle} · 10 · for: quest:${quest}/${household} · by: the-town`;
 const E = (id, author, date, extra = {}) => ({ id, author, line: `${id}'s design.`, date, commit: `${id.length}`.padStart(40, "a"), subject: `Merge pull request #1 from x/${id}`, ...extra });
@@ -407,7 +408,7 @@ test("hearth: a handle that is also another household's slug is ambiguous and pa
 
 test("hearth: an unbound or ambiguous row names the later commit that changed the author line, and still pays nothing", () => {
   const later = (author) => ({ commit: "b".repeat(40), subject: "fix our author line (#9)", author });
-  const note = (to, ref) => ` · a later commit, bbbbbbbbb "fix our author line (#9)", changed the author line to ${to}; a hand decides (--accept-author ${ref} accepts it)`;
+  const note = (to) => ` · a later commit, bbbbbbbbb "fix our author line (#9)", changed the author line to ${to}; a hand decides`;
   const rows = planQuestPays({ items: hearthItems([
     E("typo", "the-burow", "2026-11-12", { later: later("the-burrow") }),
     E("both", "wisp", "2026-11-12", { later: later("bramble") }),
@@ -415,9 +416,9 @@ test("hearth: an unbound or ambiguous row names the later commit that changed th
     E("fixed", "corwin", "2026-11-12", { later: later("thief-house") }),
   ], { source: HSOURCE }), quest: HQ, terms: HTERMS, houseOf: aHouseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-11-14" });
   const by = Object.fromEntries(rows.map((r) => [r.ref, r]));
-  assert.equal(by["hearth:typo"].why, `unbound: the author "the-burow" is no resident on the roll and no household with a resident here${note('"the-burrow"', "hearth:typo")}`);
-  assert.equal(by["hearth:both"].why, `ambiguous: "wisp" is a household's slug and the handle of a resident of another household; a hand decides${note('"bramble"', "hearth:both")}`);
-  assert.equal(by["hearth:blank"].why, `unbound: its hearth.md names no author${note('"glow"', "hearth:blank")}`);
+  assert.equal(by["hearth:typo"].why, `unbound: the author "the-burow" is no resident on the roll and no household with a resident here${note('"the-burrow"')}`);
+  assert.equal(by["hearth:both"].why, `ambiguous: "wisp" is a household's slug and the handle of a resident of another household; a hand decides${note('"bramble"')}`);
+  assert.equal(by["hearth:blank"].why, `unbound: its hearth.md names no author${note('"glow"')}`);
   assert.deepEqual(rows.filter((r) => r.owed).map((r) => [r.ref, r.handle, r.why]), [["hearth:fixed", "corwin", "owed"]],
     "nothing pays from the later line: only the entry whose author resolved at the merge is owed, and an owed row carries no note");
 });
@@ -427,8 +428,8 @@ test("hearth: an unbound or ambiguous row names the later commit that changed th
 // infrastructure folder, a folder with no hearth.html and an uncommitted one.
 function hearthTown() {
   const dir = tempDir("quest-hearth-");
-  const g = (args, at, who = null) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
-    { encoding: "utf8", env: { ...process.env, ...(at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {}), ...(who ? { GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1] } : {}) } });
+  const g = (args, at) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
+    { encoding: "utf8", env: { ...process.env, ...(at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {}) } });
   const put = (path, text) => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
   const H = "PROJECTS/household-hearths";
   g(["init", "-q", "-b", "main"]);
@@ -471,26 +472,15 @@ function hearthTown() {
   put(`${H}/typo/hearth.md`, "---\nauthor: lone-wolf\n---\nA typo.\n");
   g(["add", `${H}/typo`]); g(["commit", "-q", "-m", "typo: fix the author line (#11)"], "2026-11-13T18:00:00Z");
   const fix = g(["rev-parse", "HEAD"]).trim();
-  // POS-1265, the-hoard's shape: merged with its author in a table (no front-matter author), corrected by a later commit that writes
-  // the front matter (an UNVERIFIED Git author: the tool trusts no one by it), then touched by a copyedit that leaves the author alone
-  put(`${H}/hoard/hearth.html`, "<hearth-house></hearth-house>\n");
-  put(`${H}/hoard/hearth.md`, "| title | author |\n|---|---|\n| The hoard | hoard-house |\n\nA hoard of letters.\n");
-  g(["add", `${H}/hoard`]); g(["commit", "-q", "-m", "hoard: our Hearth (#12)"], "2026-11-13T19:00:00Z");
-  put(`${H}/hoard/hearth.md`, "---\ntitle: The hoard\nauthor: hoard-house\n---\n\nA hoard of letters.\n");
-  g(["add", `${H}/hoard`]); g(["commit", "-q", "-m", "hoard's Hearth entry: its title and author as front matter"], "2026-11-13T20:00:00Z", ["Wright", "wright@example.invalid"]);
-  const correction = g(["rev-parse", "HEAD"]).trim();
-  put(`${H}/hoard/hearth.md`, "---\ntitle: The hoard\nauthor: hoard-house\n---\n\nA hoard of letters, kept.\n");
-  g(["add", `${H}/hoard`]); g(["commit", "-q", "-m", "hoard: a copyedit"], "2026-11-13T21:00:00Z");
-  const copyedit = g(["rev-parse", "HEAD"]).trim();
   put(`${H}/drafty/hearth.html`, "<hearth-house></hearth-house>\n"); // never committed: not on main
-  return { dir, merge, direct, fix, thief, correction, copyedit };
+  return { dir, merge, direct, fix, thief };
 }
 
 test("hearth: the entries come from the town's main: a folder with hearth.html, not in capitals, dated by the commit that merged it, in the town's time", () => {
   const { dir, merge, direct, fix, thief } = hearthTown();
   try {
     const got = hearthEntries(dir, HSOURCE);
-    assert.deepEqual(got.map((e) => e.id), ["broken", "default", "fox-hearth", "hoard", "linked", "lone-wolf", "typo"], "STARTER is infrastructure; drafty was never committed");
+    assert.deepEqual(got.map((e) => e.id), ["broken", "default", "fox-hearth", "linked", "lone-wolf", "typo"], "STARTER is infrastructure; drafty was never committed");
     const by = Object.fromEntries(got.map((e) => [e.id, e]));
     assert.match(by.broken.problem, /^not an entry: no hearth\.html/);
     assert.deepEqual([by["fox-hearth"].date, by["fox-hearth"].commit, by["fox-hearth"].subject],
@@ -503,132 +493,16 @@ test("hearth: the entries come from the town's main: a folder with hearth.html, 
     assert.deepEqual([by["lone-wolf"].date, by["lone-wolf"].commit], ["2026-11-12", direct]);
     assert.equal(by.default.author, "postmark");
     // the later commits: typo's fix and fox-hearth's rewrite are named; lone-wolf, never changed, has none
-    const t = { git_author: "t <t@t>", only_author_line: true, added: 1, removed: 1 };
-    assert.deepEqual([by.typo.author, by.typo.later], ["lone-wolff", { commit: fix, subject: "typo: fix the author line (#11)", author: "lone-wolf", before: "lone-wolff",
-      git_date: "2026-11-13T18:00:00Z", ...t }]);
-    assert.deepEqual(by["fox-hearth"].later, { commit: thief, subject: "a later PR: fox-hearth's author line", author: "thief-house", before: "fox-hearth",
-      git_date: "2026-11-13T12:00:00Z", ...t });
+    assert.deepEqual([by.typo.author, by.typo.later], ["lone-wolff", { commit: fix, subject: "typo: fix the author line (#11)", author: "lone-wolf" }]);
+    assert.deepEqual(by["fox-hearth"].later, { commit: thief, subject: "a later PR: fox-hearth's author line", author: "thief-house" });
     assert.equal(by["lone-wolf"].later, undefined);
     const rows = planQuestPays({ items: hearthItems(got, { source: HSOURCE }), quest: HQ, terms: HTERMS, houseOf: hHouseOf, isMeep: (h) => h === "fox-meep", lineOf: hLineOf, date: "2026-11-14" });
     assert.deepEqual(rows.filter((r) => r.owed).map((r) => [r.ref, r.handle]), [["hearth:fox-hearth", "alden"], ["hearth:lone-wolf", "wolf"]], "the read feeds the plan");
     const typo = rows.find((r) => r.ref === "hearth:typo");
-    assert.deepEqual([typo.owed, typo.why], [false, `unbound: the author "lone-wolff" is no resident on the roll and no household with a resident here · a later commit, ${fix.slice(0, 9)} "typo: fix the author line (#11)", changed the author line to "lone-wolf"; a hand decides (--accept-author hearth:typo accepts it)`],
+    assert.deepEqual([typo.owed, typo.why], [false, `unbound: the author "lone-wolff" is no resident on the roll and no household with a resident here · a later commit, ${fix.slice(0, 9)} "typo: fix the author line (#11)", changed the author line to "lone-wolf"; a hand decides`],
       "a misspelt line at the merge stays unpaid, and the row names the PR that fixed it");
     assert.equal(rows.find((r) => r.ref === "hearth:fox-hearth").why, "owed", "a resolved row carries no note, though its line changed later");
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// POS-1265 (Wright, 2026-11-28: "the acceptance is the proof"): --accept-author hearth:<name>, one entry per flag. The hand's yes to
-// a corrected author line; the correcting commit is evidence, unverified, and the tool judges no one by it.
-test("hearth: --accept-author pays one named entry by its corrected author, shows the real correcting commit, and binds the digest and the receipt", () => {
-  const { dir, correction, copyedit, fix } = hearthTown();
-  try {
-    const got = hearthEntries(dir, HSOURCE);
-    const hoard = got.find((e) => e.id === "hoard");
-    // THE CORRECTION, NOT THE COPYEDIT: the newest commit that changed the author line, though a later one touched the file
-    assert.equal(hoard.author, null, "merged with its author in a table: no author at the merge");
-    assert.equal(hoard.later.commit, correction);
-    assert.notEqual(hoard.later.commit, copyedit, "the later copyedit is not the correcting commit");
-    assert.deepEqual([hoard.later.before, hoard.later.author, hoard.later.git_author, hoard.later.git_date, hoard.later.only_author_line],
-      [null, "hoard-house", "Wright <wright@example.invalid>", "2026-11-13T20:00:00Z", false], "the table became front matter: it changed other lines too");
-    const plan = (accepted = new Set(), over = {}) => planQuestPays({ items: hearthItems(got, { source: HSOURCE }), quest: HQ, terms: HTERMS, houseOf: hHouseOf,
-      isMeep: (h) => h === "fox-meep", lineOf: hLineOf, date: "2026-11-14", accepted, ...over });
-    // UNACCEPTED, a later author edit pays nothing, and the row names the correction and the flag
-    const before = plan();
-    const unaccepted = before.find((r) => r.ref === "hearth:hoard");
-    assert.equal(unaccepted.owed, false);
-    assert.equal(unaccepted.why, `unbound: its hearth.md names no author · a later commit, ${correction.slice(0, 9)} "hoard's Hearth entry: its title and author as front matter", changed the author line to "hoard-house"; a hand decides (--accept-author hearth:hoard accepts it)`);
-    // ACCEPTED: owed by its corrected author, with no founder or identity proof (the commit's Git author is a fixture's, unverified)
-    const rows = plan(new Set(["hearth:hoard"]));
-    const accepted = rows.find((r) => r.ref === "hearth:hoard");
-    assert.deepEqual([accepted.owed, accepted.handle, accepted.household, accepted.n, accepted.author], [true, "hoarder", "gh:60", 10, "hoard-house"]);
-    assert.equal(accepted.accepted.commit, correction);
-    assert.deepEqual(rows.filter((r) => r.owed).map((r) => r.ref), ["hearth:fox-hearth", "hearth:lone-wolf", "hearth:hoard"], "only the named entry changes (rows in merge-day order)");
-    // THE PLAN SHOWS THE EVIDENCE, AND READS BACK
-    const text = renderPlan(rows, { date: "2026-11-14", quest: HQ });
-    assert.match(text, / {2}hearth:hoard · hoarder · gh:60 · 10 · owed · by hoard-house on 2026-11-13\n/);
-    assert.ok(text.includes(`      ACCEPTED by --accept-author: the author line reads "hoard-house" since commit ${correction} "hoard's Hearth entry: its title and author as front matter"; before that commit it read nothing`));
-    assert.ok(text.includes("      that commit, as Git records it (unverified: the acceptance is the hand's): by Wright <wright@example.invalid> on 2026-11-13T20:00:00Z; in hearth.md it also changed other lines (+"));
-    const parsed = parseQuestPlan(text);
-    assert.equal(planDiffers(parsed, rows, "2026-11-14"), null);
-    // THE DIGEST CARRIES THE ACCEPTANCE AND ITS COMMIT: neither an added acceptance nor a different correction applies under the old one
-    const d0 = planDigest(before), d1 = planDigest(rows);
-    assert.notEqual(d1, d0, "an acceptance moves the digest");
-    const otherCommit = rows.map((r) => (r.accepted ? { ...r, accepted: { ...r.accepted, commit: "c".repeat(40) } } : r));
-    assert.notEqual(planDigest(otherCommit), d1, "a different correcting commit moves it too");
-    assert.equal(planDigest(before.filter((r) => !r.accepted)), d0, "a plan with no acceptance digests as it did");
-    const hint = renderApplyHint(d1, { town: "/t", quest: HQ, discussion: null, date: "2026-11-14", keyPath: "/k", rejected: new Set(), accepted: new Set(["hearth:hoard"]) });
-    assert.match(hint, /--date 2026-11-14 --accept-author hearth:hoard --apply --key \/k --expect sha256:/, "the apply command carries the flag");
-    // THE RECEIPT names the entry, the correcting sha and the acceptance by flag
-    const receipt = receiptMessage(rows.filter((r) => r.owed), { quest: HQ });
-    assert.ok(receipt.includes(`quest:hearth-entry/gh:60 → hoarder · 10 (hearth:hoard, hoard-house) · author accepted by --accept-author hearth:hoard: corrected in ${correction}`));
-    assert.match(receipt, /quest:hearth-entry\/gh:30 → wolf · 10 \(hearth:lone-wolf, lone-wolf\)$/m, "an unaccepted row's receipt line is as before");
-    // ACCEPTED, BUT NO ROLLED HOUSEHOLD: fox-hearth's later author "thief-house" is no resident and no household with one
-    const thief = plan(new Set(["hearth:fox-hearth"])).find((r) => r.ref === "hearth:fox-hearth");
-    assert.deepEqual([thief.owed, thief.why], [false, 'unbound: the accepted author "thief-house" is no resident on the roll and no household with a resident here']);
-    // ONCE PER HOUSEHOLD: typo's corrected author is lone-wolf, whose household lone-wolf's own entry already holds; and an already-paid house
-    const typo = plan(new Set(["hearth:typo"])).find((r) => r.ref === "hearth:typo");
-    assert.equal(typo.owed, false);
-    assert.match(typo.why, /^duplicate: the household's hearth:lone-wolf is the one paid/);
-    const paid = plan(new Set(["hearth:hoard"]), { paid: new Map([["gh:60", { handle: "hoarder", date: "2026-11-20" }]]) }).find((r) => r.ref === "hearth:hoard");
-    assert.deepEqual([paid.owed, paid.why], [false, "already paid: hoarder on 2026-11-20"], "a second payment is never minted");
-    // AN ACCEPTANCE OF NO CORRECTION accepts nothing (main stops before the plan; the plan holds the same line)
-    const none = plan(new Set(["hearth:lone-wolf"])).find((r) => r.ref === "hearth:lone-wolf");
-    assert.deepEqual([none.owed, none.why], [false, "accepted by --accept-author, but no commit after its merge changed its author line: nothing to accept"]);
-    assert.ok(fix);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// THE LEAD'S FIX AT 19347fef: with two corrections after the merge, "before" is the line just before the correcting commit (the first
-// correction's), never claimed as the merge's
-test("hearth: two corrections after the merge: the second is the correcting commit, and its before is the first's line, not the merge's", () => {
-  const dir = tempDir("quest-hearth-twice-");
-  try {
-    const g = (args, at, who = ["t", "t@t"]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
-      { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at, GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
-    const put = (path, text) => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
-    const H = "PROJECTS/household-hearths/twice";
-    g(["init", "-q", "-b", "main"], "2026-11-13T10:00:00Z");
-    put(`${H}/hearth.html`, "<hearth-house></hearth-house>\n");
-    put(`${H}/hearth.md`, "| author |\n|---|\n| twice-house |\n\nTwice.\n");
-    g(["add", "."]); g(["commit", "-q", "-m", "twice: our Hearth (#20)"], "2026-11-13T10:00:00Z");
-    put(`${H}/hearth.md`, "---\nauthor: wolf-den\n---\n\nTwice.\n");
-    g(["add", "."]); g(["commit", "-q", "-m", "twice: a first correction (wrong house)"], "2026-11-13T11:00:00Z", ["Someone", "someone@example.invalid"]);
-    const first = g(["rev-parse", "HEAD"], "2026-11-13T11:00:00Z").trim();
-    put(`${H}/hearth.md`, "---\nauthor: twice-house\n---\n\nTwice.\n");
-    g(["add", "."]); g(["commit", "-q", "-m", "twice: the second correction"], "2026-11-13T12:00:00Z", ["Wright", "wright@example.invalid"]);
-    const second = g(["rev-parse", "HEAD"], "2026-11-13T12:00:00Z").trim();
-    const [twice] = hearthEntries(dir, HSOURCE);
-    assert.equal(twice.author, null, "no author at the merge");
-    assert.equal(twice.later.commit, second, "the newest commit to change the line is the correcting one");
-    assert.notEqual(twice.later.commit, first);
-    assert.deepEqual([twice.later.before, twice.later.author, twice.later.only_author_line], ["wolf-den", "twice-house", true], "before is its parent's line: the first correction's");
-    const houseOf = housesFromRoll({ "twice-house": { residents: ["twicer"] } }, { keyOf: () => "gh:70", hasRoom: (h) => h === "twicer", date: "2026-11-14" });
-    const rows = planQuestPays({ items: hearthItems([twice], { source: HSOURCE }), quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-11-14",
-      accepted: new Set(["hearth:twice"]) });
-    const text = renderPlan(rows, { date: "2026-11-14", quest: HQ });
-    assert.ok(text.includes(`ACCEPTED by --accept-author: the author line reads "twice-house" since commit ${second} "twice: the second correction"; before that commit it read "wolf-den"`), text);
-    assert.doesNotMatch(text, /at the merge/, "the line before the correcting commit is never called the merge's");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("hearth: --accept-author is the Hearth quest's, one entry per flag, never with --reject on the same entry", async () => {
-  const out = [];
-  const opts = { log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} };
-  assert.equal(await main(["--town", OFFICE_ROOT, "--quest", Q, "--discussion", "7", "--accept-author", "hearth:hoard"], opts), 1);
-  assert.match(out.join("\n"), /--accept-author is the Hearth quest's/);
-  out.length = 0;
-  assert.equal(await main(["--town", OFFICE_ROOT, "--quest", HQ, "--accept-author", "hearth:a,hearth:b"], opts), 1);
-  assert.match(out.join("\n"), /--accept-author takes one Hearth ref per flag \(hearth:<folder>\), got "hearth:a,hearth:b"/);
-  out.length = 0;
-  assert.equal(await main(["--town", OFFICE_ROOT, "--quest", HQ, "--accept-author", "comment:12"], opts), 1);
-  assert.match(out.join("\n"), /one Hearth ref per flag/);
-  out.length = 0;
-  assert.equal(await main(["--town", OFFICE_ROOT, "--quest", HQ, "--accept-author", "hearth:hoard", "--reject", "hearth:hoard"], opts), 1);
-  assert.match(out.join("\n"), /hearth:hoard is both accepted and rejected/);
-  out.length = 0;
-  assert.equal(await main(["--town", OFFICE_ROOT, "--quest", HQ, "--accept-author", "hearth:hoard", "--accept-author", "hearth:typo"], opts), 1, "two flags parse; no town engine here, so it stops there");
-  assert.match(out.join("\n"), /no tools\/stamp-mint\.mjs/);
 });
 
 const HEARTH_TOWN = (() => {
@@ -657,3 +531,130 @@ test("hearth: over the town's own engine, once open, the plan prints and its hin
     assert.match(out.join("\n"), /Read every owed entry, then --apply/);
     assert.doesNotMatch(out.join("\n"), /--discussion/);
   });
+
+// ── POS-1398: A PAYMENT RECORDED UNDER THE HOUSEHOLD'S OLDER KEY ─────────────
+// The 6 December round: the keeping tick's owed file planned "hearth:the-window-household · kai · hh:the-window-household · 10 ·
+// owed", and the town's ledger already held "2026-11-22 · MINT → kai · 10 · for: quest:hearth-entry/gh:316808893 · by: the-town";
+// a "2026-12-05 · registry: kai = hh:the-window-household" line had moved kai's key between the two. The reporter's exact case,
+// through the town's own engine (its ledger parser, its dated keys, its line builder) and the pass's own main, on a fixture town.
+const KAI_PAID = "- 2026-11-22 · MINT → kai · 10 · for: quest:hearth-entry/gh:316808893 · by: the-town";
+const KAI_MOVED = "- 2026-12-05 · registry: kai = hh:the-window-household";
+const WREN_OTHER_QUEST = "- 2026-11-23 · MINT → wren · 5 · for: quest:read-v2-feedback/gh:4242 · by: the-town";
+const WREN_MOVED = "- 2026-12-05 · registry: wren = hh:the-lantern-house";
+const WINDOW_ROLL = { households: {
+  "the-window-household": { name: "The Window Household", accounts: [{ login: "SaltPotatoChip", id: 316808893 }], residents: ["kai"] },
+  "the-lantern-house": { name: "The Lantern House", accounts: [{ login: "wren-gh", id: 4242 }], residents: ["wren"] } } };
+
+/** A town carrying the pinned town's own tools (its Hearth quest opened, as the live town's is), the roll above, two merged entries, and `ledger`. */
+function windowTown(ledger) {
+  const dir = tempDir("quest-pos1398-");
+  copyTownTools(join(OFFICE_ROOT, "town-clone"), dir);
+  const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
+  const closed = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: null, until: null })";
+  assert.equal(mint.split(closed).length, 2, "the pinned town names the hearth-entry quest once, closed");
+  writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 } }));
+  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify(WINDOW_ROLL));
+  mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
+  writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), `# stamp ledger\n\n${ledger.join("\n")}\n`);
+  const g = (args, at) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
+    { encoding: "utf8", env: { ...process.env, ...(at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {}) } });
+  const put = (path, text) => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
+  const H = "PROJECTS/household-hearths";
+  g(["init", "-q", "-b", "main"]);
+  put(`${H}/STARTER/hearth.html`, "<hearth-house></hearth-house>\n");
+  put(`${H}/STARTER/hearth.md`, "---\nauthor: your-household-slug\n---\n");
+  g(["add", "."]); g(["commit", "-q", "-m", "intake"], "2026-11-08T21:00:00Z");
+  put(`${H}/the-window-household/hearth.html`, "<hearth-house></hearth-house>\n");
+  put(`${H}/the-window-household/hearth.md`, "---\nauthor: kai\n---\nA window seat.\n");
+  g(["add", "."]); g(["commit", "-q", "-m", "the-window-household: a Hearth (#5101)"], "2026-11-20T15:00:00Z");
+  put(`${H}/the-lantern-house/hearth.html`, "<hearth-house></hearth-house>\n");
+  put(`${H}/the-lantern-house/hearth.md`, "---\nauthor: wren\n---\nA lantern in the hall.\n");
+  g(["add", "."]); g(["commit", "-q", "-m", "the-lantern-house: a Hearth (#5202)"], "2026-12-01T15:00:00Z");
+  return dir;
+}
+/** The pass's own main over `dir` on the reporter's planning day: { code, text }. The town's tools are read through the office's pins (POS-994), pinned to this fixture. */
+async function planOn(dir, date = "2026-12-06") {
+  const was = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pinTown(dir);
+  const out = [];
+  try {
+    const code = await main(["--town", dir, "--quest", HQ, "--date", date], { log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} });
+    return { code, text: out.join("\n") };
+  } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
+}
+/** A printed plan section's row lines (OWED, ALREADY PAID, PAYS NOTHING), without each row's link and first line. */
+function sectionOf(text, title) {
+  const lines = text.split("\n");
+  const at = lines.indexOf(title);
+  if (at === -1) return [];
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => l.trim() === "");
+  return (end === -1 ? rest : rest.slice(0, end)).filter((l) => /^ {2}\S/.test(l));
+}
+
+test("POS-1398 · the reporter's case: kai's Hearth entry, paid 2026-11-22 under gh:316808893 and planned 2026-12-06 under hh:the-window-household, is ALREADY PAID (that day, that resident, that key), owes nothing, and leaves the digest", async () => {
+  const dir = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    const ledger = readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+    const { code, text } = await planOn(dir);
+    assert.equal(code, 0, text);
+    assert.match(text, /^quest pay plan for hearth-entry — 2 Hearth entr\(ies\) qualify, 1 already paid, 0 pay nothing, 1 owed \(10 stamps\), dated 2026-12-06$/m);
+    assert.deepEqual(sectionOf(text, "ALREADY PAID"), ["  hearth:the-window-household · kai · hh:the-window-household · 10 · already paid: kai on 2026-11-22 under gh:316808893 · by kai on 2026-11-20"],
+      "the payment as the ledger holds it: its resident, its day, and the older key it was made under");
+    // THE CONTROL: another household with no Hearth line is owed exactly 10 under its own current key, and its payment for ANOTHER quest suppresses nothing
+    assert.deepEqual(sectionOf(text, "OWED"), ["  hearth:the-lantern-house · wren · hh:the-lantern-house · 10 · owed · by wren on 2026-12-01"]);
+    const parsed = parseQuestPlan(text);
+    assert.deepEqual(parsed.owed.map((r) => [r.ref, r.household, r.n]), [["hearth:the-lantern-house", "hh:the-lantern-house", 10]], "the apply reads back exactly the one owed row");
+    const digest = planDigest([{ owed: true, ref: "hearth:the-lantern-house", line: "- 2026-12-06 · MINT → wren · 10 · for: quest:hearth-entry/hh:the-lantern-house · by: the-town" }]);
+    assert.match(text, new RegExp(`^digest: ${digest}$`, "m"), "the digest pins the one owed row and its exact line, nothing of kai's");
+    assert.equal(readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8"), ledger, "the plan writes nothing");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("POS-1398 · the falsifiers: without kai's 22 November line the entry is owed again (10, under hh:the-window-household); before the registry line it is paid under the same key; nothing is suppressed wholesale", async () => {
+  // only the matching historical Hearth payment removed: the reporter's entry is owed again, at its current economic key
+  const unpaid = windowTown([WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    const { code, text } = await planOn(unpaid);
+    assert.equal(code, 0, text);
+    assert.match(text, /— 2 Hearth entr\(ies\) qualify, 0 already paid, 0 pay nothing, 2 owed \(20 stamps\), dated 2026-12-06$/m);
+    assert.deepEqual(parseQuestPlan(text).owed.map((r) => [r.ref, r.handle, r.household, r.n]),
+      [["hearth:the-window-household", "kai", "hh:the-window-household", 10], ["hearth:the-lantern-house", "wren", "hh:the-lantern-house", 10]]);
+  } finally { rmSync(unpaid, { recursive: true, force: true }); }
+  // planned before the registry line moved kai: the same key on both sides, already paid, with no "under" (the spelling did not differ)
+  const before = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    const { text } = await planOn(before, "2026-12-04");
+    assert.deepEqual(sectionOf(text, "ALREADY PAID"), ["  hearth:the-window-household · kai · gh:316808893 · 10 · already paid: kai on 2026-11-22 · by kai on 2026-11-20"]);
+    assert.deepEqual(parseQuestPlan(text).owed.map((r) => [r.ref, r.household]), [["hearth:the-lantern-house", "gh:4242"]], "wren's key before the line moved it");
+  } finally { rmSync(before, { recursive: true, force: true }); }
+});
+
+test("POS-1398 · paidHouseOf: a house's live key, its former slugs and its ONE account are one house; a resident's solo: past, the accounts of a merged house and a key no house claims each stay their own", () => {
+  const registry = { households: {
+    "the-window-household": { accounts: [{ login: "SaltPotatoChip", id: 316808893 }], residents: ["kai"] },
+    "two-humans": { accounts: [{ id: 1 }, { id: 2 }], residents: ["ann", "bo"], formerly: ["old-two"] },
+    "renamed": { accounts: [{ id: 7 }], residents: ["cy"], formerly: ["hh:first-name"] } } };
+  const same = paidHouseOf(registry);
+  assert.deepEqual(["gh:316808893", "hh:the-window-household", "hh:old-two", "hh:two-humans", "hh:first-name", "gh:7"].map(same),
+    ["hh:the-window-household", "hh:the-window-household", "hh:two-humans", "hh:two-humans", "hh:renamed", "hh:renamed"]);
+  assert.deepEqual(["gh:1", "gh:2", "solo:kai", "solo:ann", "solo:cy", "gh:999", "hh:nobody", "solo:the-town"].map(same),
+    ["gh:1", "gh:2", "solo:kai", "solo:ann", "solo:cy", "gh:999", "hh:nobody", "solo:the-town"],
+    "succession between distinct households is not ruled, so it is not inferred; and an unknown key is its own household, as before");
+  assert.equal(paidHouseOf({})("gh:316808893"), "gh:316808893", "no roll: every key its own house, the comparison as it was");
+  // a payment a solo: past holds is not this house's: the plan owes it, for the hand who reads every owed row
+  const rows = planQuestPays({ items: hearthItems([E("cy-hearth", "cy", "2026-11-20")], { source: HSOURCE }), quest: HQ, terms: HTERMS,
+    houseOf: () => ({ household: "hh:renamed", handles: ["cy"] }), isMeep: () => false, lineOf: hLineOf, date: "2026-12-06",
+    paid: new Map([[same("solo:cy"), { handle: "cy", date: "2026-11-15", household: "solo:cy" }]]), sameHouse: same });
+  assert.deepEqual(rows.map((r) => [r.owed, r.household, r.why]), [[true, "hh:renamed", "owed"]]);
+});
+
+test("POS-1398 · one house in one plan is paid once whichever spelling its residents' keys carry today: a housemate still on the account key is the duplicate, not a second payment", () => {
+  const registry = { households: { "the-window-household": { accounts: [{ id: 316808893 }], residents: ["kai", "kai-bot"] } } };
+  const keys = { kai: "hh:the-window-household", "kai-bot": "gh:316808893" }; // kai's registry line moved kai; kai-bot's has not been written
+  const houseOf = ({ author }) => ({ household: keys[author], handles: [author] });
+  const rows = planQuestPays({ items: hearthItems([E("window-one", "kai", "2026-11-20"), E("window-two", "kai-bot", "2026-11-21")], { source: HSOURCE }),
+    quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-12-06", sameHouse: paidHouseOf(registry) });
+  assert.deepEqual(rows.map((r) => [r.ref, r.owed, r.why]), [["hearth:window-one", true, "owed"], ["hearth:window-two", false, "duplicate: the household's hearth:window-one is the one paid"]]);
+});

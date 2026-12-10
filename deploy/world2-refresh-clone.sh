@@ -63,22 +63,11 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/world2-lib.sh"
 
-# ── WHERE EACH CHECKOUT'S ORIGIN IS (CORE-165, 2026-11-28) ──────────────────
-# GitHub's, on prod: the defaults below are prod's origins, unchanged. The env
-# var wins, the same way W2_*_BRANCH does, so a box that is not prod (UAT: its
-# kit's uat.conf drop-in sets both) reads its own repos. Without it, UAT's
-# clearing ingested prod's LIVE town and the blessed checkout chose prod's
-# newest settlement tag. The URL feeds the first clone AND the blessed tag
-# lookup; an existing checkout fetches its own origin, so a box repointing
-# one also sets origin (deploy/uat/stubs.sh does both).
-TOWN_URL="${W2_TOWN_URL:-https://github.com/postmark-town/postmark.git}"
-WORLD_URL="${W2_WORLD_URL:-https://github.com/postmark-town/postmark-world.git}"
-
 case "${1:-}" in
-  world) URL="$WORLD_URL"; BRANCH="${W2_WORLD_BRANCH:-main}" ;;
-  town)  URL="$TOWN_URL";  BRANCH="${W2_TOWN_BRANCH:-main}" ;;
+  world) URL="https://github.com/postmark-town/postmark-world.git"; BRANCH="${W2_WORLD_BRANCH:-main}" ;;
+  town)  URL="https://github.com/postmark-town/postmark.git";   BRANCH="${W2_TOWN_BRANCH:-main}" ;;
   world-blessed)
-    URL="$WORLD_URL"
+    URL="https://github.com/postmark-town/postmark-world.git"
     # The newest blessing by NUMBER, never by date: S10 sorts before S9 as text.
     # A peeled line (`^{}`) and its tag line name the same S<n>, so the sort -u
     # leaves one number per tag. No tag at all is a refusal, not a fall back to

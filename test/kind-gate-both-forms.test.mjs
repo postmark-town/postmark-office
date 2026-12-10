@@ -43,7 +43,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld, withWorldUnpinned, worldPinStopAnswerProblems } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this stub World is one the office has pinned
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 
@@ -153,7 +152,6 @@ const REGISTRY_ROWS = rowsFromRegistry({ households: {
 } }, {});
 
 process.env.WORLD_CLONE = repo;
-pinFixtureWorld(repo);
 process.env.TOWN_CLONE = town;
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.W2_GUARDS = "1";
@@ -343,21 +341,6 @@ for (const tree of ["pinned", "w2"]) {
     assert.match(r.refused.hint, /thing/, "the hint names the classes the law knows");
   });
 }
-
-// POS-1078 · THE WORLD PIN AT THE MARK DOOR (the mark family's one unpinned case). LAW (POS-994 /b, for the World's
-// marks-fold and consent by POS-1078 /a /c): "a mismatch stops that part by name". The same new thing, left over a World the
-// office has NOT pinned, answers the office's own words under 503 world-pin-mismatch, files no claim, and leaks no path or
-// raw sentence (the leak test).
-test("POS-1078 · over a World the office has not pinned, the mark door answers 503 world-pin-mismatch in its own words and files nothing", async () => {
-  await underTree("pinned");
-  const p = await fresh();
-  const before = p.claims().length;
-  const r = await withWorldUnpinned(() => outcome(() => world.leaveMarkViaOffice(repo, { by: "keith", slug: "a-crate-unpinned", kind: "thing",
-    at: YARD_AT, extent: { w: 1, h: 1 }, body: "A pine crate, nailed shut." }, KEITH)));
-  assert.ok(r.refused, `"a mismatch stops that part by name": it landed ${JSON.stringify(r.ok)}`);
-  assert.deepEqual(worldPinStopAnswerProblems(r.refused, { folders: [repo] }), [], JSON.stringify(r.refused).slice(0, 600));
-  assert.equal(p.claims().length, before, "no claim was filed");
-});
 
 // A HOLDER IS SET DOWN LIKE ANY THING, and since POS-688 (E8) no amend is filed at the door for either:
 // the printout copies the standing row's own data (hold-through.mjs), so holder, capacity and open ride it whole.

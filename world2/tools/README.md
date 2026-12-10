@@ -20,7 +20,6 @@ runs the other way — it is the only one that reads the DB and writes the repo.
 | `roll-ingest.mjs` | the town repo → `town_roll` (the roster the read tier asks; derives only — `stamp-ingest.mjs` writes it, one town head) |
 | `materialize.mjs` | how a claim becomes a mark, and how standing is re-walked after — the clearing job's steps 6 and 7, shared with the REVIEW lane |
 | `review-rule.mjs` | the operator's ruling on a `held_review` contest (census D2, "a mind rules") |
-| `spire-forward-reconcile.mjs` | POS-1179, once: removes the Spire's 22 `rooms` from the store row AND WLD-253's re-kind door claim, as `clearing_job`, in one transaction (dry run, digest, `--expect`). Git publication is separate (POS-1179): on the w48 release's deployed frame the S198 receipt matched (`fa2fc329`), docket crossings select through `fold-input-cli.mjs` → `foldDelta` by the row's lock, and this tool does not re-date it; `train/2026-w49`'s `settlement-auto.sh` publishes through `settlement-printout.mjs`, whose selection is not judged here. Verify the Git witness after the separately agreed publication route. |
 | `falsifier-review-closure.mjs` | a ruled claim ends in exactly one lawful state, with a receipt naming who ruled |
 | `canon-register.mjs` | does canon carry this slug, and at which state — ONE predicate, two backends (`git` today, `fold` after G1), asked by the nightly read and by the review door's naming line so they cannot disagree. NOT asked at the candle: the lock-time refusal was ruled and WITHDRAWN the same day (2026-09-08), because the crossing's settlement pushes its mark files to origin three to four minutes AFTER the candle clears — seven crossings measured, never once before — so no checkout the candle can hold carries the marks its own crossing is locking (the header carries the table). There is no grace: `graceVerdict` / `GRACE_CROSSINGS` were dropped unpushed, dead by construction once every settlement is "late". It reads the WORLD CHECKOUT's own head, deliberately not `projection_heads['world-law']`: that pin is frozen by the 2026-08-31 parking ruling, and on 2026-09-08 twenty-six of the twenty-seven standing marks absent from it were on world main. |
 | `canon-locks.mjs` | which STANDING MARKS the world carries no file for, with the claim that locked each (it walks `marks`, not `claims` — `claims.slug` is NULL on every seed-imported claim) — the judgement, pure, so it is testable without a store. A RETIRED mark is not a finding: that is the retire path's lane, already recorded. |
@@ -30,7 +29,7 @@ runs the other way — it is the only one that reads the DB and writes the repo.
 | `falsifier-acts-lane-closure.mjs` | every WRITE lane reaches `acts`, checked from each lane's own pen — and a census that reds when a new act appears that nobody has ruled on. STANDING INVOCATION CARRIES `--since 2026-08-29T00:20Z` (the fix's lab deploy): exactly ONE act was lost before the lanes closed — wright's say at 2026-08-28T16:18:38.744Z, the lab's first witnessed act, which lives in voices-log.jsonl and never reached `acts`. The exclusion is dated at the deploy so it excuses only the pre-fix era and nothing after; the loss itself is recorded here, in the merge commit (87f4fe65), and in the epic — a red nobody can act on is a falsifier nobody reads (the discarded-draft lesson), but a loss nobody wrote down is worse. THE MIRROR EXPIRY WAS PER LANE (DEC-2, ruled 2026-08-29) AND IS GONE (G1 / POS-156): this tool and `falsifier-acts-parity.mjs` (deleted) once reddened past a lane's own backstop in `LANE_MIRROR` and NAMED the lanes; the map and both gates left with the journal INSERT, and the arena's exemption by P-143's ruling is carried now by `EXEMPT_LANES` (`src/world2-acts.mjs`) and `FLIP_REFUSED` (`src/world-journal.mjs`). A lane's obligation ended by removing its row — its read ports landed, its deletion ruled — never by moving a date. |
 
 The table is the founding set (2026-08-28/29). The directory has grown since:
-70 more tools stand beside these (among them `settlement-printout.mjs`,
+70 more tools stand beside these (among them `marks-ingest.mjs`,
 `town-index-ingest.mjs`, `escrow-ingest.mjs`, `graph-ingest.mjs`,
 `paperwork-import.mjs`, `migrations-landed.mjs`, `snapshot-backfill.mjs` and
 `world-snapshot.mjs`), each with its contract in its own header and none listed
@@ -919,12 +918,6 @@ this pen can make, and it stops the run.
 `law_sha` and `town_sha` are the **latest closed window's own pins**, not a fresh
 read — the certification says what the law was when the state it certifies was
 cleared.
-
-`settlement` and `snapshot_digest` (POS-1025) are that window's seal: the number the
-clearing gave it and its snapshot's digest, the pair its public `settlement/S<n>` tag
-names on the world. Both are written at the seal and never move. A window sealed
-before migration 095 has no number, and its certification carries neither key, so
-every certification signed before them re-derives byte for byte.
 
 `archives` and `archives_sha` go beyond gold §2's list of three, on purpose: the
 acts cursor alone binds the log's *length*. It would notice an act appended and

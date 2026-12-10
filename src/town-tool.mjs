@@ -104,9 +104,8 @@ export function readPins(root = pinRoot()) {
 
 // A clone file's blob, cached on (size, mtime) so a server's repeated loads do
 // not re-hash 150 KB each time; any write to the file changes one of the two.
-// The world's loader (src/world-tool.mjs, POS-1078) hashes its clone through this too.
 const blobCache = new Map();
-export function cloneBlob(path) {
+function cloneBlob(path) {
   if (!existsSync(path)) return null;
   const st = statSync(path);
   const key = `${st.size}:${st.mtimeMs}`;

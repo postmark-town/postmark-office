@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { withRecordFrom, RECORD_ON } from "./registry-pool-stub.mjs";
-import { settleJoinAtOffice, settleUnderLock, SETTLE_REFUSALS, PEN_GH_ID, penIdentity, joinOfMergedPR, judgeJoinPR, ledgerKnowsUnbound } from "../src/settle-join.mjs";
+import { settleJoinAtOffice, settleUnderLock, SETTLE_REFUSALS, PEN_GH_ID, penIdentity, joinOfMergedPR, judgeJoinPR, ledgerKnowsUnbound, cardField } from "../src/settle-join.mjs";
 import { settlePass } from "../deploy/settle-pass.mjs";
 import { householdApex } from "../src/household-apex.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
@@ -453,6 +453,59 @@ test("an unknown account whose card names no existing house gets a house minted,
   assert.deepEqual(row.accounts, [{ login: "new-human", id: 555555 }]);
   assert.deepEqual(row.residents, ["vesper"]);
   assert.equal(String(pool.state.pins.find((p) => p.handle === "vesper")?.gh_id), "555555");
+});
+
+// ── POS-1304: a quoted value at a hand-written join (invented names throughout) ─────────────────────────────────────────────────────────────
+// A hand-written card may quote its household (`household: "Ashgrove & Thistle"`). The settle read only trimmed it, so the quote marks were saved as
+// part of the house's name. It now reads the way the town's shared parser does: ONE matching pair of surrounding quotes removed, nothing inside touched.
+test("POS-1304 · a quoted household at a hand-written join settles under the UNQUOTED name, returned and registered", async () => {
+  for (const [spelling, quoted] of [["double quotes", '"Ashgrove & Thistle"'], ["single quotes", "'Ashgrove & Thistle'"]]) {
+    const pr = handPR({ author: { id: 555555, login: "new-human" } });
+    files = { 3239: joinFiles("vesper") };
+    cards = { vesper: card("vesper", quoted, "new-human") };
+    users = { "new-human": 555555 };
+    const clone = town({ cards: { vesper: { house: quoted, github: "new-human" } } });
+    const { out, err, pool } = await byHand(clone, pr);
+    assert.equal(err, undefined, `${spelling}: ${err?.hint}`);
+    assert.equal(out.house.name, "Ashgrove & Thistle", `${spelling}: the returned name has no quote marks`);
+    const row = pool.state.households.find((h) => h.slug === out.house.slug);
+    assert.equal(row?.name, "Ashgrove & Thistle", `${spelling}: the registered name has no quote marks`);
+    assert.doesNotMatch(row.name, /["']/, `${spelling}: no quote mark is stored in the name`);
+    assert.deepEqual(row.residents, ["vesper"]);
+  }
+});
+
+test("POS-1304 · an unquoted household reads as it always did, and a quoted github: still has to name the PR author's own account", async () => {
+  const pr = handPR({ author: { id: 555555, login: "new-human" } });
+  files = { 3239: joinFiles("vesper") };
+  users = { "new-human": 555555, "someone-else": 777777 };
+  // quoted github naming the author: the same identity proof, now reading the representation
+  cards = { vesper: card("vesper", "A Fresh Hearth", '"@new-human"') };
+  let clone = town({ cards: { vesper: { house: "A Fresh Hearth", github: '"@new-human"' } } });
+  let r = await byHand(clone, pr);
+  assert.equal(r.err, undefined, r.err?.hint);
+  assert.deepEqual(r.out.house, { slug: "a-fresh-hearth", name: "A Fresh Hearth" });
+  // a quoted github naming ANOTHER account is refused by the unchanged proof, and nothing is written
+  cards = { vesper: card("vesper", "A Fresh Hearth", '"someone-else"') };
+  clone = town({ cards: { vesper: { house: "A Fresh Hearth", github: '"someone-else"' } } });
+  r = await byHand(clone, pr);
+  assert.equal(r.err?.defect, SETTLE_REFUSALS.CARD_NOT_AUTHOR.defect);
+  assert.equal(r.pool.state.writes.pins + r.pool.state.writes.households, 0);
+});
+
+test("POS-1304 · cardField takes ONE matching outer pair and nothing else: the town's rule, not a YAML reading", () => {
+  const read = (v) => cardField(`---\nhousehold: ${v}\n---\n`, "household");
+  assert.equal(read('"A B"'), "A B");
+  assert.equal(read("'A B'"), "A B");
+  assert.equal(read("A B"), "A B", "unquoted is unchanged");
+  assert.equal(read('  "A B"  '), "A B", "surrounding whitespace is trimmed first, as before");
+  assert.equal(read('""A B""'), '"A B"', "one pair only: the inner pair stays");
+  assert.equal(read("\"'A B'\""), "'A B'", "a different inner quote is untouched");
+  assert.equal(read('A "B" C'), 'A "B" C', "interior quotes are untouched");
+  for (const keep of ['"A B', 'A B"', "\"A B'", "'A B\"", '"']) assert.equal(read(keep), keep, `left as written: ${keep}`);
+  assert.equal(read('""'), "", "an empty pair is empty");
+  assert.equal(cardField("---\nhandle: x\n---\n", "household"), null, "an absent field is null, as before");
+  assert.equal(cardField('household: "Outside Frontmatter"\n', "household"), null, "read from the frontmatter only");
 });
 
 test("a PR that is not a single-address join is not a join", () => {

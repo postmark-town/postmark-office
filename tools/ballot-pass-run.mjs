@@ -156,7 +156,7 @@ async function storeMailIds(env) {
 
 export async function ballotPassRun(repo, keyPem, date, { env = process.env, verify = townVerifies } = {}) {
   const inbox = join(repo, "WHITE_PAGES", OFFICE, "inbox");
-  const out = { processed: 0, receipts: 0, held: [] };
+  const out = { processed: 0, receipts: 0, held: [], unrecorded: [] };
   if (!existsSync(inbox)) return out;
 
   const { parseStampLedger, classifyEntry } = await importTownTool(repo, "stamp-mint.mjs"); // POS-994: the pinned copy
@@ -206,6 +206,9 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
       try {
         const res = await stakeInStore({ clone: repo, keyPem, env, prepare, commit: { message: () => message },
           payload: { handle: voter, topic: fm.stake_topic, candidate: fm.stake_candidate, n: fm.stake_stamps, via: `mail:${ballotId}`, date } });
+        // POS-1309: the stake LANDED and the store did not record it (ballots-store.mjs § the one window). Never "held,
+        // nothing written": the ledger holds it, so the next crossing skips this letter, and the pass says what happened
+        if (res.unrecorded) return { unrecorded: { ...res.unrecorded } };
         if (res.applied > 0) return { landed: res };
         const done = await land(zeroLines(res));
         return done?.error ? { error: done.error } : { landed: res };
@@ -216,6 +219,7 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
         return done?.error ? { error: done.error } : { refused: e.defect };
       }
     });
+    if (r.unrecorded) { out.unrecorded.push({ letter: ballotId, ...r.unrecorded }); continue; }
     if (r.error) { out.held.push({ letter: ballotId, defect: r.error.defect, hint: r.error.hint }); continue; }
     if (receiptFile) out.receipts++;
   }
@@ -233,6 +237,7 @@ async function main() {
     const r = await ballotPassRun(repo, readFileSync(keyPath, "utf8"), date);
     console.log(`ballot-pass: ${r.processed} ballot(s) processed, ${r.receipts} receipt(s) written`);
     for (const h of r.held) console.error(`[ballot-pass] HELD ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — nothing written; the next crossing reads it again`);
+    for (const u of r.unrecorded) console.error(`[ballot-pass] LANDED, NOT RECORDED ${u.letter}: commit ${u.commit ?? "(unknown)"} — ${u.defect}; ${u.hint}`);
   } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
   process.exit(0);
 }

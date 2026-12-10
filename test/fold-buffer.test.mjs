@@ -14,7 +14,6 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: the stand-in fold is one the office has pinned
 
 const repo = tempDir("postmark-fold-buffer-");
 after(() => { try { rmSync(repo, { recursive: true, force: true, maxRetries: 5 }); } catch { /* litter */ } });
@@ -37,7 +36,6 @@ const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8"
 git("init", "-q", "-b", "main");
 git("add", "-A");
 git("-c", "user.name=f", "-c", "user.email=f@t.invalid", "commit", "-q", "-m", "a world past 1 MiB");
-pinFixtureWorld(repo);   // POS-1078: the stand-in fold is one the office has pinned (it runs as its own commit's code)
 
 const { foldedStateAtRef } = await import("../src/world-branches.mjs");
 
