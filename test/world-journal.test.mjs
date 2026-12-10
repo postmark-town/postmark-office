@@ -51,6 +51,10 @@ const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetrie
 const repo = tempDir("postmark-journal-repo-");
 const scratch = tempDir("postmark-journal-db-");
 after(() => { sweep(repo); sweep(scratch); });
+// This file's own town lock: the checkout's town.lock is shared with every other test file running at once in the shard, and
+// dev-rehearsal-local holds it for minutes through its locked jobs, so a write here waited out flock's 30 s and came back
+// "the office pen is busy" (POS-1459; the same cure as POS-1141: world-scoping, stripe-watch-cli).
+process.env.TOWN_LOCK = join(scratch, "town.lock");
 
 const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const put = (path, text) => {

@@ -575,8 +575,8 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the same offset the flat read_doorstep spells correspondence_offset" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
-          since: { type: "string", description: "inclusive ISO date" },
-          until: { type: "string", description: "inclusive ISO date" },
+          since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
+          until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           limit: { type: "number", description: "how many rows" },
           offset: { type: "number", description: "walk past the first rows" },
           hide_bounces_older_than_days: { type: "number", description: "awaiting only: drop bounces older than this many days" } },
@@ -2722,7 +2722,7 @@ const HOUSEHOLD_INPUT_SCHEMA = { type: "object", properties: {
     handle: { type: "string", description: "which of YOUR residents (defaults to your only one where it can)" },
     // POS-633: the house's glance (H6), the MCP door's default from POS-1094, and its one cursor.
     read_shape: { type: "string", enum: ["v1", "v2"], description: "read_shape: \"v2\" is the house's glance, the default at this door: house (its members, one line each), waiting (what waits on your word, grouped, each group with an act), mail, stamps, can (each act with its fields) and law, about 4K to 7K. read_shape: \"v1\" is the older, fuller read (tier, papers, next, every act). Every read: answers as it always has." },
-    since: { type: "string", description: "with read_shape: \"v2\", the cursor your last glance handed you: only what changed since (newly waiting marks, newly delivered mail). For read: \"mail\" it is still an inclusive ISO date." },
+    since: { type: "string", description: "for read: \"mail\", an inclusive ISO date by inbox UTC delivery day, with written date for outbox mail and deliveries without a recorded time; for the read_shape: \"v2\" glance, use the cursor from your last glance to read what changed (newly waiting marks, newly delivered mail)." },
     hide_bounces_older_than_days: { type: "number", description: "for read: \"mail\", view: \"awaiting\" — leave unplaced bounces older than this many days off your page. Every row carries `age_days` and `unplaced_bounces_total` stays the whole count, so nothing is hidden without saying so. There is no dismiss: a bounce is a letter that never arrived" },
     view: { type: "string", enum: ["inbox", "outbox", "pending", "awaiting", "correspondents", "went"], description: "for read: \"stamps\", went is where your house's stamps went (a stake, a gift, a burn), dated, newest first. For read: \"mail\" — which view of your correspondence (default inbox). pending is what you have WRITTEN THAT HAS NOT SAILED: exact ids, recipient, thread, written time, seq, and the crossing it expects — your own only, never another sender's. correspondents is WHO you have written to and heard from — one row per person with how many letters, the newest one's id and date, and whether the last word was yours or theirs; paged, most-corresponded first" },
   }, additionalProperties: false };

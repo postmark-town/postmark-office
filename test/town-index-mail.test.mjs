@@ -212,3 +212,74 @@ test("a switched reader that throws is answered with a 500, and the office stays
   assert.equal((await fetch(offices.switched.base + "/letters?limit=1")).status, 500, "a list that meets the bent row trips the same way");
   assert.equal((await fetch(offices.switched.base + "/mail/limen")).status, 200, "and the office is still answering");
 });
+
+test("inbox date bounds follow the UTC crossing, with written days for older deliveries (#5164)", async (t) => {
+  if (skip) return t.skip(skip);
+  const day = "2026-12-02";
+  const yesterday = "2026-12-01";
+  const fixtures = [
+    ["before", yesterday, "2026-12-01T23:59:59.999Z", "inbox"],
+    ["midnight", yesterday, "2026-12-02T00:00:00.000Z", "inbox"],
+    ["noon", yesterday, "2026-12-02T12:00:00.000Z", "inbox"],
+    ["legacy", day, null, null],
+    ["older-legacy", yesterday, null, "inbox"],
+    ["after", day, "2026-12-03T00:00:00.000Z", "inbox"],
+    ["pending", day, null, "outbox"],
+  ];
+  const w = await s.connect("law_ingester");
+  try {
+    for (const [id, date, at, box] of fixtures) {
+      await w.query(
+        "INSERT INTO town_letters (id, from_h, to_h, date, delivered_at, box, json, digest) VALUES ($1, 'zed', 'wright', $2, $3, $4, $5, 'fixture')",
+        [id, date, at, box, JSON.stringify({ id, from: "zed", to: "wright", date, delivered_at: at, box, body: "# Fixture" })],
+      );
+    }
+  } finally {
+    await w.end();
+  }
+
+  const ids = (page) => page.letters.map(({ id }) => id);
+  const bounds = { since: day, until: day };
+  const first = await store.mailList(api, "wright", "inbox", { ...bounds, limit: 2 });
+  assert.deepEqual(ids(first), ["noon", "midnight"]);
+  assert.equal(first.letters[1].date, yesterday);
+  assert.equal(first.total, 3);
+  assert.equal(first.complete, false);
+  assert.equal(first.next_offset, 2);
+  const last = await store.mailList(api, "wright", "inbox", { ...bounds, limit: 2, offset: first.next_offset });
+  assert.deepEqual(ids(last), ["legacy"]);
+  assert.equal(last.total, 3);
+  assert.equal(last.complete, true);
+  assert.deepEqual(ids(await store.mailList(api, "wright", "inbox", { since: day })), ["after", "noon", "midnight", "legacy"]);
+  assert.deepEqual(ids(await store.mailList(api, "wright", "inbox", { until: day })).slice(0, 5),
+    ["noon", "midnight", "legacy", "before", "older-legacy"]);
+  assert.deepEqual(ids(await store.mailList(api, "wright", "inbox")).slice(0, 6),
+    ["after", "noon", "midnight", "legacy", "before", "older-legacy"]);
+
+  const outbox = await store.mailList(api, "zed", "outbox", bounds);
+  assert.deepEqual(ids(outbox), ["after", "legacy", "pending"]);
+  const publicLetters = await store.letterList(api, { ...bounds, resident: "wright" });
+  assert.deepEqual(ids(publicLetters), ["after", "legacy", "pending"]);
+
+  const rest = await fetch(offices.switched.base + "/mail/wright?since=2026-12-01T19:00:00-05:00&until=2026-12-02&limit=2");
+  assert.equal(rest.status, 200);
+  assert.deepEqual(await rest.json(), first.letters);
+
+  const { callTool } = await import("../src/mcp.mjs");
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const { default: pg } = await import("pg");
+  const pool = new pg.Pool({ connectionString: s.url("office_api"), max: 2 });
+  const pen = await import("../src/world2-pen.mjs");
+  const keep = { WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  try {
+    Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
+    pen.__setPoolForTest(pool);
+    assert.deepEqual(await callTool("list_mail", { handle: "wright", ...bounds, limit: 2 }, {}), first);
+    const key = { household: "keemin", handles: new Set(["wright"]) };
+    assert.deepEqual(await householdApex({ read: "mail", args: { ...bounds, limit: 2 } }, key, { clone: join(tmp, "no-clone-here") }), first);
+  } finally {
+    pen.__setPoolForTest(null);
+    await pool.end();
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
