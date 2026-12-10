@@ -406,6 +406,8 @@ const townJob = (ctx, rel, args) => ctx.locked([process.execPath, ...townArgv(ct
 export const CROSSING = [
   { phase: "ferry", name: "drain", box: "tools/town-drain-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/town-drain-run.mjs", ["--clone", ctx.t.townClone, "--date", ctx.today, ...(ctx.useFlock ? [] : ["--unlocked"])]),
+    // `land` (POS-1309): the unit's landstore guard (tools/stamp-land.mjs) before this job's catch-all commit, in store mode
+    land: "drain: ledger lines left uncommitted, landed through the store",
     commit: (ctx) => `town-log: crossing ${ctx.today} (dev rehearsal ${ctx.run})` },
   // POS-994: on the box the town's ferry, verify and quests run in postmark-town-tool@.service through
   // tools/town-tool-sandbox.mjs, which serves prod's clone only and fixes their arguments (no --date). The
@@ -425,15 +427,15 @@ export const CROSSING = [
   { phase: "ferry", name: "mint", box: "town:tools/stamp-mint.mjs", when: "git",
     run: (ctx) => townJob(ctx, "tools/stamp-mint.mjs", ["--append", "--key", ctx.stampKey]) }, // committed after the verify, as the box does
   { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), commit: "mint: crossing pass" },
+    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), land: "mint: crossing pass", commit: "mint: crossing pass" },
   { phase: "ferry", name: "verify-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), commit: "mint: crossing pass" },
+    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), land: "mint: crossing pass", commit: "mint: crossing pass" },
   { phase: "ferry", name: "ballot", box: "tools/ballot-pass-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/ballot-pass-run.mjs", ["--key", ctx.stampKey]) },
   { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), commit: "ballot: crossing pass" },
+    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), land: "ballot: crossing pass (ledger)", commit: "ballot: crossing pass" },
   { phase: "ferry", name: "verify-ballot-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), commit: "ballot: crossing pass" },
+    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), land: "ballot: crossing pass (ledger)", commit: "ballot: crossing pass" },
   { phase: "ferry", name: "lines-sync", box: "world2/tools/stamp-lines.mjs", when: "store",
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-lines.mjs", ["--sync", "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "quests", box: "world2/tools/quest-snapshot-run.mjs", when: "store",
@@ -708,6 +710,12 @@ export function plan() {
           const r = await job.run(ctx);
           steps.push([job.name, r, job]);
           if (r.code !== 0 && !job.nonFatal) break; // the unit's `&&`: the first refusal stops the chain
+          // POS-1309: the unit's `landstore` before a catch-all commit: in store mode, ledger lines left on disk land through the store
+          if (job.land && ctx.storeMint && git(ctx.t.townClone, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md")) {
+            const landed = await officeJob(ctx, "tools/stamp-land.mjs", ["--clone", ctx.t.townClone, "--message", job.land]);
+            steps.push([`${job.name}:land`, landed, { ...job, nonFatal: false }]);
+            if (landed.code !== 0) break;
+          }
           if (job.commit) ctx.commitTown(typeof job.commit === "function" ? job.commit(ctx) : job.commit);
         }
         // the store's town index catches up to the clone (on the box: postmark-town-index.service, every 15 min)

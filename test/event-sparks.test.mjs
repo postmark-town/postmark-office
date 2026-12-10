@@ -426,6 +426,44 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
   assert.equal(ledgerText(dir), lines, "no second return line");
 });
 
+// POS-1309 (the FIX of 82c668a5; Rivet 07:16Z, "choose B"): THE ONE WINDOW AT A STAKED EVENT. The hosting stake's line landed
+// inside the post's own store transaction, and that transaction then failed at its COMMIT (a deferred trigger, the store's own
+// failure point). The stake is on the town and the event is not in the office's record: the door ANSWERS that (no refusal, no
+// bounce), with the stake, its landed commit, `recorded: false` and `unrecorded`, and NEVER "safe to try again" (a second post
+// would stake the event again). It claims no event: no view, no act id.
+test("POS-1309 · a staked post whose stake landed and whose store COMMIT then failed answers the partial outcome — never 'safe to try again', never the event", async () => {
+  const dir = townInABottle();
+  // the town's remote, as the box has it: the stake's push LANDS there before the store's COMMIT fails
+  const origin = `${dir}.git`;
+  git(dir, "branch", "-M", "main");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  const tip = () => execFileSync("git", ["-C", origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  await owner.query(`CREATE OR REPLACE FUNCTION pos1309_event_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.title = 'Window night' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER pos1309_event_fail_at_commit AFTER INSERT ON posts DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1309_event_fail_at_commit()`);
+  try {
+    const out = await postAtTown(eventArgs("Window night"), keyOf("wright"), { env: { ...stakeEnv(dir), TOWN_PUSH: "1" } });
+    assert.equal(out.error, undefined, "an answer, not a bounce");
+    assert.equal(out.refused, undefined);
+    assert.deepEqual([out.recorded, out.landed], [false, true], "not recorded, and landed");
+    assert.equal(out.commit, tip(), "the landed commit is the town's main");
+    assert.deepEqual([out.stake.n, out.stake.by, out.stake.commit], [20, "wright", out.commit]);
+    assert.equal(out.unrecorded?.code, "landed-unrecorded");
+    assert.match(out.unrecorded.defect, /hosting stake landed in the town's ledger, and the office's record did not take it: the event is not on the calendar/);
+    assert.match(out.unrecorded.hint, /do not host it again/);
+    assert.doesNotMatch(JSON.stringify(out), /safe to try again/);
+    assert.equal(out.post ?? out.event ?? out.act_id, undefined, "it never claims the rolled-back event");
+    assert.match(git(dir, "show", "--format=", out.commit), /· wright → stake:post\/wright\/window-night · 20 · side: for/, "the stake's line is in that commit");
+    assert.equal((await owner.query("SELECT count(*)::int AS n FROM posts WHERE title = 'Window night'")).rows[0].n, 0, "the event is not in the record");
+  } finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1309_event_fail_at_commit ON posts");
+    await owner.query("DROP FUNCTION IF EXISTS pos1309_event_fail_at_commit()");
+  }
+});
+
 test("an interrupted staked post rolls back its coupled changes: the line it signed is put back, nothing committed, no row", async () => {
   const dir = townInABottle();
   const head = git(dir, "rev-parse", "HEAD").trim();

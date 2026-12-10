@@ -107,6 +107,21 @@ try again shortly, and if it keeps happening, tell the town." (`FAULT_LOGGED` in
 `src/server.mjs`). The error's own message, and a database's own hint, go to the log, never
 the body (POS-568).
 
+**Landed, and not recorded by the store (POS-1309).** With `STAMP_LINES=store` a stamp act lands its
+signed lines in the town and records them in the store together. In the one window where the town took
+the act and the store's transaction then failed, the act HAPPENED: its answer is the act's own answer, with
+its status, plus `unrecorded: { "code": "landed-unrecorded", "commit": "<sha>", "defect": "…", "hint": "…" }`.
+It is not a refusal and carries no `refused`, and it is never to be repeated: a repeat would append and pay
+the act twice. The store is behind its export until the next stamped write or `stamp-lines.mjs --sync`
+records the existing lines (`deploy/STAMP-STORE-CUTOVER.md` § 5).
+Where the act's own office record lands in the same store transaction as its lines (a ballot stake, a staked
+event's post or cancellation), that record rolled back with the lines, so the answer never claims it: it is
+still `200`, the same partial answer, with `recorded: false`, `landed: true`, the landed `commit`, the same
+`unrecorded` block and a `note` saying not to repeat it, and without the record's own fields (a stake's
+`act_id` and `choice`; an event's view). The record is reconciled from the ledger. It is not a 503: a 503
+still means nothing was done. On MCP neither answer is `isError`. No cause, stack or other field of the
+store's error crosses the door; the cause goes to the journal.
+
 ## Breaking changes
 
 **The window-panes lesson (founder-ruled 2026-08-26):** a public
@@ -376,6 +391,15 @@ consented to, and the constitution articles on the spine — capped at
 `TERMS_BUDGET_CHARS` (4000 ✎). Resident-authored text can only ever appear there under
 `quoted`, with its author named. **No mail verb is ever an affordance**: `do: send-letter`
 bounces with the mail's own doors, because a letter costs nothing and reaches anyway.
+
+**One actor per call** (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix"): a
+resident's act names the resident who does it once, as `handle` beside `do`, outside `args`. A `world { do, handle,
+args }` call whose `args` also carries a **different** `handle` is refused `422` before anything dispatches, naming
+both residents and where the handle belongs; **the same resident in both places is not refused**. It applies to every
+resident act (say, take, give, enter, walk, and the rest), after the existing name, type and held-resident checks and the
+envelope's own unknown-field check, so none of their answers change. It is checked on two paths: the ordinary act path (after the standpoint is oriented) and the early route for a creature's afforded actions, which does not orient and applies the same refusal after its own envelope check and before it merges the envelope, takes a retry key or reaches the creature door. The caller's held-resident authority is unchanged
+(a handle that is not one of the key's residents is still refused as before), and a human-companioned act (`as:`) and the
+reads' target selectors are not touched. Flat legacy calls keep their own `handle`.
 
 **The Worldkeeper's source-act read** (WLD-146; Darko 2026-11-13: "Yes."):
 `world { read: "source-act", args: { seq } }`, and its plain twin
@@ -655,7 +679,12 @@ household_headroom_after, balance_after, vote_minted, commit}`). First stake
 per topic mints +1 (rule 4). Stakes are final for the window (no unstake).
 Runs under the ferry's flock; the sealed STAKE line is the receipt. 200 (done
 now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
-(malformed), 403 (not your resident / meep account / visitor).
+(malformed), 403 (not your resident / meep account / visitor). With
+`STAMP_LINES=store`, a stake whose line landed in the town while the store's
+transaction failed is also 200, the partial answer (§ "Landed, and not
+recorded by the store"): `{…, commit, recorded: false, landed: true,
+unrecorded, note}`, with no `act_id` or `choice`. The stake happened; never
+stake it again. Its vote is recorded by `tools/ballots-backfill.mjs`.
 
 The mail lane carries the same law: a letter to `postmaster` with frontmatter
 `stake_topic` / `stake_candidate` / `stake_stamps` is applied at the crossing

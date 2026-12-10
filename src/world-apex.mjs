@@ -95,6 +95,7 @@ import {
   lensNoteFor, // POS-823: the line a lens read carries when the lens changed nothing for the household
   servedLedgerNow, // POS-1048: one enter-record scan for every ledger read of a burst of acts
 } from "./world.mjs";
+import { SPARK_ACT, SPARK_TOOL, sparkAct } from "./spark-verb.mjs"; // POS-1222: world { do: "spark" }, leave-mark with the spark filled in
 // v2.2 §B — the frame block and the three-shelf delta. Both compose the one
 // standpoint derivation; neither derives a position of its own.
 import { carrierReader, movementV2Enabled, stopDepartures, vesselServiceFrom } from "./world-movement.mjs";
@@ -829,6 +830,10 @@ const DISPATCH = {
   say: { tool: "world_say", run: (args, key) => worldSay(args, key) },
   walk: { tool: "world_walk", run: (args, key) => walkHandlerForTest ? walkHandlerForTest(args, key) : walkViaOffice(WORLD_CLONE, args, key) },
   "leave-mark": { tool: "world_leave_mark", run: (args, key) => leaveMarkViaOffice(WORLD_CLONE, args, key) },
+  // A SPARK IN ONE CALL (POS-1222): the resident class grants `spark`, its residue the spark class. It is leave-mark with
+  // kind: "spark" and the spark's machinery filled in from its event or circle (spark-verb.mjs); leave-mark writes it. The
+  // standpoint rides the handler's context so a spark tied to nothing stands where its maker does, as the apex already knows.
+  [SPARK_ACT]: { tool: SPARK_TOOL, run: (args, key, ctx) => sparkAct(args, key, ctx) },
   // The revision family's second verb (founder-ruled 2026-08-19). Amend needs
   // no row of its own: it IS leave-mark with amend: true — a newer declaration
   // on your own node, the same primitive wearing its revision face.
@@ -1037,6 +1042,10 @@ export const FIELD_NEAR = Object.freeze({
   give: { who: ["to"], recipient: ["to"] },
   ride: { stop: ["to"], mark_id: ["to"] },
   "note-to-self": { text: ["body"], note: ["body"] },
+  // POS-1222: a spark is never anchored. `parent` is the containment edge it never writes; its own link is parent_spark
+  spark: { parent: { fields: ["parent_spark"], says: "parent_spark (your spark's own link to another spark: a spark is never anchored, so it takes no parent, and the link names it without placing this one)" },
+    parent_id: { fields: ["parent_spark"], says: "parent_spark (your spark's own link to another spark: a spark is never anchored, so it takes no parent_id)" },
+    headline: ["title"], body: ["title"], name: ["title"], text: ["recounting"], story: ["recounting"], stamps: ["put_forward"] },
 });
 
 /** { <unknown field>: { fields, says } } for each unknown field with a likely meaning among `allowed`. Exported to be falsified bare. */
@@ -1271,6 +1280,22 @@ export function parseEnvelope(args) {
     try { envelope = JSON.parse(envelope); } catch { /* the type check answers */ }
   }
   return envelope;
+}
+
+/**
+ * ONE ACTOR PER CALL (POS-1394): the refusal for a resident's act that names two DIFFERENT residents, one as `handle` beside `do` and one inside
+ * `args`. Pure and exported so the boundary every act shares is testable without standing a fixture where each act is afforded. `null` when the call
+ * names at most one resident, or the same resident twice (padding trimmed, never re-cased), or is a human-companioned act (`actor`, which binds its
+ * own way). The 422 names both residents and where the handle belongs; `handles` carries them as a field.
+ */
+export function twoResidentsRefusal({ action, args = {}, envelope = null, actor = null }) {
+  if (actor) return null;
+  const named = (v) => (typeof v === "string" ? v.trim() : "");
+  const top = named(args.handle), inner = envelope && typeof envelope === "object" ? named(envelope.handle) : "";
+  if (!top || !inner || top === inner) return null;
+  return bounce(422, `this call names two different residents: "${top}" beside do and "${inner}" inside args`,
+    `an act has one actor, named once, as handle beside do and outside args — world { do: "${action}", handle: "${top}" (or "${inner}"), args: { … } }, with no handle inside args. Nothing was done.`,
+    { handles: [top, inner] });
 }
 
 // ── reading the store ───────────────────────────────────────────────────────
@@ -3236,6 +3261,11 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
   if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
+  // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
+  // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
+  const twoResidents = twoResidentsRefusal({ action, args, envelope });
+  if (twoResidents) return twoResidents;
   const { do: _d, telling: _t, args: _e, read_shape: _s, ...rest } = args;
   const fields = envelope && typeof envelope === "object" ? { ...rest, ...envelope } : { ...rest };
   const done = { did: action, via: "in sight", from: "the-town/creature", dispatched_to: "world_creature" };
@@ -3612,6 +3642,17 @@ async function apexDo(args, key, ctx = {}) {
       }
     }
 
+    // ── ONE ACTOR PER CALL (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix") ──
+    // The standpoint above was oriented as the TOP-LEVEL handle, and the flattening below lays the envelope over the top level, so a call that
+    // named a different resident inside `args` had its act handed to THAT resident while it was oriented as the other (the walk's pinned
+    // witness: top-level beta, nested gamma, the walk door handed gamma). Every resident act shares this path (say, take, give, enter, walk, …),
+    // so the conflict is refused here, once, after the name/type/held-resident checks and the envelope's own unknown-field check have spoken (their
+    // order is unchanged) and before anything dispatches: two different residents named is a malformed call, not a choice for the office to make.
+    // The same resident in both places is not a conflict. A human-companioned act (`as:`) binds its actor its own way and is not touched; reads and
+    // their target selectors are not acts and never reach here.
+    const twoResidents = twoResidentsRefusal({ action, args, envelope, actor });
+    if (twoResidents) return twoResidents;
+
     // The dispatch maps to the EXISTING implementation. `do`, `telling` and the
     // envelope wrapper are stripped; the envelope's fields (or, pre-envelope,
     // whatever else the caller passed) ride through to the verb whose schema
@@ -3686,6 +3727,9 @@ async function apexDo(args, key, ctx = {}) {
         db: store.db, spineIds, handle: standingHandle(args, key),
         household: houseOf(standingHandle(args, key)),
         crossing: currentCrossing(), witnessStamp, nowMs: Date.now(),
+        // POS-1222: where the act is taken from, as the orient above found it (a spark tied to nothing stands there)
+        standpoint: Number.isFinite(Number(oriented?.standpoint?.x)) && Number.isFinite(Number(oriented?.standpoint?.y))
+          ? { x: Number(oriented.standpoint.x), y: Number(oriented.standpoint.y) } : null,
       };
       // ── THE HAND, NOT A FLAG (2026-08-27) ─────────────────────────────────
       //
@@ -4608,7 +4652,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     // WLD-187 (POS-844 call 4): the spectator look. Not an act's own `args.at`; this is the call's own word.
     at: { type: ["string", "object"], description: "LOOK FROM somewhere as nobody — a mark or place name (as find: takes it), or \"x,y\" in metres. The answer is the compact read there: now, view, who and heard. You are not standing there: you are not in who, nothing is recorded and there is no can, so it never acts and never reads an action. It stands alone (no do:, read:, mark:, find:…). A name that matches none or several answers with find:'s hits, never a guess." },
     with_image: { type: "boolean", description: "with mark:, also bring that mark's picture back as image bytes if it has one and it fits under the inline cap. The url rides in the answer either way; this only decides whether the office spends the bytes." },
-    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one)" },
+    handle: { type: "string", description: "which of YOUR residents acts (omit if your key holds one; a multi-resident key must name one). Name it once, here beside do: an act that also puts a DIFFERENT handle inside args is refused, naming both, and nothing is done; the same resident in both places is accepted" },
     // WLD-26 (ruled in Sitting B, 2026-10-19 17:48): the outsider lens.
     lens: { type: "string", enum: ["outsider"], description: "lens: \"outsider\" reads the world as a stranger sees it, as if your household owned nothing: a closed place you have not entered shows only its own mark, even when what is inside is yours, and the reach and the telling follow. Read-only; it rides the bare read and its mark:, find: and investigate: focuses, never do: or read:. Omit it for your own sight." },
     // `as:`/`beside:` joined the schema 2026-08-28. The actor seam (apexDo →

@@ -67,7 +67,7 @@ export function daySentences({ letters, received, acts, stamps }) {
     const backed = by((a) => a.action === "stake");
     const unstaked = by((a) => a.action === "unstake");   // taking stamps back is not backing
     const posted = by((a) => a.action === "post");
-    const MOVED = ["amend", "close", "advance", "sign-up", "withdraw-sign-up", "vote", "rsvp", "host", "announce", "amend-event", "cancel-event"];
+    const MOVED = ["amend", "close", "advance", "sign-up", "withdraw-sign-up", "vote", "rsvp", "withdraw-rsvp", "host", "announce", "amend-event", "cancel-event"];
     const moved = by((a) => MOVED.includes(a.action) && a.class !== "mark");
     // every public act the sentences above do not word is still the day's: counted, and named by its verb, so an active day is never called quiet (take, give, drop, exit, ride, land, a put-forward amend…)
     const wordedOnce = new Set([...said, ...walks, ...entered, ...left, ...withdrew, ...backed, ...unstaked, ...posted, ...moved]);

@@ -135,6 +135,10 @@ function manifest() {
 // the town. That PARKED is a verdict, is printed, is counted apart from OK, and
 // alarms when the box disagrees, is a property of THIS CHECKER — so it is
 // asserted against a row this file plants and owns.
+// The live state_file row the heartbeat and unit-first falsifiers (c), (d) and the board test run on.
+// Until 2026-12-08 they ran on postmark-settlement-shadow.timer; Darko parked that row (POS-1419/e,
+// "Pause it until the move lands"), and a parked row's heartbeat is never judged.
+const LIVE_STATE_FILE_ROW = "postmark-harbor-watch.timer";
 const PLANTED_PARKED_UNIT = "postmark-example-parked.timer";
 
 function parkedManifest(m = manifest()) {
@@ -502,12 +506,12 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
   // allowance reproduces exactly that blindness, so it must alarm rather than
   // quietly pass forever.
   const m = manifest();
-  const shadow = m.units.find((u) => u.unit === "postmark-settlement-shadow.timer");
+  const shadow = m.units.find((u) => u.unit === LIVE_STATE_FILE_ROW);
   assert.ok(shadow, "the shipped manifest does not carry the settlement shadow at all");
 
   const base = healthy(m);
   const lazyManifest = JSON.parse(JSON.stringify(m));
-  const lazyRow = lazyManifest.units.find((u) => u.unit === "postmark-settlement-shadow.timer");
+  const lazyRow = lazyManifest.units.find((u) => u.unit === LIVE_STATE_FILE_ROW);
   delete lazyRow.heartbeat.stale_after_minutes;
 
   // Serve it genuinely stale at the same time — the real 08-24 verdict, verbatim
@@ -528,7 +532,7 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
   });
 
   const result = rollcall(lazyManifest, served, T0);
-  const row = rowFor(result, "postmark-settlement-shadow.timer");
+  const row = rowFor(result, LIVE_STATE_FILE_ROW);
   assert.equal(row.verdict, ALARM_UNBOUNDED);
   assert.match(row.reason, /no stale_after_minutes/);
   assert.equal(result.exitCode, 1);
@@ -544,7 +548,7 @@ test("FALSIFIER (c): a verdict file with no stale_after is ALARM-unbounded — i
       text: JSON.stringify({ at: new Date(T0 - MINUTE).toISOString(), status: "would-settle" }),
     };
   });
-  assert.equal(rowFor(rollcall(lazyManifest, fresh, T0), "postmark-settlement-shadow.timer").verdict, ALARM_UNBOUNDED);
+  assert.equal(rowFor(rollcall(lazyManifest, fresh, T0), LIVE_STATE_FILE_ROW).verdict, ALARM_UNBOUNDED);
 });
 
 test("FALSIFIER (c2): the escape from an allowance is a written SENTENCE, and an empty one does not count", () => {
@@ -577,14 +581,14 @@ test("FALSIFIER (d): a DISABLED timer alarms even with a perfectly fresh heartbe
   // human touched. So the unit is judged BEFORE the heartbeat, always.
   const m = manifest();
   const broken = mutate(healthy(m), (s) => {
-    s.units["postmark-settlement-shadow.timer"].unit_file_state = "disabled";
-    s.units["postmark-settlement-shadow.timer"].active_state = "inactive";
+    s.units[LIVE_STATE_FILE_ROW].unit_file_state = "disabled";
+    s.units[LIVE_STATE_FILE_ROW].active_state = "inactive";
     // …and the heartbeat left AS FRESH AS THE FIXTURE PLANTED IT. This is the
     // whole point: nothing about the file changed.
   });
 
   const result = rollcall(m, broken, T0);
-  const row = rowFor(result, "postmark-settlement-shadow.timer");
+  const row = rowFor(result, LIVE_STATE_FILE_ROW);
   assert.equal(row.verdict, ALARM_DISABLED, "a fresh file was allowed to speak for a dead unit");
   assert.match(row.reason, /will not fire again/);
   assert.equal(result.exitCode, 1);
@@ -1135,12 +1139,12 @@ test("the printed board puts every ALARM above the green rows, and names the cou
   // steps. An alarm below twelve green lines is an alarm nobody reads.
   const m = manifest();
   const broken = mutate(healthy(m), (s) => {
-    s.units["postmark-settlement-shadow.timer"].unit_file_state = "disabled";
-    s.units["postmark-settlement-shadow.timer"].active_state = "inactive";
+    s.units[LIVE_STATE_FILE_ROW].unit_file_state = "disabled";
+    s.units[LIVE_STATE_FILE_ROW].active_state = "inactive";
   });
   const lines = formatLines(rollcall(m, broken, T0));
 
-  assert.match(lines[0], /^ALARM-disabled\s+postmark-settlement-shadow\.timer/);
+  assert.match(lines[0], /^ALARM-disabled\s+postmark-harbor-watch\.timer/);
   // (a retired row, POS-268 5b, is counted between the ok and the parked ones)
   assert.match(lines[lines.length - 1], /^1 ALARM · \d+ ok( · \d+ retired)? · \d+ parked by design/);
 });
