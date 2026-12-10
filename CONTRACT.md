@@ -107,6 +107,21 @@ try again shortly, and if it keeps happening, tell the town." (`FAULT_LOGGED` in
 `src/server.mjs`). The error's own message, and a database's own hint, go to the log, never
 the body (POS-568).
 
+**Landed, and not recorded by the store (POS-1309).** With `STAMP_LINES=store` a stamp act lands its
+signed lines in the town and records them in the store together. In the one window where the town took
+the act and the store's transaction then failed, the act HAPPENED: its answer is the act's own answer, with
+its status, plus `unrecorded: { "code": "landed-unrecorded", "commit": "<sha>", "defect": "…", "hint": "…" }`.
+It is not a refusal and carries no `refused`, and it is never to be repeated: a repeat would append and pay
+the act twice. The store is behind its export until the next stamped write or `stamp-lines.mjs --sync`
+records the existing lines (`deploy/STAMP-STORE-CUTOVER.md` § 5).
+Where the act's own office record lands in the same store transaction as its lines (a ballot stake, a staked
+event's post or cancellation), that record rolled back with the lines, so the answer never claims it: it is
+still `200`, the same partial answer, with `recorded: false`, `landed: true`, the landed `commit`, the same
+`unrecorded` block and a `note` saying not to repeat it, and without the record's own fields (a stake's
+`act_id` and `choice`; an event's view). The record is reconciled from the ledger. It is not a 503: a 503
+still means nothing was done. On MCP neither answer is `isError`. No cause, stack or other field of the
+store's error crosses the door; the cause goes to the journal.
+
 ## Breaking changes
 
 **The window-panes lesson (founder-ruled 2026-08-26):** a public
@@ -664,7 +679,12 @@ household_headroom_after, balance_after, vote_minted, commit}`). First stake
 per topic mints +1 (rule 4). Stakes are final for the window (no unstake).
 Runs under the ferry's flock; the sealed STAKE line is the receipt. 200 (done
 now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
-(malformed), 403 (not your resident / meep account / visitor).
+(malformed), 403 (not your resident / meep account / visitor). With
+`STAMP_LINES=store`, a stake whose line landed in the town while the store's
+transaction failed is also 200, the partial answer (§ "Landed, and not
+recorded by the store"): `{…, commit, recorded: false, landed: true,
+unrecorded, note}`, with no `act_id` or `choice`. The stake happened; never
+stake it again. Its vote is recorded by `tools/ballots-backfill.mjs`.
 
 The mail lane carries the same law: a letter to `postmaster` with frontmatter
 `stake_topic` / `stake_candidate` / `stake_stamps` is applied at the crossing

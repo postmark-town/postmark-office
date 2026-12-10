@@ -55,7 +55,7 @@ import {
   judgeTermsMove, composeBallotAct, choiceStanding, topicOfPost,
 } from "./ballots.mjs";
 import { existsSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
-import { planStampedCommit, landPlannedVia } from "./stamp-lines.mjs";
+import { planStampedCommit, landPlannedVia, LANDED_UNRECORDED, unrecordedOf } from "./stamp-lines.mjs";
 import { join } from "node:path";
 import { importTownTool } from "./town-tool.mjs"; // POS-994: the pinned copies of the town's modules
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
@@ -499,10 +499,14 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
           try {
             if (land) out = await land(result, client);
             else if (commit) out = await landPlannedVia(client, clone, plan, [ledgerPath, ...(prepared?.paths ?? [])], commit.message(result), { env });
-          } catch (e) { throw Object.assign(e, { fromLand: true }); }
+          } catch (e) {
+            // POS-1309: the push landed and the store failed after it, inside the landing: the stake is on the town
+            if (e?.pen === LANDED_UNRECORDED) landed = { commit: e.commit, result };
+            throw Object.assign(e, { fromLand: true });
+          }
           if (out?.moved) throw new Moved();
           if (out?.error) throw refuse(out.error.code ?? 503, out.error.defect, out.error.hint, out.error.held ? { held: true } : {});
-          if (out) { landed = out; if (out.commit !== undefined) result.commit = out.commit; }
+          if (out) { landed = { ...out, result }; if (out.commit !== undefined) result.commit = out.commit; }
           return result;
         }, { env });
       } catch (e) {
@@ -514,14 +518,24 @@ export async function stakeInStore({ clone, keyPem, payload, prepare = null, com
     throw refuse(409, `ballot "${topic}" moved under this stake ${STAKE_TRIES} times running`,
       "another stake or a change to the ballot kept landing first; nothing was written — stake again", { held: true });
   } catch (e) {
-    if (landed)
-      throw refuse(503, "the stake landed in the town's ledger, and the office's record did not take its vote",
-        "do not stake it again: the ledger holds it, and node tools/ballots-backfill.mjs --check names it until the backfill records it",
-        { landed: true, held: true, commit: landed.commit ?? null });
+    // THE ONE WINDOW (POS-1309; stamp-lines.mjs § landedNotRecorded; Rivet 07:16Z, "choose B"): the stake is on the town and
+    // neither its vote nor its stamp_lines rows are in the store. That is the established partial answer, not a refusal: the
+    // stake's own numbers, the landed commit, `recorded: false` and `unrecorded`, and the word never to stake it again. It never
+    // claims the rolled-back vote: no act id, no standing of the choice with this stake.
+    if (landed) return stakeLandedUnrecorded(landed);
     if (isRefusal(e) || e?.fromLand) throw e;
     if (e?.name === "LateCrossingError") throw refuse(409, e.message, "the act was stamped for a candle the record will not take; nothing was written");
     throw Object.assign(UNREACHABLE(), { cause: String(e?.message ?? e).slice(0, 160) });
   }
+}
+
+/** The stake's answer in the one window (§ stakeInStore): what moved, what landed, and that the vote was not recorded. */
+function stakeLandedUnrecorded({ commit = null, result = {} }) {
+  const { act_id: _notRecorded, choice: _notCounted, commit: _c, ...moved } = result ?? {};
+  const defect = "the stake landed in the town's ledger, and the office's record did not take its vote or its ledger lines";
+  const hint = "do NOT stake it again: the ledger holds it; the backfill records the vote (node tools/ballots-backfill.mjs --check names it until then) and the next stamped write or stamp-lines --sync records its lines";
+  return { ...moved, commit, recorded: false, landed: true, unrecorded: unrecordedOf({ commit, defect, hint }),
+    note: `the stake landed in the town's ledger at ${commit ?? "(unknown commit)"}; the office has not recorded its vote yet. Do not stake it again.` };
 }
 
 // ── the reads votes.mjs answers ─────────────────────────────────────────────
