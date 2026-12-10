@@ -284,10 +284,10 @@ export const PUBLISHED_SOURCE = Object.freeze({
   repo: "postmark-town/postmark-world",
   path: "tools/marks-fold.mjs",
   where: "§ the published mark — the `marks:` map of fold()'s return",
-  // WLD-97 part 2: the fold publishes ground_m (the head of postmark-world's
-  // wld97/ground-m; re-pins to its merge on main).
-  blob: "ae22aa87066dad824e35ba81298471247a72bb0e",
-  at: "1e2e9d73056af3a72cf16d7d03ed3df814d58c29",
+  // WLD-97 part 2: the fold publishes ground_m, after points (postmark-world
+  // #296's merge on main).
+  blob: "e611c0365746154b67e9a918f7ef43ee44cb7301",
+  at: "0976f7c16bd57fb0b8a366be075a2aab4f519235",
 });
 
 /** The fold's published keys this store can answer, in the fold's own order. */
