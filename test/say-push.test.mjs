@@ -1371,6 +1371,12 @@ test("POS-1230: a reply's cursor never lags a voice it carries, so the next wait
   assert.equal(first.voices.length, 2, "the ear hears both open conversations");
   assert.ok(first.latest >= T0 + 1000, `the cursor covers the newest voice it carried (latest ${first.latest - T0} ms in, the east voice is at 1000)`);
 
+  // RECORD ZERO, kept explicit: in this shape the room's `conversation.record` is EMPTY (the newer voice is in the other conversation), so
+  // this repro does not reproduce Mari's non-empty record note or her voice_count; it is the cursor defect alone.
+  const plain = await b.store.hear("ear", { since: first.latest });
+  assert.equal(plain.conversation.record.length, 0, "record is zero in this repro");
+  assert.equal(plain.voices.length, 0, "and a plain since-listen carries no voice");
+
   // the wait that follows is a real wait: nothing new, nothing returns before the deadline
   b.tick(3000);
   let settled = null;
