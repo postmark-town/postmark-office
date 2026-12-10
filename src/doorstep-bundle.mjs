@@ -244,9 +244,10 @@ async function doorstepBundleOf(handle, ctx = {}) {
   // put the whole segment on every morning page twice, which is the one tax
   // this page's golden exists to refuse — and it goes when the w41 train ships.
   try {
-    const { doorstepRulings } = await import("./claim-effects.mjs");
+    const { doorstepRulings, outcomesPage } = await import("./claim-effects.mjs");
+    // POS-732: the read's own first page (claim-effects.mjs § outcomesPage): a window that fits one page is the segment as it was
     d.outcomes = { serves: "household.outcomes", args: { handle },
-      ...(await segSpan("rulings", () => doorstepRulings(handle, { key, nowMs }))) };
+      ...(await segSpan("rulings", async () => outcomesPage(await doorstepRulings(handle, { key, nowMs })))) };
   } catch (e) {
     d.outcomes = { serves: "household.outcomes", args: { handle },
       unavailable: `the crossings' outcomes for your things could not be read (${plainReason(e, "record", "the doorstep's outcomes")})`,

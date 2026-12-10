@@ -59,7 +59,6 @@ import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
 import { bundleSpan, actSpan } from "./read-timing.mjs"; // POS-1064/b: the bare glance's composition, timed (measurement only)
 import { RSVP_WITHDRAW_HINT } from "./events.mjs"; // postmark#5191: an RSVP taken back is rsvp's withdraw: true
-import { pageRows } from "./page-rows.mjs"; // POS-732: the one pager for a list read
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 
@@ -2185,14 +2184,12 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       const scope = named ? [named] : held;
       if (!scope.length)
         return bounce(422, "whose things?", "pass handle: — or call with a key that holds a resident; this is derived from the marks your household has put forward");
-      const { doorstepRulings } = await import("./claim-effects.mjs");
+      const { doorstepRulings, outcomesPage } = await import("./claim-effects.mjs");
       const whole = await doorstepRulings(named || null, { key,
         ...(Number.isFinite(Number(f.crossings)) ? { sinceCrossings: Number(f.crossings) } : {}) });
-      // POS-732 (Rivet's Settled on the shape STOP, 2026-12-10: "Outcomes pages events inside the crossings window, whose meaning stays"):
-      // `crossings` still says how far back; `limit` (default 20) and `offset` walk the events of that window, oldest first. `count` is the
-      // window's every event. The doorstep's segment calls doorstepRulings itself and is unchanged.
-      const { events, ...around } = whole;
-      const body = Array.isArray(events) ? pageRows(events, { limit: f.limit, offset: f.offset }, { noun: "event", key: "events", around }) : whole;
+      // POS-732: `crossings` still says how far back; `limit` (default 20) and `offset` walk the window's events (claim-effects.mjs § outcomesPage,
+      // the same page the doorstep's segment carries)
+      const body = outcomesPage(whole, { limit: f.limit, offset: f.offset });
       return what === "rulings" ? { ...body, renamed: [renamedRow("read", "rulings", "outcomes")] } : body;
     }
     // ── the earpiece's log (POS-209) · src/earpiece-store.mjs ──────────────
