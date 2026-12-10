@@ -312,7 +312,7 @@ test("the host's invitation (POS-1035, ruled): every spark of each completed eve
   assert.deepEqual(inv.drafts, ["pica/old-fair", "pica/old-fair-2"]);
   assert.match(inv.cause, /posted before events were staked, so its rooms' sparks start as your drafts\. Your spark drafts that name it and still carry its invitation's words \(or its title\): pica\/old-fair, pica\/old-fair-2 — write what actually happened\. A draft is not the town's canon .* until you publish it with 1 stamp/);
   assert.doesNotMatch(inv.cause, /\b2 sparks\b|were made/, "an association, never a claim of which the completion made or how many (Wright 05:35Z)");
-  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", … \}.*stamps: 1 publishes it/);
+  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", amend: true, … \}.*stamps: 1 publishes it/, "the host's own slug: a leave without amend bounces 409");
   // an office pointed at no record cannot establish the list: it throws (NoRecordError), and needs-you says unknown — never an
   // empty answer from a missing store (Rivet 03:56Z). A fresh process: this one's pen has its pool already.
   const { spawnSync: run } = await import("node:child_process");
