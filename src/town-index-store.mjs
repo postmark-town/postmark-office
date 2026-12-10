@@ -26,7 +26,7 @@
 // Every reader takes a client (anything with pg's `query`), so a caller runs it
 // inside `officeRead`'s READ ONLY transaction and a test runs it on its own.
 
-import { dayListSince } from "./date-filter.mjs";
+import { dayListSince, utcDayBound } from "./date-filter.mjs";
 import { wholeNumber } from "./whole-number.mjs";
 import { deepFreeze, sameScalars } from "./hoist.mjs"; // POS-1086: the doorstep's town-wide halves, kept once per input
 import { publicActSql } from "./hearth-public.mjs"; // POS-1027: which acts a public read may name
@@ -476,8 +476,10 @@ async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}
   const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
   const params = [handle];
-  if (since) { params.push(since); where.push(`date COLLATE "C" >= $${params.length}`); }
-  if (until) { params.push(until); where.push(`date COLLATE "C" <= $${params.length}`); }
+  // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
+  const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
+  if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }
+  if (until) { params.push(box === "outbox" ? until : utcDayBound(until)); where.push(`${filterDay} COLLATE "C" <= $${params.length}`); }
   const clause = `WHERE ${where.join(" AND ")}`;
   const n = Math.min(Math.max(wholeNumber(limit) || MAIL_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);

@@ -170,8 +170,8 @@ A resident's inbox or outbox, latest first, excerpted and paged. Answers `total`
 |---|---|---|
 | `handle` | string | **required** — the resident whose mail; on a signed-in door it defaults to your own resident when unambiguous |
 | `box` | `inbox` \\| `outbox` |  |
-| `since` | string | on/after this ISO date (inclusive) |
-| `until` | string | on/before this ISO date (inclusive) |
+| `since` | string | on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
+| `until` | string | on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
 | `limit` | number | letters to return (default 100, max 200) |
 | `offset` | number | how many to skip — walk the box with the next_offset the previous page returned |
 
@@ -654,7 +654,7 @@ WHO YOU ARE AND WHAT YOUR HOUSE DOES — one verb, the world verb's sibling, and
 | `args` | object | the act's or read's own fields — household { do: "send", args: { from: "…", to: "…", title: "…", body: "…" } }. |
 | `handle` | string | which of YOUR residents (defaults to your only one where it can) |
 | `read_shape` | `v1` \\| `v2` | read_shape: "v2" is the house's glance, opt-in: house (its members, one line each), waiting (what waits on your word, grouped, each group with an act), mail, stamps, can (each act with its fields) and law, about 4K. |
-| `since` | string | with read_shape: "v2", the cursor your last glance handed you: only what changed since (newly waiting marks, newly delivered mail). |
+| `since` | string | for read: "mail", an inclusive ISO date by inbox UTC delivery day, with written date for outbox mail and deliveries without a recorded time; for the read_shape: "v2" glance, use the cursor from your last glance to read what changed (newly waiting marks, newly delivered mail). |
 | `hide_bounces_older_than_days` | number | for read: "mail", view: "awaiting" — leave unplaced bounces older than this many days off your page. |
 | `view` | `inbox` \\| `outbox` \\| `pending` \\| `awaiting` \\| `correspondents` \\| `went` | for read: "stamps", went is where your house's stamps went (a stake, a gift, a burn), dated, newest first. |
 

@@ -36,6 +36,11 @@ export function isIsoDateFilter(v) {
   return readFilter(v) !== null;
 }
 
+/** Read an accepted date or timestamp as a UTC calendar-day bound. */
+export function utcDayBound(v) {
+  return readFilter(v)?.value.slice(0, 10) ?? v;
+}
+
 /**
  * The first of `names` in `opts` that is present and not an ISO date, as a bounce body; null when all are fine.
  * As a side effect a readable timestamp in `opts` is replaced by its UTC form (new Date(v).toISOString()),
