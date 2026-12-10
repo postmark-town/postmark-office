@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { withRecordedOwner } from "../world2/tools/prospective-standing.mjs";
+import { reCheckGrant } from "../world2/tools/review-rule.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
@@ -167,6 +168,24 @@ test("CONTROLS: a thing never given still stands on its maker's ground at ✦0; 
   const loan = await statusOf(ids["sable/the-loan"]);
   assert.equal(loan.status, "refused", "off every parcel: market on any reading");
   assert.match(loan.refusal_check, /escrow-absent/);
+});
+
+test("THE REVIEW RULING'S OWN ESCROW CHECK reads the same owner: no blocker on the owner's ground, a blocker on the maker's", { skip }, async () => {
+  // review-rule.mjs § reCheckGrant re-runs the candle's escrow rule at ruling time, "so the two doors cannot
+  // disagree about what `commons` means". Before POS-1297 it walked the maker's ground, as the gate did.
+  const ids = await seed([{ slug: "sable/the-gift", x: 10003 }, { slug: "sable/the-misplaced", x: 9203 }]);
+  const c = await store.connect("world2_owner");
+  try {
+    const q = (text, args) => c.query(text, args);
+    const blockersOf = async (id) => {
+      const { rows: [winner] } = await q(
+        "SELECT id::text, class, claimant, household, geometry, parent::text, data, supersedes::text, slug, bbox FROM claims WHERE id = $1", [id]);
+      const { blockers } = await reCheckGrant(q, winner, { townSha: TOWN_SHA });
+      return blockers.filter((b) => /COMMONS mark with nothing staked/.test(b));
+    };
+    assert.deepEqual(await blockersOf(ids["sable/the-gift"]), [], "on its recorded owner's ground: home, no escrow blocker");
+    assert.equal((await blockersOf(ids["sable/the-misplaced"])).length, 1, "on the maker's ground, not the owner's: commons with nothing staked");
+  } finally { await c.end(); }
 });
 
 test("withRecordedOwner: the claim's own owner wins; else the continued row's; else nothing is added", () => {
