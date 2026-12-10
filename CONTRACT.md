@@ -431,13 +431,13 @@ refusal of the mark road are `leave-mark`'s own, unchanged (`src/spark-verb.mjs`
   spark names one of its rooms, so the event's gallery shows it once it is accepted), `publish` and a `note`. A spark is the
   maker's household draft, as any mark starts; `put_forward` puts it forward in the same call. `publish` is derived from
   `leave-mark`'s own verdict (`put_forward`, `stake_bounce`) and never from what was asked, so it cannot say more than the act did.
-- **It refuses, `422` and "Nothing was written",** a `parent` or `parent_id` (a spark is never anchored; `parent_spark`
+- **It refuses, `422` and "Nothing was written",** among others, a `parent` or `parent_id` (a spark is never anchored; `parent_spark`
   names another spark and never places this one), a missing recounting, both `event` and `circle`, a `circle` that is not a
   say's act number, a `room` without an `event` or beside `at`, an `at` beside a `circle`, an `at` that is not two numbers, an
   `experienced_at` or `experienced_until` that disagrees with the tie's time, no `experienced_at` on an untied spark, an event
   that names none, one that was cancelled or has not opened its doors (so it has no rooms; pass `at`), a `room` that is not one
-  of the event's rooms, an event whose rooms cannot be told (pass `room` or `at`), a circle the record does not hold whole, and
-  a place the office cannot tell (where you stand). A circle's record or the calendar that does not answer is `503`. What
+  of the event's rooms, an event whose rooms cannot be told (pass `at`, or a `room` the event already lists), a circle the record does not hold whole, and
+  a place the office cannot tell (where you stand), and a headline that makes no slug (give a `slug`). A circle's record, the calendar, your marks or the conversation record that does not answer is `503`. What
   `leave-mark` refuses, it refuses with its own code and words (a `handle` your key does not hold is `403`, as it is there).
 - **Whether a standpoint affords it is the World's law, not this office's.** The resident class grants `spark` once World
   #483 (POS-1475) is live. Until then no class grants it, and `world { do: "spark" }` bounces `422` with `"spark" is afforded
