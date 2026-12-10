@@ -5,7 +5,7 @@
 // `total`, `shown`, `limit`, `offset`, `complete` and, while there is more,
 // `next_offset` with `more_note` out. "Load another 20" is `{ offset: <next_offset> }`
 // everywhere. The spelling is held by test/paged-reads-one-grammar.test.mjs, and
-// which reads page is held by test/every-list-read-pages.test.mjs.
+// which reads page is held by the classification table in the same test file.
 //
 // THE CEILING. A page is held under the connector's 10,000-byte text cap
 // (household-read-page.mjs § PAGE_BYTES): a caller who asks for 20 rows of long
@@ -46,4 +46,26 @@ export function pageRows(all, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, m
   let page = all.slice(start, start + n);
   if (hold) while (page.length > 1 && textBytes(answer(page)) > PAGE_BYTES) { page = page.slice(0, -1); said = page.length; }
   return answer(page);
+}
+
+/**
+ * EVERY PAGE, FOR A READER THAT COUNTS THE WHOLE LIST (POS-732). The town's glance and the doorstep count open ballots and open notices
+ * through the door's own read; once that read pages, a count off page one is a silent denominator. This follows `next_offset` until the
+ * read says `complete`, through the same read, and answers the first page with `key` holding every row. A refusal on any page is the
+ * answer; an answer with no pager fields (a stub, or a read answered whole) is returned as it came. A page that does not move forward
+ * ends the walk rather than looping.
+ * @param {(asked: { limit: number, offset: number }) => Promise<any>} read  one page of the read, at the asked fields
+ * @param {string} key  the rows' field
+ */
+export async function readAllPages(read, key) {
+  const first = await read({ limit: PAGE_MAX, offset: 0 });
+  if (!first || first.error || !Array.isArray(first[key]) || first.complete !== false) return first;
+  const rows = [...first[key]];
+  let at = first;
+  while (at.complete === false && Number.isInteger(at.next_offset) && at.next_offset > (at.offset ?? -1)) {
+    at = await read({ limit: PAGE_MAX, offset: at.next_offset });
+    if (!at || at.error || !Array.isArray(at[key])) return at;
+    rows.push(...at[key]);
+  }
+  return { ...first, [key]: rows, shown: rows.length, complete: at.complete !== false };
 }

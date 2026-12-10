@@ -3969,9 +3969,13 @@ export const WORLD_READ_FIELDS = Object.freeze({
                   offset: { type: "number", description: "walk past the first of your own marks" } },
   stake: { mark: { type: "string", description: "the mark whose escrow to read — <by>/<slug>" } },
   unstake: { mark: { type: "string", description: "the mark whose escrow to read — <by>/<slug>" } },
-  take: {},
-  give: {},
-  drop: {},
+  // POS-732: the holdings these three answer say "call again with offset", so the door takes it (it refused `offset` by name until now)
+  take: { limit: { type: "number", description: "how many of your holdings a page carries (default 50, at most 200); the ground is what stands within your reach" },
+          offset: { type: "number", description: "walk past your first holdings: the `next_offset` a cut page handed you" } },
+  give: { limit: { type: "number", description: "how many of your holdings a page carries (default 50, at most 200)" },
+          offset: { type: "number", description: "walk past your first holdings: the `next_offset` a cut page handed you" } },
+  drop: { limit: { type: "number", description: "how many of your holdings a page carries (default 50, at most 200)" },
+          offset: { type: "number", description: "walk past your first holdings: the `next_offset` a cut page handed you" } },
   "note-to-self": {},
   [ACTION_STANCE]: { cursor: { type: "string", description: "walk the consent inbox from where you last looked" },
                      limit: { type: "number", description: "how many candidates awaiting your word" },
@@ -4033,6 +4037,9 @@ export const FIND_READ_FIELDS = Object.freeze({
 });
 const FIND_CARD = Object.freeze({ action: FIND_READ, blurb: FIND_CLAUSE, via: "the office — no class mark grants it, and it performs nothing", fields: FIND_READ_FIELDS });
 
+// POS-732: the holdings read's own pager fields, and only those, passed from a shadow read's args to world_holdings (absent stays absent).
+const holdingsPage = (fields) => Object.fromEntries(["limit", "offset"].filter((k) => fields?.[k] != null).map((k) => [k, fields[k]]));
+
 /** One action's domain, read. Fields are whitelisted per action — a read
  *  passes through only what the shadow's own tool takes, never the act's. */
 // ⛔ EXPORTED SO A WIRING PROBE CAN DRIVE IT (lane-h, the reviewer's owed lap).
@@ -4050,7 +4057,8 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
       // today the town roll, which `world { read: "walk" }` needs so the walkers
       // answer covers every resident and not only those with a record of having
       // moved. This IS the door the #1864 report came through.
-      const r = await callWorldTool(tool, { ...send, ...(fields?.handle ? { handle: fields.handle } : {}) }, key, ctx);
+      // ctx.callWorldTool: a test's spy on what a shadow read sends its flat tool (POS-732: the holdings' pager fields); the door passes none
+      const r = await (ctx.callWorldTool ?? callWorldTool)(tool, { ...send, ...(fields?.handle ? { handle: fields.handle } : {}) }, key, ctx);
       return r?.error ? r : r;
     } catch (e) {
       if (!e?.code) throw e;
@@ -4117,10 +4125,10 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
     // acts on what stands within reach, so reach is its domain. One shadow per
     // verb, each showing the set that verb can act on.
     case "take":
-      return { holdings: await call("world_holdings", {}), ground: await groundWithinReach(oriented, key) };
+      return { holdings: await call("world_holdings", holdingsPage(fields)), ground: await groundWithinReach(oriented, key) };
     case "give":
     case "drop":
-      return { holdings: await call("world_holdings", {}) };
+      return { holdings: await call("world_holdings", holdingsPage(fields)) };
     case "note-to-self":
       return { note: oriented.note ?? null };
     // THE VERB'S SHADOW (POS-5). "Anything you can do, you should be able to

@@ -148,16 +148,16 @@ const HOUSEHOLD_CLASSES = {
   doorstep: ["bounded", "a bundle of named segments, each a bounded read; its offset walks the correspondence ledger"],
   mail: ["list"], window: ["bounded", "one pane"],
   stances: ["cursor", "pages by size with a cursor (CORE-88)"],
-  outcomes: ["debt", "`crossings` sets how far back, and every row of those crossings comes (audit item 6)"],
+  outcomes: ["list"],   // until 2026-12-10 a debt (audit item 6); now limit/offset page the events of the `crossings` window (Rivet's Settled, POS-732)
   rulings: ["bounded", "the old name of outcomes: a renamed pointer"],
   stakes: ["list"],   // until 2026-11-17 (POS-1102, Darko: "Page it at 20") a debt: bare was every row (POS-902); now limit/offset page both parts at 20
   address: ["bounded", "one card"], home: ["bounded", "one page"], standing: ["bounded", "one fixed block of numbers"],
   stamps: ["list"],
-  quests: ["debt", "the board lists every pot, closed ones included (audit item 4)"],
-  fund: ["debt", "each open pot with all its patrons and stakers (audit item 4)"],
+  quests: ["list"],   // until 2026-12-10 a debt (audit item 4); now the pots page, and quests[] is the town's registry, whole (Rivet's Settled, POS-732)
+  fund: ["list"],     // until 2026-12-10 a debt (audit item 4); now the pots page, each pot's stakers whole
   media: ["list"],
   letter: ["bounded", "one letter"],
-  earpiece: ["debt", "every wake for one event, newest first, and no page"],
+  earpiece: ["list"], // until 2026-12-10 a debt: every wake for one event, no page
   house: ["list"],
   "needs-you": ["bounded", "pages by size, by part and cursor (CORE-88)"],
   posts: ["list"],
@@ -165,28 +165,76 @@ const HOUSEHOLD_CLASSES = {
   day: ["bounded", "one UTC day"], hearth: ["bounded", "one house's bundle"],
   waiting: ["bounded", "groups with counts; its stubs open the paged reads (CORE-88)"],
   marks: ["list"],
-  blocks: ["debt", "a house's mail blocks, one row each, uncapped"],
+  blocks: ["list"],   // until 2026-12-10 a debt: a house's mail blocks, uncapped
   settings: ["bounded", "a fixed set of the house's settings"],
   refusals: ["list"],
 };
 const TOWN_CLASSES = {
   town: ["bounded", "the town at a glance"], bulletin: ["list"], metrics: ["bounded", "a fixed set of counts"],
   residents: ["list"], resident: ["bounded", "one card"], home: ["bounded", "one page"],
-  votes: ["debt", "every open topic, no page"], stamps: ["list"], regions: ["list"], letters: ["list"],
+  votes: ["list"],    // until 2026-12-10 a debt: every topic, no page
+  stamps: ["list"], regions: ["list"], letters: ["list"],
   letter: ["bounded", "one letter"],
   commits: ["list"],
   search: ["list"],
-  discover: ["debt", "takes `limit` (1 to 20) but no `offset`"],
+  // until 2026-12-10 a debt ("takes `limit` but no `offset`"): its walk is work-bounded and filters as it goes, so no row has a stable index to
+  // offset by; it takes `limit` and walks by `cursor`, which is the ruled cursor kind (POS-497 slice one, "Bounded pages: pass back cursor")
+  discover: ["cursor", "a work-bounded walk by cursor, filtering as it goes (POS-497)"],
   marks: ["list"],
-  quests: ["debt", "the board lists every pot, closed ones included (audit item 4)"],
-  bounties: ["debt", "every notice on the board, no page"],
-  ideas: ["debt", "every published idea mark and every idea post beside it, no page"],
-  calendar: ["debt", "now, soon and ended, whole"], event: ["debt", "the calendar under the post machine's name"],
+  quests: ["list"],   // until 2026-12-10 a debt (audit item 4); now the pots page, and quests[] is the town's registry, whole (Rivet's Settled, POS-732)
+  bounties: ["list"], // until 2026-12-10 a debt: every notice on the board, no page
+  // A STOP STANDS on each of these three (POS-732, on Darko's Call 2026-12-10): several lists in one answer, and what a page of them is waits on his word.
+  ideas: ["debt", "two lists, idea marks and idea posts: the page's shape is on Darko's Call (POS-732)"],
+  calendar: ["debt", "three lists, now, coming and ended: the page's shape is on Darko's Call (POS-732)"],
+  event: ["debt", "the calendar under the post machine's name: on Darko's Call with it (POS-732)"],
   posts: ["list"], quest: ["list"],
   asks: ["bounded", "the five buildings' plaques"],
   feed: ["cursor", "the feed pages by cursor, ruled (POS-844)"],
   pair: ["bounded", "two residents' summary"], docs: ["bounded", "the town's own docs, a fixed set"],
 };
+// ── THE WORLD DOOR (POS-732, the rest of it) ─────────────────────────────────
+// The world door keeps no one read table: a `read:` is an action's shadow (WORLD_READ_FIELDS), a v2 block (BLOCK_READS), find, the keeper's
+// source-act, or a creature's, fight's or encounter's verb (world-apex.mjs § apexReadAction, in that order). The registry here is all of them,
+// read from the modules, plus the top-level crossing cursors the door's own schema declares (`since:` as a number, `since_crossing:`), which
+// are the v1 delta and answer with no read: at all. A cursor read whose walk field is not `cursor` names its own (the room's `before`).
+// Not reachable from any table, so not classified: `ride` (answered at world-apex.mjs § readDomainFor with no WORLD_READ_FIELDS row; a bounded
+// timer and its doors). Named here so its absence is visible.
+import { WORLD_READ_FIELDS, FIND_READ, FIND_READ_FIELDS, APEX_TOOL } from "../src/world-apex.mjs";
+import { BLOCK_READS } from "../src/world-read-v2.mjs";
+import { SOURCE_ACT_READ } from "../src/source-act.mjs";
+import { CREATURE_VERBS } from "../src/usable-verbs.mjs";
+import { FIGHT_VERBS } from "../src/creature-verbs.mjs";
+import { SPEAK_FOR } from "../src/encounter-verbs.mjs";
+import { ENCOUNTER_VERBS } from "../src/encounter.mjs";
+
+const verbCard = ["bounded", "one verb's card and terms, read before the act"];
+const WORLD_CLASSES = {
+  say: ["cursor", "the newest hear_max voices within earshot; `before: <older>` walks back to hearable_since (POS-226)", ["before"]],
+  walk: ["bounded", "the walkers near your standpoint, cut at the visible cap; `who` finds one resident"],
+  // A STOP STANDS (POS-732): five lists (drafts, docket, locked, published, backed) walked in step by one `offset` at a fixed 20, with no
+  // `limit`, and `rest` names every withheld id. What a page of them is waits on a ruling.
+  "leave-mark": ["debt", "your marks in five lists, one offset in step, fixed at 20, no limit, and `rest` names every withheld id: the page's shape is a STOP (POS-732)"],
+  stake: ["bounded", "one mark's escrow"], unstake: ["bounded", "one mark's escrow"],
+  take: ["list"], give: ["list"], drop: ["list"],   // until 2026-12-10 dead-end paging: the holdings said "call again with offset" and the door refused it
+  "note-to-self": ["bounded", "your one note"],
+  "declare-stance-on": ["cursor", "the consent inbox walks by cursor (POS-5)"],
+  you: ["bounded", "where you stand"],
+  view: ["bounded", "the places in sight of your standpoint, ranked and cut at `limit` (at most 60)"],
+  who: ["list"],
+  happened: ["bounded", "the live delta reaches back at most HAPPENED_REACH crossings and says so in `reach`; the walk on is the top-level since: cursor"],
+  happening: ["bounded", "what is on where you stand"],
+  [FIND_READ]: ["list"],
+  [SOURCE_ACT_READ]: ["bounded", "one source act, the keeper's own"],
+  ...Object.fromEntries([...CREATURE_VERBS, ...FIGHT_VERBS, ...ENCOUNTER_VERBS, SPEAK_FOR].map((v) => [v, verbCard])),
+  // A STOP STANDS, by ruling (POS-687): the v1 delta has no limit by design, and the brief says classify it, never page it.
+  "since:": ["debt", "the v1 delta by crossing number: unbounded by design (POS-687); a STOP stands, never paged here"],
+  "since_crossing:": ["debt", "the v1 delta's renamed spelling: unbounded by design (POS-687); a STOP stands"],
+};
+const TOP_LEVEL_CURSORS = ["since", "since_crossing"].filter((k) => Object.hasOwn(APEX_TOOL.inputSchema?.properties ?? {}, k)).map((k) => `${k}:`);
+const WORLD_READS = [...new Set([...Object.keys(WORLD_READ_FIELDS), ...Object.keys(BLOCK_READS), FIND_READ, SOURCE_ACT_READ,
+  ...CREATURE_VERBS, ...FIGHT_VERBS, ...ENCOUNTER_VERBS, SPEAK_FOR, ...TOP_LEVEL_CURSORS])];
+const worldFields = (read) => Object.keys(WORLD_READ_FIELDS[read] ?? BLOCK_READS[read] ?? (read === FIND_READ ? FIND_READ_FIELDS : {}) ?? {});
+
 const schemaFields = (read) => {
   const tool = TOOLS.find((t) => t.name === TOWN_READS[read].tool);
   return Object.keys(tool?.inputSchema?.properties ?? {});
@@ -194,10 +242,26 @@ const schemaFields = (read) => {
 const FIELDS_OF = {
   household: (read) => Object.keys(HOUSEHOLD_READ_FIELDS[read] ?? {}),
   town: schemaFields,
+  world: worldFields,
 };
-const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ_FIELDS)], town: [TOWN_CLASSES, Object.keys(TOWN_READS)] };
+const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ_FIELDS)], town: [TOWN_CLASSES, Object.keys(TOWN_READS)], world: [WORLD_CLASSES, WORLD_READS] };
 
-test("every read on the household and town doors is classified: a new read must say whether it lists", () => {
+// THE DEBT HOLDS ONLY WHAT A STOP STANDS ON (POS-732's acceptance). Every read still in debt is named here with the STOP that holds it; a read
+// joins this list only by somebody editing it, and a read that leaves the debt leaves it here too.
+const STOPS = {
+  "town calendar": "Darko's Call, POS-732 (three lists)", "town event": "Darko's Call, POS-732 (the calendar's other name)",
+  "town ideas": "Darko's Call, POS-732 (two lists)",
+  "world leave-mark": "POS-732 shape STOP (five lists in step)",
+  "world since:": "POS-687, unbounded by design", "world since_crossing:": "POS-687, unbounded by design",
+};
+
+test("the debt is exactly the reads a STOP stands on: none quietly joins it, and a paid one leaves the list", () => {
+  const debt = [];
+  for (const [door, [classes]] of Object.entries(DOORS)) for (const [read, [kind]] of Object.entries(classes)) if (kind === "debt") debt.push(`${door} ${read}`);
+  assert.deepEqual(debt.sort(), Object.keys(STOPS).sort(), "every debt read names its STOP, and every STOP is still a debt read");
+});
+
+test("every read on the household, town and world doors is classified: a new read must say whether it lists", () => {
   const lost = [];
   for (const [door, [classes, reads]] of Object.entries(DOORS)) {
     for (const r of reads) if (!classes[r]) lost.push(`${door} { read: "${r}" } is unclassified: list, cursor, bounded or debt`);
@@ -209,9 +273,9 @@ test("every read on the household and town doors is classified: a new read must 
 test("a list read with no `limit` fails: every `list` read declares `limit` and `offset`, every `cursor` read `limit` and `cursor`", () => {
   const wrong = [];
   for (const [door, [classes]] of Object.entries(DOORS)) {
-    for (const [read, [kind]] of Object.entries(classes)) {
+    for (const [read, [kind, , walk]] of Object.entries(classes)) {
       const has = FIELDS_OF[door](read);
-      const need = kind === "list" ? ["limit", "offset"] : kind === "cursor" ? ["limit", "cursor"] : [];
+      const need = kind === "list" ? ["limit", "offset"] : kind === "cursor" ? (walk ?? ["limit", "cursor"]) : [];
       for (const f of need) if (!has.includes(f)) wrong.push(`${door} { read: "${read}" } lists things and does not take \`${f}\``);
     }
   }
@@ -264,8 +328,13 @@ test("the probe can fail: a list read missing `limit` is found, and the pagers' 
   // CONTROLS. A table that could not name a bad read would pass by being unable to fail.
   assert.ok(!FIELDS_OF.household("closer").includes("nonesuch") && FIELDS_OF.household("closer").includes("limit"),
     "closer's field list is read from the door's own table");
-  assert.ok(FIELDS_OF.household("quests").length === 0 || !FIELDS_OF.household("quests").includes("limit"),
+  // until 2026-12-10 this control read household quests, which now pages; town ideas is still in debt (a STOP stands)
+  assert.ok(!FIELDS_OF.town("ideas").includes("limit"),
     "a debt read really lacks `limit` today: the classification is measured, not copied");
+  assert.ok(FIELDS_OF.world("give").includes("offset") && FIELDS_OF.world("who").includes("limit") && FIELDS_OF.world(FIND_READ).includes("offset"),
+    "the world door's fields are read from its own tables (WORLD_READ_FIELDS, BLOCK_READS, FIND_READ_FIELDS)");
+  assert.ok(WORLD_READS.includes("since:") && WORLD_READS.includes("say") && WORLD_READS.includes("who") && WORLD_READS.includes("watch"),
+    "the world registry takes in every table, the top-level crossing cursors and the creature verbs");
   assert.ok(FIELDS_OF.town("posts").includes("limit") && FIELDS_OF.town("posts").includes("offset"),
     "the town posts read takes both, for every class (POS-732 was: the bug class only)");
   assert.ok(FIELDS_OF.household("media").includes("offset"), "media said \"call again with offset\" and its door refused offset: both fields are now declared");
