@@ -34,7 +34,7 @@ const SEGMENT_GLOSS = Object.freeze({
   stakes: "your published marks and the escrow behind each — which the next settlement would sweep, first, with the stake that fixes it, and when that settlement is",
   posts: "your house's posts: the events and ideas it put up, and others' it takes part in, each with its latest act",
 });
-import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
+import { votesAvailable, voteList, voteView, stakeViaOffice, topicsPage } from "./votes.mjs";
 import { requestResidency } from "./residency.mjs";
 import { declareViaOffice, DECLARE_SCHEMA, DECLARE_DESCRIPTION } from "./declare.mjs";
 import { HOME_TITLE_MAX, PROFILE_FIELD_DOC, updateAddressBody, updateAddressFields, updateHomeAct, updateProfileAct, updateWindow } from "./edit.mjs";
@@ -61,7 +61,6 @@ import { annotated } from "./tool-annotations.mjs"; // POS-748: every listed too
 import { TOWN_POST_TOOLS, EVENT_POST_PROPERTIES, QUEST_POST_PROPERTIES, BUG_POST_PROPERTIES, BALLOT_POST_PROPERTIES, callTownPostTool, townPostEvent, ideaPrecheck } from "./town-post.mjs"; // the post machine, POS-288 (quests: POS-294; bugs: Posts phase 2)
 import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
 import { TITLE_MAX } from "./events.mjs";
-import { pageRows } from "./page-rows.mjs"; // POS-732: the one pager for a list read
 import { ideaPostsForTank } from "./idea-store.mjs";
 
 // With IDEA_POSTS on, an idea is a post, and the card teaches that FIRST: the
@@ -95,7 +94,7 @@ function ideasFirst(tool) {
       by: { ...p.by, description: "the mark road's: refused for an idea post; name your resident with handle" },
     } } };
 }
-import { bountyBoard, ideasTank, civicQuarter } from "./world-classes.mjs"; // the lane reads (the asks matrix, 2026-08-30)
+import { bountyBoard, noticesPage, ideasTank, civicQuarter } from "./world-classes.mjs"; // the lane reads (the asks matrix, 2026-08-30)
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
 import { THREE_STRINGS } from "./mail-thread.mjs"; // POS-101: which of the three nearby ids goes in `thread`
 
@@ -981,11 +980,7 @@ export async function callTool(name, args, ctx) {
       const { withPotsPaged } = await import("./household-stamps.mjs");
       return fromStore((c) => questIndexRows(c, args.handle), async (rows) => withPotsPaged(await questBoardOfRows(rows, clone), args ?? {}));
     }
-    // POS-732: the notices page (`limit`, default 20, and `offset`), open first and then by id, as the board orders them
-    case "read_bounties": {
-      const { notices, ...around } = await bountyBoard();
-      return Array.isArray(notices) ? pageRows(notices, args ?? {}, { noun: "notice", key: "notices", around }) : { notices, ...around };
-    }
+    case "read_bounties": return noticesPage(bountyBoard(), args ?? {}); // POS-732: the notices page (world-classes.mjs § noticesPage)
     // The Civic Quarter, read whole. No args: the quarter is five buildings and
     // the answer is all five — a caller who has to name one has to already know
     // the five names, which is the thing this read exists to fix.
@@ -1059,9 +1054,7 @@ export async function callTool(name, args, ctx) {
       if (!canWrite || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
       try {
         if (args.topic) return (await voteView(clone, args.topic, key)) ?? notFound(`no ballot topic "${args.topic}"`, "omit topic for the list");
-        // POS-732: the topics page (`limit`, default 20, and `offset`), in the ballots' id order; REST GET /votes keeps its whole list (as GET /posts)
-        const { topics, ...around } = await voteList(clone);
-        return pageRows(topics, args ?? {}, { noun: "topic", key: "topics", around });
+        return topicsPage(await voteList(clone), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
       } catch (e) { if (e.code) return caughtBounce(e, { defect: e.defect, hint: e.hint }); throw e; }
     }
     case "stake_vote": {
