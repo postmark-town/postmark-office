@@ -49,6 +49,24 @@ test("a settlement is named S<n>; anything else refuses, and absent means the ne
   assert.throws(() => settlementNumberOf("S-1"), (e) => e.code === 422);
 });
 
+// LAW (POS-1186, the issue's ask): "a named read of an older settlement answers again ... keeping the guard's point:
+// no unreviewed town code runs beside the key." The town loader widens only inside a sealed replay
+// (test/town-tool.test.mjs § SEALED); this holds that the served read IS one, at its own store reads, and that the
+// context ends with it. A probe pool stands in for the store: it answers nothing, and records what the loader would see.
+test("POS-1186: the served read runs as a SEALED replay, for every store read it makes, and nothing after it does", async () => {
+  const { inSealedReplay } = await import("../src/town-tool.mjs");
+  const seen = [];
+  const probe = { query: async () => { seen.push(inSealedReplay()); return { rows: [] }; } };
+  resetSettlementCaches();
+  try {
+    assert.equal(inSealedReplay(), false, "the control: a test is not a sealed replay");
+    assert.equal(await servedSettlement(probe, { settlement: "S987654", worldRepo: WORLD }), null, "no such settlement: nothing is served");
+    assert.ok(seen.length >= 1, "the read asked the store (else this test reads nothing)");
+    assert.deepEqual(seen.filter((s) => s !== true), [], "LAW (POS-1186): every read the served settlement makes runs as a sealed replay, so a settlement sealed beside the pin replays with its own engine");
+    assert.equal(inSealedReplay(), false, "and the sealed replay ends with the read: nothing after it is widened");
+  } finally { resetSettlementCaches(); }
+});
+
 test("the newest settlement is served, as_of names it, and its World is the snapshot's fold, built once and kept", { skip }, async () => {
   const { s11 } = await seed();
   const first = await serve();

@@ -74,6 +74,7 @@ import { firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-sna
 import { TOWN_CLONES, leaseEntry, ownedRoot, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the town clones prune themselves
 import { extendsFromMarks, isSited, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { sealedReplay } from "./town-tool.mjs"; // POS-1186: the served read replays a sealed settlement (town-tool.mjs § beside the pin)
 
 const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
 
@@ -865,8 +866,17 @@ export function graphOnSettlement(view, settled) {
  * @param {string|null} o.settlement `S<n>` from the query, or null for the newest
  * @param {string} o.worldRepo the office's world clone (the engine and filings at law_sha)
  * @param {string|null} o.townRepo the office's town clone (the ledger at town_sha)
+ *
+ * The whole read runs as a SEALED replay (POS-1186): every settlement it folds
+ * is sealed, so a settlement sealed on town main beside the pin replays with its
+ * own engine when that engine is the merge-base's (town-tool.mjs § A SEALED
+ * SETTLEMENT BESIDE THE PIN). Nothing else is loosened.
  */
-export async function servedSettlement(p, { settlement = null, worldRepo, townRepo = null, now = Date.now() } = {}) {
+export function servedSettlement(p, o = {}) {
+  return sealedReplay(() => servedSettlementRead(p, o));
+}
+
+async function servedSettlementRead(p, { settlement = null, worldRepo, townRepo = null, now = Date.now() } = {}) {
   const number = settlementNumberOf(settlement);
   const { found, words } = await refreshed(`${number ?? "newest"}`, async () => ({
     found: await settlementHeader(p, { number }),

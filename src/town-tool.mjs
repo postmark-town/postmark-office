@@ -43,6 +43,7 @@
 // --ref <the train's town head>`), reviewed as office code. Until the pin moves,
 // a clone at the new town code stops each pinned step by name.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -187,6 +188,36 @@ export async function importTownTool(clone, name, opts) {
 // place at all (exit 128: the repo lacks the pin commit or the sha), goes through
 // the pins as usual: equal loads the pinned copy, different stops by name. An
 // unknown answer is never "allowed".
+//
+// ── A SEALED SETTLEMENT BESIDE THE PIN (POS-1186) ─────────────────────────────
+// A settlement is sealed on town MAIN, and the pin is the town TRAIN's tip. Once
+// the train branches, residents' commits on main are neither the pin's ancestors
+// nor its descendants: they stand BESIDE it. Their tools are still the code main
+// had at the commit both share (their merge-base), which IS inside the review,
+// but the ancestry test above says exit 1, so the pins answered, and a settlement
+// sealed there before its train shipped (S185, S186: town e7bd9a13, world-stake
+// 4283db25 against the pin's 72a1c9a6) was refused on every read, for good.
+// So, for the replay of a SEALED settlement only (`sealedReplay`, which the
+// served read runs in), a checkout beside the pin loads its own engine when every
+// file that loads is byte-equal to its copy at the merge-base with the pin: the
+// same bytes a checkout AT that merge-base loads by the rule above. A file that
+// differs from the merge-base goes through the pins as usual. A commit past the
+// pin (the merge-base is the pin itself) is unchanged, and nothing outside a
+// sealed replay (the ingests, the sweep, the clearing) is widened: they keep the
+// rule above, word for word.
+const SEALED_REPLAY = new AsyncLocalStorage();
+/** Run `fn` as the replay of a sealed settlement (POS-1186): the loader may take a checkout beside the pin, as above. */
+export const sealedReplay = (fn) => SEALED_REPLAY.run(true, fn);
+/** Is the caller inside `sealedReplay`? */
+export const inSealedReplay = () => SEALED_REPLAY.getStore() === true;
+
+/** The commit `sha` and the pin's commit both descend from (`git merge-base`), or null when git cannot say. */
+function mergeBaseWithPin(gitRepo, sha, { root = pinRoot() } = {}) {
+  const pin = readPins(root).town_commit;
+  const r = spawnSync("git", ["-C", gitRepo, "merge-base", String(sha), pin], { encoding: "utf8", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+  const base = r.status === 0 ? r.stdout.trim() : "";
+  return /^[0-9a-f]{40}$/.test(base) ? { base, pin } : null;
+}
 
 /** The `git merge-base --is-ancestor` exit for sha → the pin's commit: 0 inside the review, 1 after it, 128 git could not tell. */
 export function ancestorOfPin(gitRepo, sha, { root = pinRoot() } = {}) {
@@ -212,7 +243,15 @@ function blobAt(gitRepo, sha, path) {
  */
 export async function importTownToolAt(repoAtSha, sha, name, { gitRepo = repoAtSha, root = pinRoot() } = {}) {
   if (!sha) throw new Error(`importTownToolAt(${name}): no sha was named for the checkout at ${repoAtSha}`);
-  if (ancestorOfPin(gitRepo, sha, { root }) !== 0) return importTownTool(repoAtSha, name, { root });
+  const inside = ancestorOfPin(gitRepo, sha, { root });
+  // Inside the review: the commit itself (exit 0), or, for a sealed replay beside the pin, its merge-base with the pin (POS-1186).
+  let reviewedAt = inside === 0 ? sha : null;
+  if (reviewedAt == null && inside === 1 && inSealedReplay()) {
+    const mb = mergeBaseWithPin(gitRepo, sha, { root });
+    if (mb && mb.base !== mb.pin) reviewedAt = mb.base;   // the pin itself as merge-base: past the pin, unchanged
+  }
+  if (reviewedAt == null) return importTownTool(repoAtSha, name, { root });
+  let besideTheReview = false;
   const rel = name.includes("/") ? name : `tools/${name}`;
   const seen = new Set();
   const walk = (p) => {
@@ -229,9 +268,12 @@ export async function importTownToolAt(repoAtSha, sha, name, { gitRepo = repoAtS
     if (!want || found !== want) {
       throw new TownPinMismatch({ file: p, pinned: want ?? "(absent at that commit)", found, townCommit: sha, clone: repoAtSha });
     }
+    if (reviewedAt !== sha && blobAt(gitRepo, reviewedAt, p) !== want) besideTheReview = true;
     for (const d of relativeImports(p, readFileSync(at, "utf8"))) walk(d);
   };
   walk(rel);
+  // A file changed since the merge-base is not inside the review: the pins answer, as for any commit past them.
+  if (besideTheReview) return importTownTool(repoAtSha, name, { root });
   return import(pathToFileURL(join(repoAtSha, rel)).href);
 }
 

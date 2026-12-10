@@ -23,7 +23,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PIN_ROOT, REPO_DEFAULTING, TownPinMismatch, holderArgs, TownToolUnpinned, ancestorOfPin, gitBlobSha, importTownTool, importTownToolAt, readPins, townTool, townToolArgv } from "../src/town-tool.mjs";
+import { PIN_ROOT, REPO_DEFAULTING, TownPinMismatch, holderArgs, TownToolUnpinned, ancestorOfPin, gitBlobSha, importTownTool, importTownToolAt, inSealedReplay, readPins, sealedReplay, townTool, townToolArgv } from "../src/town-tool.mjs";
 import { stampKeyRefusal } from "../tools/stamp-sandbox.mjs";
 import { MODULES, checkPins, collect, manifest } from "../tools/town-pins.mjs";
 
@@ -306,6 +306,78 @@ test("AT: past the pin but equal to it, the PINNED copy loads (as importTownTool
     const mod = await importTownToolAt(t.repo, c3, "mint.mjs", { root });
     assert.equal(mod.who, "v2");
     assert.ok(!fileURLToPath(import.meta.url).startsWith(t.repo));
+  } finally { t.done(); }
+});
+
+// ── A SEALED SETTLEMENT BESIDE THE PIN (POS-1186) ───────────────────────────
+// LAW (POS-1186, the issue's ask): "a named read of an older settlement answers
+// again ... keeping the guard's point: no unreviewed town code runs beside the key."
+// The pin is the town TRAIN's tip; a settlement is sealed on town MAIN. In the
+// fixture: c1 is where the train branched, c2 (the pin) is the train's change, and
+// a resident's letter on main after c1 is BESIDE the pin: neither its ancestor
+// nor its descendant (S186's town e7bd9a13 against the pin, measured 10 December).
+
+/** A resident's commit on main after c1 (optionally changing one file), beside the pin c2. */
+function besideThePin(t, change = null) {
+  t.git("checkout", "-q", "-b", "resident", t.c1);
+  if (change) writeFileSync(join(t.repo, change.path), change.text);
+  t.git("add", "-A");
+  t.git("commit", "-q", "--allow-empty", "-m", "a resident's letter on main");
+  return t.git("rev-parse", "HEAD");
+}
+
+test("SEALED (POS-1186): a settlement sealed on main BESIDE the pin, its tools the merge-base's, replays with its own engine", async () => {
+  const t = gitTown();
+  try {
+    const root = t.pinsAt(t.c2);
+    const s = besideThePin(t);
+    assert.equal(ancestorOfPin(t.repo, s, { root }), 1, "beside the pin: not its ancestor (the case the rule above sends to the pins)");
+    assert.equal(t.git("merge-base", s, t.c2), t.c1, "the commit both share, an ancestor of the pin");
+    const mod = await sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root }));
+    assert.equal(mod.who, "v1", "LAW (POS-1186): \"a named read of an older settlement answers again\": its own engine, the merge-base's bytes, not a TownPinMismatch");
+    assert.equal(mod.r, "v1-rule", "and its own closure");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186), the control: the same commit OUTSIDE a sealed replay still stops by name (the ingests, the sweep, the clearing keep the rule)", async () => {
+  const t = gitTown();
+  try {
+    const root = t.pinsAt(t.c2);
+    const s = besideThePin(t);
+    assert.equal(inSealedReplay(), false);
+    await assert.rejects(importTownToolAt(t.repo, s, "mint.mjs", { root }), (e) => e instanceof TownPinMismatch && e.file === "tools/mint.mjs");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186): beside the pin with a file CHANGED since the merge-base, the pins answer, and the change never runs", async () => {
+  const t = gitTown();
+  const marker = join(t.base, "the-change-ran");
+  try {
+    const root = t.pinsAt(t.c2);
+    // A clean checkout of the commit: git's own bytes, so only the merge-base comparison can refuse it.
+    const s = besideThePin(t, { path: "tools/rule.mjs", text: `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport const rule = "changed on main";\n` });
+    await assert.rejects(sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root })),
+      (e) => e instanceof TownPinMismatch && e.file === "tools/mint.mjs",
+      "LAW (POS-1186): \"no unreviewed town code runs beside the key\": through the pins, which stop on the module");
+    assert.equal(existsSync(marker), false, "the changed closure file ran");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186): a commit PAST the pin is unchanged: the PINNED copy loads, not the checkout's", async () => {
+  const t = gitTown();
+  try {
+    writeFileSync(join(t.repo, "tools", "mint.mjs"), 'import { rule } from "./rule.mjs";\nexport const who = "v3";\nexport const r = rule;\nexport const at = import.meta.url;\n');
+    t.git("add", "-A");
+    t.git("commit", "-qm", "v3 says where it loads from");
+    const c3 = t.git("rev-parse", "HEAD");
+    const root = t.pinsAt(c3);
+    t.git("commit", "-q", "--allow-empty", "-m", "a letter past the pin");
+    const c4 = t.git("rev-parse", "HEAD");
+    assert.equal(ancestorOfPin(t.repo, c4, { root }), 1);
+    assert.equal(t.git("merge-base", c4, c3), c3, "past the pin: the merge-base is the pin itself");
+    const mod = await sealedReplay(() => importTownToolAt(t.repo, c4, "mint.mjs", { root }));
+    assert.equal(mod.who, "v3");
+    assert.ok(resolve(fileURLToPath(mod.at)).startsWith(resolve(root)), `the pinned copy loads, as before POS-1186 (loaded from ${fileURLToPath(mod.at)})`);
   } finally { t.done(); }
 });
 
