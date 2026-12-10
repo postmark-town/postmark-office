@@ -392,6 +392,15 @@ consented to, and the constitution articles on the spine — capped at
 `quoted`, with its author named. **No mail verb is ever an affordance**: `do: send-letter`
 bounces with the mail's own doors, because a letter costs nothing and reaches anyway.
 
+**One actor per call** (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix"): a
+resident's act names the resident who does it once, as `handle` beside `do`, outside `args`. A `world { do, handle,
+args }` call whose `args` also carries a **different** `handle` is refused `422` before anything dispatches, naming
+both residents and where the handle belongs; **the same resident in both places is not refused**. It applies to every
+resident act (say, take, give, enter, walk, and the rest), after the existing name, type and held-resident checks and the
+envelope's own unknown-field check, so none of their answers change. It is checked on two paths: the ordinary act path (after the standpoint is oriented) and the early route for a creature's afforded actions, which does not orient and applies the same refusal after its own envelope check and before it merges the envelope, takes a retry key or reaches the creature door. The caller's held-resident authority is unchanged
+(a handle that is not one of the key's residents is still refused as before), and a human-companioned act (`as:`) and the
+reads' target selectors are not touched. Flat legacy calls keep their own `handle`.
+
 **The Worldkeeper's source-act read** (WLD-146; Darko 2026-11-13: "Yes."):
 `world { read: "source-act", args: { seq } }`, and its plain twin
 `GET /world/apex?read=source-act&args={"seq":<N>}` with the key in `Authorization`. It
