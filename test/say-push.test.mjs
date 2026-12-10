@@ -1352,3 +1352,45 @@ test("POS-887 RETAINED WORK, references and bytes: a closed stream whose read ha
   g.open();
   await turns(10);
 });
+
+// POS-1230 (town #4779): "world say {since, wait:20} returned almost at once, again and again, with nothing new". The cursor a reply hands out
+// came from the FIRST open conversation in earshot, while the wake test counts every audible voice newer than it. With two open
+// conversations both within one ear's earshot (but more than earshot apart), the newer voice sat in the second one, the cursor stayed behind
+// it, and every wait returned at once with that same voice (the cursor never moved) until the first conversation moved or closed.
+test("POS-1230: a reply's cursor never lags a voice it carries, so the next wait waits its full deadline", async () => {
+  const E = EARSHOT_M;
+  const at = { ear: { x: 0, y: 0 }, west: { x: -(E - 5), y: 0 }, east: { x: E - 5, y: 0 } };
+  const b = bench(at);
+  const timers = handTimers();
+  const push = createSayPush({ voices: b.store, nearbyMany: b.nearbyMany, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+  await b.store.say("west", "hello from the west");
+  b.tick(1000);
+  await b.store.say("east", "hello from the east");
+  b.tick(1000);
+  const first = await b.store.hear("ear");
+  assert.equal(first.voices.length, 2, "the ear hears both open conversations");
+  assert.ok(first.latest >= T0 + 1000, `the cursor covers the newest voice it carried (latest ${first.latest - T0} ms in, the east voice is at 1000)`);
+
+  // the wait that follows is a real wait: nothing new, nothing returns before the deadline
+  b.tick(3000);
+  let settled = null;
+  const waiting = push.wait("ear", { since: first.latest, waitMs: 20_000 }).then((r) => { settled = r; return r; });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, null, "no new voice, so the listen is still open and not answered at once");
+  assert.equal(timers.count, 1, "its deadline is armed");
+  timers.fireAll();
+  const answered = await waiting;
+  assert.equal(answered.voices.length, 0, "the deadline answer is empty");
+  assert.match(answered.note, /nothing new within earshot/);
+
+  // CONTROL: a genuinely new audible voice still wakes the listen early, with that voice
+  const again = push.wait("ear", { since: first.latest, waitMs: 20_000 });
+  await new Promise((r) => setImmediate(r));
+  b.tick(16_000);
+  await b.store.say("west", "anyone still here?");
+  await push.settled();
+  const woke = await again;
+  assert.deepEqual(woke.voices.map((v) => v.said), ["anyone still here?"]);
+  assert.ok(woke.latest >= b.clock.t, "and its cursor covers that voice");
+  assert.equal(timers.count, 0);
+});

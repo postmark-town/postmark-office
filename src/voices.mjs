@@ -1091,7 +1091,10 @@ export function createVoices({
     if (spokenSay) out.said = spokenSay;
     // the cursor: echo this back as `since` on your next call to receive only
     // what is new — the counts always ride, the lists when they changed
-    out.latest = convo ? convo.latest_ms : (heard.length ? heard.at(-1).at : t);
+    // POS-1230: never lag a voice this very reply carries. The room is the FIRST open cluster in earshot, but the wake test (and `heard`)
+    // counts every audible voice, so a newer voice in a second open cluster left the cursor behind it and every wait woke at once on it.
+    const newest = Math.max(convo?.latest_ms ?? -Infinity, heard.at(-1)?.at ?? -Infinity);
+    out.latest = Number.isFinite(newest) ? newest : t;
     // the backward cursor: the oldest stamp on this page when anything hearable
     // is older still — pass it back as `before` for the previous page
     out.older = page.length > within.length ? within[0].at : null;
