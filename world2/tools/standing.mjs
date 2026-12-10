@@ -219,6 +219,44 @@ export function pointInPolygon(px, py, ring) {
 }
 export function pointInRect(px, py, r) { return px >= r.x - r.w / 2 && px <= r.x + r.w / 2 && py >= r.y - r.h / 2 && py <= r.y + r.h / 2; }
 
+// A spark's point test (POS-1411), VENDORED verbatim from world `90a869e1` (the
+// office's pinned World, settlement S173) tools/geometry.mjs, blob
+// ddc6440b808d9c681abc83abf54306cdf65e7f6c, lines 182–244: `rectCorners`,
+// `rectInsideRing`, `hasNoArea`, `pointsInside` and `segmentsCross`. The rest of
+// this block keeps its older source (GEOMETRY_SOURCE above); these five arrived
+// with WLD-173's spark class and are asked only of a spark.
+export const rectCorners = (r) => [
+  { x: r.x - r.w / 2, y: r.y - r.h / 2 }, { x: r.x + r.w / 2, y: r.y - r.h / 2 },
+  { x: r.x + r.w / 2, y: r.y + r.h / 2 }, { x: r.x - r.w / 2, y: r.y + r.h / 2 },
+];
+export function rectInsideRing(ring, r) {
+  const cs = rectCorners(r);
+  for (const c of cs) if (!pointInPolygon(c.x, c.y, ring)) return false;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    for (let j = 0; j < 4; j++) if (segmentsCross(a, b, cs[j], cs[(j + 1) % 4])) return false;
+  }
+  return true;
+}
+// "A RECT WITH NO AREA — a point, or a line — is held by `contains` anywhere,
+//  since 0 >= 0.99 × 0, and it overlaps nothing by area. A spark frozen from a
+//  one-speaker room keeps such a box as its room's bounds, with no padding
+//  (WLD-173 …). For it, ask where its points lie, with the point and ring
+//  primitives above, instead of by area."
+export const hasNoArea = (r) => !(r.w > 0 && r.h > 0);
+/** Is every point of `r` (a rect, possibly with no area) inside `outer`: its ring when it has one, else its box, edges included? */
+export function pointsInside(outer, r) {
+  const ring = polygonOf(outer);
+  if (ring) return rectInsideRing(ring, r);
+  const o = rect(outer);
+  return rectCorners(r).every((c) => pointInRect(c.x, c.y, o));
+}
+export function segmentsCross(p1, p2, p3, p4) {
+  const s = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const d1 = s(p3, p4, p1), d2 = s(p3, p4, p2), d3 = s(p1, p2, p3), d4 = s(p1, p2, p4);
+  return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+}
+
 export function marksContain(outer, inner, { cell = COVERAGE_CELL_M, frac = 0.99 } = {}) {
   const oIrr = isIrregular(outer), iIrr = isIrregular(inner);
   if (!oIrr && !iIrr) return contains(rect(outer), rect(inner));
@@ -308,6 +346,8 @@ export const PARCEL_CAP_LAW_DATE = "2026-07-30";       // marks-fold.mjs:530
 export const STANDING_WORDS = Object.freeze(new Set(["sited", "predicated", "predicate", "naming", "parcel", "class", "property", "post"]));
 /** The class every chain that can answer ends at. */
 export const CLASS_ROOT = "postmark-node";
+/** mark-kind.mjs § SPARK_CLASS (WLD-173): "A SPARK HAS A PLACE AND IS NOT GROUND". */
+export const SPARK = "spark";
 
 /** law_projection's `class` rows → Map class name → the name it extends (null at the root). First row wins. */
 export function classLayerOf(lawRows) {
@@ -397,13 +437,19 @@ export function standsAs(m, classes = null) {
   if (kind === "predicated" || kind === "predicate") return "predicate";
   if (kind == null) return null;
   if (STANDING_WORDS.has(kind)) return kind;
+  // A SPARK ANSWERS FOR ITSELF BEFORE ITS PLACE CAN (POS-1411; World mark-kind.mjs
+  // § standingOf at 90a869e1: "a spark answers for itself before its place can
+  // (WLD-173): never \"sited\" from an `at`"). Without this a spark with no class
+  // layer in hand stood "sited" by its place (ground, sovereign, a container), and
+  // with one it stood nothing at all, so the walk took it to the root: market.
+  if (kind === SPARK) return SPARK;
   const chain = classes ? classChainOf(classes, kind) : [];
   if (!chain.includes(CLASS_ROOT)) return kind === "landform" ? "landform" : m.at ? "sited" : null;
-  for (const s of ["post", "naming", "predicate", "parcel", "sited", "landform"]) if (chain.includes(s)) return s;
+  for (const s of ["post", SPARK, "naming", "predicate", "parcel", "sited", "landform"]) if (chain.includes(s)) return s;
   return null;
 }
 
-/** mark-kind.mjs § isGroundIn: what can contain. A place, and a sited or parcel standing. */
+/** mark-kind.mjs § isGroundIn: what can contain. A place, and a sited or parcel standing. Never a spark. */
 export const isGround = (m, classes = null) => {
   if (!m?.at) return false;
   const s = standsAs(m, classes);
@@ -411,6 +457,8 @@ export const isGround = (m, classes = null) => {
 };
 /** mark-kind.mjs § isSitedIn: what can be sovereign. A place, and a sited standing. */
 export const isSitedMark = (m, classes = null) => !!m?.at && standsAs(m, classes) === "sited";
+/** mark-kind.mjs § isSparkIn: how the record STANDS, the one answer every ground and sited question reads too. */
+export const isSparkMark = (m, classes = null) => standsAs(m, classes) === SPARK;
 
 /**
  * A `marks` row, read as the 1.0 record the walk was written against.
@@ -463,6 +511,12 @@ export function standingHouseholdOf(mark) {
  */
 export function placementParent(claim, marks, { worldScaleM = WORLD_SCALE_M, ranked = null, classes = null } = {}) {
   const claimArea = rect(claim).w * rect(claim).h;
+  // marks-fold.mjs § placementParent at 90a869e1 (POS-1411): "a spark frozen from
+  // a one-speaker room may be a point or a line, which an area test holds
+  // anywhere: ask where its points lie instead (WLD-173)". Without it a zero-area
+  // spark's parent is the smallest ground in the town, wherever it stands.
+  const pointLike = isSparkMark(claim, classes) && hasNoArea(rect(claim));
+  const holds = (m) => (pointLike ? pointsInside(m, rect(claim)) : marksContain(m, claim));
   // `ranked` is the same candidate set, ordered smallest-area-first, built once
   // per recompute by `rankCandidates`. THE ANSWER IS IDENTICAL and the argument
   // is one line: "smallest containing wins", so in ascending order the FIRST
@@ -476,7 +530,7 @@ export function placementParent(claim, marks, { worldScaleM = WORLD_SCALE_M, ran
   if (ranked) {
     for (const { m, area } of ranked) {
       if (area <= claimArea) continue;
-      if (marksContain(m, claim)) return m.id;
+      if (holds(m)) return m.id;
     }
     return null;
   }
@@ -486,7 +540,7 @@ export function placementParent(claim, marks, { worldScaleM = WORLD_SCALE_M, ran
     const mr = rect(m), area = mr.w * mr.h;
     if (Math.max(mr.w, mr.h) >= worldScaleM) continue; // the world-root is the frame, never a parent
     if (area <= claimArea) continue;                    // a parent is strictly larger than its child
-    if (marksContain(m, claim) && area < bestArea) { best = m; bestArea = area; }
+    if (holds(m) && area < bestArea) { best = m; bestArea = area; }
   }
   return best ? best.id : null;
 }
@@ -521,7 +575,13 @@ export const worldRootOf = (marks) => marks.find((m) => leafSlugOf(m) === WORLD_
 export function containmentParentOf(mark, marks, root = worldRootOf(marks), ranked = null, classes = null) {
   const rootId = root?.id ?? null;
   if (rootId != null && mark.id === rootId) return null;
-  const geometric = isGround(mark, classes);
+  // marks-fold.mjs § containmentParentOf at 90a869e1 (POS-1411): "A spark stands
+  // in ground by geometry like any mark, so the standing walk reads its ground
+  // (home inside its own house's parcel, market on the commons) and its money
+  // rules are a mark's. It is never ground itself, so `placementParent` never
+  // offers it as anyone's container (WLD-173)." Its parent is geometric; it is
+  // never a candidate, because `isGround` (and so `rankCandidates`) says no.
+  const geometric = isGround(mark, classes) || (!!mark.at && isSparkMark(mark, classes));
   const up = geometric ? placementParent(mark, marks, { ranked, classes }) : (mark._parentMarkId ?? null);
   return up ?? rootId;
 }
@@ -575,7 +635,9 @@ export function groundVerdict(ground, mark, house) {
 //   2. A DEGENERATE INNER makes `contains()` vacuously true — `overlapArea >= 0`
 //      holds for every pair when `inner.w * inner.h` is zero — so the linear scan
 //      returns the smallest candidate anywhere and no overlap test reproduces
-//      that. (None exist today; the check is what says so.)
+//      that. (The ground set holds none today; the check is what says so. A
+//      zero-area spark is such an inner, but no ground, so it is not in this
+//      query's set and `computeStanding` scans it, POS-1411.)
 //
 // Both are answered by the same query, and every row either escape touches goes
 // on the LOOSE list: loose marks are scanned the old way as inners, and are
@@ -878,8 +940,9 @@ export function computeStanding(rows, { only = null, containment = null, houseOf
     // `contains()` reads `overlapArea >= 0.99 * inner.w * inner.h`, so a
     // zero-area inner is contained by EVERYTHING and `placementParent` returns
     // the smallest candidate in the world, wherever it is. No overlap test can
-    // reproduce that, so a degenerate mark keeps the scan. (None exist in the
-    // register today — `gistContainment`'s own query is what says so.)
+    // reproduce that, so a degenerate mark keeps the scan. A zero-area SPARK is
+    // one (a one-speaker room's point, POS-1411): it keeps the whole ranking, and
+    // `placementParent` asks it where its points lie, never by area.
     const r = rect(mk);
     if (!(r.w > 0) || !(r.h > 0)) return ranked;
 

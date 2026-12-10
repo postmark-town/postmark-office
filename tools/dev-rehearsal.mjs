@@ -110,6 +110,7 @@ const PINNED_TOWN = new Set(PINNED_MODULES.map((m) => `tools/${m}`));
 
 import { prodKeyRefusal, publicOf } from "./dev-ledger-resign.mjs";
 import { SOCKET as SEAL_SOCKET } from "./town-seal-sandbox.mjs";
+import { owedOnly } from "./stamp-verify-owed.mjs"; // POS-1320: the pure classifier, on the snapshot verify's words
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const OFFICE = resolve(HERE, "..");
@@ -385,9 +386,18 @@ export function treeTables(officeRoot = OFFICE) {
 //
 // A FAILED INGEST SKIPS THE STORE MINT (POS-341, Darko 2026-10-20 15:38). On
 // the box, a crossing whose town-index ingest failed skips stamp-mint-run, and
-// its two verifies read "mints owed" as not red (tools/stamp-verify-owed.mjs):
-// the keep tick pays them. Here the ingest's refusal sets ctx.mintSkipped, and
-// the same three jobs follow it.
+// its two verifies read "mints owed" as not red (the pure classifier of
+// tools/stamp-verify-owed.mjs, on the sandbox's answer since POS-1320): the keep
+// tick pays them. Here the ingest's refusal sets ctx.mintSkipped, and the same
+// three jobs follow it.
+//
+// THE VERIFIES READ A SNAPSHOT (POS-1320). On the box the crossing cuts the
+// verifier's input from one commit under the lock (tools/ferry-snapshot.mjs),
+// lays the plan's ledger over it, and runs the pinned verifier on it in the
+// keyless sandbox (town-tool-sandbox.mjs verify-snapshot), off the lock. Here
+// the same snapshot is cut in the scratch directory from dev's clone, the
+// clone's ledger is laid over it, and the same pinned verifier runs there, with
+// the dev office's rights, as the clone's verify ran before.
 //
 // ONLY THE STORE SIDE RUNS (#453 review F10). The preflight requires
 // STAMP_LINES=store, so on a green preflight every `when: "git"` job is skipped.
@@ -402,12 +412,23 @@ const townArgv = (clone, rel, args, root) => PINNED_TOWN.has(rel)
   ? townToolArgv(clone, rel.slice("tools/".length), args, { root })
   : [join(clone, rel), ...args];
 const townJob = (ctx, rel, args) => ctx.locked([process.execPath, ...townArgv(ctx.t.townClone, rel, args, ctx.t.pinsDir)], { cwd: ctx.t.townClone });
+// POS-1320: the crossing's snapshot of dev's clone at its HEAD, and the verify on it (the box's verify_snapshot)
+const snapshotTree = (ctx) => join(ctx.scratch, "crossing-snapshot", "tree");
+const snapshotJob = (ctx) => officeJob(ctx, "tools/ferry-snapshot.mjs", ["--clone", ctx.t.townClone, "--commit", git(ctx.t.townClone, "rev-parse", "HEAD"), "--dest", snapshotTree(ctx)]);
+async function snapshotVerify(ctx, { owed = false } = {}) {
+  const tree = snapshotTree(ctx), ledger = join("WHITE_PAGES", "stamp-ledger.md");
+  writeFileSync(join(tree, ledger), readFileSync(join(ctx.t.townClone, ledger)));
+  const r = await ctx.spawn([process.execPath, ...townToolArgv(tree, "stamp-verify.mjs", [], { root: ctx.t.pinsDir })], { cwd: tree });
+  if (!owed || r.code !== 1) return r;
+  const { owed: o, other } = owedOnly(r.out);
+  return o.length && !other.length ? { code: 0, out: `${r.out}\n[verify-snapshot] behind the mail and nothing else (${o.length} owed sentence(s)): green for this check` } : r;
+}
 
 export const CROSSING = [
   { phase: "ferry", name: "drain", box: "tools/town-drain-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/town-drain-run.mjs", ["--clone", ctx.t.townClone, "--date", ctx.today, ...(ctx.useFlock ? [] : ["--unlocked"])]),
-    // `land` (POS-1309): the unit's landstore guard (tools/stamp-land.mjs) before this job's catch-all commit, in store mode
-    land: "drain: ledger lines left uncommitted, landed through the store",
+    // `ledgerLanded` (POS-1309): the box's ledger_landed (deploy/ferry-crossing.sh) before this job's catch-all commit, in store mode
+    ledgerLanded: true,
     commit: (ctx) => `town-log: crossing ${ctx.today} (dev rehearsal ${ctx.run})` },
   // POS-994: on the box the town's ferry, verify and quests run in postmark-town-tool@.service through
   // tools/town-tool-sandbox.mjs, which serves prod's clone only and fixes their arguments (no --date). The
@@ -416,6 +437,7 @@ export const CROSSING = [
   { phase: "ferry", name: "ferry", box: "tools/town-tool-sandbox.mjs ferry",
     run: (ctx) => townJob(ctx, "tools/ferry.mjs", ["--no-git", "--date", ctx.today]),
     commit: (ctx) => `ferry: crossing ${ctx.today} (dev rehearsal ${ctx.run})` },
+  { phase: "ferry", name: "snapshot", box: "tools/ferry-snapshot.mjs", run: snapshotJob },
   { phase: "ferry", name: "index-before-mint", box: "deploy/town-index-ingest.sh", when: "store", nonFatal: true,
     run: async (ctx) => {
       const r = await ctx.ingest("world2/tools/town-index-ingest.mjs", ["--town-repo", ctx.t.townClone, "--sha", git(ctx.t.townClone, "rev-parse", "HEAD")]);
@@ -426,16 +448,18 @@ export const CROSSING = [
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-mint-run.mjs", ["--append", "--key", ctx.stampKey, "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "mint", box: "town:tools/stamp-mint.mjs", when: "git",
     run: (ctx) => townJob(ctx, "tools/stamp-mint.mjs", ["--append", "--key", ctx.stampKey]) }, // committed after the verify, as the box does
-  { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), land: "mint: crossing pass", commit: "mint: crossing pass" },
-  { phase: "ferry", name: "verify-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), land: "mint: crossing pass", commit: "mint: crossing pass" },
+  { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx), ledgerLanded: true, commit: "mint: crossing pass" },
+  { phase: "ferry", name: "verify-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), ledgerLanded: true, commit: "mint: crossing pass" },
+  // the box cuts a fresh snapshot at the mint's landing, and the ballot plan verifies on it
+  { phase: "ferry", name: "snapshot-landed", box: "tools/ferry-snapshot.mjs", run: snapshotJob },
   { phase: "ferry", name: "ballot", box: "tools/ballot-pass-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/ballot-pass-run.mjs", ["--key", ctx.stampKey]) },
-  { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => townJob(ctx, "tools/stamp-verify.mjs", []), land: "ballot: crossing pass (ledger)", commit: "ballot: crossing pass" },
-  { phase: "ferry", name: "verify-ballot-owed", box: "tools/stamp-verify-owed.mjs", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => officeJob(ctx, "tools/stamp-verify-owed.mjs", [], { cwd: ctx.t.townClone }), land: "ballot: crossing pass (ledger)", commit: "ballot: crossing pass" },
+  { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx), ledgerLanded: true, commit: "ballot: crossing pass" },
+  { phase: "ferry", name: "verify-ballot-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), ledgerLanded: true, commit: "ballot: crossing pass" },
   { phase: "ferry", name: "lines-sync", box: "world2/tools/stamp-lines.mjs", when: "store",
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-lines.mjs", ["--sync", "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "quests", box: "world2/tools/quest-snapshot-run.mjs", when: "store",
@@ -710,11 +734,12 @@ export function plan() {
           const r = await job.run(ctx);
           steps.push([job.name, r, job]);
           if (r.code !== 0 && !job.nonFatal) break; // the unit's `&&`: the first refusal stops the chain
-          // POS-1309: the unit's `landstore` before a catch-all commit: in store mode, ledger lines left on disk land through the store
-          if (job.land && ctx.storeMint && git(ctx.t.townClone, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md")) {
-            const landed = await officeJob(ctx, "tools/stamp-land.mjs", ["--clone", ctx.t.townClone, "--message", job.land]);
-            steps.push([`${job.name}:land`, landed, { ...job, nonFatal: false }]);
-            if (landed.code !== 0) break;
+          // POS-1309: the box's ledger_landed before a catch-all commit (deploy/ferry-crossing.sh; Rivet on POS-1309, 2026-12-10): in
+          // store mode every writer landed its lines through the store, so a ledger line left on disk is a suffix no landing carried. It
+          // is refused, never committed raw by the catch-all and never landed here (stamp-land's whole-ledger verify stays off the lock)
+          if (job.ledgerLanded && ctx.storeMint && git(ctx.t.townClone, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md")) {
+            steps.push([`${job.name}:unlanded`, { code: 1, out: `STAMP_LINES=store and the stamp ledger holds lines ${job.name} did not land through the store (POS-1309): refused, as the box's ledger_landed refuses them; nothing was committed` }, { ...job, nonFatal: false }]);
+            break;
           }
           if (job.commit) ctx.commitTown(typeof job.commit === "function" ? job.commit(ctx) : job.commit);
         }

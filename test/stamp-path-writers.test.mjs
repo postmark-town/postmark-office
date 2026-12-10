@@ -7,7 +7,8 @@
 // This file holds the pieces the rest of the suite does not:
 //
 //   THE LANDING      src/stamp-landing.mjs § landLedger, the one supported landing for lines a town verb wrote (tools/stamp-land.mjs,
-//                    bug-stage-plan --land, the ferry's guard): it lands an append through the store with the switch on, and with
+//                    bug-stage-plan --land; never the crossing, which refuses an unlanded line: deploy/ferry-crossing.sh
+//                    § ledger_landed): it lands an append through the store with the switch on, and with
 //                    the switch off it is the pen commit and the store is never touched (the switch is never turned on here); a
 //                    ledger whose past moved, or a red verifier, lands nothing.
 //   THE ONE WINDOW   git lands and the store's COMMIT then fails: the act is LANDED and UNRECORDED, at the helper and at its callers,
@@ -185,7 +186,7 @@ test("THE ONE WINDOW · git lands and the store's COMMIT fails: LANDED and UNREC
     assert.deepEqual(Object.keys(told), ["unrecorded"]);
     assert.deepEqual([told.unrecorded.code, told.unrecorded.commit], [LANDED_UNRECORDED, tip(dir)]);
 
-    // THE ACTUAL CALLER of stamp-land, bug-stage-plan --land and the ferry's guard: landed, through git, and unrecorded
+    // THE ACTUAL CALLER of stamp-land and bug-stage-plan --land: landed, through git, and unrecorded
     engine.appendSigned(dir, [acts[3]], PRIV);
     const landed = await landLedger(dir, { message: "gift: a cup (by hand)", env: ON(), verify: GREEN, engine, log: () => {} });
     assert.deepEqual([landed.landed, landed.through, landed.commit, landed.unrecorded?.code], [true, "git", tip(dir), LANDED_UNRECORDED],
@@ -408,6 +409,157 @@ test("THE ONE WINDOW AT THE MAIL BALLOT PASS · a letter's stake lands and the s
   }
 });
 
+// ── THE ONE WINDOW AT THE CROSSING'S PLANNED LANDING (week 52 taking main: POS-1320 with POS-1309) ───────────────────────────────
+//
+// Rivet on POS-1309, 2026-12-10: "B also applies to `landPlannedStake`. Return `recorded: false`, `landed: true`, commit, the
+// existing safe `unrecorded` block and note; no rolled-back `act_id` or `choice`. Cover both an inner `LANDED_UNRECORDED` marker and
+// failure of the enclosing store COMMIT after Git landed: the marker can throw before the local `landed` assignment. … In
+// `landBallotPlan`, recognize B before ordinary success, retain the landed commit, report it through that function's correctly scoped
+// `out.unrecorded`, and preserve its stop-the-remaining-items behavior. Never retry the landed stake."
+//
+// The crossing plans a letter's stake on a snapshot (ballot-pass-run --plan) and lands it in the shared clone (--land). Each case
+// below plans one letter, switch on, and lands it three ways: the store's COMMIT fails after the landing (a deferred trigger, as
+// above); landPlannedVia's own post-push sync fails, which throws the marker before `landed` is set (a test-only load hook on
+// src/stamp-lines.mjs, in the --land child only: nothing in src/ carries a seam for it, test/helpers/fake-pen.mjs's precedent); and
+// the control, with no fault, which records the vote (the writer is live).
+
+async function plannedLetter(topic, letter) {
+  const { makeTown } = await import("./helpers/month-close-town.mjs");
+  const { planBallotPass } = await import("../tools/ballot-pass-run.mjs");
+  const { ingestBallotFiles } = await import("../src/ballots-store.mjs");
+  const { ballotPostId } = await import("../src/ballots.mjs");
+  const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
+  writeFileSync(join(town.dir, "WHITE_PAGES", `ballot-${topic}.json`), JSON.stringify({ topic, title: "The planned vote", status: "staking",
+    cap_per_household_per_candidate: 20, candidates: ["lumen", "vela"], notes: [] }, null, 2));
+  const inbox = join(town.dir, "WHITE_PAGES", "postmaster", "inbox");
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(inbox, `${letter}.md`), `---\nid: ${letter}\nfrom: ana\nto: postmaster\nstake_topic: ${topic}\nstake_candidate: lumen\nstake_stamps: 4\n---\n\nmy ballot\n`);
+  git(town.dir, "add", "-A"); git(town.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the ballot and a letter"); git(town.dir, "push", "-q");
+  await ingestBallotFiles(town.dir, { hand: "keemin" });
+  await reset();
+  await sync(town.dir);
+  // the crossing's plan, on a snapshot clone of the shared one: nothing reaches the store or the shared clone
+  const snap = join(tmp, `snap-${++n}`), planDir = join(tmp, `plan-${++n}`);
+  execFileSync("git", ["clone", "--local", "--no-checkout", "--quiet", town.dir, snap]);
+  git(snap, "checkout", "--quiet", "-B", "main", git(town.dir, "rev-parse", "HEAD").trim());
+  mkdirSync(planDir, { recursive: true });
+  const plan = await withEnv({ STAMP_KEY: town.keyFile, STAMP_LINES: "store" },
+    () => planBallotPass(snap, town.pem, "2026-12-10", { env: { ...process.env }, verify: GREEN, planDir }));
+  assert.deepEqual([plan.items.length, plan.items[0]?.kind, plan.held], [1, "stake", []], `one planned stake: ${JSON.stringify(plan)}`);
+  const planFile = join(planDir, "ballot-1.json");
+  writeFileSync(planFile, `${JSON.stringify(plan)}\n`);
+  const votes = async () => Number((await owner.query("SELECT count(*) n FROM responses WHERE post = $1 AND kind = 'vote'", [ballotPostId(topic)])).rows[0].n);
+  const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  const onTown = () => execFileSync("git", ["-C", town.origin, "show", `main:${LEDGER.split("\\").join("/")}`], { encoding: "utf8" })
+    .split("\n").filter((l) => l.includes(`via: mail:${letter}`)).length;
+  // the crossing's own call, in its own process, as deploy/ferry-crossing.sh runs it in the landing hold
+  const land = (extraArgv = []) => spawnSync(process.execPath, [...extraArgv, join(ROOT, "tools", "ballot-pass-run.mjs"), "--land", planFile, "--town", town.dir],
+    { encoding: "utf8", env: { ...process.env, STAMP_KEY: town.keyFile, TOWN_PUSH: "1", STAMP_LINES: "store" } });
+  const replan = () => withEnv({ STAMP_KEY: town.keyFile, STAMP_LINES: "store" }, async () => {
+    const s = join(tmp, `snap-${++n}`), d = join(tmp, `plan-${++n}`);
+    execFileSync("git", ["clone", "--local", "--no-checkout", "--quiet", town.dir, s]);
+    git(s, "checkout", "--quiet", "-B", "main", git(town.dir, "rev-parse", "HEAD").trim());
+    mkdirSync(d, { recursive: true });
+    return planBallotPass(s, town.pem, "2026-12-10", { env: { ...process.env }, verify: GREEN, planDir: d });
+  });
+  return { town, plan, planDir, votes, tipOf, onTown, land, replan };
+}
+
+test("THE ONE WINDOW AT THE PLANNED LANDING · the store's COMMIT fails after the stake landed: landPlannedStake answers B (recorded: false, landed: true, its commit, unrecorded, a note; no act id, no choice), never { error } and never a throw", async (t) => {
+  if (!needStore(t)) return;
+  const { landPlannedStake } = await import("../src/ballots-store.mjs");
+  const pins = process.env.TOWN_PINS_DIR;
+  const L = await plannedLetter("fail-at-commit-planned", "ana-2026-12-10-to-postmaster-planned-commit");
+  const drop = await failAtCommit("fail-at-commit-planned");
+  try {
+    // what landBallotPlan does first, under the lock: the plan's exact verified ledger bytes and its receipt in the shared clone
+    const item = L.plan.items[0];
+    writeFileSync(join(L.town.dir, LEDGER), readFileSync(join(L.planDir, item.ledger), "utf8"));
+    const receipt = join(L.town.dir, item.receipt.rel);
+    mkdirSync(dirname(receipt), { recursive: true });
+    writeFileSync(receipt, item.receipt.content);
+    const before = await held();
+    const done = await withEnv({ STAMP_KEY: L.town.keyFile, TOWN_PUSH: "1", STAMP_LINES: "store" },
+      () => landPlannedStake({ clone: L.town.dir, plan: { ...item.stake, paths: [receipt] }, message: item.message, env: { ...process.env } }));
+    // LAW (Rivet on POS-1309, 2026-12-10): "Return `recorded: false`, `landed: true`, commit, the existing safe `unrecorded` block and note; no rolled-back `act_id` or `choice`."
+    assert.deepEqual([done.recorded, done.landed, done.commit], [false, true, L.tipOf()], `"recorded: false, landed: true, commit": ${JSON.stringify(done)}`);
+    assert.deepEqual(Object.keys(done.unrecorded ?? {}).sort(), ["code", "commit", "defect", "hint"], "the existing safe unrecorded block, and nothing else in it");
+    assert.deepEqual([done.unrecorded.code, done.unrecorded.commit], [LANDED_UNRECORDED, L.tipOf()]);
+    assert.match(done.unrecorded.hint, /do NOT stake it again/);
+    assert.match(done.note, /landed in the town's ledger at [0-9a-f]{40}.*Do not stake it again/);
+    assert.equal("act_id" in done, false, "no rolled-back act id");
+    assert.equal("choice" in done, false, "no rolled-back choice");
+    assert.equal("error" in done, false, "B is not { error }: until week 52 took main, this window answered { error: { landed: true, … } }");
+    assert.equal(await L.votes(), 0, "the vote rolled back with the store's transaction");
+    assert.equal(await held(), before, "and its stamp rows");
+    assert.equal(L.onTown(), 1, "the stake is on the town once");
+  } finally {
+    await drop();
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
+test("THE ONE WINDOW AT THE PLANNED LANDING · landPlannedVia's post-push sync fails (the marker thrown before `landed` is set): ballot-pass-run --land says LANDED, NOT RECORDED, exits 0, keeps the commit, and the letter is never staked again", async (t) => {
+  if (!needStore(t)) return;
+  const pins = process.env.TOWN_PINS_DIR;
+  const L = await plannedLetter("inner-marker-planned", "ana-2026-12-10-to-postmaster-planned-inner");
+  // THE PROBE: a load hook, in the --land child only, that makes landPlannedVia's post-push step fail AFTER its commit exists, so
+  // landedNotRecorded throws the LANDED_UNRECORDED marker from inside the landing. It refuses unless its anchor is there exactly once.
+  const hook = join(tmp, `inner-marker-hook-${++n}.mjs`);
+  writeFileSync(hook, [
+    `import { registerHooks } from "node:module";`,
+    `const ANCHOR = 'if (plan && commit && gitIn(clone, "rev-parse", ';`,
+    `registerHooks({ load(url, context, nextLoad) {`,
+    `  const r = nextLoad(url, context);`,
+    `  if (!url.endsWith("/src/stamp-lines.mjs")) return r;`,
+    `  const src = String(r.source);`,
+    `  if (src.split(ANCHOR).length !== 2) throw new Error("inner-marker probe: its anchor is not in src/stamp-lines.mjs exactly once");`,
+    `  return { ...r, source: src.split(ANCHOR).join('if (plan && commit) throw new Error("probe: the post-push sync failed (POS-1309 inner marker)"); ' + ANCHOR) };`,
+    `} });`,
+    "",
+  ].join("\n"));
+  try {
+    const before = { held: await held(), tip: L.tipOf() };
+    const cli = L.land(["--import", pathToFileURL(hook).href]);
+    assert.equal(cli.status, 0, `a landed stake is never a trip: ${cli.stderr}`);
+    assert.doesNotMatch(cli.stderr, /tripped/);
+    assert.match(cli.stderr, /\[stamp-lines\] LANDED, NOT RECORDED: .*probe: the post-push sync failed/, "the probe fired inside the landing, after its commit");
+    const tip = L.tipOf();
+    assert.notEqual(tip, before.tip, "the stake's commit is on the town: it landed");
+    // LAW (Rivet on POS-1309, 2026-12-10): "In `landBallotPlan`, recognize B before ordinary success, retain the landed commit, report it through that function's correctly scoped `out.unrecorded`"
+    assert.match(cli.stderr, new RegExp(`\\[ballot-pass\\] LANDED, NOT RECORDED ana-2026-12-10-to-postmaster-planned-inner \\(commit ${tip}\\): .*do NOT stake it again`),
+      "said by name with its landed commit");
+    assert.match(cli.stdout, /ballot-pass: 0 planned stake\(s\) landed, 1 receipt\(s\) written/, "not counted as an ordinary landing");
+    assert.equal(await L.votes(), 0, "the vote rolled back with the store's transaction");
+    assert.equal(await held(), before.held, "and its stamp rows");
+    assert.equal(L.onTown(), 1, "the stake is on the town once");
+    // "Never retry the landed stake": the next crossing reads the ledger's mail stakes and plans nothing for the letter
+    const next = await L.replan();
+    assert.deepEqual([next.items, next.held], [[], []], "the letter is answered");
+    assert.equal(L.onTown(), 1);
+  } finally {
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
+test("THE PLANNED LANDING · control: with no fault the planned stake lands AND is recorded (its vote and its rows), and nothing says unrecorded", async (t) => {
+  if (!needStore(t)) return;
+  const pins = process.env.TOWN_PINS_DIR;
+  const L = await plannedLetter("recorded-planned", "ana-2026-12-10-to-postmaster-planned-recorded");
+  try {
+    const before = await held();
+    const cli = L.land();
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.doesNotMatch(cli.stderr, /NOT RECORDED|tripped/);
+    assert.match(cli.stdout, /ballot-pass: 1 planned stake\(s\) landed, 1 receipt\(s\) written/);
+    assert.equal(await L.votes(), 1, "the vote is recorded");
+    assert.ok(await held() > before, "and the stake's rows are in the store");
+    assert.equal(L.onTown(), 1);
+  } finally {
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+  }
+});
+
 test("THE ONE WINDOW AT AN OPERATOR'S COMMAND · tools/stamp-land.mjs exits 5 (landed, not recorded), 0 when the store records, 1 before git", async (t) => {
   if (!needStore(t)) return;
   const { makeTown } = await import("./helpers/month-close-town.mjs");
@@ -484,7 +636,8 @@ const SEAM = /landStamped(Told)?\b|stampedCommit\b|landPlannedVia\b|landLedger\b
 const CENSUS = {
   // through the store's seam
   "deploy/office-keep.sh": { lands: "every store-mode candidate through stamp-mint-run --land (POS-1309); the raw commit is the switch-off road" },
-  "deploy/postmark-ferry.service": { lands: "the store mint (stamp-mint-run --append); a dirty ledger before a catch-all commit through stamp-land.mjs" },
+  // POS-1320 with POS-1309 (week 52 taking main): the unit's ExecStart is deploy/ferry-crossing.sh, which lands in short holds
+  "deploy/ferry-crossing.sh": { lands: "the store mint's plan through stamp-mint-run --land and each planned stake through ballot-pass-run --land (landPlannedStake), inside the holds; a ledger left unlanded is refused, never committed raw (ledger_landed)" },
   "src/ballots-store.mjs": { lands: "stakes and vote mints with landPlannedVia, in the post's transaction" },
   "src/declare-exec.mjs": { lands: "the house's key line with landStamped (POS-1309)" },
   "src/event-sparks.mjs": { lands: "event stakes and returns with landPlannedVia" },
@@ -520,6 +673,7 @@ const CENSUS = {
   "tools/stamp-sandbox-script.mjs": { writes: "the sandbox's scripted events", by: "the sandbox's own throwaway clone (no remote, nothing pushes)" },
   "tools/stamp-sandbox.mjs": { writes: "the sandbox", by: "its throwaway clone (no remote, nothing pushes)" },
   // only named
+  "deploy/postmark-ferry.service": { names: "the crossing's docs: its ExecStart runs deploy/ferry-crossing.sh, which lands (POS-1320)" },
   "deploy/postmark-paypal-watch.service": { names: "the watcher's docs (it lands through src/fund-exec.mjs)" },
   "deploy/postmark-stripe-watch.service": { names: "the watcher's docs (it lands through src/fund-exec.mjs)" },
   "src/bugs.mjs": { names: "the stage ladder's comments and readers" },

@@ -935,7 +935,7 @@ async function makeContext(sb, { log }) {
 
     /**
      * THE SUPPORTED LANDING FOR LINES A TOWN VERB WROTE (POS-1309): tools/stamp-land.mjs, as an operator runs it after a
-     * hand-run verb and as the ferry's guard runs it before its catch-all commits. With the switch unset it is the plain pen
+     * hand-run verb (the crossing no longer runs it: deploy/ferry-crossing.sh § ledger_landed). With the switch unset it is the plain pen
      * commit and the store is not touched; with it on, the store's landing. Any other file the act wrote is committed after.
      */
     land(message) {
@@ -1029,10 +1029,13 @@ async function makeContext(sb, { log }) {
     // POS-341: the mint pass is the office's runner, deciding from the store, as
     // the ferry chain runs it: the town-index ingest reads the ferry's commit
     // first, and the runner lands its own lines through the store. POS-1309: so
-    // does every other writer here. The ballot pass lands each ballot itself; the
-    // ferry's guard (deploy/postmark-ferry.service § landstore) lands any ledger
-    // line left before its catch-all commit; the welcome is the keep tick's, which
-    // lands through the store. Nothing catches the store up afterwards.
+    // does every other writer here. The ballot pass lands each ballot itself; a
+    // ledger line still on disk before the catch-all commit is, with the switch on,
+    // a suffix no landing carried, and the box's crossing REFUSES it
+    // (deploy/ferry-crossing.sh § ledger_landed, since week 52 took main: Rivet on
+    // POS-1309, 2026-12-10), so the sandbox stops on it too; with the switch off
+    // the box's catch-all commits it, as this lands it. The welcome is the keep
+    // tick's, which lands through the store. Nothing catches the store up afterwards.
     async crossing({ welcome = true } = {}) {
       const date = ctx.clock.date;
       const ferry = ctx.townTool("ferry.mjs", ["--no-git", "--date", date]);
@@ -1040,7 +1043,10 @@ async function makeContext(sb, { log }) {
       await ctx.ingest();
       const mint = ctx.mintPass("mint: crossing pass");
       const ballot = ctx.officeTool("tools/ballot-pass-run.mjs", ["--town", sb.town, "--key", sb.keyPath, "--date", date]);
-      if (git(sb.town, "status", "--porcelain", "--", LEDGER_REL)) ctx.land("ballot: crossing pass (ledger)");
+      if (git(sb.town, "status", "--porcelain", "--", LEDGER_REL)) {
+        if (sb.storeOn) throw new Error("the crossing's ballot pass left ledger lines no landing carried, with STAMP_LINES=store: the box refuses them (deploy/ferry-crossing.sh § ledger_landed, POS-1309), and so does the sandbox");
+        ctx.land("ballot: crossing pass (ledger)");
+      }
       ctx.commit("ballot: crossing pass");
       const keep = welcome ? ctx.keepTick() : null;
       return { ferry: ferry.out, mint: mint.out, ballot: ballot.out, welcome: keep?.welcome ?? null, welcomeCode: keep?.welcomeCode ?? null, keep: keep?.mint ?? null };
