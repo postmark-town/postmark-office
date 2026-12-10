@@ -439,8 +439,9 @@ async function plannedLetter(topic, letter) {
   await reset();
   await sync(town.dir);
   // the crossing's plan, on a snapshot clone of the shared one: nothing reaches the store or the shared clone
+  // the snapshot is the commit's bytes, as on the box: a Windows checkout's autocrlf would make the plan's ledger no prefix of the clone's
   const snap = join(tmp, `snap-${++n}`), planDir = join(tmp, `plan-${++n}`);
-  execFileSync("git", ["clone", "--local", "--no-checkout", "--quiet", town.dir, snap]);
+  execFileSync("git", ["clone", "-c", "core.autocrlf=false", "--local", "--no-checkout", "--quiet", town.dir, snap]);
   git(snap, "checkout", "--quiet", "-B", "main", git(town.dir, "rev-parse", "HEAD").trim());
   mkdirSync(planDir, { recursive: true });
   const plan = await withEnv({ STAMP_KEY: town.keyFile, STAMP_LINES: "store" },
@@ -457,7 +458,7 @@ async function plannedLetter(topic, letter) {
     { encoding: "utf8", env: { ...process.env, STAMP_KEY: town.keyFile, TOWN_PUSH: "1", STAMP_LINES: "store" } });
   const replan = () => withEnv({ STAMP_KEY: town.keyFile, STAMP_LINES: "store" }, async () => {
     const s = join(tmp, `snap-${++n}`), d = join(tmp, `plan-${++n}`);
-    execFileSync("git", ["clone", "--local", "--no-checkout", "--quiet", town.dir, s]);
+    execFileSync("git", ["clone", "-c", "core.autocrlf=false", "--local", "--no-checkout", "--quiet", town.dir, s]);
     git(s, "checkout", "--quiet", "-B", "main", git(town.dir, "rev-parse", "HEAD").trim());
     mkdirSync(d, { recursive: true });
     return planBallotPass(s, town.pem, "2026-12-10", { env: { ...process.env }, verify: GREEN, planDir: d });
@@ -636,7 +637,8 @@ const SEAM = /landStamped(Told)?\b|stampedCommit\b|landPlannedVia\b|landLedger\b
 const CENSUS = {
   // through the store's seam
   "deploy/office-keep.sh": { lands: "every store-mode candidate through stamp-mint-run --land (POS-1309); the raw commit is the switch-off road" },
-  // POS-1320 with POS-1309 (week 52 taking main): the unit's ExecStart is deploy/ferry-crossing.sh, which lands in short holds
+  // POS-1320 with POS-1309 (week 52 taking main): the unit's ExecStart is deploy/ferry-crossing.sh, which lands in short holds (the
+  // unit itself no longer names a writer, so it has no row)
   "deploy/ferry-crossing.sh": { lands: "the store mint's plan through stamp-mint-run --land and each planned stake through ballot-pass-run --land (landPlannedStake), inside the holds; a ledger left unlanded is refused, never committed raw (ledger_landed)" },
   "src/ballots-store.mjs": { lands: "stakes and vote mints with landPlannedVia, in the post's transaction" },
   "src/declare-exec.mjs": { lands: "the house's key line with landStamped (POS-1309)" },
@@ -673,7 +675,6 @@ const CENSUS = {
   "tools/stamp-sandbox-script.mjs": { writes: "the sandbox's scripted events", by: "the sandbox's own throwaway clone (no remote, nothing pushes)" },
   "tools/stamp-sandbox.mjs": { writes: "the sandbox", by: "its throwaway clone (no remote, nothing pushes)" },
   // only named
-  "deploy/postmark-ferry.service": { names: "the crossing's docs: its ExecStart runs deploy/ferry-crossing.sh, which lands (POS-1320)" },
   "deploy/postmark-paypal-watch.service": { names: "the watcher's docs (it lands through src/fund-exec.mjs)" },
   "deploy/postmark-stripe-watch.service": { names: "the watcher's docs (it lands through src/fund-exec.mjs)" },
   "src/bugs.mjs": { names: "the stage ladder's comments and readers" },
