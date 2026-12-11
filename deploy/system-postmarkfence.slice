@@ -1,0 +1,52 @@
+# /etc/systemd/system/system-postmarkfence.slice: THE CORE FENCE (POS-1523, the Scale campaign, 2026-12-10).
+#
+# PROPOSED. Not installed by the lane that wrote it. Jetto tries it on the Testing
+# site first, and the box go is Darko's. Everything about it is in
+# deploy/CORE-FENCE.md: what is in it, how to install it, what to watch.
+#
+# WHAT IT IS. The box has four cores. The Office, Postgres and nginx share them
+# with every background job, and residents have been refused when a heavy job
+# met a crowd. Each fenced unit carries a drop-in
+# (deploy/<unit>-dropin-core-fence.conf) that starts it in this slice instead of
+# in system.slice. The slice is one group with one CPU weight, so the fenced
+# jobs are weighed against the Office as ONE unit, however many of them run at
+# once.
+#
+# THE NAME IS THE PLACEMENT. systemd nests slices by the dashes in their names,
+# and a weight only compares between siblings. system-postmarkfence.slice is a
+# child of system.slice, beside postmark-office.service, nginx.service and
+# Postgres. A slice named postmark-<anything>.slice would sit under a top-level
+# postmark.slice of its own, and its weight would be compared with nothing.
+# Don't rename it to match the other files here.
+#
+# THE ONE NUMBER: CPUWeight=25, against the 100 every other unit has by default.
+# A weight is not a quota. On a quiet box a fenced job runs at full speed on
+# every core nobody else wants; the weight decides only who gets a core that two
+# of them want. With the Office wanting every core the fence is entitled to 25
+# parts in 125, a fifth of the box. With the Office and Postgres both wanting
+# every core it is entitled to 25 in 225, a ninth, a little under half a core.
+# So residents' work is entitled to at least four fifths of the cores, and the
+# fence is never starved to nothing: the settlement still has to finish before
+# the keeper's round, and the site refresh inside its 45-minute limit. 25 is
+# chosen, not measured. CORE-FENCE.md says what to read and which way to move it.
+#
+# NO CPUQuota AND NO AllowedCPUs, on purpose. Either would slow a fenced job on
+# an idle box, and that buys residents nothing.
+#
+# WHAT ELSE IT CHANGES. To honour a weight on one child of system.slice, systemd
+# turns CPU control on for all of them: every service there is then scheduled as
+# its own group, and a unit's Nice= no longer counts against another unit. That
+# is the change Jetto avoided on 23 November. Here it is the point
+# (CORE-FENCE.md § What else changes).
+#
+# THE OFF SWITCH, at once and without a restart (the fence then weighs what any
+# unit weighs):
+#     sudo systemctl set-property --runtime system-postmarkfence.slice CPUWeight=100
+# Taking it out altogether: CORE-FENCE.md § Turning it off.
+
+[Unit]
+Description=Postmark's core fence: background work shares one CPU weight, below the Office's (deploy/CORE-FENCE.md)
+Before=slices.target
+
+[Slice]
+CPUWeight=25
