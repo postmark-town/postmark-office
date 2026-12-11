@@ -288,15 +288,16 @@ export async function stampedCommit(clone, addPaths, message, { env = process.en
   if (!stampLinesOn(env) || !addPaths.some((p) => isLedger(clone, p))) return penCommit(clone, addPaths, message);
   const { officeWrite } = await import("./world2-pen.mjs");
   const eng = engine ?? await engineOf(clone);
+  const keyPlan = await stampKeyPlanFor(clone, env); // UAT only, loaded before the transaction; null in production
   const landed = { commit: undefined };
   try {
     return await officeWrite(async (client) => {
-      await syncStampLinesVia(client, clone, { engine: eng });
+      await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
       const commit = penCommit(clone, addPaths, message);
       landed.commit = commit;
       // A lost race rebases the commit onto the remote: every line it carries is
       // recorded again here (a no-op when the rebase brought none).
-      await syncStampLinesVia(client, clone, { engine: eng });
+      await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
       return commit;
     }, { env });
   } catch (e) {
@@ -411,7 +412,7 @@ export async function landPlannedVia(client, clone, plan, addPaths, message, { e
   // commit is on the town now, so a failure here is the one window, said with the
   // landed commit (§ landedNotRecorded), never a refusal a caller would retry.
   try {
-    if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine });
+    if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine, env, keyPlan: plan.keyPlan ?? null });
   } catch (e) { throw landedNotRecorded(commit, e); }
   return { commit };
 }
