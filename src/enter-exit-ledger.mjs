@@ -347,8 +347,11 @@ const markKey = (env, r) => `${env.WORLD2_PG_URL}|${r.hw ?? "none"}|${r.n}`;
 //     check is driven by `PASSAGE_ORDER_KEYS` so that the day the order takes
 //     the instant (live-reads.mjs § PASSAGE_ORDER_KEYS says why it does not),
 //     a back-dated row is a whole re-read and not a misfiled line.
-//   · THE PROOF FAILS on the count, the head, or the ids' sum (a row gone and a
-//     late commit between two looks leave the count right and the sum wrong).
+//   · THE PROOF FAILS on the count, the head, or the ids' sum. A row gone and a
+//     late commit between two looks leave the count right and the sum wrong. The
+//     head is the only tell when a row lands between the fetch and the proof
+//     while rows gone and a late commit cancel in both count and sum (kept
+//     1,2,4..7, fetched 8; then 3 commits late, 5 and 7 go, 9 lands).
 //   · ANOTHER STORE AT THE SAME ADDRESS: the server restarted, or `acts` was
 //     rebuilt (a restore puts different rows under the same ids, and count, head
 //     and sum can all agree). The store names itself, `STORE_SQL`, before a
@@ -357,22 +360,72 @@ const markKey = (env, r) => `${env.WORLD2_PG_URL}|${r.hw ?? "none"}|${r.n}`;
 //     nothing here needs to see it.
 //   · anything in the attempt throws.
 //
-// WHAT THE MARK ITSELF CANNOT SEE IS UNCHANGED: a row UPDATEd in place moves
-// neither count nor head, and was already served from the memo above.
+//   · THE KEPT ROWS HAVE BEEN GROWN `PASSAGE_GROWTHS_BEFORE_WHOLE` TIMES IN A ROW
+//     (next paragraph).
+//
+// WHAT GROWING CANNOT SEE, AND THE BOUND ON IT. The proof stands on `acts` being
+// append-only. With the `acts_append_only` trigger switched off by the table's
+// owner (nothing in this repo does it; a migration, a restore or a test could),
+// two things get past it that the whole re-read on every moved mark did not:
+//
+//   · A ROW REWRITTEN IN PLACE (an UPDATE, or a restore that deletes and
+//     re-inserts under the same ids without a TRUNCATE). It moves neither count,
+//     head nor sum. Before, the memo served the old row only until the next
+//     passage, and that passage's whole re-read fetched the new one. A grown
+//     set never reads a kept row again, so it would serve the old row until a
+//     restart or a fallback.
+//   · AN ARITHMETIC COLLISION: rows gone and late commits whose counts and id
+//     sums cancel between two looks. Built by the review: kept 1..6 and 9; rows
+//     6 and 9 deleted, 7 and 8 commit late, 10 lands. The count is kept + 1, the
+//     head is 10 and the sum is kept + 10, so the proof passes with 6 and 9
+//     still kept and 7 and 8 missing.
+//
+// Neither is detectable from count, head and sum, so it is BOUNDED instead: after
+// `PASSAGE_GROWTHS_BEFORE_WHOLE` growths in a row the next changed look reads
+// the whole set, and any whole read starts the count again. The number is 200:
+// the whole read measured about 170 ms at 100,000 passages (the review's run,
+// 2026-12-11) against under 1 ms for a growth, so one whole read every 200
+// changed looks adds under 1 ms a look at that size and far less at today's;
+// and a row changed behind the trigger's back is wrong for at most 200 changed
+// looks in a thread, where before it was wrong for none past the next passage.
+//
+// OVERLAPPING READS NEVER MOVE THE KEPT SET BACKWARDS. Each read starts from the
+// set kept when it began and stores its result only if that set is still the
+// kept one (`keep`). A slower read that began earlier returns its own proved
+// answer and stores nothing over a newer one.
 //
 // EACH THREAD KEEPS ITS OWN. The office's main thread and its read workers each
 // load this module, so each holds and grows its own set; nothing is shared.
 //
+// THE FOLLOW-UP, NOT BUILT HERE: ONE STATEMENT FOR THE ROWS AND THEIR PROOF. The
+// rows past the head and the count, head, sum and store could come back from a
+// single statement: one snapshot and one checkout instead of two of each. That
+// removes the worst case measured in review, a passage landing between the two
+// statements: five statements for that look (mark, rows, proof, store, whole)
+// and, the kept set then being a row ahead of its key, a whole read again at
+// the next quiet look.
+//
 // THE SEAM IS FOR TESTS: `grow: false` is the whole re-read on every moved mark,
 // the differential's other side (test/passages-only-what-is-new.test.mjs).
 // `order` puts the read under another order clause, so the order fallback can
-// be shown to bite. No env reads it and no caller in `src/` sets it.
+// be shown to bite; `maxGrowths` lowers the bound so a test can reach it. No
+// env reads it and no caller in `src/` sets it.
+
+/** Growths in a row before the next changed look reads the whole set (§ WHAT GROWING CANNOT SEE). */
+export const PASSAGE_GROWTHS_BEFORE_WHOLE = 200;
+
 let _grow = true;
 let _orderForTest = null;
+let _maxGrowths = PASSAGE_GROWTHS_BEFORE_WHOLE;
 let _lastRead = null;   // { how: "kept" | "grown" | "whole", why } — which arm answered the last read
 
 /** Test seam (above). Never called by the office. */
-export function __passagesForTest({ grow = true, order = null } = {}) { _grow = grow !== false; _orderForTest = order; }
+export function __passagesForTest({ grow = true, order = null, maxGrowths = PASSAGE_GROWTHS_BEFORE_WHOLE } = {}) {
+  _grow = grow !== false; _orderForTest = order; _maxGrowths = maxGrowths;
+}
+
+/** Store what a read ends with only if the set it began from is still the kept one. */
+function keep(held, next) { if (_passages === held) _passages = next; }
 
 /** Which arm answered the last read, and why a whole re-read was needed. For tests and benches. */
 export function __lastPassageRead() { return _lastRead; }
@@ -401,7 +454,7 @@ function tallyOf(rows) {
 /** What a kept set must know about itself to be grown later; `null` when it cannot be. */
 function growthOf(rows, store, env) {
   const tally = store && rows.length ? tallyOf(rows) : null;
-  return tally ? { url: env.WORLD2_PG_URL, store, ...tally, tail: rows[rows.length - 1] } : null;
+  return tally ? { url: env.WORLD2_PG_URL, store, ...tally, tail: rows[rows.length - 1], growths: 0 } : null;
 }
 
 const passageShape = (r) => ({ seq: Number(r.id), payload: r.payload });
@@ -420,6 +473,7 @@ async function growPassages(live, order, env, held, mark) {
     ? "the kept rows were read after their own mark (a passage landed between the two reads): read again, as before"
     : "a replaced row: the count is the same and the head is not" };
   if (!(mark.head > g.head)) return { why: "a late commit: the count grew and the head did not move" };
+  if (g.growths >= _maxGrowths) return { why: `the kept rows have been grown ${g.growths} times in a row: read whole, so a row changed behind the append-only trigger is not served for ever` };
   const fresh = await actsQuery(
     `SELECT id, at, crossing, actor, action, payload FROM acts
       WHERE action = ANY($1) AND payload->>'_ledger' IS NULL AND acts.id > $2 ${order.sql}`,
@@ -440,7 +494,7 @@ async function growPassages(live, order, env, held, mark) {
   if (BigInt(proof.total) !== g.sum + added.sum) return { why: "the ids' sum does not add up: a kept row is gone and another took its place in the count" };
   const rows = held.rows.concat(fresh.map(passageShape));   // a new array: a caller may still hold the old one
   return { kept: { mark: markKey(env, proof), rows,
-    grow: { url: g.url, store: g.store, head: added.head, count: g.count + added.count, sum: g.sum + added.sum, tail: fresh[fresh.length - 1] } } };
+    grow: { url: g.url, store: g.store, head: added.head, count: g.count + added.count, sum: g.sum + added.sum, tail: fresh[fresh.length - 1], growths: g.growths + 1 } } };
 }
 
 /**
@@ -525,7 +579,7 @@ export async function livePassageRows({ env = process.env } = {}) {
       let grown;
       try { grown = await growPassages(live, order, env, held, mark); }
       catch { grown = { why: "the new rows could not be read or proved" }; }
-      if (grown.kept) { _passages = grown.kept; _lastRead = { how: "grown", why: null }; return { rows: grown.kept.rows, unread: null }; }
+      if (grown.kept) { keep(held, grown.kept); _lastRead ={ how: "grown", why: null }; return { rows: grown.kept.rows, unread: null }; }
       why = grown.why;
       store = await passageStore(env);   // named BEFORE the rows are read, and again in the proof that later grows them
     }
@@ -552,7 +606,7 @@ export async function livePassageRows({ env = process.env } = {}) {
     // set needs to be GROWN is counted from the rows themselves, never from
     // that mark, so a set one row ahead of its key is still grown from its own
     // head.
-    _passages = mark ? { mark: mark.key, rows: out, grow: _grow ? growthOf(rows, store, env) : null } : null;
+    keep(held, mark ? { mark: mark.key, rows: out, grow: _grow ? growthOf(rows, store, env) : null } : null);
     _lastRead = { how: "whole", why };
     return { rows: out, unread: null };
   } catch (e) {

@@ -38,6 +38,17 @@
 //      rows, "the server restarted" by the reason.
 //   5. the proof stops comparing the ids' sum: "a row gone beside a late commit
 //      and a new row" goes red on the rows.
+//   6. the proof stops comparing the head: "the proof's head" goes red on the
+//      rows.
+//   7. the growths are never counted against the bound: "a kept row rewritten
+//      in place" and "the collision" go red (the wrong rows are served past it).
+//   8. a read stores its result whatever is kept by then: "an older look that
+//      finishes after a newer one" goes red.
+//
+// WHAT THE BOUND TESTS STATE RATHER THAN HIDE: with the append-only trigger
+// switched off, a rewritten row and an arithmetic collision are served WRONG by
+// the grown path for up to the bound's growths. Those tests assert the wrong
+// answer while it lasts, so a change that makes growing see them shows up there.
 //
 // Invented data throughout: made-up handles and mark ids, fixed instants. No
 // row here is any resident's.
@@ -58,10 +69,10 @@ const whole = await import("../src/enter-exit-ledger.mjs?read=whole");
 const grown = await import("../src/enter-exit-ledger.mjs?read=grown");
 const other = await import("../src/enter-exit-ledger.mjs?read=grown-other");
 const INSTANCES = { whole, grown, other };
-const seams = (order = null) => {
+const seams = (order = null, maxGrowths = undefined) => {
   whole.__passagesForTest({ grow: false, order });
-  grown.__passagesForTest({ grow: true, order });
-  other.__passagesForTest({ grow: true, order });
+  grown.__passagesForTest({ grow: true, order, maxGrowths });
+  other.__passagesForTest({ grow: true, order, maxGrowths });
 };
 seams();
 
@@ -77,15 +88,17 @@ writeFileSync(join(REPO, whole.LEDGER_FROZEN),
 
 // ── the record, and everything asked of it ──────────────────────────────────
 
-let pool, owner, api1, api2;
+let pool, owner, api1, api2, api3;
 const seen = [];          // every statement the office's passage read sent: { who, text, rows }
 let who = "-";
 let refuse = null;        // a statement the record will not answer (a test sets it)
+let pause = null;         // a statement whose answer is kept back until a test lets it go (`pauseAfter`, below)
 const counted = (p) => ({ async query(text, params) {
   const flat = String(text).replace(/\s+/g, " ").trim();
   if (refuse?.test(flat)) throw new Error("the record does not answer this here");
   const r = await p.query(text, params);
   seen.push({ who, text: flat, rows: r.rows.length });
+  if (pause?.on.test(flat)) { const held = pause; pause = null; held.reached.resolve(); await held.release.promise; }
   return r;
 } });
 async function connectAll() {
@@ -95,10 +108,11 @@ async function connectAll() {
   owner = await store.connect("world2_owner");
   api1 = await store.connect("office_api");
   api2 = await store.connect("office_api");
+  api3 = await store.connect("office_api");
 }
 async function closeAll() {
   __setPoolForTest(null);
-  for (const c of [owner, api1, api2]) await c?.end().catch(() => {});
+  for (const c of [owner, api1, api2, api3]) await c?.end().catch(() => {});
   await pool?.end().catch(() => {});
 }
 await connectAll();
@@ -106,6 +120,22 @@ after(async () => { await closeAll(); await store.stop(); });
 
 const IS_ROWS = /^SELECT id, at, crossing, actor, action, payload FROM acts/;
 const IS_MARK = /^SELECT max\(id\) AS hw, count\(\*\) AS n FROM acts/;
+const IS_NEW_ROWS = /^SELECT id, at, crossing, actor, action, payload FROM acts .* AND acts\.id > \$2/;
+const IS_PROOF = /^SELECT max\(id\) AS hw, count\(\*\) AS n, sum\(id\) AS total/;
+
+// A look held BETWEEN two of its statements, with no clock in it: the record's answer to the first statement that
+// matches is kept back until the test lets it go (`pause`, read by the counted pool above). `reached` settles when the
+// look is parked there.
+const deferred = () => { let resolve; const promise = new Promise((ok) => { resolve = ok; }); return { promise, resolve }; };
+function pauseAfter(on) { pause = { on, reached: deferred(), release: deferred() }; return pause; }
+/** Start a look on the grown instance and park it after the statement `on`; `go()` lets it finish and answers what it answered. */
+async function parkedLook(on) {
+  const held = pauseAfter(on);
+  who = "grown:parked";
+  const answer = grown.livePassageRows({ env: ENV });
+  await held.reached.promise;
+  return { go: async () => { held.release.resolve(); const got = await answer; return { got, last: grown.__lastPassageRead() }; } };
+}
 const fetched = (asked) => asked.filter((q) => IS_ROWS.test(q.text)).reduce((n, q) => n + q.rows, 0);
 
 /** One look through one instance: its answer, what it asked the record, and which arm answered. */
@@ -159,7 +189,8 @@ async function bothAgree(label, { idOrder = true } = {}) {
 
 async function fresh() {
   // a test that failed inside a transaction leaves it open, and the TRUNCATE below would wait on its lock for ever
-  for (const c of [api1, api2, owner]) await c.query("ROLLBACK");
+  for (const c of [api1, api2, api3, owner]) await c.query("ROLLBACK");
+  pause = null;
   await owner.query("TRUNCATE acts RESTART IDENTITY CASCADE");
   for (const m of Object.values(INSTANCES)) m.__forgetPassages();
 }
@@ -193,6 +224,17 @@ async function putOther(c, founding) {
     [new Date(T0 + tick * 1000), HANDLES[1], founding ? "legacy:enter" : "say", JSON.stringify(payload)]);
 }
 /** Delete rows as the owner with the append-only trigger off: what a migration or a restore that does not respect it would do. */
+/** Rewrite one row's payload in place, as the owner with the trigger off. */
+async function rewriteAsOwner(id, payload) {
+  await owner.query("BEGIN");
+  try {
+    await owner.query("ALTER TABLE acts DISABLE TRIGGER acts_append_only");
+    const { rowCount } = await owner.query("UPDATE acts SET payload = $2 WHERE id = $1", [id, JSON.stringify(payload)]);
+    await owner.query("ALTER TABLE acts ENABLE TRIGGER acts_append_only");
+    await owner.query("COMMIT");
+    return rowCount;
+  } catch (e) { await owner.query("ROLLBACK"); throw e; }
+}
 async function deleteAsOwner(ids) {
   await owner.query("BEGIN");
   try {
@@ -519,6 +561,182 @@ test("looks that overlap in one instance: each answers a set the record really h
   await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
   const r = await bothAgree("one more passage after the overlap");
   assert.equal(r.b.got.rows.length, 8);
+});
+
+test("an older look that finishes after a newer one stores nothing over it: the kept set never goes backwards", async () => {
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("five passages kept");
+  await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
+  const older = await parkedLook(IS_PROOF);                        // it has fetched the sixth row and proved it, and has stored nothing yet
+  await put(api1, { handle: HANDLES[6], marks: [MARKS[6]] });
+  const newer = await look("grown");                               // begins from the same five, fetches two, and finishes first
+  assert.equal(newer.last.how, "grown");
+  assert.equal(newer.got.rows.length, 7);
+  const old = await older.go();
+  assert.equal(old.got.rows.length, 6, "the older look answers its own proved set");
+  // THE TELL: with nothing new, the kept set is the newer look's seven, so the mark is its key and nothing is fetched.
+  const quiet = await look("grown");
+  assert.equal(quiet.last.how, "kept", "the older look stored its six rows over the newer look's seven");
+  assert.equal(quiet.asked.length, 1);
+  assert.deepEqual(quiet.got.rows, await truth());
+});
+
+test("a commit landing BETWEEN a look's statements: after the mark, after the new rows, after the proof", async () => {
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("five passages kept");
+
+  // after the mark, before the new rows are fetched: the fetch sees it, and the proof accounts for both
+  await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
+  let parked = await parkedLook(IS_MARK);
+  await put(api1, { handle: HANDLES[6], marks: [MARKS[6]] });
+  let r = await parked.go();
+  assert.deepEqual(r.got.rows, await truth(), "a passage landing after the mark is missing or misplaced");
+  assert.equal(r.got.rows.length, 7);
+  assert.equal(r.last.how, "grown");
+
+  // after the new rows, before the proof: the proof counts a row the fetch did not return, so nothing is grown
+  await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  parked = await parkedLook(IS_NEW_ROWS);
+  await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });
+  r = await parked.go();
+  assert.deepEqual(r.got.rows, await truth(), "a passage landing between the new rows and their proof is missing");
+  assert.equal(r.got.rows.length, 9);
+  assert.equal(r.last.how, "whole");
+  assert.match(r.last.why, /^the count does not add up/);
+
+  // after the proof: the look answers the set its proof proved, and the next look fetches the one that landed
+  await put(api1, { handle: HANDLES[9], marks: [MARKS[0]] });
+  parked = await parkedLook(IS_PROOF);
+  const proved = await truth();
+  await put(api1, { handle: HANDLES[10], marks: [MARKS[1]] });
+  r = await parked.go();
+  assert.deepEqual(r.got.rows, proved, "the look did not answer the set its proof proved");
+  assert.equal(r.last.how, "grown");
+  const next = await bothAgree("the look after");
+  assert.equal(next.b.got.rows.length, 11);
+  assert.equal(next.b.last.how, "grown");
+  assert.equal(fetched(next.b.asked), 1);
+});
+
+test("the proof's head: rows gone and a late commit cancel in count and sum while a row lands after the fetch, and only the head says so", async () => {
+  await fresh();
+  const a = await put(api1, { handle: HANDLES[0], marks: [MARKS[0]] });
+  const b = await put(api1, { handle: HANDLES[1], marks: [MARKS[1]] });
+  await api2.query("BEGIN");
+  const late = await put(api2, { handle: HANDLES[2], marks: [MARKS[2]] });                     // held open
+  const kept = [];
+  for (let k = 3; k < 7; k++) kept.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+  await bothAgree("six kept, one lower id open");
+  const fetchedRow = await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  const parked = await parkedLook(IS_NEW_ROWS);                                                 // the one new row is fetched; the proof is not yet asked
+  await api2.query("COMMIT");                                                                   // the late commit appears ...
+  const gone = [kept[1], kept[3]];
+  assert.equal(await deleteAsOwner(gone), 2);                                                   // ... two kept rows go ...
+  const landed = await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });                    // ... and a newer row lands
+  assert.equal(gone[0] + gone[1], late + landed, "the fixture: what went and what came add up to the same ids' sum, and the count is kept + fetched");
+  const r = await parked.go();
+  assert.deepEqual(r.got.rows.map((x) => x.seq), [a, b, late, kept[0], kept[2], fetchedRow, landed]);
+  assert.deepEqual(r.got.rows, await truth());
+  assert.equal(r.last.how, "whole");
+  assert.match(r.last.why, /^the head is not the new rows' head/);
+});
+
+// ── what growing cannot see, and the bound on it ────────────────────────────
+
+test("a kept row rewritten in place: the grown set serves the old row for at most the bound's growths, then reads whole; any whole read starts the count again", async () => {
+  const BOUND = 3;
+  try {
+    seams(null, BOUND);
+    await fresh();
+    const ids = [];
+    for (let k = 0; k < 6; k++) ids.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+    const first = await bothAgree("six passages kept");
+    const was = first.b.got.rows[2].payload;
+    const now = { ...was, lines: [was.lines[0].replace(MARKS[2], MARKS[8])], summary: "rewritten behind the trigger" };
+    assert.notDeepEqual(now, was);
+    assert.equal(await rewriteAsOwner(ids[2], now), 1);
+
+    // THE BOUNDED WRONG ANSWER, stated: for BOUND changed looks the grown set still holds the old row. The whole path
+    // re-reads at each passage and serves the new one (the control that the rewrite is really in the record).
+    for (let i = 1; i <= BOUND; i++) {
+      await put(api1, { handle: HANDLES[6], marks: [MARKS[i]] });
+      const a = await look("whole"), b = await look("grown");
+      assert.deepEqual(a.got.rows, await truth());
+      assert.deepEqual(a.got.rows[2].payload, now);
+      assert.equal(b.last.how, "grown", `growth ${i} of ${BOUND}`);
+      assert.deepEqual(b.got.rows[2].payload, was, "the grown set read a kept row again (then this bound has nothing to bound)");
+    }
+    await put(api1, { handle: HANDLES[7], marks: [MARKS[0]] });
+    let r = await bothAgree(`the changed look after ${BOUND} growths`);
+    assert.equal(r.b.last.how, "whole", "the rewritten row is still served after the bound");
+    assert.match(r.b.last.why, new RegExp(`^the kept rows have been grown ${BOUND} times in a row`));
+    assert.deepEqual(r.b.got.rows[2].payload, now);
+
+    // the count starts again on a whole read: by the bound's own ...
+    for (let i = 1; i <= BOUND - 1; i++) {
+      await put(api1, { handle: HANDLES[8], marks: [MARKS[i]] });
+      assert.equal((await bothAgree(`after the bound's whole read, growth ${i}`)).b.last.how, "grown");
+    }
+    // ... and by any other: a late commit's fallback, taken one growth short of the bound
+    await api2.query("BEGIN");
+    await put(api2, { handle: HANDLES[9], marks: [MARKS[0]] });
+    await put(api1, { handle: HANDLES[10], marks: [MARKS[1]] });
+    assert.equal((await bothAgree(`growth ${BOUND}, over an open lower id`)).b.last.how, "grown");
+    await api2.query("COMMIT");
+    r = await bothAgree("the lower id commits");
+    assert.match(r.b.last.why, /^a late commit/);
+    for (let i = 1; i <= BOUND; i++) {
+      await put(api1, { handle: HANDLES[11], marks: [MARKS[i]] });
+      assert.equal((await bothAgree(`after the fallback's whole read, growth ${i}`)).b.last.how, "grown", "a whole read for another reason did not start the count again");
+    }
+    await put(api1, { handle: HANDLES[0], marks: [MARKS[5]] });
+    r = await bothAgree("and the bound again");
+    assert.match(r.b.last.why, new RegExp(`^the kept rows have been grown ${BOUND} times in a row`));
+  } finally { seams(); for (const m of Object.values(INSTANCES)) m.__forgetPassages(); }
+});
+
+test("the collision: rows gone and late commits that cancel in count, head and sum pass the proof, and are served for at most the bound's growths", async () => {
+  // Built by the review. Kept 1..6 and 9; then 6 and 9 go, 7 and 8 commit late and 10 lands: the count is kept + 1, the
+  // head is 10, and the ids' sum is kept + 10. Nothing in count, head and sum can tell, so the bound is what ends it.
+  const BOUND = 2;
+  try {
+    seams(null, BOUND);
+    await fresh();
+    const ids = [];
+    for (let k = 0; k < 6; k++) ids.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+    await api2.query("BEGIN");
+    const lateA = await put(api2, { handle: HANDLES[6], marks: [MARKS[6]] });
+    await api3.query("BEGIN");
+    const lateB = await put(api3, { handle: HANDLES[7], marks: [MARKS[7]] });
+    const top = await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });
+    await bothAgree("kept, with two lower ids open");
+    await api2.query("COMMIT");
+    await api3.query("COMMIT");
+    assert.equal(await deleteAsOwner([ids[5], top]), 2);
+    const landed = await put(api1, { handle: HANDLES[9], marks: [MARKS[0]] });
+    assert.equal(ids[5] + top, lateA + lateB, "the fixture: the ids that went and the ids that came late have one sum");
+    const right = [...ids.slice(0, 5), lateA, lateB, landed], wrong = [...ids, top, landed];
+
+    let a = await look("whole"), b = await look("grown");
+    assert.deepEqual(a.got.rows, await truth());
+    assert.deepEqual(a.got.rows.map((x) => x.seq), right);
+    assert.equal(b.last.how, "grown", "the proof told the collision apart (then this bound has nothing to bound)");
+    assert.deepEqual(b.got.rows.map((x) => x.seq), wrong, "growth 1: the wrong set, as stated");
+    const more = [];
+    for (let i = 2; i <= BOUND; i++) {
+      more.push(await put(api1, { handle: HANDLES[10], marks: [MARKS[i]] }));
+      b = await look("grown");
+      assert.equal(b.last.how, "grown");
+      assert.deepEqual(b.got.rows.map((x) => x.seq), [...wrong, ...more], `growth ${i}: still the wrong set`);
+    }
+    more.push(await put(api1, { handle: HANDLES[11], marks: [MARKS[3]] }));
+    const r = await bothAgree(`the changed look after ${BOUND} growths`);
+    assert.deepEqual(r.b.got.rows.map((x) => x.seq), [...right, ...more], "the collision is still served after the bound");
+    assert.equal(r.b.last.how, "whole");
+    assert.match(r.b.last.why, new RegExp(`^the kept rows have been grown ${BOUND} times in a row`));
+  } finally { seams(); for (const m of Object.values(INSTANCES)) m.__forgetPassages(); }
 });
 
 test("a record that cannot say which store it is: nothing is grown, and every moved mark is a whole re-read, as before", async () => {
