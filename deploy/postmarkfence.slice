@@ -2,7 +2,8 @@
 #
 # PROPOSED. Not installed by the lane that wrote it. Jetto tries it on the Testing
 # site first, and the box go is Darko's. Everything about it is in
-# deploy/CORE-FENCE.md: what is in it, how to install it, what to watch.
+# deploy/CORE-FENCE.md: what is in it, the two steps it is installed in, what to
+# watch.
 #
 # WHAT IT IS. The box has four cores. The Office, Postgres and nginx share them
 # with every background job, and residents have been refused when a heavy job
@@ -22,29 +23,40 @@
 # (CORE-FENCE.md § The two shapes). Don't rename it to match the other files
 # here.
 #
-# THE ONE NUMBER: CPUWeight=25, against the 100 that system.slice and user.slice
+# THE ONE NUMBER: CPUWeight=10, against the 100 that system.slice and user.slice
 # have by default. A weight is not a quota. On a quiet box a fenced job runs at
 # full speed on every core nobody else wants; the weight decides only who gets a
 # core that both sides want. With the services in system.slice wanting every
-# core, the fence is entitled to 25 parts in 125, a fifth of the box, however
-# many of those services are busy. If a login session is busy too (a deploy's
-# install runs in user.slice), 25 in 225, a ninth. So residents' work keeps four
-# fifths of the cores, and the fence is never starved to nothing: the settlement
-# still has to finish before the keeper's round, and the site refresh inside its
-# 45-minute limit. 25 is chosen, not measured. CORE-FENCE.md says what to read
-# and which way to move it.
+# core, the fence is entitled to 10 parts in 110, an eleventh of the box, about
+# a third of a core, however many of those services are busy. If a login
+# session is busy too (a deploy's install runs in user.slice), 10 in 210.
+#
+# THE WEIGHT IS A FLOOR AS WELL AS A CEILING. Today a background job shares
+# thread for thread, so one busy thread among N others gets 4/(N+1) of a core.
+# The fence's share does not shrink as the crowd grows. At 25 it would be 0.8
+# of a core, which is more than a one-thread job gets today once four other
+# threads are busy: in a crowd that hands the job more, not less. At 10 the
+# fence gives less than today until about ten other threads are busy. It is not
+# lower still because the fenced jobs have limits of their own to finish inside
+# (the site refresh's 45 minutes, the backup's hour). 10 is chosen, not
+# measured. CORE-FENCE.md § The number says what to read and which way to move
+# it.
 #
 # NO CPUQuota AND NO AllowedCPUs, on purpose. Either would slow a fenced job on
 # an idle box, and that buys residents nothing.
 #
-# THE OFF SWITCH, at once and without a restart (the fence then weighs what
-# system.slice weighs):
+# THERE IS NO INSTANT "AS BEFORE". The weight can be turned at once, with no
+# restart:
 #     sudo systemctl set-property --runtime postmarkfence.slice CPUWeight=100
-# Taking it out altogether: CORE-FENCE.md § Turning it off.
+# At 100 the fence is a block equal to system.slice, entitled to half the box.
+# That lets a starved job through; it is not today's thread-for-thread sharing.
+# And that command leaves an override that outranks this file until it is
+# reverted. Going back to today is taking the drop-ins out:
+# CORE-FENCE.md § Turning the weight, and taking it out.
 
 [Unit]
 Description=Postmark's core fence: background work shares one CPU weight, below system.slice's (deploy/CORE-FENCE.md)
 Before=slices.target
 
 [Slice]
-CPUWeight=25
+CPUWeight=10
