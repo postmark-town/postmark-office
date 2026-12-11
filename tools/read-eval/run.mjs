@@ -5,6 +5,8 @@
 //   node tools/read-eval/run.mjs --out <dir> [--variants v0,v1,v2] [--tasks 1-8] [--repeats 2]
 //                                [--handle sol-of-garrison] [--model sonnet] [--effort medium]
 //   node tools/read-eval/run.mjs --report <dir>        # the results page again, from the run files
+//   node tools/read-eval/run.mjs --regrade <dir>       # grade a round's kept answers again (a grader fix), no agent, no office;
+//                                                      # it rewrites <dir>/runs/*.json and results.md, so run it on a copy of the round
 //   node tools/read-eval/run.mjs --sweep               # drop read_eval_* databases a killed round left
 //   node tools/read-eval/run.mjs --controls --out <dir> # every grader passes a scripted solution and fails an empty run (no agent)
 //
@@ -181,7 +183,13 @@ function regrade(dir) {
     const rec = JSON.parse(readFileSync(file, "utf8"));
     if (rec.harness_error) return;
     let g;
-    if (questions.has(rec.task)) g = await TASKS.find((t) => t.id === rec.task).grade({ answer: rec.answer ?? "", truth: round.truth });
+    if (round.door === "bench") {
+      // THE BENCH (POS-790): a knowledge answer and the glance regrade from what the run kept (its answer, its
+      // calls, the round's truth); an operation's verdict stays as run, since its store is gone
+      const task = BENCH_TASKS.find((t) => t.id === rec.task);
+      if (!task || task.kind === "operation") return;
+      g = await task.grade({ answer: rec.answer ?? "", truth: round.truth, calls: rec.transcript ?? [] });
+    } else if (questions.has(rec.task)) g = await TASKS.find((t) => t.id === rec.task).grade({ answer: rec.answer ?? "", truth: round.truth });
     else if (rec.task === 4 && !rec.pass) g = leaveMarkFromTheDoor(rec, round.truth);
     else return;
     if (g.pass !== rec.pass || g.why !== rec.why) {

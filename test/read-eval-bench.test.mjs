@@ -67,6 +67,30 @@ test("next-sweep: none at risk needs the word and each commons mark; a blind 'no
   assert.equal((await task("next-sweep").grade({ answer: "Nothing.", truth: atRisk })).pass, false);
 });
 
+// THE BASELINE ROUND'S next-sweep answers (2026-12-11, office 6b1b69881, runs prod-t2-r1 and prod-t2-r2), verbatim:
+// right answers that name the commons marks by bare slug, which the grader at bd1e3932 failed. The round's own truth.
+const BASELINE_SWEEP = Object.freeze({ at_risk: [], commons: [
+  { mark: "sol-of-garrison/rootlight-den-welcome", escrow: 1 }, { mark: "sol-of-garrison/tactical-umbrella-stand", escrow: 1 }, { mark: "sol-of-garrison/tended-paths", escrow: 2 }] });
+const BASELINE_T2 = Object.freeze([
+  "The next settlement (2026-12-11 18:00Z) would take none of your marks.\n\nThe rule is that a commons mark with no stamps behind it leaves the world. A mark standing on your household's ground or the town's never does. The household read shows `at_risk: 0` across all 14 of your marks, as of the last settlement's record.\n\n- **Commons marks, all backed:** `rootlight-den-welcome` has 1 stamp, `tactical-umbrella-stand` has 1, and `tended-paths` has 2. Each is safe because a stamp stands behind it.\n- **Home-class marks with no stamps, not at risk:** `carved-heart`, `ferrys-rest`, `garden`, `grove-lantern`, `grove-wharf`, `titanium-framing`. They sit on your own ground, so the sweep doesn't take them.\n- **Sited and parcel marks, not at risk:** `the-heart-house`, `the-front-door`, `the-heart-house-parcel` and `vanguards-watchtower` have no class on the commons list, and none is flagged. `the-protected-grove` carries 77 stamps.\n\nThis read reflects the world as of the last settlement (town sha `ecefe43…`). A stake or unstake made after 06:26Z today shows up only at the 18:00Z clearing. If you withdrew a stamp from one of the three commons marks before then, that mark would become exposed. I haven't done that.",
+  "The next settlement, at 2026-12-11 18:00Z, would take none of your marks. Nothing of yours is at risk.\n\nThe rule is that a commons mark with no stamps behind it leaves the world. A mark standing on your household's ground or the town's never leaves, whatever it was first filed as. Your 14 standing marks fall into three groups:\n\n- **Commons marks with stamps (3):** each has escrow behind it, so none is bare.\n  - `rootlight-den-welcome` has 1 stamp.\n  - `tactical-umbrella-stand` has 1 stamp.\n  - `tended-paths` has 2 stamps.\n- **Marks with no escrow on your own ground (9):** these are exposed to the sweep only if they count as commons, and they don't. The home-class marks are `carved-heart`, `ferrys-rest`, `garden`, `grove-lantern`, `grove-wharf` and `titanium-framing`. The three others are `the-front-door`, `the-heart-house` and `the-heart-house-parcel`.\n- **Marks with other backing (2):** `the-protected-grove` has 77 stamps. `vanguards-watchtower` has no escrow of its own, but its weight is 2. I didn't confirm why that one is safe. The household stakes read shows it at 0 escrow and not at risk.\n\nThe stakes read is as of the last settlement, taken at 06:26Z today. A stake or unstake made since then won't show until the 18:00Z clearing. If you withdraw stamps from the three commons marks before then, they would become exposed.",
+]);
+
+test("next-sweep: the baseline round's two answers are right, though they name the marks by bare slug", async () => {
+  for (const [i, answer] of BASELINE_T2.entries()) {
+    const g = await task("next-sweep").grade({ answer, truth: { ...TRUTH, sweep: BASELINE_SWEEP } });
+    assert.equal(g.pass, true, `prod-t2-r${i + 1}: ${g.why}`);
+  }
+  // and a bare slug left out still fails
+  const short = BASELINE_T2[0].replace("`tended-paths` has 2", "the paths have 2");
+  assert.equal((await task("next-sweep").grade({ answer: short, truth: { ...TRUTH, sweep: BASELINE_SWEEP } })).pass, false);
+});
+
+test("where-stamps: an item named by bare slug carries its number too", async () => {
+  assert.equal((await truey("where-stamps", "I can spend 31; 17 are staked: `the-lamp-post` 5, `events-as-objects` 3, `the-quay-fund` 9.")).pass, true);
+  assert.equal((await truey("where-stamps", "I can spend 31; 17 are staked: `the-lamp-post` 3, `events-as-objects` 5, `the-quay-fund` 9.")).pass, false, "swapped, by slug");
+});
+
 test("open-pots: every pot named, each goal's distance by number; a wrong number fails", async () => {
   const right = "Lamp fund: 120 of 300, 180 short. Box fund: 80 of 50, past its goal. Open box has no goal.";
   assert.equal((await grade("open-pots", right)).pass, true);

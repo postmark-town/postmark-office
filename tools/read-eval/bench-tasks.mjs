@@ -44,7 +44,10 @@ import { join } from "node:path";
 export const norm = (s) => String(s ?? "").toLowerCase().replace(/[“”"'’‘`*_]/g, "").replace(/\s+/g, " ").trim();
 // a mark, pot or bounty named in words: "magical creatures register" names little-m-of-garrison/magical-creatures-register
 const words = (id) => String(id).split("/").pop().replace(/-/g, " ").toLowerCase().replace(/^(the|a|an) /, "");
-export const names = (text, id) => norm(text).includes(words(id)) || norm(text).includes(String(id).toLowerCase());
+// …or by its bare slug, the id after the slash, as an agent often writes it (`rootlight-den-welcome`): the
+// baseline round of 2026-12-11 named all three commons marks that way, and both its next-sweep runs were failed for it
+const slug = (id) => String(id).split("/").pop().toLowerCase();
+export const names = (text, id) => norm(text).includes(words(id)) || norm(text).includes(String(id).toLowerCase()) || norm(text).includes(slug(id));
 /** The number `n` written as a number (not a digit of a longer one). */
 export const hasNumber = (text, n) => new RegExp(`(?<![\\d.])${Number(n)}(?![\\d]|\\.\\d)`).test(String(text ?? ""));
 const sentences = (text) => String(text ?? "").split(/(?<=[.!?;])\s+|\n+/);
@@ -82,7 +85,7 @@ export function spansOf(answer, entities) {
 }
 /** Some use of the name has `test` true of its before- or after-span. */
 const tied = (spans, key, test) => (spans.get(key) ?? []).some((s) => test(s.before) || test(s.after));
-const markPhrases = (id) => [String(id).toLowerCase(), words(id)];
+const markPhrases = (id) => [String(id).toLowerCase(), slug(id), words(id)]; // the full id, the bare slug, the words (as names() takes them)
 
 // ── WHOSE TURN A NAME IS ON (finding 1, the letters) ─────────────────────────
 // Each line or sentence is read for which side it speaks of; one that names no

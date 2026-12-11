@@ -63,7 +63,8 @@ export function writeReport(dir) {
   }
   L.push("", "## Every run", "", "| run | office | pass | tokens | calls | before the answer | door chars | time | why |", "|---|---|---|---|---|---|---|---|---|");
   for (const r of [...runs].sort((a, b) => a.task - b.task || a.col.localeCompare(b.col) || a.repeat - b.repeat))
-    L.push(`| ${r.run} | ${String(r.office ?? round.office ?? "?").slice(0, 9)} | ${r.pass ? "yes" : "no"} | ${k(r.tokens?.total)} | ${r.calls ?? "–"} | ${"calls_before_answer" in r ? (r.calls_before_answer ?? "never") : "–"} | ${k(r.call_chars)} | ${s(r.wall_ms)} | ${String(r.why ?? "").replace(/\|/g, "/")} |`);
+    // a regraded verdict says what it was as run (run.mjs § regrade)
+    L.push(`| ${r.run} | ${String(r.office ?? round.office ?? "?").slice(0, 9)} | ${r.pass ? "yes" : "no"}${r.regraded?.length && r.regraded[0].was.pass !== r.pass ? ` (regraded; ${r.regraded[0].was.pass ? "yes" : "no"} as run)` : ""} | ${k(r.tokens?.total)} | ${r.calls ?? "–"} | ${"calls_before_answer" in r ? (r.calls_before_answer ?? "never") : "–"} | ${k(r.call_chars)} | ${s(r.wall_ms)} | ${String(r.why ?? "").replace(/\|/g, "/")} |`);
   L.push("", "## Feedback, verbatim", "");
   for (const v of variants) {
     L.push(`### ${v}`, "");
