@@ -286,14 +286,15 @@ export async function enterExitLedgerText(repo, rows) {
 //
 // A mark that cannot be read is no memo, never a stale answer: the full read
 // runs as before, and its own failure is still named below.
-let _passages = null;   // { mark, rows }
+let _passages = null;   // { mark, rows, grow } — `grow` is § ONLY WHAT IS NEW's, or null
 
 /** Forget the kept passages — for suites that swap the record under the office. */
-export function __forgetPassages() { _passages = null; }
+export function __forgetPassages() { _passages = null; _lastRead = null; }
 
 /** The passage set's high-water mark (the key of the block above): `max(id)`
  *  and `count(*)` over the rows `livePassageRows` returns, joined with the
- *  record's URL. `null` when the record cannot be asked. */
+ *  record's URL as `key`, and the two numbers on their own. `null` when the
+ *  record cannot be asked. */
 async function passageMark(live, env) {
   const got = await actsQuery(
     `SELECT max(id) AS hw, count(*) AS n FROM acts
@@ -301,7 +302,145 @@ async function passageMark(live, env) {
     [live.PASSAGE_ACTIONS], env);
   const r = got?.[0];
   if (!r || r.n == null) return null;
-  return `${env.WORLD2_PG_URL}|${r.hw ?? "none"}|${r.n}`;
+  return { key: markKey(env, r), head: r.hw == null ? null : Number(r.hw), count: Number(r.n) };
+}
+const markKey = (env, r) => `${env.WORLD2_PG_URL}|${r.hw ?? "none"}|${r.n}`;
+
+// ── ONLY WHAT IS NEW (POS-1523) ─────────────────────────────────────────────
+//
+// The block above re-read the WHOLE passage set whenever its mark moved, and at
+// a gathering the mark moves between almost every pair of looks: one passage
+// lands, and every passage ever made is fetched again. (Darko, 2026-09-27:
+// "let's aim to have essentially everything snapshotted per settlement/clearing,
+// and only live compute the delta".) So when the mark has moved, the read first
+// tries to GROW the kept set: fetch the rows whose id is past the kept head,
+// then PROVE against the record that the kept rows plus those are the set.
+//
+// THE PROOF, and why it is asked AFTER the new rows. Kept: `count` rows, their
+// highest id `head`, the sum of their ids. Fetched at t1: every visible row
+// with id > head. Asked at t2 >= t1, in one statement: the record's count,
+// highest id, sum of ids and store. If the count is kept + fetched, the highest
+// id is the fetched rows' and the sum is the two sums, then (rows only ever
+// being added) the record at t2 holds the kept rows, the fetched rows and
+// nothing else: the same rows a whole re-read at t2 returns, in the same order.
+// The mark read BEFORE the new rows cannot be that proof: a row committing
+// between the two reads would make a suffix look complete while an older row is
+// still missing.
+//
+// EVERY WAY "THE NEW ROWS ARE A SUFFIX" CAN BE FALSE IS A WHOLE RE-READ, as
+// before, and `_lastRead.why` names which (`growPassages`, in this order):
+//
+//   · nothing is kept that can be grown: the first read, a record that could not
+//     say its mark or its store, an empty set.
+//   · ANOTHER RECORD: the URL is not the kept one.
+//   · A ROW GONE: the count fell. `acts` refuses DELETE by trigger; a migration,
+//     a restore or a test that goes round it is still read truthfully.
+//   · A LATE COMMIT: an id is drawn at INSERT and transactions commit in any
+//     order, so a row with a LOWER id can appear after a higher one was read.
+//     `id > head` alone would never see it. When it lands alone the count grows
+//     and the head does not move; when it lands beside a new row the head moves
+//     too, and the proof's count is one more than kept + fetched.
+//   · A REPLACED ROW: the count is the same and the head is not.
+//   · THE ORDER: a fetched row that sorts BEFORE the kept tail under the clause's
+//     own keys is not an append. Today the passage order is (era, id) and the
+//     era is fixed by the WHERE clause, so past the head is after the tail; the
+//     check is driven by `PASSAGE_ORDER_KEYS` so that the day the order takes
+//     the instant (live-reads.mjs § PASSAGE_ORDER_KEYS says why it does not),
+//     a back-dated row is a whole re-read and not a misfiled line.
+//   · THE PROOF FAILS on the count, the head, or the ids' sum (a row gone and a
+//     late commit between two looks leave the count right and the sum wrong).
+//   · ANOTHER STORE AT THE SAME ADDRESS: the server restarted, or `acts` was
+//     rebuilt (a restore puts different rows under the same ids, and count, head
+//     and sum can all agree). The store names itself, `STORE_SQL`, before a
+//     whole read and again in the proof; a kept set is never grown across a
+//     change. A reconnect to the same running server is the same store, and
+//     nothing here needs to see it.
+//   · anything in the attempt throws.
+//
+// WHAT THE MARK ITSELF CANNOT SEE IS UNCHANGED: a row UPDATEd in place moves
+// neither count nor head, and was already served from the memo above.
+//
+// EACH THREAD KEEPS ITS OWN. The office's main thread and its read workers each
+// load this module, so each holds and grows its own set; nothing is shared.
+//
+// THE SEAM IS FOR TESTS: `grow: false` is the whole re-read on every moved mark,
+// the differential's other side (test/passages-only-what-is-new.test.mjs).
+// `order` puts the read under another order clause, so the order fallback can
+// be shown to bite. No env reads it and no caller in `src/` sets it.
+let _grow = true;
+let _orderForTest = null;
+let _lastRead = null;   // { how: "kept" | "grown" | "whole", why } — which arm answered the last read
+
+/** Test seam (above). Never called by the office. */
+export function __passagesForTest({ grow = true, order = null } = {}) { _grow = grow !== false; _orderForTest = order; }
+
+/** Which arm answered the last read, and why a whole re-read was needed. For tests and benches. */
+export function __lastPassageRead() { return _lastRead; }
+
+/** What a store says it is: the database, the server's start, and the table's
+ *  own identity (a TRUNCATE or a rebuilt table has a new file node). */
+const STORE_SQL = `concat_ws('|', current_database(), extract(epoch FROM pg_postmaster_start_time()), 'acts'::regclass::oid, pg_relation_filenode('acts'::regclass))`;
+
+async function passageStore(env) {
+  try { return (await actsQuery(`SELECT ${STORE_SQL} AS store`, [], env))?.[0]?.store ?? null; }
+  catch { return null; }
+}
+
+/** The head, count and id-sum of raw rows; `null` when an id is not a number this can add up. */
+function tallyOf(rows) {
+  let head = null, sum = 0n;
+  for (const r of rows) {
+    const id = Number(r?.id);
+    if (!Number.isSafeInteger(id) || id < 1) return null;
+    if (head == null || id > head) head = id;
+    sum += BigInt(id);
+  }
+  return { head, count: rows.length, sum };
+}
+
+/** What a kept set must know about itself to be grown later; `null` when it cannot be. */
+function growthOf(rows, store, env) {
+  const tally = store && rows.length ? tallyOf(rows) : null;
+  return tally ? { url: env.WORLD2_PG_URL, store, ...tally, tail: rows[rows.length - 1] } : null;
+}
+
+const passageShape = (r) => ({ seq: Number(r.id), payload: r.payload });
+
+/**
+ * Try to grow the kept set by the rows past its head. Answers `{ kept }`, the
+ * next kept set, or `{ why }`, the reason the whole set must be read again.
+ * Never answers a set it has not proved (§ ONLY WHAT IS NEW).
+ */
+async function growPassages(live, order, env, held, mark) {
+  const g = held?.grow;
+  if (!g) return { why: "nothing is kept that can be grown" };
+  if (g.url !== env.WORLD2_PG_URL) return { why: "another record: the address is not the kept one" };
+  if (mark.count < g.count) return { why: "a row gone: the count fell" };
+  if (mark.count === g.count) return { why: mark.head === g.head
+    ? "the kept rows were read after their own mark (a passage landed between the two reads): read again, as before"
+    : "a replaced row: the count is the same and the head is not" };
+  if (!(mark.head > g.head)) return { why: "a late commit: the count grew and the head did not move" };
+  const fresh = await actsQuery(
+    `SELECT id, at, crossing, actor, action, payload FROM acts
+      WHERE action = ANY($1) AND payload->>'_ledger' IS NULL AND acts.id > $2 ${order.sql}`,
+    [live.PASSAGE_ACTIONS, g.head], env);
+  if (!fresh?.length) return { why: "the mark moved and no row is past the kept head" };
+  const added = tallyOf(fresh);
+  if (!added) return { why: "a new row's id is not a number this can add up" };
+  try { live.assertDepartureOrder([g.tail, ...fresh], order.keys); }
+  catch { return { why: "the order: a new row sorts before the kept tail, so it is not an append" }; }
+  const proof = (await actsQuery(
+    `SELECT max(id) AS hw, count(*) AS n, sum(id) AS total, ${STORE_SQL} AS store FROM acts
+      WHERE action = ANY($1) AND payload->>'_ledger' IS NULL`,
+    [live.PASSAGE_ACTIONS], env))?.[0];
+  if (!proof || proof.n == null) return { why: "the record could not prove the new rows" };
+  if (proof.store !== g.store) return { why: "another store at the same address: the server restarted or the table was rebuilt" };
+  if (Number(proof.n) !== g.count + added.count) return { why: "the count does not add up: a late commit below the kept head, or a row gone" };
+  if (Number(proof.hw) !== added.head) return { why: "the head is not the new rows' head" };
+  if (BigInt(proof.total) !== g.sum + added.sum) return { why: "the ids' sum does not add up: a kept row is gone and another took its place in the count" };
+  const rows = held.rows.concat(fresh.map(passageShape));   // a new array: a caller may still hold the old one
+  return { kept: { mark: markKey(env, proof), rows,
+    grow: { url: g.url, store: g.store, head: added.head, count: g.count + added.count, sum: g.sum + added.sum, tail: fresh[fresh.length - 1] } } };
 }
 
 /**
@@ -374,12 +513,25 @@ async function passageMark(live, env) {
 export async function livePassageRows({ env = process.env } = {}) {
   try {
     const live = await import("../world2/tools/live-reads.mjs");
+    const order = _orderForTest ?? { sql: live.PASSAGE_ORDER_SQL, keys: live.PASSAGE_ORDER_KEYS };
+    const held = _passages;   // read once: a read in flight beside this one may replace it
     let mark = null;
     try { mark = await passageMark(live, env); } catch { mark = null; }
-    if (mark && _passages?.mark === mark) return { rows: _passages.rows, unread: null };
+    if (mark && held?.mark === mark.key) { _lastRead = { how: "kept", why: null }; return { rows: held.rows, unread: null }; }
+    // § ONLY WHAT IS NEW: the rows past the kept head, proved, or the reason for the whole read below.
+    let why = mark ? "the whole re-read was asked for (the test seam)" : "the record could not say its mark";
+    let store = null;
+    if (mark && _grow) {
+      let grown;
+      try { grown = await growPassages(live, order, env, held, mark); }
+      catch { grown = { why: "the new rows could not be read or proved" }; }
+      if (grown.kept) { _passages = grown.kept; _lastRead = { how: "grown", why: null }; return { rows: grown.kept.rows, unread: null }; }
+      why = grown.why;
+      store = await passageStore(env);   // named BEFORE the rows are read, and again in the proof that later grows them
+    }
     const rows = await actsQuery(
       `SELECT id, at, crossing, actor, action, payload FROM acts
-        WHERE action = ANY($1) AND payload->>'_ledger' IS NULL ${live.PASSAGE_ORDER_SQL}`,
+        WHERE action = ANY($1) AND payload->>'_ledger' IS NULL ${order.sql}`,
       [live.PASSAGE_ACTIONS], env);
     if (rows == null)
       return { rows: [], unread: "this office is pointed at no record (WORLD2_PG) — the passages live in `acts`, so nothing since the FROZEN ERA ONLY could be read" };
@@ -387,17 +539,21 @@ export async function livePassageRows({ env = process.env } = {}) {
     // rows, in an order, with no symptom a caller could see, and this record's
     // whole meaning is its sequence. Driven by the clause's OWN keys, so it can
     // only ever assert the order the query actually asked for.
-    live.assertDepartureOrder(rows, live.PASSAGE_ORDER_KEYS);
+    live.assertDepartureOrder(rows, order.keys);
     // The row shape `journalLinesIn` reads, and `acts.id` standing in for `seq`.
     // They are the same ORDER and never the same number: the mirror inserts in
     // journal order and the flipped pen writes `acts` first, so id ascends with
     // seq under both pens — while `journal_seq` is NULL on every flipped row and
     // would sort the live era's newest crossings to the front of it.
-    const out = rows.map((r) => ({ seq: Number(r.id), payload: r.payload }));
+    const out = rows.map(passageShape);
     // Kept under the mark read BEFORE the rows: a passage landing between the
     // two reads is in these rows and moves the next mark, so the next call
-    // reads again rather than keeping an answer older than its key.
-    _passages = mark ? { mark, rows: out } : null;
+    // reads again rather than keeping an answer older than its key. What the
+    // set needs to be GROWN is counted from the rows themselves, never from
+    // that mark, so a set one row ahead of its key is still grown from its own
+    // head.
+    _passages = mark ? { mark: mark.key, rows: out, grow: _grow ? growthOf(rows, store, env) : null } : null;
+    _lastRead = { how: "whole", why };
     return { rows: out, unread: null };
   } catch (e) {
     return { rows: [], unread: `the passage record could not be read (${plainReason(e, "record", "the passage record")}) — everything below is the FROZEN ERA ONLY, and any passage made since is missing from this answer rather than absent from the town` };

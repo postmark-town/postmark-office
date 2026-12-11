@@ -1,0 +1,563 @@
+// passages-only-what-is-new.test.mjs — the look reads the passages that are new,
+// not every passage ever made (POS-1523, the Scale campaign; Darko, 2026-09-27:
+// "let's aim to have essentially everything snapshotted per settlement/clearing,
+// and only live compute the delta").
+//
+// `enter-exit-ledger.mjs § livePassageRows` kept the passage set under a mark,
+// `max(id), count(*)`, and re-read ALL of it whenever the mark moved. At a
+// gathering one passage lands between almost every pair of looks, so the whole
+// set came back almost every time. It now fetches the rows past the kept head
+// and proves, against the record, that the kept rows plus those are the set.
+//
+// THE INSTRUMENT IS A DIFFERENTIAL, ON THE SUITE'S REAL STORE. Two instances of
+// the module read one record: `whole` with the seam off (the whole re-read on
+// every moved mark, as before) and `grown` with it on. After every step their
+// answers, and every answer derived from them, are deep-equal, and both are the
+// record's own rows read by a third road (the owner's plain SELECT).
+//
+// EVERY WAY "THE NEW ROWS ARE A SUFFIX" CAN BE FALSE has its own test below, and
+// each asserts WHICH arm answered and why (`__lastPassageRead`), so a case that
+// agreed only because both sides read everything cannot pass:
+//
+//   a late commit         two open transactions, the higher id committed first
+//   a row gone            deleted as the owner with the append-only trigger off
+//   an earlier instant    under an order that carries the instant
+//   another store         the table rebuilt under the same ids; the server restarted
+//
+// ── THE FLIPS (run after the commit; the red lines go in the report) ────────
+//
+//   1. the proof stops comparing the count and the ids' sum: "a late commit
+//      beside a new row" goes red (the late row is missing for ever).
+//   2. the new rows are appended without asking whether they sort after the
+//      kept tail: "an earlier instant, under an order that carries it" goes red.
+//   3. a count that fell answers the kept rows: "a row gone" goes red.
+//   4. the proof stops comparing the store: "the table rebuilt" goes red.
+//   5. the proof stops comparing the ids' sum: "a row gone beside a late commit
+//      and a new row" goes red.
+//
+// Invented data throughout: made-up handles and mark ids, fixed instants. No
+// row here is any resident's.
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { startStore } from "./helpers/embedded-store.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
+import * as live from "../world2/tools/live-reads.mjs";
+import { __setPoolForTest } from "../src/world2-acts.mjs";
+
+// Three instances of one module, each with its own kept set, the way the
+// office's main thread and its read workers each hold their own.
+const whole = await import("../src/enter-exit-ledger.mjs?read=whole");
+const grown = await import("../src/enter-exit-ledger.mjs?read=grown");
+const other = await import("../src/enter-exit-ledger.mjs?read=grown-other");
+const INSTANCES = { whole, grown, other };
+const seams = (order = null) => {
+  whole.__passagesForTest({ grow: false, order });
+  grown.__passagesForTest({ grow: true, order });
+  other.__passagesForTest({ grow: true, order });
+};
+seams();
+
+const store = await startStore({ db: "passages_what_is_new", own: true });
+const ENV = Object.freeze({ WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });
+const { default: pg } = await import("pg");
+
+// The frozen era the served ledger is derived over: two invented passages.
+const REPO = tempDir("passages-what-is-new-");
+mkdirSync(join(REPO, "WORLD"), { recursive: true });
+writeFileSync(join(REPO, whole.LEDGER_FROZEN),
+  "# the frozen era (invented)\n\n- 2026-08-01T00:00:00.000Z · inv-r00 · enters inv-h0/hall · at 100.0000 · word neutral\n- 2026-08-01T00:10:00.000Z · inv-r00 · exits inv-h0/hall · at 100.0100\n");
+
+// ── the record, and everything asked of it ──────────────────────────────────
+
+let pool, owner, api1, api2;
+const seen = [];          // every statement the office's passage read sent: { who, text, rows }
+let who = "-";
+let refuse = null;        // a statement the record will not answer (a test sets it)
+const counted = (p) => ({ async query(text, params) {
+  const flat = String(text).replace(/\s+/g, " ").trim();
+  if (refuse?.test(flat)) throw new Error("the record does not answer this here");
+  const r = await p.query(text, params);
+  seen.push({ who, text: flat, rows: r.rows.length });
+  return r;
+} });
+async function connectAll() {
+  pool = new pg.Pool({ connectionString: store.url("office_api"), max: 2 });
+  pool.on("error", () => {});
+  __setPoolForTest(counted(pool));
+  owner = await store.connect("world2_owner");
+  api1 = await store.connect("office_api");
+  api2 = await store.connect("office_api");
+}
+async function closeAll() {
+  __setPoolForTest(null);
+  for (const c of [owner, api1, api2]) await c?.end().catch(() => {});
+  await pool?.end().catch(() => {});
+}
+await connectAll();
+after(async () => { await closeAll(); await store.stop(); });
+
+const IS_ROWS = /^SELECT id, at, crossing, actor, action, payload FROM acts/;
+const IS_MARK = /^SELECT max\(id\) AS hw, count\(\*\) AS n FROM acts/;
+const fetched = (asked) => asked.filter((q) => IS_ROWS.test(q.text)).reduce((n, q) => n + q.rows, 0);
+
+/** One look through one instance: its answer, what it asked the record, and which arm answered. */
+async function look(name) {
+  const mod = INSTANCES[name];
+  who = name;
+  const from = seen.length;
+  const got = await mod.livePassageRows({ env: ENV });
+  return { got, asked: seen.slice(from), last: mod.__lastPassageRead() };
+}
+
+/** The record's own rows by a third road: the owner's plain SELECT, in id order. */
+async function truth() {
+  const { rows } = await owner.query(
+    "SELECT id, payload FROM acts WHERE action = ANY($1) AND payload->>'_ledger' IS NULL ORDER BY id", [live.PASSAGE_ACTIONS]);
+  return rows.map((r) => ({ seq: Number(r.id), payload: r.payload }));
+}
+
+/** Every answer the callers derive from the kept set: the lines, the served ledger, and the occupancy folded from it. */
+async function derivedOf(name, rows) {
+  const mod = INSTANCES[name];
+  who = `${name}:derived`;
+  const served = await mod.servedEnterExitLedger(REPO, { env: ENV });
+  const passages = [];
+  let unparsed = 0;
+  for (const line of served.ledger.split("\n").filter((l) => l.startsWith("- "))) {
+    const m = line.match(live.ENTER_EXIT_RE);
+    if (!m) { unparsed += 1; continue; }
+    passages.push({ iso: m[1], handle: m[2], act: m[3], mark: m[4], at: +m[5], word: m[6] ?? (m[3] === "enters" ? live.DEFAULT_ENTRY_WORD : null) });
+  }
+  const occ = live.occupancyAt(passages);
+  return {
+    lines: mod.journalLinesIn(rows), served, unparsed, passages: passages.length,
+    inside: [...occ].sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    occupants: [...live.occupantsOf(occ)].sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+  };
+}
+
+/** Both paths look; their answers and every derived answer are deep-equal. With the record's own order, both are the record's rows too. */
+async function bothAgree(label, { idOrder = true } = {}) {
+  const a = await look("whole");
+  const b = await look("grown");
+  assert.equal(a.got.unread, null, `${label}: the whole re-read could not read the record (${a.got.unread})`);
+  assert.deepEqual(b.got, a.got, `${label}: the grown set is not what the whole re-read gives (the grown read answered "${b.last?.how}": ${b.last?.why})`);
+  if (idOrder) assert.deepEqual(a.got.rows, await truth(), `${label}: the whole re-read is not the record's own rows`);
+  const da = await derivedOf("whole", a.got.rows), db = await derivedOf("grown", b.got.rows);
+  assert.deepEqual(db, da, `${label}: an answer derived from the grown set differs`);
+  assert.equal(da.unparsed, 0, `${label}: a fixture line does not parse, so the occupancy compared is not the whole record's`);
+  return { a, b, derived: da };
+}
+
+async function fresh() {
+  // a test that failed inside a transaction leaves it open, and the TRUNCATE below would wait on its lock for ever
+  for (const c of [api1, api2, owner]) await c.query("ROLLBACK");
+  await owner.query("TRUNCATE acts RESTART IDENTITY CASCADE");
+  for (const m of Object.values(INSTANCES)) m.__forgetPassages();
+}
+
+// ── invented passages, in the pen's own shape ───────────────────────────────
+
+const T0 = Date.UTC(2026, 9, 1, 12);
+const HANDLES = Array.from({ length: 12 }, (_, i) => `inv-r${String(i).padStart(2, "0")}`);
+const MARKS = Array.from({ length: 9 }, (_, i) => `inv-h${i % 3}/room-${Math.floor(i / 3)}`);
+let tick = 0;
+
+/** One passage act as `crossing-exec.mjs` hands it to `acts`: the action, and `payload.ledger` + `payload.lines` verbatim (one line per mark crossed). */
+async function put(c, { handle = HANDLES[0], act = "enter", marks = [MARKS[0]], at = null, word = "neutral" } = {}) {
+  tick += 1;
+  const ms = at ?? T0 + tick * 1000;
+  const ferry = (220 + tick / 10000).toFixed(4);
+  const verb = act === "enter" ? "enters" : "exits";
+  const lines = marks.map((m) => `- ${new Date(ms).toISOString()} · ${handle} · ${verb} ${m} · ferry ${ferry}${act === "enter" ? ` · word ${word}` : ""}`);
+  const { rows } = await c.query(
+    "INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES ($1, $2, $3, $4, $5, 'frame', $6) RETURNING id",
+    [new Date(ms), ferry, handle, act, marks[marks.length - 1], JSON.stringify({ ledger: whole.LEDGER_NEW, lines, summary: `${handle} ${verb} ${marks.join(", ")}` })]);
+  return Number(rows[0].id);
+}
+/** A row the passage read must never return: another act, or a founding-era passage (`_ledger`). */
+async function putOther(c, founding) {
+  tick += 1;
+  const payload = founding
+    ? { _ledger: true, iso: new Date(T0).toISOString(), handle: HANDLES[1], act: "enters", mark: MARKS[1], at: 150, word: "neutral", line: "- founding" }
+    : { text: "an invented say" };
+  await c.query("INSERT INTO acts (at, crossing, actor, action, class, payload) VALUES ($1, 220, $2, $3, 'frame', $4)",
+    [new Date(T0 + tick * 1000), HANDLES[1], founding ? "legacy:enter" : "say", JSON.stringify(payload)]);
+}
+/** Delete rows as the owner with the append-only trigger off: what a migration or a restore that does not respect it would do. */
+async function deleteAsOwner(ids) {
+  await owner.query("BEGIN");
+  try {
+    await owner.query("ALTER TABLE acts DISABLE TRIGGER acts_append_only");
+    const { rowCount } = await owner.query("DELETE FROM acts WHERE id = ANY($1)", [ids]);
+    await owner.query("ALTER TABLE acts ENABLE TRIGGER acts_append_only");
+    await owner.query("COMMIT");
+    return rowCount;
+  } catch (e) { await owner.query("ROLLBACK"); throw e; }
+}
+
+// A seeded generator, so a red names a sequence anyone can replay.
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+// ── the differential ────────────────────────────────────────────────────────
+
+test("THE DIFFERENTIAL: over a long random run of enters and exits, the grown set and every answer derived from it are the whole re-read's, after every step", async (t) => {
+  await fresh();
+  const SEED = 20261211;
+  const rnd = mulberry32(SEED);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const upTo = (n) => 1 + Math.floor(rnd() * n);
+  const within = new Map(HANDLES.map((h) => [h, []]));   // a model of who is in what, only to make the exits plausible
+  const passage = () => {
+    const handle = pick(HANDLES);
+    const stack = within.get(handle);
+    if (stack.length && rnd() < 0.35) { const mark = pick(stack); stack.length = stack.indexOf(mark); return { handle, act: "exit", marks: [mark] }; }
+    const marks = [...new Set(Array.from({ length: rnd() < 0.3 ? upTo(3) : 1 }, () => pick(MARKS)))];   // a chained enter: one act, one line per mark
+    for (const m of marks) if (!stack.includes(m)) stack.push(m);
+    return { handle, act: "enter", marks, word: rnd() < 0.08 ? "opposed" : pick(["neutral", "welcomed"]) };
+  };
+  const tally = { kept: 0, grown: 0, whole: 0 };
+  const whys = new Map();
+  const cost = { whole: 0, grown: 0 };
+  const step = async (label) => {
+    const { a, b } = await bothAgree(`seed ${SEED}, ${label}`);
+    tally[b.last.how] += 1;
+    if (b.last.how === "whole") whys.set(b.last.why, (whys.get(b.last.why) ?? 0) + 1);
+    cost.whole += fetched(a.asked); cost.grown += fetched(b.asked);
+  };
+  await step("an empty record");
+  const STEPS = 320;
+  for (let i = 0; i < STEPS; i++) {
+    const roll = rnd();
+    const label = (kind) => `step ${i} (${kind})`;
+    if (roll < 0.40) { await put(api1, passage()); await step(label("one passage")); }
+    else if (roll < 0.55) {
+      // a burst between two looks: in one transaction, or one statement after another
+      const n = 1 + upTo(11), together = rnd() < 0.5;
+      if (together) await api1.query("BEGIN");
+      for (let k = 0; k < n; k++) await put(api1, passage());
+      if (together) await api1.query("COMMIT");
+      await step(label(`a burst of ${n}`));
+    } else if (roll < 0.65) {
+      // the same instant, to the millisecond, on several rows
+      const at = T0 + (tick + 1) * 1000;
+      for (let k = 0, n = 1 + upTo(3); k < n; k++) await put(api1, { ...passage(), at });
+      await step(label("one instant on several rows"));
+    } else if (roll < 0.72) {
+      // an instant earlier than rows already kept (a held act released late, a clock set back)
+      await put(api1, { ...passage(), at: T0 - upTo(5000) * 1000 });
+      await step(label("an instant before the kept tail"));
+    } else if (roll < 0.80) {
+      // rows the passage read never returns: they move ids and nothing else
+      for (let k = 0, n = upTo(4); k < n; k++) await putOther(api1, rnd() < 0.5);
+      if (rnd() < 0.5) await put(api1, passage());
+      await step(label("other acts and founding-era rows"));
+    } else if (roll < 0.86) { await step(label("nothing new")); await step(label("nothing new, again")); }
+    else if (roll < 0.90) {
+      // an id drawn and never committed
+      await api2.query("BEGIN"); await put(api2, passage()); await api2.query("ROLLBACK");
+      if (rnd() < 0.6) await put(api1, passage());
+      await step(label("a rolled-back passage"));
+    } else {
+      // a late commit: api2 draws the LOWER id and holds it open while higher ids commit and are read
+      await api2.query("BEGIN");
+      await put(api2, passage());
+      for (let k = 0, n = upTo(3); k < n; k++) await put(api1, passage());
+      await step(label("higher ids committed over an open transaction"));
+      if (rnd() < 0.5) await put(api1, passage());        // sometimes a new row lands with it, so the head moves too
+      await api2.query("COMMIT");
+      if (rnd() < 0.3) await put(api1, passage());
+      await step(label("the lower id commits"));
+    }
+  }
+  const total = tally.kept + tally.grown + tally.whole;
+  t.diagnostic(`seed ${SEED}: ${total} looks compared; the grown path answered kept ${tally.kept}, grown ${tally.grown}, whole ${tally.whole}; rows fetched: whole path ${cost.whole}, grown path ${cost.grown}`);
+  for (const [why, n] of whys) t.diagnostic(`  whole re-read x${n}: ${why}`);
+  // THE CONTROL: the comparison is not two whole re-reads agreeing with each other.
+  assert.ok(tally.grown >= 150, `the grown path grew its set only ${tally.grown} times in ${total} looks: the differential is not exercising it`);
+  assert.ok(tally.whole >= 10, `the grown path fell back only ${tally.whole} times: the late commits in this run are not reaching it`);
+  assert.ok([...whys.keys()].some((w) => /late commit/.test(w)), "no fallback in this run names a late commit");
+  assert.ok(cost.grown * 5 < cost.whole, `the grown path fetched ${cost.grown} rows against the whole path's ${cost.whole}`);
+});
+
+// ── a late commit, made for real ────────────────────────────────────────────
+
+test("a late commit: the lower id becomes visible after the higher one was read, and is in the next answer, in its place", async () => {
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("five passages kept");
+
+  await api2.query("BEGIN");
+  const low = await put(api2, { handle: HANDLES[6], marks: [MARKS[6]] });      // drawn first, held open
+  const high = await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });     // drawn second, committed first
+  assert.ok(low < high, "the open transaction holds the lower id");
+  let r = await bothAgree("the higher id is committed and read");
+  assert.equal(r.b.last.how, "grown", "the higher id alone is a suffix, and is fetched as one");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq).slice(-2), [low - 1, high], "the lower id is not visible yet");
+
+  await api2.query("COMMIT");
+  r = await bothAgree("the lower id commits");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq).slice(-3), [low - 1, low, high], "the late commit is missing from the grown set, or out of its place");
+  assert.equal(r.b.last.how, "whole", "a late commit cannot be appended: the set is read again");
+  assert.match(r.b.last.why, /late commit/);
+});
+
+test("a late commit beside a new row: the head moves, the suffix looks whole, and only the count says a row is unaccounted for", async () => {
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("five passages kept");
+  await api2.query("BEGIN");
+  const low = await put(api2, { handle: HANDLES[6], marks: [MARKS[6]] });
+  const high = await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  let r = await bothAgree("the higher id is read while the lower is open");
+  assert.equal(r.b.last.how, "grown");
+
+  await api2.query("COMMIT");                                                   // the lower id appears ...
+  const newer = await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });    // ... and a new row lands before the next look
+  r = await bothAgree("the lower id commits beside a new row");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq).slice(-3), [low, high, newer],
+    "the late commit is missing: reading `id > kept head` alone would never see it again");
+  assert.equal(r.b.last.how, "whole");
+  assert.match(r.b.last.why, /count/, "the count is the tell: it grew by two and one row came back past the head");
+  // and the set that follows is grown from the right place
+  await put(api1, { handle: HANDLES[9], marks: [MARKS[0]] });
+  r = await bothAgree("one more passage after the fallback");
+  assert.equal(r.b.last.how, "grown");
+  assert.equal(fetched(r.b.asked), 1);
+});
+
+// ── a row gone ──────────────────────────────────────────────────────────────
+
+test("a row gone: a kept row deleted behind the trigger's back is gone from the next answer", async () => {
+  await fresh();
+  const ids = [];
+  for (let k = 0; k < 6; k++) ids.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+  await bothAgree("six passages kept");
+  // THE CONTROL: the trigger is live, so the delete below really is a bypass.
+  await assert.rejects(owner.query("DELETE FROM acts WHERE id = $1", [ids[2]]), /append-only|append only|cannot|not allowed|forbid/i);
+
+  assert.equal(await deleteAsOwner([ids[2]]), 1);
+  let r = await bothAgree("one kept row deleted");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq), ids.filter((id) => id !== ids[2]), "the deleted row is still in the grown set");
+  assert.equal(r.b.last.how, "whole");
+  assert.match(r.b.last.why, /gone/);
+
+  // gone, with new rows beside it: the count still grows, and does not add up
+  assert.equal(await deleteAsOwner([ids[4]]), 1);
+  const a = await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  const b = await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });
+  r = await bothAgree("a kept row deleted beside two new ones");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq), [...ids.filter((id) => id !== ids[2] && id !== ids[4]), a, b]);
+  assert.equal(r.b.last.how, "whole");
+  assert.match(r.b.last.why, /count/);
+});
+
+test("a row gone beside a late commit and a new row: the count adds up, and the ids' sum does not", async () => {
+  await fresh();
+  const ids = [];
+  for (let k = 0; k < 6; k++) ids.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+  await bothAgree("six passages kept");
+  await api2.query("BEGIN");
+  const low = await put(api2, { handle: HANDLES[6], marks: [MARKS[6]] });
+  const high = await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  let r = await bothAgree("kept, with a lower id still open");
+  assert.equal(r.b.last.how, "grown");
+
+  // (the commit comes first only because turning the trigger off waits on the open transaction's lock; nothing looks in between)
+  await api2.query("COMMIT");                                                   // one row appears below the kept head ...
+  assert.equal(await deleteAsOwner([ids[1]]), 1);                               // ... one kept row goes ...
+  const newer = await put(api1, { handle: HANDLES[8], marks: [MARKS[8]] });    // ... and one lands past it
+  r = await bothAgree("a delete, a late commit and a new row between two looks");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq), [...ids.filter((id) => id !== ids[1]), low, high, newer]);
+  assert.equal(r.b.last.how, "whole");
+  assert.match(r.b.last.why, /sum/, "one gone and one late leave the count right; the ids no longer add up");
+});
+
+// ── ordering ────────────────────────────────────────────────────────────────
+
+test("an earlier instant: the record's own order is by id, so a row dated before the kept tail is still a suffix", async () => {
+  // THE PREMISE, checked rather than assumed: the passage order carries no instant (live-reads.mjs § PASSAGE_ORDER_KEYS,
+  // narrowed on purpose in POS-154). If the keys are ever re-united with the departures', this is where it shows.
+  assert.deepEqual(live.PASSAGE_ORDER_KEYS.map((k) => k.name), ["era", "id"]);
+  await fresh();
+  for (let k = 0; k < 4; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("four passages kept");
+  const early = await put(api1, { handle: HANDLES[5], marks: [MARKS[5]], at: T0 - 86_400_000 });
+  const r = await bothAgree("a passage dated a day before the kept tail");
+  assert.equal(r.b.got.rows.at(-1).seq, early, "by id, the early-dated row is last");
+  assert.equal(r.b.last.how, "grown");
+});
+
+test("an earlier instant, under an order that carries it: the new row sorts before kept rows, so nothing is appended", async () => {
+  // The same read under the departures' keys (era, instant, id), through the seam: what this read would have to do the
+  // day its order takes the instant. The whole re-read puts the early row first; an append would put it last.
+  const byInstant = { sql: live.DEPARTURE_ORDER_SQL, keys: live.DEPARTURE_ORDER_KEYS };
+  try {
+    seams(byInstant);
+    await fresh();
+    const ids = [];
+    for (let k = 0; k < 4; k++) ids.push(await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] }));
+    await bothAgree("four passages kept", { idOrder: false });
+
+    const later = await put(api1, { handle: HANDLES[4], marks: [MARKS[4]] });
+    let r = await bothAgree("a later instant", { idOrder: false });
+    assert.equal(r.b.last.how, "grown", "a row that sorts after the kept tail is appended");
+
+    const early = await put(api1, { handle: HANDLES[5], marks: [MARKS[5]], at: T0 - 86_400_000 });
+    r = await bothAgree("an instant a day before every kept row", { idOrder: false });
+    assert.deepEqual(r.a.got.rows.map((x) => x.seq), [early, ...ids, later], "the control: under this order the whole re-read puts the early row first");
+    assert.deepEqual(r.b.got.rows.map((x) => x.seq), [early, ...ids, later], "the early row was appended after rows it sorts before");
+    assert.equal(r.b.last.how, "whole");
+    assert.match(r.b.last.why, /order/);
+  } finally { seams(); for (const m of Object.values(INSTANCES)) m.__forgetPassages(); }
+});
+
+// ── what it costs ───────────────────────────────────────────────────────────
+
+test("nothing new: one statement, the mark, and no row fetched", async () => {
+  await fresh();
+  for (let k = 0; k < 8; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("eight passages kept");
+  for (const name of ["grown", "whole"]) {
+    const { got, asked, last } = await look(name);
+    assert.equal(got.rows.length, 8);
+    assert.equal(asked.length, 1, `${name}: ${asked.length} statements for a look with nothing new: ${asked.map((q) => q.text.slice(0, 60)).join(" / ")}`);
+    assert.match(asked[0].text, IS_MARK, "and it is the mark");
+    assert.equal(fetched(asked), 0);
+    assert.equal(last.how, "kept");
+  }
+});
+
+test("WHAT IT SAVES: with 3,000 passages kept and one landing between looks, the look fetches one row, not all of them", async (t) => {
+  await fresh();
+  const KEPT = 3000;
+  await owner.query(
+    `INSERT INTO acts (at, crossing, actor, action, object, class, payload)
+     SELECT to_timestamp($2::double precision + g), 210 + g / 10000.0, 'inv-r' || lpad((g % 40)::text, 2, '0'),
+            CASE WHEN g % 3 = 0 THEN 'exit' ELSE 'enter' END, 'inv-h' || (g % 9) || '/room-' || (g % 5), 'frame',
+            jsonb_build_object('ledger', $3::text, 'lines', jsonb_build_array(
+              '- ' || to_char(to_timestamp($2::double precision + g) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS".000Z"') || ' · inv-r' || lpad((g % 40)::text, 2, '0')
+              || CASE WHEN g % 3 = 0 THEN ' · exits ' ELSE ' · enters ' END || 'inv-h' || (g % 9) || '/room-' || (g % 5)
+              || ' · ferry ' || to_char(210 + g / 10000.0, 'FM999.0000') || CASE WHEN g % 3 = 0 THEN '' ELSE ' · word neutral' END))
+       FROM generate_series(1, $1::int) g`, [KEPT, T0 / 1000 - 400_000, whole.LEDGER_NEW]);
+  const first = await bothAgree("3,000 passages, first read");
+  assert.equal(first.a.got.rows.length, KEPT);
+  assert.equal(fetched(first.a.asked), KEPT, "the first read is the whole set on both paths");
+  assert.equal(fetched(first.b.asked), KEPT);
+  assert.equal(first.derived.passages, KEPT + 2, "every seeded line parses (with the frozen era's two)");
+
+  const LOOKS = 12;
+  const before = [], afterward = [], statements = { whole: new Set(), grown: new Set() };
+  for (let i = 1; i <= LOOKS; i++) {
+    await put(api1, { handle: HANDLES[i % 12], marks: [MARKS[i % 9]] });
+    const { a, b } = await bothAgree(`look ${i} with one new passage`);
+    before.push(fetched(a.asked)); afterward.push(fetched(b.asked));
+    statements.whole.add(a.asked.length); statements.grown.add(b.asked.length);
+    assert.equal(b.last.how, "grown");
+  }
+  assert.deepEqual(before, Array.from({ length: LOOKS }, (_, i) => KEPT + i + 1), "before: every look re-reads every passage");
+  assert.deepEqual(afterward, Array.from({ length: LOOKS }, () => 1), "after: every look reads the one new passage");
+  assert.deepEqual([[...statements.whole], [...statements.grown]], [[2], [3]], "before: the mark and the whole set; after: the mark, the new rows, and the proof");
+  t.diagnostic(`rows fetched per look with ${KEPT} kept and one new passage between looks: before ${before[0]}..${before.at(-1)} (2 statements), after 1 (3 statements)`);
+});
+
+// ── instances, and stores ───────────────────────────────────────────────────
+
+test("two instances of the module keep their own sets: one growing does not move the other", async () => {
+  await fresh();
+  for (let k = 0; k < 3; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("three passages kept");                          // `grown` holds three; `other` has not looked yet
+  await put(api1, { handle: HANDLES[3], marks: [MARKS[3]] });
+  let o = await look("other");
+  assert.equal(o.last.how, "whole", "an instance that has kept nothing reads the whole set, whatever another instance holds");
+  assert.equal(fetched(o.asked), 4);
+  let r = await bothAgree("the first instance looks after the second");
+  assert.equal(r.b.last.how, "grown");
+  assert.equal(fetched(r.b.asked), 1, "the first instance still had its own three, and fetched its own one");
+  assert.deepEqual(o.got, r.a.got);
+
+  await put(api1, { handle: HANDLES[4], marks: [MARKS[4]] });
+  await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
+  o = await look("other");
+  assert.equal(o.last.how, "grown");
+  assert.equal(fetched(o.asked), 2, "the second instance grows from its own head");
+  r = await bothAgree("both instances, two passages later");
+  assert.equal(fetched(r.b.asked), 2);
+  assert.deepEqual(o.got, r.a.got);
+  assert.notEqual(o.got.rows, r.b.got.rows, "two instances handed back one array");
+});
+
+test("looks that overlap in one instance: each answers a set the record really held, and the set kept afterwards still grows right", async () => {
+  // The act doors can ask while another ask is in flight (two connections on the ACTS pool). Each overlapping read
+  // starts from the set kept when it began and proves its own rows; whichever finishes last is the one kept.
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("five passages kept");
+  await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
+  const six = await truth();
+  who = "grown:overlap";
+  const early = Array.from({ length: 4 }, () => grown.livePassageRows({ env: ENV }));
+  await put(api1, { handle: HANDLES[6], marks: [MARKS[6]] });      // lands while those four are in flight
+  const seven = await truth();
+  const late = Array.from({ length: 4 }, () => grown.livePassageRows({ env: ENV }));
+  for (const got of await Promise.all(early)) {
+    assert.equal(got.unread, null);
+    assert.ok([six, seven].some((set) => { try { assert.deepEqual(got.rows, set); return true; } catch { return false; } }),
+      `an overlapping look answered ${got.rows.length} rows that are neither the six before the passage nor the seven after`);
+  }
+  for (const got of await Promise.all(late)) assert.deepEqual(got.rows, seven, "a look begun after the passage landed did not see it");
+  await put(api1, { handle: HANDLES[7], marks: [MARKS[7]] });
+  const r = await bothAgree("one more passage after the overlap");
+  assert.equal(r.b.got.rows.length, 8);
+});
+
+test("a record that cannot say which store it is: nothing is grown, and every moved mark is a whole re-read, as before", async () => {
+  await fresh();
+  refuse = /pg_postmaster_start_time/;
+  try {
+    for (let k = 0; k < 3; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+    await bothAgree("three passages kept");
+    await put(api1, { handle: HANDLES[3], marks: [MARKS[3]] });
+    const r = await bothAgree("one more");
+    assert.equal(r.b.last.how, "whole");
+    assert.equal(fetched(r.b.asked), 4);
+  } finally { refuse = null; }
+});
+
+test("the table rebuilt under the same ids (a restore): the kept rows are another table's, and none of them is served", async () => {
+  await fresh();
+  for (let k = 0; k < 5; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  const old = await bothAgree("five passages kept");
+  // The record is emptied and refilled: ids 1..7 again, every row a different passage. Past the kept head are exactly
+  // two rows, the count is the kept five plus two, and the ids add up. Only the store's own identity has changed.
+  await owner.query("TRUNCATE acts RESTART IDENTITY CASCADE");
+  for (let k = 0; k < 7; k++) await put(api1, { handle: HANDLES[11 - k], act: k % 2 ? "exit" : "enter", marks: [MARKS[8 - k]] });
+  const r = await bothAgree("after the rebuild");
+  assert.deepEqual(r.b.got.rows.map((x) => x.seq), [1, 2, 3, 4, 5, 6, 7]);
+  assert.notDeepEqual(r.b.got.rows.slice(0, 5), old.b.got.rows, "the control: the rebuilt table's first five rows are not the old five");
+  assert.equal(r.b.last.how, "whole");
+  assert.match(r.b.last.why, /store/);
+});
+
+test("the server restarted (a reconnect): the kept set is not grown across it", async () => {
+  await fresh();
+  for (let k = 0; k < 4; k++) await put(api1, { handle: HANDLES[k], marks: [MARKS[k]] });
+  await bothAgree("four passages kept");
+  await closeAll();
+  await store.pause();
+  await store.resume();
+  await connectAll();
+  await put(api1, { handle: HANDLES[4], marks: [MARKS[4]] });
+  const r = await bothAgree("one passage after the restart");
+  assert.equal(r.b.got.rows.length, 5);
+  assert.equal(r.b.last.how, "whole", "the same rows are there, and the read does not take that on trust");
+  assert.match(r.b.last.why, /store/);
+  await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
+  assert.equal((await bothAgree("and one more")).b.last.how, "grown", "after one whole read on the new server, the set grows again");
+});
