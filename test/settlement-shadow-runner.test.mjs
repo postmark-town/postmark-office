@@ -328,7 +328,7 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
   assert.equal(verdict.status, "would-settle", JSON.stringify({ ...verdict, stages: undefined }));
   assert.equal(verdict.window.id, WIN);
   assert.equal(verdict.snapshot.window_id, WIN);
-  assert.match(verdict.snapshot.digest, /^[0-9a-f]{64}$/, "the scratch clearing sealed the window");
+  assert.match(verdict.snapshot.digest, /^[0-9a-f]{64}$/, "the scratch clearing saved the window's decision, with its digest (POS-1518: the crossing seals it unchanged)");
   assert.equal(verdict.copy.dropped, true);
   assert.equal(s.dropped(), true, "the scratch copy was dropped");
   // (e) nothing was published: the World's origin did not move, and the run's clone pushes nowhere

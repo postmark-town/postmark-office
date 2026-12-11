@@ -195,7 +195,8 @@ export function overBudget(r) {
 
 /**
  * THE STATUS, FROM THE EVIDENCE. would-settle only with COMPLETE success evidence (Rivet's contract read, finding 1): every
- * stage passed; every pin is a commit; the sealed snapshot is this window's, with its digest; the copy was restored and
+ * stage passed; every pin is a commit; the snapshot is this window's, with its digest (its SAVED decision's, which the
+ * crossing seals unchanged: POS-1518, runner.mjs § savedDecisionDigest); the copy was restored and
  * dropped; the budget held by the flag AND by the measurements, peak memory measured. would-refuse only when a stage
  * refused with a FINDING code. Anything else is incomplete. Nulls stay lawful for an incomplete run, which is what they mean.
  */

@@ -28,7 +28,7 @@ key is invalid. There is no free-text field, so no stderr, log line, claimant or
 | `capture` | `{ id, at, dump_sha256, dump_bytes, manifest_sha256, cost: { cpu_s, wall_s } }`: the prod capture; `cost` is what taking it cost prod (Wright's condition 1), measured by the capture itself, or null |
 | `copy` | `{ capture_id, restored_at, policy, dropped }`: the scratch copy; `policy` pins the data policy (`shadow-policy/<n>@<sha256>`); `dropped` is whether the scratch database was dropped |
 | `pins` | `{ office, world, town, law }`: the commits the run used (40 hex or null) |
-| `snapshot` | `{ window_id, digest }`: the sealed snapshot the scratch clearing wrote (`world_snapshots.digest`), or nulls |
+| `snapshot` | `{ window_id, digest }`: the window's **saved decision's** digest, as the scratch clearing saved it (`settlement_decisions.header`'s `digest`), which the crossing seals unchanged; or a null digest (POS-1518, below) |
 | `unseen` | `{ from, to, minutes }`: from the capture to the window's close, the part of the window the copy did not see (Wright's condition 2) |
 | `started_at`, `completed_at` | the run's own instants |
 | `expires_at` | `capture.at` + 14 h. **Freshness is the capture's**, never the delivery's |
@@ -49,7 +49,7 @@ byte of the received file, whatever its size, before parsing anything. It refuse
 - **oversize, not JSON, or invalid** under the contract, including internal consistency: the copy is the capture's, the
   snapshot is the window's, the capture was taken inside the window, a measured overrun is marked exhausted, and the
   status matches the evidence. A `would-settle` needs complete evidence: every stage ok, every pin a commit, this
-  window's sealed snapshot, the copy restored and dropped, and the budget held by measurement;
+  window's saved decision's digest, the copy restored and dropped, and the budget held by measurement;
 - **from the future**: a capture or completion more than 5 minutes ahead of prod's clock;
 - **replayed or older**: the slot already holds this `run_id`, or a capture at least as new.
 
@@ -299,3 +299,12 @@ in minutes), whatever marks are chosen. Installation and the final schedule are 
 
 There is no Beelink pilot, production capture or restore, live connection, installed unit or timer, key or transport,
 or cutover. `world2_uat` is never used. Each of these is a step above, taken at Darko's box go.
+
+**What a verdict certifies, and what it does not** (POS-1518; Rivet on POS-1518, 2026-12-11). Under POS-1025/d (Darko
+2026-11-21, "Save first, then pay") the clearing saves its decision, and the settlement crossing pays the decision's town
+returns and only then seals it (`world2/tools/settlement-seal.mjs`). The shadow never pays (POS-1462's brief), so it never
+seals. Its `snapshot.digest` is the window's saved decision's digest: the seal copies that header into `world_snapshots`
+with nothing read live, and refuses (`seal-disagrees`) a seal whose digest is not the saved one
+(`world2/tools/world-snapshot-seal.mjs` § sealDecision), so it is the digest the crossing will seal. A verdict does **not**
+certify the crossing's payment of those returns, or POS-1138's gate after it, where a held return blocks the seal. That
+step moves stamps, so it stays the crossing's.
