@@ -89,7 +89,7 @@ export const PRESENCE_DIALS = Object.freeze({
 // `_db` is kept in the signature for its callers' sake and never read: the
 // entities table it used to be is gone with dynamic.db (POS-269), and the
 // departures are the projection's (or, for a caller that has them, `stored`).
-export function positionsAt(_db, atMs, walk, vessel = null, { world = null, where = null, frames = null, stored = null, roll = [], projected = null, placed = null } = {}) {
+export function positionsAt(_db, atMs, walk, vessel = null, { world = null, where = null, frames = null, stored = null, roll = [], projected = null, placed = null, nearby = null } = {}) {
   const at = walk.fractionalCrossing(atMs);
 
   // ── ERA TWO, READ DIRECTLY ────────────────────────────────────────────────
@@ -148,7 +148,17 @@ export function positionsAt(_db, atMs, walk, vessel = null, { world = null, wher
   // epoch. It is taken only beside `projected`: the key names the projection,
   // so the departures above must be the projection's too.
   const place = projected && placed ? placed : everyonePlaced;
-  return withFrames(place({ world, departures, at, where, roll }), frames).map((r) => {
+  // ONLY THOSE WITHIN THE RADIUS, WHEN THAT IS ALL THE QUESTION WANTS (POS-1523). A read that will
+  // keep only the rows within a radius of a point (near, below) says so in nearby, and the kept
+  // placement answers from its cells: every row it holds within the radius, and every carried
+  // resident wherever the record has them, because the frame overlay below moves those. Each row
+  // is the one the whole answer holds, so what near filters, orders and counts is the same. A
+  // placement that keeps no cells, or one with the delta off, answers null and everyone is read.
+  const asked = { world, departures, at, where, roll };
+  const within = nearby && place !== everyonePlaced && typeof place.near === "function"
+    ? place.near(asked, { x: nearby.x, y: nearby.y }, nearby.radiusM, frames?.size ? new Set(frames.keys()) : null)
+    : null;
+  return withFrames(within ?? place(asked), frames).map((r) => {
     const dep = governing.get(r.handle) ?? null;
     return {
       handle: r.handle,
@@ -250,7 +260,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 export const vesselFromProjection = (departures) =>
   [...(departures ?? [])].reverse().find((d) => d?.handle === VESSEL_HANDLE) ?? null;
 
-async function readPresence({ dbPath = null, repo = WORLD_CLONE, atMs = Date.now(), walk = null, engine = null, world = null, where = null, roll = [], projected = null, placed = null } = {}) {
+async function readPresence({ dbPath = null, repo = WORLD_CLONE, atMs = Date.now(), walk = null, engine = null, world = null, where = null, roll = [], projected = null, placed = null, nearby = null } = {}) {
   // ── A READ HANDED THE PROJECTION READS ONLY THE PROJECTION (POS-269) ───────
   // The doors hand one over exactly when this office keeps positions
   // (WORLD_POSITIONS=1, world.mjs § keptPresence and § worldPresent). Every
@@ -258,7 +268,7 @@ async function readPresence({ dbPath = null, repo = WORLD_CLONE, atMs = Date.now
   // opened at all: no entities table, no meta. The answer's `as_of` is the
   // projection's build instant, and the entities table's staleness disclosures
   // do not apply to it.
-  if (projected) return projectedPresence({ repo, atMs, walk, engine, world, where, roll, projected, placed });
+  if (projected) return projectedPresence({ repo, atMs, walk, engine, world, where, roll, projected, placed, nearby });
   // NO PROJECTION, NO PRESENCE (POS-269). Without one this read used to open
   // dynamic.db's entities table; the store is retired, so an office that keeps
   // no positions has no presence to give, and says so rather than guessing.
@@ -266,7 +276,7 @@ async function readPresence({ dbPath = null, repo = WORLD_CLONE, atMs = Date.now
 }
 
 /** The projection-only read: `readPresence`'s own derivation with no store behind it. */
-async function projectedPresence({ repo, atMs, walk, engine, world, where, roll, projected, placed }) {
+async function projectedPresence({ repo, atMs, walk, engine, world, where, roll, projected, placed, nearby = null }) {
   try {
     const w = walk ?? await walkModule({ repo });
     const eng = engine ?? await worldToolModule("world-engine.mjs", { repo });
@@ -281,7 +291,7 @@ async function projectedPresence({ repo, atMs, walk, engine, world, where, roll,
     }
     const departures = projected.departures ?? [];
     const rows = positionsAt(null, atMs, w, vesselFromProjection(departures),
-      { world, where: whereMod, frames, stored: null, roll, projected: departures, placed });
+      { world, where: whereMod, frames, stored: null, roll, projected: departures, placed, nearby });
     return {
       rows, engine: eng,
       as_of: projected.built_at ?? null,
@@ -313,7 +323,8 @@ export async function near({
   exclude = [], place = null, dbPath = null, repo = WORLD_CLONE, atMs = Date.now(),
   walk = null, engine = null, world = null, where = null, roll = [], projected = null, placed = null, hide = null,
 } = {}) {
-  const read = await readPresence({ dbPath, repo, atMs, walk, engine, world, where, roll, projected, placed });
+  // POS-1523: this read keeps only the rows within radiusM of the point, so it says so and the kept placement need not hand over everyone
+  const read = await readPresence({ dbPath, repo, atMs, walk, engine, world, where, roll, projected, placed, nearby: { x, y, radiusM } });
   if (read.error) return { error: read.error, detail: read.detail, residents: [], count: 0 };
   // WLD-74: a resident inside a dungeon room is seen only by readers inside it (world.mjs § insidersHiddenFrom)
   const rows = hidden(hide) ? read.rows.filter((r) => !hidden(hide)(r.handle)) : read.rows;

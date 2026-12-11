@@ -1,0 +1,576 @@
+// placement-delta.test.mjs — a walk re-places the walker, and a say asks the cells (POS-1523).
+//
+// ── WHAT IS ON TRIAL ────────────────────────────────────────────────────────
+//
+// Darko, 27 September 2026: "let's aim to have essentially everything snapshotted per
+// settlement/clearing, and only live compute the delta."
+//
+// Until this, every recorded walk moved the projection's epoch, the epoch was in the kept
+// placement's key and in the hearing grid's, and so the next read on each thread placed the whole
+// town again and rebuilt the grid whole. And `presentNear` (a say's witnesses) filtered every
+// placed row of the world by distance.
+//
+// `src/position-projection.mjs` now carries the kept placement and the grid across a walk, placing
+// only who moved, and the placement keeps cells that `near` asks. The claim is that NOTHING ANY
+// DOOR SAYS CHANGES. So the falsifier is a differential, through the seam
+// (`createPlacement({ delta })`, `createGridKeeper({ delta })`; in the office, `WORLD_PLACEMENT_DELTA`):
+//
+//   OFF     today's path: the whole placement per epoch, the whole grid per epoch, the whole filter.
+//   ON      the update. Three threads of it: one that reads at every step, one that reads now and
+//           then (so several walks are carried at once), and a real worker thread that only hears
+//           the `position` message.
+//   TRUTH   nothing kept at all: `everyonePlaced` at the instant, every row filtered. It referees
+//           the off path, so "both paths agree" cannot mean "both are wrong the same way".
+//
+// After every step of a long seeded sequence over an invented town, each thread's kept placement,
+// its hearing grid's cells, what the grid hears and what `presentNear` answers from many points and
+// radii are deep-equal to OFF's, and OFF's to TRUTH's.
+//
+// ── THE FLIPS (run after the commit; the reds are in the lane's report) ──────
+//
+//   1. `createGridKeeper § at`: carry the epoch without updating the grid
+//      (`await was.grid.update(…)` → `(was.epoch = epoch, true)`). DIFFERENTIAL goes red at
+//      `grid_built`: the grid still holds the walker where they stood.
+//   2. `createPositionGrid § update`: do not take the walker out of their old cell (drop
+//      `unplace(handle)` from the loop, and from `place`). DIFFERENTIAL goes red: a walker in two cells.
+//   3. `createPlacement § near`: look only in the point's own cell (`const reach = 0`).
+//      DIFFERENTIAL goes red at `present`: a say misses a witness one cell over.
+//   4. `createPlacement § read`: carry the cells without taking the mover out of theirs (drop the
+//      `outOfCell` line). DIFFERENTIAL goes red at `present` or `cells`.
+//
+// Run: node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --test --test-concurrency=1 test/placement-delta.test.mjs
+// A red prints its seed and step; `PLACEMENT_DELTA_SEED` and `PLACEMENT_DELTA_STEPS` run it again.
+
+import { test, before, after, mock } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { Worker } from "node:worker_threads";
+
+import { WORLD_CLONE } from "../src/world-store.mjs";
+import { VESSEL_HANDLE } from "../src/dynamic-entities.mjs";
+import { presentNear } from "../src/dynamic-presence.mjs";
+import { everyonePlaced } from "../src/positions.mjs";
+import { createPlacement, createPositionProjection, placementDelta, recordOfMovement } from "../src/position-projection.mjs";
+import {
+  answersOf, comparable, createRig, engineModules, foundingActs, inventedPoint, inventTown, movementOf, mulberry32, T0, truthOf,
+} from "./helpers/placement-delta-rig.mjs";
+
+const FLAGS = ["WORLD_PRESENCE", "WORLD_POSITIONS", "WORLD_PLACEMENT_DELTA", "WORLD_MOVEMENT_V2", "WORLD2_PG", "WORLD2_PG_URL"];
+const was = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
+before(() => { process.env.WORLD_PRESENCE = "1"; delete process.env.WORLD_PLACEMENT_DELTA; });
+after(() => { for (const k of FLAGS) if (was[k] == null) delete process.env[k]; else process.env[k] = was[k]; });
+
+const haveClone = existsSync(join(WORLD_CLONE, "WORLD", "walk-ledger.md"));
+const needsClone = (t) => (haveClone ? false : (t.skip(`needs the world clone at ${WORLD_CLONE}`), true));
+
+const SEED = Number(process.env.PLACEMENT_DELTA_SEED ?? 20261211);
+const STEPS = Number(process.env.PLACEMENT_DELTA_STEPS ?? 320);
+const HULL = { x: 191.9, y: -64 };   // where the invented boat lies: a cell's edge
+
+/** The first leaf where two answers part, so a red says where to look and does not print the town. */
+function firstDifference(a, b, path = "") {
+  if (isDeepStrictEqual(a, b)) return null;
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    for (const k of keys) {
+      const d = firstDifference(a[k], b[k], `${path}/${k}`);
+      if (d) return d;
+    }
+  }
+  const say = (v) => { const s = JSON.stringify(v) ?? String(v); return s.length > 260 ? `${s.slice(0, 260)}…` : s; };
+  return `${path || "/"}: ${say(a)} ≠ ${say(b)}`;
+}
+const same = (got, want, what) => assert.ok(isDeepStrictEqual(got, want), `${what}: ${firstDifference(got, want)}`);
+
+test("the seam: the delta is on unless WORLD_PLACEMENT_DELTA=0, read per call", () => {
+  delete process.env.WORLD_PLACEMENT_DELTA;
+  assert.equal(placementDelta(), true);
+  process.env.WORLD_PLACEMENT_DELTA = "0";
+  assert.equal(placementDelta(), false, "the switch did not turn it off");
+  process.env.WORLD_PLACEMENT_DELTA = "1";
+  assert.equal(placementDelta(), true);
+  delete process.env.WORLD_PLACEMENT_DELTA;
+});
+
+test("WHO MOVED: the projection names the walkers between two epochs, and nothing when anything else changed", async () => {
+  const store = [{ id: 1, rec: { handle: "inv-a", iso: "1" } }, { id: 2, rec: { handle: "inv-b", iso: "1" } }];
+  let ms = 0;
+  const p = createPositionProjection({ rebuild: async () => ({ departures: store.map((s) => s.rec), disclosed: [], eras: ["store"] }), now: () => ms });
+  await p.departures();
+  const e0 = p.epoch;
+  assert.deepEqual(p.changedSince(e0), new Set(), "nothing has moved since the build");
+  p.record({ handle: "inv-a", iso: "2" });
+  p.record({ handle: "inv-b", iso: "2" });
+  p.record({ handle: "inv-a", iso: "3" });
+  assert.deepEqual(p.changedSince(e0), new Set(["inv-a", "inv-b"]), "two residents walked, one of them twice");
+  assert.deepEqual(p.changedSince(e0 + 1), new Set(["inv-b", "inv-a"]));
+  assert.deepEqual(p.changedSince(e0, e0 + 1), new Set(["inv-a"]), "a reader that stands at an older epoch is told only what came before it");
+  assert.equal(p.changedSince(e0 - 1), null, "before the rebuild: everyone");
+  assert.equal(p.changedSince(e0, p.epoch + 1), null, "an epoch that has not happened");
+
+  // A FIRST record moves its handle from the ground or the roll up among the walkers: the order changes, so everyone.
+  const e1 = p.epoch;
+  p.record({ handle: "inv-new", iso: "4" });
+  assert.equal(p.changedSince(e1), null, "a first record is a whole change");
+  assert.deepEqual(p.changedSince(p.epoch), new Set());
+
+  // The 60 s backstop, a store reload: a rebuild, so everyone.
+  const e2 = p.epoch;
+  p.record({ handle: "inv-a", iso: "5" });
+  assert.deepEqual(p.changedSince(e2), new Set(["inv-a"]));
+  ms += 61_000;
+  await p.departures();
+  assert.equal(p.changedSince(e2), null, "the backstop rebuilt the projection whole");
+  const e3 = p.epoch;
+  p.invalidate();
+  assert.equal(p.changedSince(e3), null, "an invalidate is a whole change");
+
+  // Further behind than it remembers: everyone.
+  await p.departures();
+  const e4 = p.epoch;
+  for (let i = 0; i < 600; i++) p.record({ handle: i % 2 ? "inv-a" : "inv-b", iso: String(10 + i) });
+  assert.equal(p.changedSince(e4), null, "600 walks behind is further than the projection remembers");
+  assert.deepEqual(p.changedSince(p.epoch - 3), new Set(["inv-a", "inv-b"]));
+});
+
+// ── the differential ─────────────────────────────────────────────────────────
+
+test("DIFFERENTIAL: after every step of a long sequence, the update answers what the whole rebuild and the whole filter answer", async (t) => {
+  if (needsClone(t)) return;
+  const N = 240;
+  const town = inventTown(N, SEED);
+  const mods = await engineModules();
+  const { walk, where } = mods;
+  const rnd = mulberry32(SEED ^ 0x5eed);
+  const clock = { ms: T0 };
+  const store = foundingActs(town, walk);
+  const state = { world: town.world, riders: new Set(), hullAt: () => HULL };
+  const rigOf = (delta) => createRig({ town, store, clock, state, delta, mods });
+  const off = rigOf(false), on = rigOf(true), lazy = rigOf(true);
+
+  const worker = new Worker(new URL("./helpers/placement-delta-worker.mjs", import.meta.url), { workerData: { n: N, seed: SEED, delta: true, hull: HULL } });
+  const waiting = new Map();
+  let ready;
+  const isReady = new Promise((resolve) => { ready = resolve; });
+  worker.on("message", (m) => { if (m.ready) return ready(); waiting.get(m.n)?.(m); waiting.delete(m.n); });
+  worker.on("error", (e) => { for (const w of waiting.values()) w({ error: String(e?.stack ?? e) }); });
+  await isReady;
+  const askWorker = (n, atMs, probes) => new Promise((resolve) => { waiting.set(n, resolve); worker.postMessage({ kind: "read", n, atMs, probes }); });
+
+  // What the record says now, kept by the test for choosing who walks and from where.
+  const governing = new Map(store.map((a) => [a.rec.handle, a.rec]));
+  let nextId = 5000;
+  const rowsNow = () => everyonePlaced({ world: state.world, departures: [...governing.values()], at: walk.fractionalCrossing(clock.ms), where, roll: town.roll });
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const kinds = {};
+  const count = (k) => { kinds[k] = (kinds[k] ?? 0) + 1; };
+
+  /** The walk door: the act into the record, the record into this thread's projections, the announcement to the worker. */
+  const walkOf = (actor, toward, opts = {}) => {
+    const here = rowsNow().find((r) => r.handle === actor) ?? { x: 0, y: 0 };
+    const m = movementOf(walk, actor, opts.from ?? { x: here.x, y: here.y }, toward, clock.ms, opts);
+    const rec = recordOfMovement(m);
+    const id = nextId++;
+    store.push({ id, rec });
+    governing.set(actor, rec);
+    for (const rig of [off, on, lazy]) rig.projection.record(rec, { actId: id });
+    worker.postMessage({ kind: "position", record: rec, actId: id });
+  };
+  const awayFrom = (p, metres) => {
+    const a = rnd() * 2 * Math.PI;
+    return { x: Math.round((p.x + Math.cos(a) * metres) * 10) / 10, y: Math.round((p.y + Math.sin(a) * metres) * 10) / 10 };
+  };
+  const walked = () => [...governing.keys()].filter((h) => h !== VESSEL_HANDLE);
+  const neverWalked = () => [...town.grounded, ...town.roll].filter((h) => !governing.has(h));
+
+  const steps = {
+    walk() { const who = pick(walked()); walkOf(who, inventedPoint(rnd, town.span)); },
+    hop() { const who = pick(walked()); const here = rowsNow().find((r) => r.handle === who); walkOf(who, awayFrom(here, 0.4 + rnd() * 5)); },
+    first() { const fresh = neverWalked(); if (fresh.length) walkOf(pick(fresh), inventedPoint(rnd, town.span)); },
+    redirect() {
+      const road = rowsNow().filter((r) => r.moving && r.handle !== VESSEL_HANDLE);
+      if (road.length) walkOf(pick(road).handle, inventedPoint(rnd, town.span));
+    },
+    boxed() { const who = pick(walked()); walkOf(who, inventedPoint(rnd, town.span), { within: { w: 20 + Math.floor(rnd() * 60), h: 12 + Math.floor(rnd() * 40) }, toMark: `inv/stop-${nextId}` }); },
+    paced() { const who = pick(walked()); walkOf(who, inventedPoint(rnd, town.span), { pace: 40 + Math.floor(rnd() * 400) }); },
+    two() { const [a, b] = [pick(walked()), pick(walked())]; walkOf(a, inventedPoint(rnd, town.span)); walkOf(b, awayFrom(rowsNow().find((r) => r.handle === b), 3)); },
+    twice() { const who = pick(walked()); walkOf(who, inventedPoint(rnd, town.span)); walkOf(who, inventedPoint(rnd, town.span)); },
+    stop() { const who = pick(walked()); const here = rowsNow().find((r) => r.handle === who); walkOf(who, { x: here.x, y: here.y }); },
+    // an ENTER: the resident is set down where the boat lies (a landing, world.mjs § setDown) and rides from now on
+    enter() {
+      const who = pick(walked().filter((h) => !state.riders.has(h)));
+      walkOf(who, { ...HULL }, { from: { ...HULL }, landed: { via: "inv/the-boat", why: "boarded" } });
+      state.riders = new Set([...state.riders, who]);
+      worker.postMessage({ kind: "riders", riders: [...state.riders] });
+    },
+    // an EXIT: set down ashore, and no longer carried
+    exit() {
+      if (!state.riders.size) return;
+      const who = pick([...state.riders]);
+      const ashore = inventedPoint(rnd, town.span);
+      state.riders = new Set([...state.riders].filter((h) => h !== who));
+      worker.postMessage({ kind: "riders", riders: [...state.riders] });
+      walkOf(who, ashore, { from: ashore, landed: { via: "inv/the-quay", why: "came ashore" } });
+    },
+    sails() { walkOf(VESSEL_HANDLE, inventedPoint(rnd, town.span), { pace: 30 }); },
+    // a writer no thread heard: the act is in the record, and only the departure head says so
+    foreign() {
+      const who = pick(walked());
+      const here = rowsNow().find((r) => r.handle === who);
+      const rec = recordOfMovement(movementOf(walk, who, { x: here.x, y: here.y }, inventedPoint(rnd, town.span), clock.ms));
+      const id = nextId++;
+      store.push({ id, rec });
+      governing.set(who, rec);
+      worker.postMessage({ kind: "store", id, rec });
+    },
+    reload() { for (const rig of [off, on, lazy]) rig.projection.invalidate(); worker.postMessage({ kind: "invalidate" }); },
+    // a SETTLEMENT: a new fold, one parcel somewhere else
+    settles() {
+      const parcels = state.world.parcels.slice();
+      const i = Math.floor(rnd() * parcels.length);
+      parcels[i] = { ...parcels[i], at: inventedPoint(rnd, town.span) };
+      state.world = { ...state.world, parcels };
+      worker.postMessage({ kind: "fold", parcels });
+    },
+    quiet() {},
+  };
+  const WEIGHTS = { walk: 22, hop: 16, first: 5, redirect: 10, boxed: 7, paced: 5, two: 8, twice: 3, stop: 4, enter: 3, exit: 3, sails: 2, foreign: 2, reload: 1, settles: 1, quiet: 8 };
+  const bag = Object.entries(WEIGHTS).flatMap(([k, w]) => Array(w).fill(k));
+  const tick = () => {
+    const r = rnd();
+    if (r < 0.10) return 0;                               // the same tick as the last read
+    if (r < 0.72) return 500 + Math.floor(rnd() * 9000);  // seconds
+    if (r < 0.90) return 15_000 + Math.floor(rnd() * 30_000);
+    if (r < 0.97) return 61_000 + Math.floor(rnd() * 120_000);   // past the projection's 60 s backstop
+    return 20 * 60_000 + Math.floor(rnd() * 20 * 60_000);        // long enough for most walks to arrive
+  };
+  const RADII = [0, 5, 32, 64, 64.5, 128, 200, 640, 2000];
+  const probesNow = () => {
+    const rows = rowsNow();
+    const someone = () => { const r = pick(rows); return { handle: r.handle, point: { x: r.x, y: r.y } }; };
+    const hidden = new Set(rows.filter(() => rnd() < 0.08).map((r) => r.handle));
+    const a = someone(), b = someone(), c = someone();
+    return [
+      { point: { x: 0, y: 0 }, radiusM: 64, fold: false },                       // the Origin, a cell's corner, as a witness stamp asks
+      { point: { x: 0, y: 0 }, radiusM: 500, fold: true },                       // presence's own radius, as the doors ask
+      { point: { x: 64, y: 64 }, radiusM: 64, fold: true },                      // a corner, a radius of exactly one cell
+      { point: { x: -64, y: 128 }, radiusM: 1, fold: true },
+      { point: { x: 63.9, y: -0.1 }, radiusM: 100, fold: true, limit: 3, exclude: [a.handle] },
+      { point: { ...HULL }, radiusM: 30, fold: true },                           // where the riders are carried
+      { point: { x: 10, y: -10 }, radiusM: 1e6, fold: true, limit: Infinity },   // wider than the town
+      { point: a.point, radiusM: pick(RADII), fold: false, exclude: [a.handle] },                        // the witness stamp's own shape
+      { point: b.point, radiusM: pick(RADII), fold: true, exclude: [b.handle], hide: hidden, limit: pick([1, 10, Infinity]) },
+      { point: { x: c.point.x + 64, y: c.point.y }, radiusM: 64, fold: true },   // a resident at exactly one cell's distance
+      { point: inventedPoint(rnd, town.span), radiusM: pick(RADII), fold: true, hide: hidden },
+    ];
+  };
+
+  let heardRows = 0, presentRows = 0, onRoad = 0, workerReads = 0, lazyReads = 0;
+  try {
+    for (let step = 0; step < STEPS; step++) {
+      clock.ms += tick();
+      const kind = step === 0 ? "quiet" : pick(bag);
+      steps[kind]();
+      count(kind);
+      const at = `seed ${SEED}, step ${step} (${kind}) at ${new Date(clock.ms).toISOString()}`;
+      const probes = probesNow();
+      const ask = { town, state, mods, atMs: clock.ms, probes };
+
+      const want = comparable(await answersOf(off, ask));
+      const truth = comparable(await truthOf({ ...ask, store, framesAt: off.framesAt }));
+      // TRUTH referees OFF: the kept placement, what the grid hears, presentNear and the framed rows
+      same({ walkers: want.walkers, heard: want.heard, framed: want.framed, present: want.present },
+        { walkers: truth.walkers, heard: truth.heard, framed: truth.framed, present: truth.present },
+        `${at}: the OFF path disagrees with placing everyone at the instant`);
+
+      const { cells: _offCells, ...wantShared } = want;
+      const got = comparable(await answersOf(on, ask));
+      const { cells: onCells, ...gotShared } = got;
+      same(gotShared, wantShared, `${at}: the update disagrees with the whole rebuild`);
+
+      // THE PLACEMENT'S OWN CELLS: what a placement made whole at this instant, asked the same questions, holds.
+      const fresh = rigOf(true);
+      const freshCells = comparable(await answersOf(fresh, ask)).cells;
+      same(onCells, freshCells, `${at}: the cells carried across walks are not the cells of a placement made whole`);
+      assert.ok(onCells.witness && onCells.doors, `${at}: the update's placement was never asked its cells`);
+      assert.equal(_offCells.witness, null, `${at}: the OFF path kept cells — it is not the whole filter`);
+
+      // A THREAD THAT DID NOT READ AT THE LAST STEP is held to everything but `grid_built`. A grid
+      // held across steps keeps a walker among the drifting until it is next asked, on either path
+      // (createPositionGrid § near settles them; that is how it was before POS-1523 too), so how the
+      // grid stands BEFORE it is asked depends on when its thread last asked. Once asked
+      // (`grid_asked`) it stands the same on every thread, and that is held.
+      const { grid_built: _gb, ...wantLater } = wantShared;
+      if (rnd() < 0.3 || step === STEPS - 1) {
+        lazyReads += 1;
+        const { cells: _c, grid_built: _lb, ...lazyShared } = comparable(await answersOf(lazy, ask));
+        same(lazyShared, wantLater, `${at}: a thread that reads now and then disagrees with the whole rebuild`);
+      }
+      if (rnd() < 0.45 || step === STEPS - 1) {
+        workerReads += 1;
+        const reply = await askWorker(step, clock.ms, probes);
+        assert.ok(!reply.error, `${at}: the worker thread threw: ${reply.error}`);
+        const { cells: _w, grid_built: _wb, ...workerShared } = reply.answers;
+        same(workerShared, wantLater, `${at}: the thread that heard the position message disagrees with the thread that made the walk`);
+        if (step === STEPS - 1) t.diagnostic(`worker thread: ${JSON.stringify(reply.tally)} grid ${JSON.stringify(reply.grid)}`);
+        if (step === STEPS - 1) assert.ok(reply.tally.carried > 10 && reply.grid.updated > 10, `the worker thread carried almost nothing: ${JSON.stringify(reply.tally)} ${JSON.stringify(reply.grid)}`);
+      }
+
+      heardRows += want.heard.reduce((n, h) => n + h.length, 0);
+      presentRows += want.present.reduce((n, p) => n + (p?.count ?? 0), 0);
+      onRoad += want.walkers.filter((r) => r.moving).length;
+    }
+  } finally {
+    await worker.terminate();
+  }
+
+  // The sequence did what its title says, or the equality above is about nothing.
+  const need = ["walk", "hop", "first", "redirect", "boxed", "two", "twice", "enter", "exit", "foreign", "reload", "settles"];
+  assert.deepEqual(need.filter((k) => !kinds[k]), [], `the sequence never took these steps: ${JSON.stringify(kinds)}`);
+  assert.ok(heardRows > 2000 && presentRows > 2000, `the probes found almost nobody (heard ${heardRows}, present ${presentRows})`);
+  assert.ok(onRoad > STEPS, `almost nobody was on the road (${onRoad} over ${STEPS} steps)`);
+  assert.ok(workerReads > 20 && lazyReads > 20, "the other threads were barely read");
+  const onTally = on.placement.tally(), lazyTally = lazy.placement.tally(), offTally = off.placement.tally();
+  t.diagnostic(`steps ${JSON.stringify(kinds)}`);
+  t.diagnostic(`OFF ${JSON.stringify(offTally)} grid ${JSON.stringify(off.keeper.census())}`);
+  t.diagnostic(`ON ${JSON.stringify(onTally)} grid ${JSON.stringify(on.keeper.census())}`);
+  t.diagnostic(`ON, reading now and then: ${JSON.stringify(lazyTally)} grid ${JSON.stringify(lazy.keeper.census())}`);
+  assert.equal(offTally.carried, 0, "the OFF path carried a placement: it is not today's path");
+  assert.equal(off.keeper.census().updated, 0, "the OFF path updated a grid: it is not today's path");
+  assert.equal(offTally.asked, 0, "the OFF path asked the cells: it is not the whole filter");
+  assert.ok(onTally.carried > STEPS / 2, `the update carried few placements (${onTally.carried}): the differential mostly compared two whole rebuilds`);
+  assert.ok(on.keeper.census().updated > STEPS / 5, `the grid was updated in place only ${on.keeper.census().updated} times`);
+  assert.ok(onTally.wholes > 20, "the update never placed everyone: the rebuilds that must stay whole were not exercised");
+  assert.ok(lazyTally.carried > 10, "the thread that reads now and then never carried several walks at once");
+});
+
+// ── what it saves, counted ───────────────────────────────────────────────────
+
+test("COUNTED: at 400 placed, a walk re-places the walker and those on the road, and a say examines the cells it can reach", async (t) => {
+  if (needsClone(t)) return;
+  const N = 400;
+  const town = inventTown(N, SEED + 7);
+  const mods = await engineModules();
+  const { walk, where, engine } = mods;
+  const rnd = mulberry32(SEED + 7);
+  // a day on: every founding walk has arrived, so nobody is on the road but those this test sends
+  const clock = { ms: T0 + 24 * 3600_000 };
+  const store = foundingActs(town, walk);
+  const state = { world: town.world, riders: new Set(), hullAt: () => HULL };
+  // The projection's 60 s backstop is held off here (it rebuilds whole, on both paths, and is counted
+  // in the differential): this counts what a WALK costs.
+  const off = createRig({ town, store, clock, state, delta: false, mods, maxAgeMs: Infinity });
+  const on = createRig({ town, store, clock, state, delta: true, mods, maxAgeMs: Infinity });
+  const governing = new Map(store.map((a) => [a.rec.handle, a.rec]));
+  let nextId = 9000;
+
+  /** A say's witness read, as the doors hand presence the fold: `presentNear` at earshot from where the speaker stands. */
+  const say = async (rig, speaker) => {
+    const snap = await rig.projection.snapshot();
+    return presentNear(speaker.point, {
+      radiusM: 64, exclude: [speaker.handle], atMs: clock.ms, walk, engine, where, world: state.world, roll: [],
+      projected: snap, placed: rig.placedAt("presence", snap.epoch),
+    });
+  };
+  const everyone = () => everyonePlaced({ world: state.world, departures: [...governing.values()], at: walk.fractionalCrossing(clock.ms), where });
+  assert.equal(everyone().length, N - town.roll.length, "the town the say reads: everyone with ground or a walk");
+  const placedN = everyone().length;
+
+  // warm both: the town is placed once
+  const first = everyone()[0];
+  await say(off, { handle: first.handle, point: { x: first.x, y: first.y } });
+  await say(on, { handle: first.handle, point: { x: first.x, y: first.y } });
+
+  const WALKS = 60;
+  const per = { off: { placed: [], handed: [] }, on: { placed: [], handed: [], examined: [] } };
+  let witnesses = 0;
+  for (let i = 0; i < WALKS; i++) {
+    clock.ms += 3000;
+    const rows = everyone();
+    const who = rows[Math.floor(rnd() * rows.length)];
+    if (!governing.has(who.handle)) { i -= 1; continue; }   // a first record is a whole change; counted in the differential, not here
+    const toward = { x: Math.round((who.x + 1 + rnd()) * 10) / 10, y: who.y };   // a metre or two: on the road for a few seconds
+    const rec = recordOfMovement(movementOf(walk, who.handle, { x: who.x, y: who.y }, toward, clock.ms));
+    const id = nextId++;
+    store.push({ id, rec });
+    governing.set(who.handle, rec);
+    for (const rig of [off, on]) rig.projection.record(rec, { actId: id });
+    const speaker = { handle: who.handle, point: { x: who.x, y: who.y } };
+    const answers = {};
+    for (const [name, rig] of [["off", off], ["on", on]]) {
+      const before = { ...rig.counts }, tallyBefore = rig.placement.tally();
+      answers[name] = await say(rig, speaker);
+      per[name].placed.push(rig.counts.placed - before.placed);
+      per[name].handed.push(rig.counts.handed - before.handed);
+      if (name === "on") per.on.examined.push(rig.placement.tally().examined - tallyBefore.examined);
+    }
+    assert.deepEqual(answers.on, answers.off, `walk ${i}: the two paths disagree`);
+    witnesses += answers.off.count;
+  }
+  const mean = (xs) => Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10;
+  const max = (xs) => Math.max(...xs);
+  t.diagnostic(`placed residents ${placedN}; ${WALKS} walks, each followed by one say at 64 m; witnesses found ${witnesses}`);
+  t.diagnostic(`rows re-placed per walk-then-say: before ${mean(per.off.placed)} (max ${max(per.off.placed)}), after ${mean(per.on.placed)} (max ${max(per.on.placed)})`);
+  t.diagnostic(`rows handed to presentNear's filter: before ${mean(per.off.handed)}, after ${mean(per.on.handed)} (max ${max(per.on.handed)})`);
+  t.diagnostic(`rows the cells looked at per presentNear: ${mean(per.on.examined)} (max ${max(per.on.examined)})`);
+  assert.ok(witnesses > 30, "the says found almost nobody: the count is of an empty room");
+  assert.ok(per.off.placed.every((n) => n === placedN), `before: every walk placed all ${placedN} again`);
+  assert.ok(per.off.handed.every((n) => n === placedN), `before: the filter read all ${placedN} rows per say`);
+  assert.ok(max(per.on.placed) <= 4, `after: a walk re-placed ${max(per.on.placed)} rows — more than the walker and the few still on the road`);
+  assert.ok(per.on.placed.every((n) => n >= 1), "after: a walk that re-placed nobody did not re-place the walker");
+  assert.ok(max(per.on.examined) < placedN / 4, `after: a say's cells looked at ${max(per.on.examined)} of ${placedN} rows`);
+  assert.equal(on.placement.tally().wholes, 1, "after: the town was placed whole once, at the start");
+});
+
+// ── the placement alone: the rules that send it back to placing everyone ─────
+
+test("CARRIED OR WHOLE: a placement is carried across a walk only when the walk changed one row and the clock did not run back", () => {
+  const town = { a: { x: 0, y: 0, moving: false }, b: { x: 100, y: 0, moving: false }, c: { x: 200, y: 0, moving: false } };
+  const asked = [];
+  const kept = createPlacement({ delta: () => true });
+  const q = (epoch, at, changed, roster = Object.keys(town)) => ({
+    key: `t|${epoch}`, base: "t", epoch, at, changed: () => changed,
+    place: (only, when) => {
+      asked.push(only ? [...only].sort() : null);
+      return roster.filter((h) => !only || only.has(h)).map((h) => ({ handle: h, ...town[h], placed_at: town[h].moving ? when : undefined }));
+    },
+  });
+  const rows = (...args) => kept.rows(q(...args)).map((r) => `${r.handle}@${r.x}`);
+
+  assert.deepEqual(rows(1, 10, null), ["a@0", "b@100", "c@200"]);
+  assert.deepEqual(asked, [null], "the first answer places everyone");
+
+  town.b = { x: 150, y: 0, moving: false };
+  assert.deepEqual(rows(2, 11, new Set(["b"])), ["a@0", "b@150", "c@200"]);
+  assert.deepEqual(asked.at(-1), ["b"], "a walk by b places b alone");
+
+  town.c = { x: 250, y: 0, moving: true };
+  assert.deepEqual(rows(3, 12, new Set(["c"])), ["a@0", "b@150", "c@250"]);
+  town.a = { x: 5, y: 0, moving: false };
+  assert.deepEqual(rows(4, 13, new Set(["a"])), ["a@5", "b@150", "c@250"]);
+  assert.deepEqual(asked.at(-1), ["a", "c"], "the next walk places its walker and the one still on the road");
+
+  // `changed` cannot say (a rebuild, a first record): everyone
+  assert.deepEqual(rows(5, 14, null), ["a@5", "b@150", "c@250"]);
+  assert.equal(asked.at(-1), null, "no answer to who moved places everyone");
+
+  // a mover the kept placement does not hold: the roster changed, so everyone
+  town.d = { x: 300, y: 0, moving: false };
+  assert.deepEqual(kept.rows(q(6, 15, new Set(["d"]), ["a", "b", "c", "d"])).map((r) => r.handle), ["a", "b", "c", "d"]);
+  assert.equal(asked.at(-1), null, "a mover who was not in the placement places everyone");
+
+  // c arrives at 16 and is put to rest then; a question asked at an EARLIER instant under a new epoch is not carried
+  town.c = { x: 260, y: 0, moving: false };
+  kept.rows(q(6, 16, null, ["a", "b", "c", "d"]));
+  town.a = { x: 9, y: 0, moving: false };
+  kept.rows(q(7, 15.5, new Set(["a"]), ["a", "b", "c", "d"]));
+  assert.equal(asked.at(-1), null, "a clock that ran back places everyone");
+  kept.rows(q(8, 16, new Set(["a"]), ["a", "b", "c", "d"]));
+  assert.deepEqual(asked.at(-1), ["a"], "and at the instant it was put to rest, or later, the walker alone");
+
+  // another base (a new fold, another roster) never borrows this one's rows
+  kept.rows({ ...q(9, 17, new Set(["a"]), ["a", "b", "c", "d"]), key: "u|9", base: "u" });
+  assert.equal(asked.at(-1), null, "a placement under another base places everyone");
+  assert.equal(kept.tally().carried, 4);
+});
+
+// ── the office's own wiring ──────────────────────────────────────────────────
+//
+// The differential above wires the placement and the grid the way `world.mjs` does, which proves the
+// parts and not the door. This drives the door: the office's own `positionProjection`, its
+// `recordMoved` (the one call the walk door makes), and the reads behind `/world/walkers`,
+// `/world/present`, a creature's ring, a say's listeners and a say's witness stamp, once with
+// WORLD_PLACEMENT_DELTA=0 and once without it, and holds every answer equal.
+//
+// No store: the projection is born from the world clone's frozen ledger, as the DOOR test in
+// position-projection.test.mjs reads it, and the walks recorded on top are by invented residents. A
+// red names the path that differs and prints no row.
+
+test("WIRED: the office's own doors answer the same with the delta on as off, and with it on the walks were carried", async (t) => {
+  if (needsClone(t)) return;
+  for (const k of ["WORLD_MOVEMENT_V2", "WORLD2_PG", "WORLD2_PG_URL"]) delete process.env[k];
+  const world = await import("../src/world.mjs");
+  const { walk } = await engineModules();
+  const ROLL = ["inv-porch-sitter"];
+  const START = Date.parse("2026-12-01T12:00:00.000Z");
+
+  const run = async (mode) => {
+    if (mode == null) delete process.env.WORLD_PLACEMENT_DELTA; else process.env.WORLD_PLACEMENT_DELTA = mode;
+    mock.timers.setTime(START);
+    process.env.WORLD_POSITIONS = "1";
+    world.positionProjection.invalidate();
+    const censusBefore = world.placementCensus();
+    const out = [];
+    const read = async (label) => {
+      const walkers = await world.worldWalkers(WORLD_CLONE, null, { roll: ROLL });
+      const a = walkers.walkers.find((w) => w.handle === "inv-walker-a");
+      const point = a ? { x: a.x, y: a.y } : { x: 6, y: 4 };
+      out.push({
+        label, walkers,
+        present: await world.worldPresent({ x: point.x, y: point.y, radius_m: 300 }, { roll: ROLL }),
+        everyone: await world.worldPresent({}, { roll: ROLL }),
+        around: await world.presentAround(point, 250),
+        listeners: await world.projectedNearby(point),
+        witness: await world.witnessStampAt("inv-walker-b", point),
+      });
+    };
+    const walkBy = (actor, from, toward, afterMs) => {
+      mock.timers.setTime(START + afterMs);
+      world.recordMoved(movementOf(walk, actor, from, toward, Date.now()), null);
+    };
+    await read("at the start");
+    walkBy("inv-walker-a", { x: 6, y: 4 }, { x: 140, y: -60 }, 3000);     // a first record: everyone
+    await read("a sets off");
+    walkBy("inv-walker-a", { x: 7, y: 3.6 }, { x: -90, y: 70 }, 6000);    // a walk begun mid-walk: the walker alone
+    await read("a turns");
+    mock.timers.setTime(START + 8000);
+    await read("two seconds on");
+    walkBy("inv-walker-b", { x: -20, y: 12 }, { x: -21, y: 12 }, 11000);  // b's first record: everyone
+    await read("b sets off");
+    walkBy("inv-walker-b", { x: -21, y: 12 }, { x: -20.5, y: 12.5 }, 14000);
+    await read("b hops");
+    mock.timers.setTime(START + 24000);
+    await read("b has arrived");
+    walkBy("inv-walker-a", { x: 0, y: 8 }, { x: 0, y: 8 }, 27000);        // a stops where they stand
+    await read("a stops");
+    const censusAfter = world.placementCensus();
+    return {
+      out,
+      carried: censusAfter.placement.carried - censusBefore.placement.carried,
+      asked: censusAfter.placement.asked - censusBefore.placement.asked,
+      wholes: censusAfter.placement.wholes - censusBefore.placement.wholes,
+      updated: censusAfter.grid.updated - censusBefore.grid.updated,
+      built: censusAfter.grid.built - censusBefore.grid.built,
+    };
+  };
+
+  mock.timers.enable({ apis: ["Date"], now: START });
+  try {
+    const off = await run("0");
+    const on = await run(null);
+    t.diagnostic(`OFF carried ${off.carried}, placed whole ${off.wholes}, cells asked ${off.asked}, grid built ${off.built} updated ${off.updated}`);
+    t.diagnostic(`ON  carried ${on.carried}, placed whole ${on.wholes}, cells asked ${on.asked}, grid built ${on.built} updated ${on.updated}`);
+    const first = off.out[0], turned = off.out[2];
+    assert.ok(first.walkers.walkers.length > 20, "the walkers door answered almost nobody: the comparison is vacuous");
+    assert.ok(first.present?.count > 0 && first.around?.count > 0 && first.everyone?.count > 20, "the presence doors answered almost nobody: the comparison is vacuous");
+    assert.ok(Array.isArray(first.listeners), "the listeners hook did not answer: the hearing grid was not read");
+    assert.equal(turned.witness?.witnesses?.source === "unread", false, "the witness stamp could not see: it did not read presence");
+    assert.ok(turned.walkers.walkers.find((w) => w.handle === "inv-walker-a")?.moving, "the walker is not on the road after their walk");
+    assert.ok(!isDeepStrictEqual(off.out[1].walkers, turned.walkers), "the second walk changed nothing the walkers door says");
+    assert.ok(isDeepStrictEqual(on.out, off.out), `the doors disagree: ${firstDifference(on.out, off.out)}`);
+    assert.equal(off.carried, 0, "with WORLD_PLACEMENT_DELTA=0 a placement was carried");
+    assert.equal(off.updated, 0, "with WORLD_PLACEMENT_DELTA=0 the grid was updated in place");
+    assert.equal(off.asked, 0, "with WORLD_PLACEMENT_DELTA=0 the cells were asked");
+    assert.ok(on.carried >= 3, `the office carried ${on.carried} placements across three repeat walks: the door does not reach the update`);
+    assert.ok(on.updated >= 3, `the office updated its grid ${on.updated} times across three repeat walks: the door does not reach the update`);
+    assert.ok(on.asked > 0, "the office's presence reads never asked the cells");
+    assert.ok(on.wholes < off.wholes, `the update placed everyone as often as the rebuild (${on.wholes} against ${off.wholes})`);
+  } finally {
+    mock.timers.reset();
+    delete process.env.WORLD_POSITIONS;
+    delete process.env.WORLD_PLACEMENT_DELTA;
+    world.positionProjection.invalidate();
+  }
+});

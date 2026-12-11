@@ -93,7 +93,7 @@ read, or a departure from outside that commits under an id already passed.
 | `households.mjs` | `cache` | mtimes of the stamp ledger, households.json, github-ids.json |
 | `world2-fold.mjs` | `cache` | the store fingerprint |
 | `world.mjs` | `_worlds` | ref + sha |
-| `world.mjs` | `_grid` | the projection's epoch (so it follows the MESSAGE row) |
+| `world.mjs` | `_grid`, `keptPlacement` | the projection's epoch (so they follow the MESSAGE row). Since POS-1523 a recorded walk updates each in place for who moved (`position-projection.mjs § changedSince`); a rebuild, a first record, a new fold or a change in who rides still makes them whole. `WORLD_PLACEMENT_DELTA=0` makes every epoch whole, as before |
 | `world.mjs` | `_grounds`, `_byIds`; `world-movement.mjs` `_services`, `_hasVehicle` | WeakMaps on a world object |
 | `world-stance.mjs` | `TEACH_CACHE`, `PHOTO_CACHE` | path, then the file's size and mtime |
 | `household-posts.mjs` | `backingCache` (the ideas' backing, POS-293) | the town clone's path, then the stamp ledger's mtime and size |

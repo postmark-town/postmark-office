@@ -92,7 +92,7 @@ import { byBand, presenceEnabled, presentNear, near as presenceNear, everyone as
 import { MEDIA_BASE, mediaUrlOk, mediaHeldRefusal } from "./media.mjs"; // the mark door's image allowlist: only the town's own media hangs on marks, and only what the ledger holds (POS-738)
 import { imageFormat, MEDIA_FORMATS } from "./edit.mjs"; // the bytes decide the type, never the filename (with_image, below)
 import { everyonePlaced, withFrames } from "./positions.mjs"; // where is everyone: walk records ∪ parcel households, one derivation — plus Stage D's frame overlay
-import { createPlacement, createPositionGrid, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
+import { createGridKeeper, createPlacement, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
 import { announce, onAnnounce } from "./read-workers.mjs"; // POS-266: the workers learn what a walk moved
 import { boardAt, pinSnapshot, pinsAt, publicPin } from "./event-pins.mjs"; // POS-281: the pinned board reads the calendar
 import { ORIGIN, NO_GROUND_NEIGHBOURHOOD, isGroundlessDefault, groundlessStandpoint } from "./groundless.mjs"; // where a resident with no ground stands: the Origin, said once (#2900)
@@ -899,11 +899,12 @@ export async function projectedHeardFrom(voice, t, room = null) {
 
 // ── near(point, radius), over the projection ─────────────────────────────────
 //
-// The grid is rebuilt whenever what it was built from moves: a recorded walk
-// (the projection's epoch), a new fold (the world's sha), or a change in who
-// rides (the rider frames' handles). Each is a pure recompute over the
-// projection's hundred-odd rows; none reads the record.
-let _grid = null;   // { key, grid }
+// The grid follows whatever it was built from: a recorded walk (the
+// projection's epoch) updates it for who moved (POS-1523), and a new fold (the
+// world's sha), a change in who rides (the rider frames' handles) or a rebuilt
+// projection rebuilds it whole. Each is a recompute over the projection's
+// rows; none reads the record.
+const _grid = createGridKeeper();   // the one grid held, and what it stands at (position-projection.mjs § createGridKeeper)
 
 /**
  * Presence's rows, from the projection: the vessel is a mark that moves and is
@@ -930,9 +931,11 @@ async function projectedPresenceRows(atMs) {
     const want = new Set(handles);
     return rows.filter((r) => want.has(r.handle));
   };
-  const key = `${positionProjection.epoch}|${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
-  if (_grid?.key !== key) _grid = { key, grid: await createPositionGrid({ rowsFor, frames }).build(atMs) };
-  return { grid: _grid.grid, rowsFor };
+  // POS-1523: a recorded walk updates the held grid for who moved; a new fold, a change in who rides and anything else builds it whole
+  const epoch = positionProjection.epoch;
+  const base = `${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
+  const grid = await _grid.at({ base, epoch, changed: (from) => positionProjection.changedSince(from, epoch), rowsFor, frames, atMs });
+  return { grid, rowsFor };
 }
 
 /** Everyone within `radiusM` of a point, nearest first — the projection's `near`. */
@@ -987,12 +990,24 @@ const worldIdOf = (w) => (!w ? "no-fold" : w._raw?.sha ?? `fold-${objectIdOf(w)}
 
 /** An `everyonePlaced` whose answer is kept for this epoch. `tag` names which departures the caller passes. */
 function placedAt(tag, epoch) {
-  return (args) => keptPlacement.rows({
-    key: `${tag}|${epoch}|${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}`,
-    at: args.at,
-    place: (only, at) => everyonePlaced({ ...args, at, only }),
-  });
+  // POS-1523: `base` is the key without the epoch, and `changed` who walked since an earlier one, so a walk re-places the walker alone
+  const asked = (args) => {
+    const rest = `${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}`;
+    return {
+      key: `${tag}|${epoch}|${rest}`, base: `${tag}|${rest}`, epoch,
+      changed: (from) => positionProjection.changedSince(from, epoch),
+      at: args.at,
+      place: (only, at) => everyonePlaced({ ...args, at, only }),
+    };
+  };
+  const placed = (args) => keptPlacement.rows(asked(args));
+  /** Who of those rows stands within `radiusM` of `point`, asked of the placement's cells; null when it answers by rows alone. */
+  placed.near = (args, point, radiusM, apart = null) => keptPlacement.near(asked(args), point, radiusM, apart);
+  return placed;
 }
+
+/** For a test and the operator (POS-1523): how the kept placement and the held grid have been answering on this thread. */
+export const placementCensus = () => ({ placement: keptPlacement.tally(), grid: _grid.census() });
 
 /**
  * What a presence read is handed when this office keeps positions: the
