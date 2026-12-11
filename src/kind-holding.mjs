@@ -231,7 +231,7 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
     throw bounce(422, "capacity and open belong to a holder", "add holder: true, or leave them off: a thing holds nothing unless its maker says so");
   if (out.accepts !== undefined && !law.holder)
     throw bounce(422, "accepts belongs to a holder", "add holder: true, or leave it off: a thing holds nothing unless its maker says so");
-  return out;
+  return wordsOf(out);
 }
 
 /**
