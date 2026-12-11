@@ -45,13 +45,14 @@ import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CL
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
 import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
-import { amendmentLossAnswer, journalLoss } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
+import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
 import { harborWritesOpen, HARBOR_BOUNCE } from "./harbor-gate.mjs"; // POS-739: a harbor household walks as its berth, no other way
 import { classNodeNameOf, isSited, kindFieldOf, lineageOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class and standing, in both forms (LOGOS v2, O1)
+import { versionWords } from "./amend-carry.mjs"; // the version a leave answers with (postmark#5105, #1354)
 import { classNames, classRoster, classDials, classExtendsOf, classProperty, classOwnProperties, departurePace, freeCellIn } from "./world-classes.mjs";
 import { carriedProperties } from "./event-sparks.mjs"; // POS-1035: WLD-173's office half — properties carried by name
 // The classes whose fields this door picks by hand (the bounty's ask, a chest's contents, a candy's label, a thing's holding word):
@@ -4754,6 +4755,46 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const priorCanon = canon.byId.get(id) ?? null;
     const exists = Boolean(priorLive || priorCanon);
     const amending = exists && clean.amend === true;
+    // CARRY (postmark#5105; Darko 2026-12-02, Carry; the clear shape, POS-1322): an amend keeps
+    // EVERY authored field it does not send, read from ONE earlier version (the maker's own newest waiting declaration,
+    // else the published record), and removes a field only when `clear` names it. An earlier version that cannot be
+    // read refuses here, before anything is judged or written: applied anyway, the amend would be the whole-mark
+    // replace this ruling ended. The read is the authored record POS-1284 reads, and the loss below reuses it.
+    let amendRead = null;
+    let carryEarlier = null;
+    let carriedWords = {};
+    if (amending) {
+      try { amendRead = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { amendRead = null; }
+      const { carryAmendment, earlierVersion, foldedRecord, keptAnswer, DOOR_PROTECTED, classOfRecord } = await import("./amend-carry.mjs");
+      // The authored read first (the maker's newest waiting declaration, else the published row). A published mark the
+      // store holds no standing row for (canon from the clone with no row yet; POS-1284's "absent standing row") is read
+      // from the published fold instead, which IS the mark as it stands: refusing it would leave the mark un-amendable,
+      // and the fold's own plumbing never carries (amend-carry.mjs § foldedRecord). Only nothing readable at all refuses.
+      const earlier = earlierVersion(amendRead, { hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) })
+        ?? (amendRead && !priorLive && !amendRead.settled && priorCanon ? foldedRecord(priorCanon) : null);
+      carryEarlier = earlier;
+      // a class change drops only the OLD class's own properties (amend-carry.mjs § carryAmendment), read from the law
+      const declaredBy = (c, k) => c != null && classProperty(String(c), k) != null;
+      const carried = carryAmendment({ sent: clean, earlier, clear: clean.clear, protectedKeys: DOOR_PROTECTED, declaredBy });
+      if (carried.refusal) {
+        const { code, defect, hint, ...more } = carried.refusal;
+        throw Object.assign(bounce(code, defect, hint), more); // a stale if_version also names current_version
+      }
+      for (const k of Object.keys(clean)) delete clean[k];
+      Object.assign(clean, carried.declaration);
+      carriedWords = keptAnswer(carried.kept);
+      // the rules a whole declaration answers to, judged on the KEPT record now that the earlier words are in it:
+      // the holder rule (kind-holding.mjs § holderRecordRefusal) and a notice's grammar (amend-carry.mjs § bountyRefusal)
+      { const kh = await import("./kind-holding.mjs");
+        const r = kh.holderRecordRefusal({ record: clean, klass: classOfRecord(clean), classProperty, extendsOf: classExtendsOf() })
+          ?? (await import("./amend-carry.mjs")).bountyRefusal(clean);
+        if (r) throw bounce(r.code, r.defect, r.hint); }
+    } else if (clean.clear !== undefined && clean.amend !== true) {
+      throw bounce(422, "clear is for an amend", "clear removes a field from a mark you are amending: send it with amend: true, or leave it off");
+    } else if (clean.if_version !== undefined && clean.amend !== true) {
+      throw bounce(422, "if_version is for an amend", "it names the version of a mark you are amending: send it with amend: true, or leave it off");
+    }
+    if (clean.if_version !== undefined) delete clean.if_version; // request metadata, never authored (#1354)
 
     // ── slug collision, as a lookup ──────────────────────────────────────────
     if (exists && !amending)
@@ -4968,18 +5009,20 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
     const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
-    // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn") ──
-    // An amendment replaces the whole mark, so an authored field the declaration leaves out is deleted when it
-    // publishes. The door still accepts the change; the preview and the written answer both NAME the fields,
+    // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn"), UNDER CARRY (postmark#5105) ──
+    // Carry (above) has already kept every field the amend does not send, so what is named here is what it cleared
+    // on purpose and the place and shape it did not send again. The preview and the written answer both NAME them,
     // from ONE list computed here, before the fork, against the actual declaration that will be persisted. The
-    // before-record is the authored one (the settled `marks` row and the author's own live claim, with body),
-    // never `priorLive`/`priorCanon`, which are folded rows. Not read is `null`, never an empty list, and it
-    // refuses nothing: this read informs a sentence, it does not guard the write.
+    // before-record is the authored one (the settled `marks` row and the author's own live claims, with body),
+    // never `priorLive`/`priorCanon`, which are folded rows (but for a published mark with no row, read from the fold).
     let lossWords = {};
     if (amending) {
-      let read = null;
-      try { read = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { read = null; }
-      lossWords = amendmentLossAnswer(journalLoss({ read, hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) }, declaration));
+      // The same authored read the carry above was taken from (postmark#5105): under Carry the only fields a change
+      // deletes are the ones it cleared on purpose, and `fields_kept` beside them says what stayed.
+      // A published mark read from the fold (no store row) is compared against that same fold record, never "unread".
+      const lost = journalLoss({ read: amendRead, hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) }, declaration)
+        ?? (carryEarlier ? lossOf([carryEarlier], declaration) : null);
+      lossWords = { ...amendmentLossAnswer(lost), ...carriedWords };
     }
     // WHERE IT NESTS, asked ONCE, for the preview and the write alike (POS-413).
     // The write used to echo `parent_id`, which a sited or parcel mark never
@@ -5094,6 +5137,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // — its act rides the claim until a stake releases it — and answering
       // "acts" for one would name a table that does not hold it.
       seq: row.actId, crossing: row.crossing, log: row.record ?? "acts",
+      ...versionWords(declaration), // the version an amend may name as if_version (POS-1322, #1354)
       witnesses: row.witnesses ? JSON.parse(row.witnesses) : null,
       // POS-441: what this move will carry, and what of other households' stays.
       ...(carries ? { carries } : {}),
@@ -5456,7 +5500,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       const [{ callKinds }, { liveUnitDeps }] = await Promise.all([import("./world-kinds.mjs"), import("./world-units.mjs")]);
       return callKinds("make", { to: payload.to, made, ...(payload.preview === true ? { preview: true } : {}) }, key, actor, await liveUnitDeps());
     }
-    const own = ["slot", "value", "parent_id", "class", "consent", "placed_by", "preview", "amend"].filter((k) => payload[k] !== undefined);
+    const own = ["slot", "value", "parent_id", "class", "consent", "placed_by", "preview", "amend", "clear", "if_version"].filter((k) => payload[k] !== undefined);
     if (own.length) throw bounce(422, `a count made into a holder carries no ${own.join(", ")}`,
       "with kind and count, leave-mark makes that many alike, held, with nothing of their own. To make ONE thing of your own into hands or a holder, send slug and body: leave-mark { slug, body, kind?, to }. To leave a mark on the ground, leave to: off. Nothing was made.");
     const [{ callKinds }, { liveUnitDeps }] = await Promise.all([import("./world-kinds.mjs"), import("./world-units.mjs")]);
@@ -5752,7 +5796,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   if (klass === "chest" && payload.accepts !== undefined)
     throw bounce(422, "accepts belongs to a thing", "a chest's holding is its own fields (capacity, welcome, portable); a lock that keeps an accepts list is a thing with holder: true. Nothing was made.");
   const holderFields = klass === "chest" ? null
-    : (await import("./kind-holding.mjs")).holderWordOf({ payload, klass, classProperty, extendsOf: classExtendsOf() });
+    : (await import("./kind-holding.mjs")).holderWordOf({ payload, klass, classProperty, extendsOf: classExtendsOf(), amending: payload.amend === true });
   // A CLASS'S OWN PROPERTIES, BY NAME (POS-1035, WLD-173's office half; event-sparks.mjs § carriedProperties). Only a class whose
   // fields this door does not pick by hand carries them; a name the class does not declare in the law is refused, never written.
   let carried = {};
@@ -5767,10 +5811,14 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
 
   if (klass === "bounty") {
     if (kind !== "sited") throw bounce(422, "a bounty notice is a sited mark", "pin it to the board: a small sited mark within the Bounty Board's ground at the Town Centre");
+    // AN AMEND KEEPS WHAT IT DOES NOT SEND (Carry, postmark#5105; #1354's first read): its ask, reward and status are
+    // judged here only when sent, and the notice as it will stand is judged whole after the carry
+    // (amend-carry.mjs § bountyRefusal), so a body-only amend of a notice is not refused for fields it keeps.
+    const amendingNotice = payload.amend === true;
     if (ask !== undefined && typeof ask !== "string")
       throw bounce(422, "an ask is a sentence", `got ${Array.isArray(ask) ? "an array" : typeof ask} — pass the claim as one string`);
     const askText = String(ask ?? "").trim();
-    if (!askText) throw bounce(422, "a bounty needs an ask", "one claim, ≤150 characters — what you want done");
+    if (!askText && !(amendingNotice && ask === undefined)) throw bounce(422, "a bounty needs an ask", "one claim, ≤150 characters — what you want done");
     if (/[\r\n]/.test(askText)) throw bounce(422, "an ask is one line", "one claim — no line breaks; extra context goes in the body");
     // `#` starts a comment in the record grammar (the clone's parseRecord strips
     // from the first `#`), so an ask carrying one would be silently truncated in
@@ -5779,7 +5827,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     const askLength = [...askText].length;
     if (askLength > 150) throw bounce(422, `ask is ${askLength} chars; the cap is 150`, "one claim is the law — the bounty class's own dial");
     const r = Number(reward);
-    if (reward === undefined || reward === null || typeof reward === "boolean" || String(reward).trim() === "" || !Number.isInteger(r) || r < 1)
+    if (!(amendingNotice && reward === undefined) && (reward === undefined || reward === null || typeof reward === "boolean" || String(reward).trim() === "" || !Number.isInteger(r) || r < 1))
       throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal`);
     const s = status === undefined ? "open" : String(status).trim();
     if (s !== "open" && s !== "done") throw bounce(422, `status is open or done — got "${s}"`, "a done notice stays on the board, struck through");
@@ -5846,7 +5894,11 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // permanent canon for the first class that carries no ask.
   const classFields = klass === undefined ? {}
     : klass === "bounty"
-      ? { class: klass, ask: String(ask).trim(), reward: Number(reward), status: status === undefined ? "open" : String(status).trim() }
+      ? (payload.amend === true
+        // an amend writes only what it sends: an unsent status is KEPT, never defaulted back to open (#1354)
+        ? { class: klass, ...(ask !== undefined ? { ask: String(ask).trim() } : {}), ...(reward !== undefined ? { reward: Number(reward) } : {}),
+          ...(status !== undefined ? { status: String(status).trim() } : {}) }
+        : { class: klass, ask: String(ask).trim(), reward: Number(reward), status: status === undefined ? "open" : String(status).trim() })
       : klass === "chest" ? { class: klass, ...chestFields }
         // only a proved candy reaches here (§ A CANDY ON THE GROUND), and each field is written only when
         // sent: String(undefined) once wrote the text "undefined" into four claims and their acts (POS-692)
@@ -5874,6 +5926,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   const { class: _spelled, ...ownFields } = classFields;
   const clean = { slug, kind: newForm ? String(klass) : kind, at, extent, points, body: String(body).trim(), slot, value, parent_id, by, household, date: new Date().toISOString(),
     ...(newForm ? ownFields : classFields), ...(image !== undefined ? { image } : {}), ...(payload.amend === true ? { amend: true } : {}),
+    // CARRY's clear list (postmark#5105, POS-1322): transport, judged and stripped by journalLeaveMark, never written
+    ...(payload.clear !== undefined ? { clear: payload.clear } : {}),
+    ...(payload.if_version !== undefined ? { if_version: payload.if_version } : {}),
     ...(payload.preview === true ? { preview: true } : {}),
     ...(setDown ? { _set_down: setDown } : {}),
     ...(onBehalf ? { [PLACED_BY_KEY]: onBehalf.placer, [CONSENT_KEY]: onBehalf.consent } : {}),
@@ -5943,7 +5998,13 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {
-      result = await actSpan("m_draft", () => draftWrite(worldClone, exec, JSON.stringify(clean), household, `${by}/${slug}`)); // POS-1221
+      // THE GIT WRITER'S LAW, handed over (postmark#5105, #1354's first read): that child reads no class law, so the
+      // holder rule it must judge on the KEPT record comes with the declaration: the class's own holder word and
+      // whether the class is a thing's. Underscored, so it is never written (mark-record.mjs § authoredFields).
+      const holderLaw = klass != null && payload.amend === true
+        ? { _holder_law: { thing: lineageOf(String(klass), classExtendsOf()).includes("thing"), holder: classProperty(String(klass), "holder") ?? null } }
+        : {};
+      result = await actSpan("m_draft", () => draftWrite(worldClone, exec, JSON.stringify({ ...clean, ...holderLaw }), household, `${by}/${slug}`)); // POS-1221
     } catch (e) {
       if (lockTimedOut(e)) throw bounce(LOCK_BUSY.code, LOCK_BUSY.defect, LOCK_BUSY.hint);
       throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); // its stderr goes to the log (POS-578)
@@ -7746,7 +7807,9 @@ export const WORLD_TOOLS = [
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
-      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next crossing. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name." },
+      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry): send only what changes — new words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next crossing. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name." },
+      clear: { type: "array", items: { type: "string" }, description: "with amend: true only: the fields this amend REMOVES on purpose, one name each, e.g. [\"image\"] or [\"properties.event\"] (a class's properties are the mark's own fields). A cleared field falls back to its class's default and is named in fields_dropped. A mark's identity, body, place and shape, and a door's entry, into, lands_at and requires, cannot be cleared; naming a field you also send is refused. Everything you neither send nor clear is kept." },
+      if_version: { type: "string", description: "with amend: true only, and only if you want it: the declaration_version an earlier answer gave you. The amend is refused, and nothing is written, if the mark has changed since that version; leave it off to apply your change to the mark as it stands." },
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word
       holder: { type: "boolean", description: "a thing only: whether it holds other things (sovereign on thing, default false) — a bag, a bowl, a crate" },
       capacity: { type: "number", description: "a holder only: how many it holds, a whole number within its class's bounds (thing: 1–120, default 30); out of bounds is refused, never clamped" },
