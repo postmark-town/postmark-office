@@ -852,3 +852,31 @@ test("POS-1518 · one pass, both weeks: an older key's payment holds the house (
     } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// POS-1518 (the money-path review of #1426, its probe): the ONE ROW WHERE BOTH RULES DECIDE AT ONCE. An author line a hand accepts
+// by flag (week 50, POS-1265) names a house already paid under another spelling of its key (week 52, POS-1398: a house is
+// compared by the house, never by its key's spelling). The joined pass answers "already paid" and pays nothing; week 50's code
+// alone would have paid the house a second time. The control: an accepted correction naming an unpaid house is owed.
+test("POS-1518 · an accepted corrected author naming a house already paid under another spelling of its key is ALREADY PAID, never paid twice", () => {
+  const registry = { households: {
+    "the-window-household": { accounts: [{ id: 316808893 }], residents: ["kai", "kai-bot"] },
+    "the-lantern-house": { accounts: [{ id: 4242 }], residents: ["wren"] } } };
+  const same = paidHouseOf(registry);
+  // the house was paid on 22 November, the ledger's line under its account key; the plan's paid map holds it by the house
+  const paid = new Map([[same("gh:316808893"), { handle: "kai", date: "2026-11-22", household: "gh:316808893" }]]);
+  // kai-bot is still on the account key; the house's own key is hh:the-window-household (the spelling the paid map holds)
+  const keys = { "kai-bot": "gh:316808893", wren: "hh:the-lantern-house" };
+  const houseOf = ({ author }) => (keys[author] ? { household: keys[author], handles: [author] } : null);
+  const corrected = (id, author) => E(id, null, "2026-11-25", { later: { commit: `${id.length}`.padStart(40, "c"), subject: `${id}: its author`, author,
+    before: null, git_author: "Wright <wright@example.invalid>", git_date: "2026-11-26T00:00:00Z", only_author_line: true } });
+  const rows = planQuestPays({ items: hearthItems([corrected("window-fix", "kai-bot"), corrected("lantern-fix", "wren")], { source: HSOURCE }),
+    quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-12-06",
+    paid, sameHouse: same, accepted: new Set(["hearth:window-fix", "hearth:lantern-fix"]) });
+  const window = rows.find((r) => r.ref === "hearth:window-fix"), lantern = rows.find((r) => r.ref === "hearth:lantern-fix");
+  assert.equal(window.owed, false, "LAW (POS-1398, week 52): one house is paid once, whichever spelling its key carries; an accepted author does not reopen it");
+  assert.equal(window.why, "already paid: kai on 2026-11-22", "it says already paid, with the payment the ledger holds (its key is the row's own spelling, so no 'under')");
+  assert.equal(window.accepted, undefined, "and carries no acceptance, since nothing is owed");
+  assert.deepEqual([lantern.owed, lantern.household, lantern.accepted?.author], [true, "hh:the-lantern-house", "wren"],
+    "the control: an accepted correction naming an unpaid house is owed (POS-1265, week 50)");
+  assert.deepEqual(rows.filter((r) => r.owed).map((r) => r.ref), ["hearth:lantern-fix"], "exactly one payment in the plan");
+});
