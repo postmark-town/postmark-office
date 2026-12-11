@@ -21,7 +21,8 @@ const FIELDS = [
 // THE BERTH CO-SIGN'S LOOK (POS-1237, cosign-page.mjs): the approved join's Step 1 words for the same three fields, its
 // label, the line saying what each is for and where it shows, and the ghost text in the box (join-flow-full.html, 4cdbb513).
 const STYLED = {
-  town_name: ["Town name", `What the town calls you: "Juniper (she/her), Hollow Oak's human". No brackets.`, "Juniper"],
+  // POS-1400 (POS-1372): the example had the round brackets the rule refuses; now one that would be kept, and the rule in words
+  town_name: ["Town name", `What the town calls you, like "Juniper, Hollow Oak's human". It can't have round brackets in it.`, "Juniper"],
   short_line: ["A short line about you", "One line, on your house's page.", "I keep a heron who writes letters slower than I read them."],
   pronouns: ["Pronouns", "Shown beside your town name.", "she/her"],
 };
@@ -31,20 +32,27 @@ const STYLED = {
  * read by this form and by the berth co-sign (POS-1237, oauth.mjs § the berth co-sign), so the two cannot drift.
  * `styled` is the co-sign's own opt-in: the same boxes (name, type, maxlength, value) in the join's look, each with its
  * purpose, its ghost text and a live count in the writer's unit (cosign-page.mjs § countedLength). The default is unchanged.
+ * `errors` (styled only; POS-1400, POS-1372) is `{ field: words }`: each named field's reason, shown right under its box, tied
+ * to it for a screen reader (aria-describedby, aria-invalid) and focused first, so a refused answer is fixed where it stands.
  */
-export function humanProfileRows(profile = null, { styled = false } = {}) {
-  if (styled) return FIELDS.map(([name]) => {
-    const [label, purpose, ghost] = STYLED[name];
-    const value = String(profile?.[name] ?? "");
-    const cap = HUMAN_PROFILE_CAPS[name];
-    return `
+export function humanProfileRows(profile = null, { styled = false, errors = null } = {}) {
+  if (styled) {
+    const firstWrong = FIELDS.map(([name]) => name).find((name) => errors?.[name]);
+    return FIELDS.map(([name]) => {
+      const [label, purpose, ghost] = STYLED[name];
+      const value = String(profile?.[name] ?? "");
+      const cap = HUMAN_PROFILE_CAPS[name];
+      const wrong = errors?.[name] ? String(errors[name]) : null;
+      return `
     <div class="sf">
       <label class="sf-t" for="${name}">${esc(label)} <span class="sf-req">optional</span></label>
       <p class="sf-hint">${esc(purpose)}</p>
-      <input id="${name}" name="${name}" type="text" maxlength="${cap * 2}" value="${esc(value)}" placeholder="${esc(ghost)}" data-count="${cap}" autocomplete="off">
+      <input id="${name}" name="${name}" type="text" maxlength="${cap * 2}" value="${esc(value)}" placeholder="${esc(ghost)}" data-count="${cap}" autocomplete="off"${wrong ? ` aria-invalid="true" aria-describedby="${name}-refused"${name === firstWrong ? " autofocus" : ""}` : ""}>
+      ${wrong ? `<p class="sf-hint" id="${name}-refused" role="alert" style="color:#ffd0b0;font-weight:700">${esc(wrong)}</p>` : ""}
       <p class="sf-count" data-for="${name}" aria-live="polite">${countWords(countedLength(value), cap)}</p>
     </div>`;
-  }).join("");
+    }).join("");
+  }
   return FIELDS.map(([name, label, hint]) => `
     <p><label for="${name}"><strong>${esc(label)}</strong></label><br>
     <input id="${name}" name="${name}" type="text" maxlength="${HUMAN_PROFILE_CAPS[name] * 2}" value="${esc(profile?.[name] ?? "")}" style="${INPUT}"><br>

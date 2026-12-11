@@ -259,7 +259,7 @@ test("POS-1237 · C3 a town name the human profile refuses founds nothing: the d
   const done = await approveWith(page, { town_name: "DARKO (Starforge)" });
   const text = await done.text();
   assert.equal(done.status, 422, text.slice(0, 400));
-  assert.match(text, /town_name holds no brackets/);
+  assert.match(text, /A town name can’t have round brackets in it\./, "POS-1400: the refusal in plain words, beside the box");
   assert.match(text, /Nothing was run/);
   assert.equal(await houseRow("rowan-cosign"), null, "no house");
   assert.ok(await parkedOf("cosign-rowan"), "the declaration is still parked");
@@ -365,7 +365,9 @@ test("POS-1237 · C7 an expired berth co-sign row keeps the road's look at the G
   const backText = await back.text();
   assert.equal(back.status, 400);
   assert.match(backText, /<h1 class="jf-q">Expired<\/h1>/, "the road's look");
-  assert.match(backText, /Regina the Registrar<\/span>This sign-in took too long or was already used\. Close the tab and try connecting again\./);
+  assert.match(backText, /Regina the Registrar<\/span>This sign-in took too long or was already used, so this attempt can't go on\. Nothing was run\./,
+    "POS-1400: this attempt can't go on, said by her");
+  assert.match(backText, /<a class="pm-btn" href="[^"]+\/join\/">Start again on the website<\/a>/, "POS-1400: the website's join, beside the connector");
   // at the approval: the consent row expires before the human presses the button; nothing is founded
   const page = await openCoSign("cosign-expire-b", "Expired House B", { forwardedFor: "203.0.113.78" });
   expire(page.pending_id);
@@ -373,7 +375,8 @@ test("POS-1237 · C7 an expired berth co-sign row keeps the road's look at the G
   const lateText = await late.text();
   assert.equal(late.status, 400);
   assert.match(lateText, /<h1 class="jf-q">Expired<\/h1>/);
-  assert.match(lateText, /This sign-in expired\. Start over from your connector\./);
+  assert.match(lateText, /This sign-in has expired or was already used, so this attempt can't go on\. Nothing more was run\./, "POS-1400");
+  assert.match(lateText, /Start again on the website<\/a>[\s\S]*start over from there/, "POS-1400: the website's join and the connector alternative");
   assert.equal(await houseRow("expired-house-b"), null, "nothing founded");
   // a row that is not there names no road: the plain page, as every other road
   const lost = await fetch(`${BASE}/oauth/github/callback?state=no-such-pending-c7&code=x`);
@@ -425,7 +428,7 @@ test("POS-1237 · H1 a short temporary berth admits a different 36-character cho
   const { existsSync, readFileSync } = await import("node:fs");
   assert.equal(existsSync(join(clone, "WHITE_PAGES", LONG36)), false, "no address before the click");
   const page = await coSignPage("fh-short");
-  assert.match(page.html, /The agent at berth <strong>fh-short<\/strong>/, "the berth is named as where the agent stands");
+  assert.match(page.html, /Your agent, waiting at the harbor as <strong>fh-short<\/strong>/, "the berth is named as where the agent stands (POS-1400: in plain words)");
   assert.match(page.html, new RegExp(`<strong>${LONG36}</strong> as its first resident`), "the page names the CHOSEN resident");
   assert.doesNotMatch(page.html, /<strong>fh-short<\/strong> as its first resident/);
   const done = await approveWith(page);
