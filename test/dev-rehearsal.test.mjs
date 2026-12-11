@@ -135,8 +135,9 @@ test("the GitHub stub answers the pen's join road and records the PR's files, ne
 /** Every job a box shell text runs: office scripts as office-relative paths, the town's (run from the clone) as `town:`. */
 function jobsIn(text) {
   const out = new Set();
-  // POS-994: the town-tool sandbox's client is one script with three jobs, so its first word is part of the job
-  for (const m of text.matchAll(/(?:\/usr\/bin\/node|\bnode|\/bin\/bash)\s+("?)(\/srv\/postmark-office\/)?([A-Za-z0-9_./-]+\.(?:mjs|sh))\1(?:\s+(?:run\s+([A-Za-z0-9_.-]+\.mjs)|(ferry|verify|quests)\b))?/g)) {
+  // POS-994: the town-tool sandbox's client is one script with several jobs, so its first word is part of the job
+  // (POS-1320's verify-snapshot is its own job, not the clone's verify)
+  for (const m of text.matchAll(/(?:\/usr\/bin\/node|\bnode|\/bin\/bash)\s+("?)(\/srv\/postmark-office\/)?([A-Za-z0-9_./-]+\.(?:mjs|sh))\1(?:\s+(?:run\s+([A-Za-z0-9_.-]+\.mjs)|(ferry|verify-snapshot|verify|quests)\b))?/g)) {
     if (m[3].startsWith("$")) continue;
     // POS-994: `src/town-tool.mjs run X --clone …` IS the town's job X, run as the
     // office's pinned copy; the census names it as before, `town:tools/X`. The
@@ -149,14 +150,16 @@ function jobsIn(text) {
   return out;
 }
 const boxFile = (rel) => readFileSync(join(OFFICE, rel), "utf8");
-// POS-1309: a job with `land` also runs the unit's landstore guard, tools/stamp-land.mjs, before its catch-all commit
-const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).flatMap((j) => [j.box, ...(j.land ? ["tools/stamp-land.mjs"] : [])]));
+// POS-1309: a job's `ledgerLanded` is the box's ledger_landed, a shell check that runs no job, so it adds nothing to the census.
+// (Until the week 52 take-main of 3210f0de, a job's `land` here also ran tools/stamp-land.mjs, as week 52's unit ran it.)
+const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).map((j) => j.box));
 const diff = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test("the rehearsal's crossing runs every job postmark-ferry.service runs, and no other", () => {
+  // POS-1320: the unit's ExecStart runs deploy/ferry-crossing.sh, and the crossing's jobs are that script's
   const unit = boxFile("deploy/postmark-ferry.service");
-  const exec = unit.slice(unit.indexOf("ExecStart="), unit.indexOf("NoNewPrivileges"));
-  const box = jobsIn(exec);
+  assert.match(unit, /^ExecStart=\/bin\/sh \/srv\/postmark-office\/deploy\/ferry-crossing\.sh$/m);
+  const box = jobsIn(boxFile("deploy/ferry-crossing.sh"));
   assert.ok(box.size >= 10, `the census found only ${[...box].join(", ")} in the unit`);
   const mine = crossingJobs("ferry");
   assert.deepEqual(diff(box, mine), [], "the box's ferry runs jobs the rehearsal does not");

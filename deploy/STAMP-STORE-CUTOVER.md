@@ -18,8 +18,10 @@ there (the ferry's unit, the index timer, the credential) are already done on pr
   the door execs, admission and key changes (`declare`, `join-bind`, `settle-join`, `move-resident`,
   `rekey-household`), the drain and first-idea sweep (`src/town-bridge.mjs`), the keep tick (every
   store-mode candidate lands with `stamp-mint-run.mjs --land`, the welcome and bug-stage lines included),
-  the ferry (its mint runner, and `landstore`, which lands any ledger line left before a catch-all
-  commit), the ballot, award and quest passes, and the monthly close.
+  the ferry (`deploy/ferry-crossing.sh`: the drain's own landings in the delivery hold, the mint's plan through
+  `stamp-mint-run.mjs --land` and each planned stake through `ballot-pass-run.mjs --land` in the landing hold; a
+  ledger line none of them carried is refused, never committed raw and never handed to `stamp-land.mjs` under
+  the lock), the ballot, award and quest passes, and the monthly close.
 - **A town verb run by hand is landed with `tools/stamp-land.mjs`, never `git commit`.** After
   `stamp-mint.mjs --gift`, `epoch-close.mjs --unstake`, `ballot.mjs --close` or any other town verb that
   writes `WHITE_PAGES/stamp-ledger.md`, under the town lock:
@@ -123,7 +125,7 @@ writer answers). Where it reads, by the boundary that answers:
 | the act and its office record land in one store transaction (the ballot stake, a staked event's post or cancellation) | still 200, never a 503: `recorded: false`, `landed: true`, the `commit`, `unrecorded` and a `note` that the stake **landed in the town's ledger and the office has not recorded it**, do not repeat it; never the rolled-back record's own fields (a stake's `act_id`/`choice`, an event's view). The vote is recorded by `tools/ballots-backfill.mjs`; an event's record is the operator's reconciliation. The mail ballot pass prints `LANDED, NOT RECORDED <letter>` and never holds it for re-reading |
 | `stamp-mint-run.mjs`, `stamp-land.mjs`, `rekey-household.mjs`, `move-resident.mjs`, `bug-stage-plan.mjs --land`, `post-award-plan.mjs`, `quest-pay-plan.mjs`, `convert-idea-marks.mjs` | exit **5** and `LANDED, NOT RECORDED` |
 | the keep tick | receipt `sync refused unconfirmed` (kept even after its recovery sync records the lines) and `mint catch-up LANDED, NOT RECORDED (non-fatal)` in its log; the mint pass stays non-fatal, so the tick's exit is 0 as for any mint failure |
-| the ferry | its chain stops at the step that exited 5 (the mint runner, or the `landstore` guard), as on any failed step; the next crossing records the lines first |
+| the ferry | the mint runner's exit 5 stops the crossing there with `[ferry] the crossing's mint LANDED, NOT RECORDED` (its commit stays; nothing is minted again); a planned stake's B is `[ballot-pass] LANDED, NOT RECORDED <letter>`, the crossing goes on and the items after it wait; the next stamped write or the crossing's `stamp-lines --sync` records the lines |
 | the drain | `stamp_unrecorded` in its answer |
 | the monthly close | `reconciliation-required`, exit 12 |
 

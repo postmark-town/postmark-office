@@ -2260,41 +2260,128 @@ three tools run in the ferry again, as before. The socket can stay. To take it
 away, run `sudo systemctl disable --now postmark-town-tool.socket` and remove
 its two unit files.
 
-### UAT only: the stamp trust binding (POS-1214, paired with town POS-1213)
+### The crossing verifies off the town lock, in the snapshot profile (POS-1320)
 
-**Never on prod.** Prod binds no trust file, and every stamp verifier behaves
-exactly as before (with `STAMP_UAT_TRUST` unset or empty). This section teaches
-the UAT install; it has not been applied anywhere, and nothing here is a
-successful UAT crossing.
+**Nothing here is installed without Darko's plain go.** Shipping the release
+that carries it is not an instruction to install or start any unit below.
 
-UAT signs its own mints with its own key, so its stamp ledger is a prod-signed
-prefix followed by UAT-signed lines. The town verifier takes a handoff (the base
-key through a trusted seal, UAT's public key only after it: town
-`tools/stamp-verify.mjs` § stampKeyPlan), and the office hands it over from one
-operator-owned file, read through `src/stamp-trust.mjs`:
+**What changes on the box.**
+- **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
+  `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
+  same steps, but it takes `town.lock` only in short holds:
+  - delivery;
+  - the landing onto an unmoved record;
+  - quests and the seal.
 
-- **The file:** `/etc/postmark-uat/stamp-trust.json`, owned by root, read-only to
-  the office: `{ "pubkeyPem": "<UAT's PUBLIC key, SPKI PEM>", "afterSeal": "<the
-  trusted seal of the copied prefix's last line, 64 hex>" }`. Public material
-  only: a private key, a third field, a path inside the town clone, or UAT's key
-  equal to the base key is refused by name. The directory doesn't exist on the
-  box until this install makes it.
-- **The town-tool sandbox:** install
-  `deploy/postmark-town-tool@.service-dropin-uat-stamp-trust.conf` as
-  `/etc/systemd/system/postmark-town-tool@.service.d/uat-stamp-trust.conf`, then
-  `sudo systemctl daemon-reload`. It sets the one path the sandbox accepts and
-  binds the file and `src/stamp-trust.mjs` read-only. A missing file stops the
-  instance; an unusable one refuses the verify.
-- **The office's own consumers** read `STAMP_UAT_TRUST` from their own
-  environment, with the same path: `postmark-office.service` (the admission
-  replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass), `postmark-office-keep.service` (the keep tick's verify), and the dev
-  rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
-  there. Each gets `Environment=STAMP_UAT_TRUST=/etc/postmark-uat/stamp-trust.json`
-  in a UAT-only drop-in of its own. **That is a later operator install piece:
-  documented here, not applied, and no drop-in for it ships in this tree.**
-- **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
-  every path is production's again.
+  The mint, the ballot plan and every whole-ledger verify run off the lock, on
+  a snapshot it cuts under the lock. Each hold logs
+  `[ferry] town lock held <ms> ms (<hold>)`.
+- **Two new units.** `postmark-town-verify-snapshot.socket` and
+  `postmark-town-verify-snapshot@.service` are the sandbox's **snapshot
+  profile**. Each connection runs the office's pinned `stamp-verify` in
+  `/srv/postmark-office/crossing-snapshot/tree`, bound read-only. It runs
+  **without the town clone**: that unit binds no clone path, and nothing in it
+  is writable. Every other line is `postmark-town-tool@.service`'s:
+  - no env file;
+  - no network;
+  - `PrivateUsers`;
+  - the `/etc` allowlist;
+  - the syscall filter;
+  - the straggler kill.
+
+  This is Wright's settlement on POS-1320 (2026-12-08 03:25Z), "a read-only copy
+  to read, in place of the live clone".
+- **What stays.** `postmark-town-tool.socket` and its template are unchanged,
+  and keep the ferry and the quests.
+
+**Install** by hand, away from a crossing (not 23:50–00:40 or 11:50–12:40 UTC),
+once the release carrying this change is live. The order is:
+1. the probes;
+2. the socket;
+3. a real snapshot verify through it;
+4. only then the ferry unit.
+
+A ferry unit that runs the new script without the snapshot socket stops every
+crossing at its first verify. The message is "the town-tool sandbox did not
+answer … is postmark-town-verify-snapshot.socket installed". The delivery has
+landed by then; the mint and the ballots have not, and the keep tick pays the
+mints.
+
+**1. The probes, BEFORE the template is installed,** as POS-994's (b) and (d)
+above. They are transient units with this template's settings:
+```sh
+args=(); while IFS= read -r l; do args+=(-p "$l"); done < <(grep -E '^[A-Za-z]+=' /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service \
+  | grep -vE '^(ExecStart|StandardInput|StandardOutput|StandardError|CollectMode|BindReadOnlyPaths=/srv/postmark-office/tools/)')
+```
+- **(b) Reach**, with the same probe file as POS-994's. Every secret must read
+  `ENOENT`. So must **the town clone itself, its `.git`, `WHITE_PAGES` and
+  `TOWN_BULLETIN`**, which are not there at all. Writing must read `EROFS`
+  everywhere but `/tmp`, and TCP must read `EAFNOSUPPORT`.
+- **(d) The straggler kill,** with
+  `--unit=postmark-town-verify-snapshot@proof-d.service`, so its cgroup matches
+  the guard.
+
+If anything reaches the clone or a secret, stop here: nothing is installed.
+
+**2. The socket.**
+```sh
+sudo cp /srv/postmark-office/deploy/postmark-town-verify-snapshot.socket \
+        /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now postmark-town-verify-snapshot.socket
+systemctl show postmark-town-verify-snapshot.socket -p ActiveState -p Listen   # active, /run/postmark-town-verify-snapshot.sock (Stream)
+stat -c '%U %a' /run/postmark-town-verify-snapshot.sock                         # meepo 600
+```
+
+**3. A real snapshot verify through it.** Cut a snapshot of the clean head
+under the lock, as the crossing does, then verify it off the lock. Neither step
+writes in the town clone.
+```sh
+sudo -u meepo flock -w 300 /srv/postmark-office/town.lock sh -c '
+  c=/srv/postmark-office/town-clone
+  [ -z "$(git -C "$c" status --porcelain --untracked-files=no)" ] || { echo "the clone is not clean: stop"; exit 1; }
+  node /srv/postmark-office/tools/ferry-snapshot.mjs --clone "$c" --commit "$(git -C "$c" rev-parse HEAD)" --dest /srv/postmark-office/crossing-snapshot/tree'
+sudo -u meepo node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot /srv/postmark-office/crossing-snapshot/tree; echo "exit $?"
+# "✓ stamp-ledger verifies", exit 0
+journalctl -u 'postmark-town-verify-snapshot@*' --since -5min --no-pager | tail -3   # [town-tool] verify-snapshot: exit 0
+```
+Then remove the snapshot and its name by name:
+```sh
+sudo -u meepo rm -r /srv/postmark-office/crossing-snapshot/tree
+sudo -u meepo rm /srv/postmark-office/crossing-snapshot/commit
+```
+If the verify is not green, stop. The socket can stay or go (see rollback), and
+the ferry is still the installed one.
+
+**4. The ferry unit.**
+```sh
+sudo cp -n /etc/systemd/system/postmark-ferry.service /var/backups/postmark-ferry.service.pre-pos1320   # the rollback copy; -n keeps the first one
+sudo cp /srv/postmark-office/deploy/postmark-ferry.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+Nothing is started by hand: the next crossing is the first one under the new
+unit. After it:
+- `journalctl -u postmark-ferry` shows one `[ferry] town lock held … ms` line
+  per hold.
+- `journalctl -u 'postmark-town-verify-snapshot@*'` shows
+  `verify-snapshot: exit 0` for the crossing's verifies and each planned stake's.
+- The witness record names `--stage done`. It names `--stage overtaken` for a
+  crossing whose record kept moving: its delivery stands, but its mint and
+  ballots did not land.
+
+The week of crossings this is judged on is POS-1320's falsifier: no 30 s
+`[town-lock] … exit=1` refusal in the crossing minutes.
+
+**Rollback:**
+```sh
+sudo cp /var/backups/postmark-ferry.service.pre-pos1320 /etc/systemd/system/postmark-ferry.service
+sudo systemctl daemon-reload
+```
+The ferry runs its whole chain under one lock again, verifying in
+`postmark-town-tool@.service` as before. The snapshot socket can stay. To take
+it away, run
+`sudo systemctl disable --now postmark-town-verify-snapshot.socket` and remove
+its two unit files.
 
 ### The store mint at the crossing: the ferry's sandbox, then the switch (POS-341, prod)
 

@@ -75,9 +75,14 @@ const STATE_DIR = libDefault("WORLD2_STATE_DIR").replace("$WORLD2_LAB", LAB);
 const dirMatch = SCRIPT.match(/^DIR="\$WORLD2_LAB\/([^"]+)"$/m);
 assert.ok(dirMatch, "town-index-ingest.sh no longer names its clone the way this test reads it");
 const CLONE_DIR = `${LAB}/${dirMatch[1]}`;
+// POS-1320: the unit runs deploy/ferry-crossing.sh, and the crossing runs the ingest, under this unit's lines
+const ferryRuns = () => {
+  assert.deepEqual(all("ExecStart"), ["/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh"]);
+  return read("deploy/ferry-crossing.sh");
+};
 
 test("the unit: the ferry runs the shipped ingest script, so these sandbox lines are the ones it runs under", () => {
-  assert.match(all("ExecStart").join("\n"), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/);
+  assert.match(ferryRuns(), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/);
   assert.deepEqual(all("User"), ["meepo"]);
   assert.deepEqual(all("ProtectSystem"), ["strict"], "the sandbox stays strict: the fix grants paths, it does not loosen the system");
   assert.deepEqual(all("NoNewPrivileges"), ["yes"]);
@@ -110,7 +115,7 @@ test("one copy: the timer's unit runs the release's script, the file the ferry r
     "the deployed release's copy, never /srv/world2-lab/ops/ (two copies drift, and the lock only holds when both take it)");
   assert.deepEqual(get("EnvironmentFile"), ["/etc/postmark-world2-dev.env"], "the timer keeps its own credential path");
   assert.deepEqual(get("User"), ["meepo"]);
-  assert.match(all("ExecStart").join("\n"), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/, "and the ferry runs the same file");
+  assert.match(ferryRuns(), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/, "and the ferry runs the same file");
 });
 
 test("one copy: the roll-call's ops-scripts row no longer compares the retired ops copy, and still compares every other script", () => {
