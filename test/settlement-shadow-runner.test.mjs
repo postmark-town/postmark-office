@@ -2,9 +2,10 @@
 //
 //   node --test --test-timeout=600000 test/settlement-shadow-runner.test.mjs
 //
-// suite-file-timeout: 600000
-// (ten runs through the real chain, each a clearing, a seal's dry run and most a printout; five before POS-1542's FIX round,
-// when CI measured the file at 115 s. ~8 min on a busy pool tree under run-heavy; re-measure in CI before raising this)
+// suite-file-timeout: 1500000
+// (ten runs through the real chain, each a clearing, a seal's dry run and most a printout. CI measured the file at 500.3 s at
+// 19e9f412, POS-1542's FIX round (run 48804433978, shard 4), its tests ~280 s of it; at five runs it had been 115 s. The cap is
+// about 3× that, as suite-lib.mjs § a file's own cap asks, and is the suite's ceiling: a file that grows past it splits)
 //
 // THE COPY'S DATA POLICY (src/settlement-shadow/policy.mjs; Wright's fit on POS-1446, condition 3: "named in the box
 // packet, against CORE-165's own scrub. It keeps every fold input and nothing that can sign in.") is held here first:
