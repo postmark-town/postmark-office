@@ -355,13 +355,17 @@ async function madeHeldBy(holder, attachments, deps) {
   return holdingsOf(attachments, String(holder)).filter((t) => made.has(t)).map((t) => ({ thing: t, class: String(made.get(t).kind ?? "thing") }));
 }
 
-/** The hold act that eats one thing made in hand (POS-766/f): its holding ends, with no place. */
+/**
+ * The hold act that eats one thing made in hand (POS-766/f): its holding ends, with no place. A made holder that
+ * still holds anything is refused, writing nothing, judged under its lock in this write's own transaction, as its
+ * withdrawal is (POS-997; chest-lock.mjs § chestEmptyGuard): an eat never strands what is inside.
+ */
 async function eatNamed(deps, key, actor, attachments, thing, stamp = null) {
   const { entry } = await thingHoldingEntry(deps, key, actor, attachments, { did: CONSUME_FACE, thing, holder: null, previous: String(actor), madeBy: String(thing).split("/")[0] }, stamp);
   entry.payload.policy = "detach"; // nothing holds it, and nothing set it anywhere: it is gone
   entry.payload.consumed = true;
   entry.effect = eatenWords({ actor, id: thing });
-  const row = await deps.append(entry, {});
+  const row = await deps.append(entry, { guard: chestEmptyGuard({ chest: thing, ending: "eaten" }) });
   return { seq: row?.actId ?? row?.seq ?? null, effect: entry.effect };
 }
 

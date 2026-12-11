@@ -270,8 +270,9 @@ test("5 · owed entries raise ONE row with the digest the quest pass itself prin
   const printed = []; const code = await questMain(["--town", dir, "--quest", "hearth-entry", "--date", "2026-12-02"], { log: (s) => printed.push(s), err: (s) => printed.push(`ERR ${s}`), env: {} });
   assert.equal(code, 0, printed.join("\n"));
   assert.equal(row.digest, /^digest: (sha256:[0-9a-f]{16})$/m.exec(printed.join("\n"))?.[1], "the row's digest is the pass's own");
-  assert.match(row.apply, /^node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}$/);
-  assert.ok(row.apply.endsWith(`--expect ${row.digest}`), "the command that applies exactly this plan");
+  // until 2026-12-10 the bare `node tools/…` command; since POS-1497 the box's road around it, as the pass prints it
+  assert.match(row.apply, /^sudo -n bash -c "set -a; \. \/etc\/postmark-office\.env; set \+a; cd \/srv\/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=\/home\/meepo node tools\/quest-pay-plan\.mjs --town \S+ --quest hearth-entry --date 2026-12-02 --apply --key \S+ --expect sha256:[0-9a-f]{16}"$/);
+  assert.ok(row.apply.endsWith(`--expect ${row.digest}"`), "the command that applies exactly this plan");
   assert.match(row.plan, /^quest pay plan for hearth-entry — 4 Hearth entr\(ies\) qualify, 0 already paid, 2 pay nothing, 2 owed \(20 stamps\), dated 2026-12-02/,
     "the town's own default and ada's second design pay nothing");
   assert.match(l.all(), /OWED hearth:ember · ada · gh:91 · 10/);
@@ -341,6 +342,32 @@ test("5 · POS-1398: an entry the ledger paid under the household's older key is
   const c = await doRun(unpaid, { owedFile: owed, today: "2026-12-06" });
   assert.equal(c.rc, 4, c.l.all());
   assert.deepEqual(JSON.parse(readFileSync(owed, "utf8")).entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-window-household", "hh:the-window-household", 10]]);
+});
+
+// POS-1498: THE DOOR HANDS THE PLAN THE ENGINE'S sameHouse. The test above cannot tell: its plan already holds the house's live
+// key (the registry lines move kai to hh:the-window-household), and engine.paid is keyed by the live key too, so the plan's
+// default sameHouse (a key is itself) finds the same line, and dropping the wiring leaves it green (measured, 10 December).
+// Here the PLAN holds an alias: with no registry line, the town's own keyOf answers kai's account key, gh:316808893, while
+// the ledger paid the house under its live key. Only the engine's sameHouse (paidHouseOf) joins the two.
+const KAI_PAID_LIVE = "- 2026-11-22 · MINT → kai · 10 · for: quest:hearth-entry/hh:the-window-household · by: the-town";
+
+test("5 · POS-1498: the door passes sameHouse: an entry the plan reads under its house's ACCOUNT key, paid under the house's live key, is already paid", async () => {
+  const owed = join(scratch, "owed-pos1498.json");
+  // kai's entry beside wren's, so the raised row carries the plan a hand reads, kai's line in it
+  const dir = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [KAI_PAID_LIVE],
+    entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z"), E("the-lantern-house", "wren", "2026-12-01T15:00:00Z")] });
+  const a = await doRun(dir, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(a.rc, 4, a.l.all());
+  const row = JSON.parse(readFileSync(owed, "utf8"));
+  assert.match(row.plan, /^ {2}hearth:the-window-household · kai · gh:316808893 · 10 · already paid: kai on 2026-11-22 under hh:the-window-household · by kai on 2026-11-20$/m,
+    "LAW (POS-1398, quest-pay-plan.mjs § planQuestPays): \"already paid\" ... is a question about the house, not the spelling: the plan read kai's entry under the account key, and the door's sameHouse found the house's payment under its live key");
+  assert.deepEqual(row.entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-lantern-house", "gh:4242", 10]], "wren alone is owed");
+
+  // the control: the same town without kai's line raises kai's entry, under the account key the plan read
+  const unpaid = await town({ roll: WINDOW_ROLL, pins: WINDOW_PINS, ledger: [], entries: [E("the-window-household", "kai", "2026-11-20T15:00:00Z")] });
+  const c = await doRun(unpaid, { owedFile: owed, today: "2026-12-06" });
+  assert.equal(c.rc, 4, c.l.all());
+  assert.deepEqual(JSON.parse(readFileSync(owed, "utf8")).entries.map((e) => [e.ref, e.household, e.n]), [["hearth:the-window-household", "gh:316808893", 10]]);
 });
 
 test("5 · --dry prints what it would amend and raise, and writes nothing", async () => {

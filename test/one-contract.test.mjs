@@ -336,6 +336,21 @@ test("POST /household { do: \"host\" } · an unknown field is refused by name at
   assert.equal(m.defect, "host does not take: zz_probe");
 });
 
+// POS-1508, the live door (the review of #1425, finding B). POST /household hands its payload to the apex with no top-level
+// validator, so a top-level `preview` on an act that declares none rode into the fields and the act ran. The route itself
+// now refuses it by name, before anything is asked (this office is pointed at no event; the refusal comes first). The MCP
+// door's own validator refused it at base and still answers first, in its own words: nobody new is refused there.
+test("POS-1508 · POST /household { do: \"cancel-event\", preview } · a top-level preview is refused by name at the route, before anything else is asked; the MCP door's answer is its validator's, as before", async () => {
+  for (const preview of [true, false]) {
+    const r = await rest(B, "POST", "/household", { do: "cancel-event", preview, args: { event: "wright/no-such-event" } });
+    assert.equal(r.status, 422, `preview: ${preview}: ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+    assert.equal(r.body.defect, "cancel-event does not take: preview", `preview: ${preview}`);
+    assert.deepEqual(r.body.unknown_fields, ["preview"]);
+  }
+  const m = await mcp(A, "household", { do: "cancel-event", preview: true, args: { event: "wright/no-such-event" } });
+  assert.match(String(m.defect ?? m.error?.message ?? JSON.stringify(m)), /unknown argument "preview" for household/, JSON.stringify(m).slice(0, 200));
+});
+
 test("GET /calendar · public and keyless; an office pointed at no record says so rather than answering an empty calendar", async () => {
   // an office of its own with no record: a switched office always has one (its town index is the store)
   const E = await office({ TOWN_INDEX_READS: "", WORLD2_PG: "", WORLD2_PG_URL: "" });

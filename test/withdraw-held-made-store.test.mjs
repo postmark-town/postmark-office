@@ -154,6 +154,34 @@ test("refused, writing nothing in any table: another house's key, an eaten thing
   assert.equal((await worldMarkById(pebble)).mark?.held_by, who);
 });
 
+// POS-997 (independent review of #1009 at 406e8929: "eating an edible made holder that still holds something has no
+// empty-holder guard (`eatNamed`), so it would strand what's inside"). LAW (World LOGOS/classes.md § holding, WLD-138):
+// what a holder holds "stays its contents, by its id ... never loose", and "A holder whose claim the clearing refuses is
+// never stranded either". Its withdrawal is refused while it holds anything (chest-lock.mjs § chestEmptyGuard, above); an
+// eat ends a holding the same way ("The holding ends the way an eaten thing's does"), so it is refused the same way.
+test("POS-997 · eating a made holder that still holds something is refused, writing nothing in any table, by consume { thing } and by consume { kind }'s draw; an empty one is still eaten", { skip }, async () => {
+  const who = "sbx-qi", tin = `${who}/tin`, slip = `${who}/tin-slip`, tin2 = `${who}/tin-two`;
+  await make(who, "tin", { kind: "pocket-comet", holder: true });
+  await make(who, "tin-slip", {}, tin);
+  assert.equal((await worldMarkById(slip)).mark?.held_by, tin, "the slip is inside the edible tin");
+  const image = await storeImage();
+  const strandRefused = (e) => e.code === 409 && e.defect === `${tin} still holds 1 whole thing` && /eaten only when it is empty/.test(e.hint ?? "");
+  await assert.rejects(callHoldTool("world_hold", { thing: tin, act: "consume" }, keyOf(who)), strandRefused,
+    `LAW "never loose ... never stranded": consume { thing } on a holder with something in it is refused`);
+  await assert.rejects(callHoldTool("world_hold", { kind: "pocket-comet", act: "consume" }, keyOf(who)), strandRefused,
+    "and consume { kind }, whose draw lands on the same tin (the only pocket-comet in hand), is refused the same way");
+  assert.deepEqual(await storeImage(), image, "both refusals wrote nothing in any table");
+  assert.equal((await worldMarkById(slip)).mark?.held_by, tin, "the slip is still inside the tin, never stranded");
+  assert.equal((await worldMarkById(tin)).mark?.held_by, who, "and the tin is still in hand");
+  assert.deepEqual((await holdRows([tin])).map((r) => r.action), ["make"], "no consume was written for the tin");
+  // the control: an edible made holder holding nothing is eaten as before
+  await make(who, "tin-two", { kind: "pocket-comet", holder: true });
+  const w = await callHoldTool("world_hold", { thing: tin2, act: "consume" }, keyOf(who));
+  assert.equal(w.did, "consume", JSON.stringify(w).slice(0, 300));
+  assert.deepEqual((await holdRows([tin2])).map((r) => r.action), ["make", "consume"], "empty, it is eaten: one consume hold act");
+  assert.equal((await worldMarkById(tin2)).mark, null, "and it is gone");
+});
+
 // THE FIX (independent review of #1009 at 406e8929, finding 1): a give planned into a made holder before its
 // withdrawal, reaching the chest's lock after it, landed in a holder no one holds, stranded for good. The under-lock
 // liveness (chest-lock.mjs § lockedChestUse) now reads the holder's own newest hold row: deterministic here, no timing.

@@ -307,6 +307,11 @@ export async function localDevTarget({
       OFFICE_READ_WORKERS: "0", STAMP_KEY: stampKey, STAMP_LINES: "store",
       TOWN_PINS_DIR: pinsDir, // the dev units' line (deploy/postmark-office-dev.service-dropin-town-pins.conf)
       STATE_LOG_SOURCE: "store", OFFICE_PAPERWORK_STORE: "1",
+      // The lock this suite file runs on (POS-1468: the shard gives each file its own), carried into the env file so the
+      // rehearsal's locked jobs (tools/dev-rehearsal.mjs § locked reads the env file's TOWN_LOCK, else <officeRoot>/town.lock),
+      // the drain's "something holds the lock" probe and the dev office all take ONE lock. Unset (a run outside the shard),
+      // it is dropped below and all three fall back to the checkout's town.lock together, as before.
+      TOWN_LOCK: process.env.TOWN_LOCK,
       ...envOverrides,
     };
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];

@@ -36,6 +36,23 @@ export function listTestFiles(root) {
     .map((n) => `test/${n}`);
 }
 
+/**
+ * THE TOWN LOCK A FILE RUNS ON (POS-1468). The office's pen takes flock on
+ * src/town-lock.mjs § townLockPath(): TOWN_LOCK, or the checkout's own
+ * town.lock when it is unset. A shard runs --jobs files at once in ONE
+ * checkout, so every file that left TOWN_LOCK unset shared that one file, and
+ * a sibling's long hold (dev-rehearsal-local's crossing jobs hold it for 30 to
+ * 42 s at a time) made a write wait out flock -w 30 and come back "the office
+ * pen is busy". So the shard names one lock per file, in `dir` (the shard's own
+ * temp folder), keyed by the file's repo path: two files never share one, and
+ * none is the checkout's. Each still ends in town.lock, as every town lock's
+ * name does (letter-amend.test.mjs reads the held lock's name). The office's own
+ * lock is untouched: this names only what a suite file runs on.
+ */
+export function fileTownLock(dir, file) {
+  return join(dir, `${String(file).replaceAll("\\", "/").replaceAll("/", "__")}.town.lock`);
+}
+
 const median = (xs) => {
   if (!xs.length) return 1;
   const s = [...xs].sort((a, b) => a - b);

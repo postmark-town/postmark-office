@@ -2471,11 +2471,13 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // ones most likely to be called with a guessed field name.
   const declared = act === "declare" || act === "begin" ? DECLARE_SCHEMA.properties
     : APEX_ONLY_FIELDS[act]?.properties ?? spec.fields?.properties ?? schemas?.[spec.tool] ?? null;
-  // ── POS-1135: HOST TAKES NO PREVIEW AT THE TOP LEVEL EITHER ───────────────
-  // Only `args` is judged below, so a top-level `preview` rode `rest` into the fields and hostAtOffice dropped it: the request
-  // posted the event and staked the resident's stamps (POS-1035). It is refused here, before the writer, by the same judgement
-  // and in the same words `preview` in args gets. No dry run is admitted. The bare-Origin preview above keeps its own refusal.
-  if (act === "host" && args.preview !== undefined) {
+  // ── POS-1135, POS-1508: NO ACT TAKES AN UNDECLARED PREVIEW AT THE TOP LEVEL EITHER ──
+  // Only `args` is judged below, so a top-level `preview` rode `rest` into the fields and the writer dropped it: host posted
+  // the event and staked the resident's stamps (POS-1135), cancel-event cancelled and brought the stake home (POS-1508). On
+  // every act it is refused here, before the writer, by the same judgement and in the same words `preview` in args gets. An
+  // act that declares `preview` (stake, buy-parcel-room) passes, and its dry run is its own. No dry run is admitted for the
+  // rest. The bare-Origin preview above keeps its own refusal.
+  if (args.preview !== undefined) {
     const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: { preview: args.preview }, exempt: ["handle"] });
     if (judged.bounce) {
       const { code, defect, hint, ...extra } = judged.bounce;

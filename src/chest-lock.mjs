@@ -121,13 +121,18 @@ export const chestRoomGuard = ({ chest, capacity, adding, above = [] }) => async
  * so a give, refill, thing-put or stock either landed first (and is counted
  * here) or waits and then finds the chest withdrawn (chestRoomGuard). Refuses —
  * rolling back, writing nothing — with the contents named.
+ *
+ * `ending: "eaten"` (POS-997): an eat ends a made holder's holding the same way
+ * (world-kinds.mjs § eatNamed), so it takes the same guard, worded for an eat.
  */
-export const chestEmptyGuard = ({ chest }) => async (client) => {
+export const chestEmptyGuard = ({ chest, ending = "withdrawn" }) => async (client) => {
   const used = await lockedChestUse(client, chest);
   if (used.units + used.things > 0) {
     const parts = [used.units ? `${used.units} unit${used.units === 1 ? "" : "s"}` : null, used.things ? `${used.things} whole thing${used.things === 1 ? "" : "s"}` : null].filter(Boolean);
     throw bounce(409, `${chest} still holds ${parts.join(" and ")}`,
-      "a chest is withdrawn only when it is empty — take out what is inside first (units by a take, a whole thing by a take aimed at the chest). Nothing was recorded.",
+      ending === "eaten"
+        ? "a holder is eaten only when it is empty — take out what is inside first (units by a take, a whole thing by a take aimed at the holder). Nothing was recorded."
+        : "a chest is withdrawn only when it is empty — take out what is inside first (units by a take, a whole thing by a take aimed at the chest). Nothing was recorded.",
       { holds: { units: used.units, things: used.things } });
   }
 };

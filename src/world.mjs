@@ -3603,8 +3603,9 @@ export async function worldFind(args = {}, key = null, { words } = {}) {
  *
  * ⚑ THE SET-DOWN'S WORDS. A drop since the last printout prints at the next
  * settlement (world2/tools/hold-through.mjs), and says so. A drop from before the
- * first printout keeps the POS-138 words (`whereThingStands`), untouched: whose
- * set-down it is, and whether canon follows (D2).
+ * first printout is read by `whereThingStands`: whose set-down it is, and, for a
+ * stranger's, the owner's word (POS-688; POS-1294), a POS-138 answer said as the
+ * retired rule's.
  *
  * Never throws: a record that cannot be read yields no block, exactly as an
  * unreadable receipt is absent rather than empty.
@@ -3629,7 +3630,7 @@ export async function thingStandsBlock(id, w, r) {
     if (!p.before_printout)
       return { where: p.at, source: "set-down", set_down_by: setter, act_seq: drop?.seq ?? null,
         says: `${setter ?? "somebody"} set it down here, and it stands where they stood; the settlement prints it here` };
-    // THE POS-138 ERA, its words untouched: the one set-down, read from the one record
+    // FROM BEFORE THE FIRST PRINTOUT: the one set-down, read from the one record (whereThingStands; POS-1294)
     const { setDownAmendRows, setDownSettledWindow } = await import("./world2-guards.mjs");
     return await hold.whereThingStands(id, {
       attachments: [...view.last.values()].filter((a) => a.target === String(id)),
@@ -3637,7 +3638,7 @@ export async function thingStandsBlock(id, w, r) {
       fold: canon?.at ?? null,
       centreOf: await markCentreOf().catch(() => (mid) => (w?.marks ?? []).find((m) => m.id === mid)?.at ?? null),
       // POS-138: whose house set it down decides whether the set-down is the
-      // author's move or a stranger's, unaccepted — the town's household map,
+      // author's move or a stranger's — the town's household map,
       // never the handle alone. One read of the store's registry (POS-342).
       householdOf: await householdLookup(),
       // …and whether the author's house has answered a stranger's set-down
@@ -3657,6 +3658,9 @@ export async function thingStandsBlock(id, w, r) {
         const sr = await callWorldStakeTool("world_stake_read", { mark: mid });
         return Number.isFinite(Number(sr?.escrow)) ? Number(sr.escrow) : null;
       },
+      // …and, for a stranger's set-down no POS-138 answer covers, whose the thing is now and the owner's word
+      // (POS-688's fold, POS-1294). Asked only in that branch; unreadable is said, never guessed.
+      ownershipOf: async (mid) => (await import("./world-stance.mjs")).ownershipFor(mid),
     });
   } catch { return null; }
 }

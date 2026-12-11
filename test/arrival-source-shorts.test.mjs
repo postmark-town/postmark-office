@@ -189,3 +189,44 @@ test("S7 · PROTOTYPE-NAMED IDS are ordinary ids: constructor, toString, hasOwnP
   assert.deepEqual(cells.sort(), ["tiktok/constructor 1", "youtube/__proto__ 5", "youtube/constructor 1", "youtube/hasOwnProperty 3", "youtube/toString 2", "youtube/valueOf 4"].sort());
   assert.ok(!/native code|function/.test(text));
 });
+
+// POS-1134, done when: "referrer hosts are counted as ordinary own keys with exact integer values, including constructor and
+// __proto__ ... Existing filtering, ET days, ordinary totals and privacy boundaries remain unchanged."
+// A referring host is the visitor's string. The URL parser lowercases it, so `constructor` and `__proto__` are the prototype
+// names that can reach the per-day map (`toString` arrives as `tostring`, an ordinary key). Invented hosts only.
+test("S8 · PROTOTYPE-NAMED REFERRER HOSTS are ordinary hosts: constructor and __proto__ count as exact integers, own keys, through the fold, the report, the JSON, the text and the command", () => {
+  const lines = [
+    L(D22("18:00:00"), "/join/", { ref: "https://constructor/a" }),
+    L(D22("18:01:00"), "/join/", { ref: "https://CONSTRUCTOR/b" }),        // the parser lowercases the host: the same key
+    L(D22("18:02:00"), "/join/", { ref: "https://__proto__/c" }),
+    L(D22("18:03:00"), "/join/", { ref: "https://__proto__/d" }),
+    L(D22("18:04:00"), "/join/", { ref: "https://__proto__/e" }),
+    L(D22("18:05:00"), "/join/", { ref: "https://www.example.org/f" }),   // an ordinary host beside them
+    L(D22("18:06:00"), "/join/", { ref: "https://postmark.town/g" }),     // our own pages are still no referrer
+    L(D22("18:07:00"), "/api/doorstep/wick", { ref: "https://constructor/h" }), // and the API is still no page view
+  ];
+  const folded = foldLog(lines.map(parseLine));
+  const day = folded.referrers["2026-10-22"];
+  assert.deepEqual(Object.keys(day).sort(), ["__proto__", "constructor", "www.example.org"], "every host is an own key of the day's map, __proto__ included");
+  assert.strictEqual(Object.getOwnPropertyDescriptor(day, "constructor")?.value, 2, `constructor counted exactly 2, an integer: LAW "exact integer values, including constructor"`);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(day, "__proto__")?.value, 3, `__proto__ counted exactly 3, an own key and not dropped: LAW "including ... __proto__"`);
+  assert.strictEqual(day["www.example.org"], 1, "the ordinary host's total is unchanged");
+  assert.equal(Object.prototype.constructor, Object, "nothing polluted Object.prototype");
+  const rows = report({ ...folded });
+  const json = JSON.stringify(rows);
+  const back = JSON.parse(json)[0].referrers;
+  assert.strictEqual(Object.getOwnPropertyDescriptor(back, "constructor")?.value, 2, "constructor survives the JSON as the integer 2");
+  assert.strictEqual(Object.getOwnPropertyDescriptor(back, "__proto__")?.value, 3, "__proto__ survives the JSON as the integer 3");
+  assert.ok(!/native code|function/.test(json), "no inherited function reached the JSON");
+  const text = printReport(rows);
+  const line = text.split("\n").find((l) => l.startsWith("  referrers"));
+  assert.equal(line, "  referrers __proto__ 3 · constructor 2 · www.example.org 1", "the text line: exact counts, busiest first");
+  // the command as the operator runs it, store-less, with these lines piped in
+  const r = spawnSync(process.execPath, [join(ROOT, "tools", "arrivals.mjs"), "--log", "-", "--days", "400", "--json"],
+    { input: lines.join("\n") + "\n", encoding: "utf8", env: { ...process.env, WORLD2_PG_URL: "", WORLD2_PG: "" } });
+  assert.equal(r.status, 0, `the command must run store-less and exit 0: ${r.stderr}`);
+  const cmd = JSON.parse(r.stdout).find((x) => x.day === "2026-10-22")?.referrers;
+  assert.strictEqual(Object.getOwnPropertyDescriptor(cmd ?? {}, "constructor")?.value, 2, "the command prints constructor 2");
+  assert.strictEqual(Object.getOwnPropertyDescriptor(cmd ?? {}, "__proto__")?.value, 3, "the command prints __proto__ 3");
+  assert.ok(!r.stdout.includes("192.0.2") && !r.stdout.includes("Mozilla") && !r.stdout.includes("/join/"), "and still nothing of the records");
+});

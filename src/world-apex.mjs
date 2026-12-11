@@ -1817,7 +1817,9 @@ export async function groundWithinReach(oriented, key = null) {
       const p = placeOf(r.id, view, mark);
       if (p?.[HELD_BY] != null) continue;
       // a drop since the last printout stands where it was set down, and prints there; one from before
-      // the first printout keeps the POS-138 words (whereThingStands); anything else stands where canon has it
+      // the first printout is placed by whereThingStands; anything else stands where canon has it. The row
+      // (groundRow) carries the place, its source and any holder, never `says`, so the owner's word that only
+      // words `says` (POS-1294, `ownershipOf`) is not asked here: thingStandsBlock, which prints it, passes it
       const stands = p?.source === "set-down" && !p.before_printout
         ? { where: p.at, source: "set-down", says: "set down here; the settlement prints it here" }
         : await hold.whereThingStands(r.id, {

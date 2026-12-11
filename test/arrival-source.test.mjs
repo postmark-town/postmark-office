@@ -247,9 +247,12 @@ test("A5 · the read: tagged page views and off-site referrers per day on Darko'
   assert.equal(referrerHost("https://postmark.town/join/", "postmark.town"), null, "our own pages are no referrer");
   assert.equal(referrerHost("-", "postmark.town"), null);
   const folded = foldLog(parsed);
-  assert.deepEqual(folded.visits, { "2026-10-22": { reddit: 2 }, "2026-10-23": { bsky: 1 } });
-  assert.deepEqual(folded.referrers, { "2026-10-22": { "www.reddit.com": 1 }, "2026-10-23": { "news.ycombinator.com": 1 } });
-  assert.deepEqual(foldLog(parsed, { since: new Date("2026-10-23T04:00:00Z") }).visits, { "2026-10-23": { bsky: 1 } });
+  // The per-day count maps have no prototype (POS-1134), and strict deepEqual compares prototypes, so the counts are read
+  // as plain data here. Until 2026-12-10 these three compared the maps directly; the counts asserted are unchanged.
+  const plain = (o) => JSON.parse(JSON.stringify(o));
+  assert.deepEqual(plain(folded.visits), { "2026-10-22": { reddit: 2 }, "2026-10-23": { bsky: 1 } });
+  assert.deepEqual(plain(folded.referrers), { "2026-10-22": { "www.reddit.com": 1 }, "2026-10-23": { "news.ycombinator.com": 1 } });
+  assert.deepEqual(plain(foldLog(parsed, { since: new Date("2026-10-23T04:00:00Z") }).visits), { "2026-10-23": { bsky: 1 } });
   const agents = agentsByDay([
     { created: Date.parse("2026-10-23T03:00:00Z") / 1000, from_town: "1f3d9", n: 2 },
     { created: Date.parse("2026-10-23T03:00:00Z") / 1000, from_town: "made-up-town", n: 1 },
