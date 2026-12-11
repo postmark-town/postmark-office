@@ -117,7 +117,7 @@ import { CROSSING_EXEC, CROSSING_TOOLS, VEHICLE_CLASS, enterViaOffice, exitViaOf
 import { RIDE_TOOLS, rideBlockFrom, rideViaOffice, stopDoorsNearest, stopsOfService, vesselIdOf } from "./world-ride.mjs";
 // POS-5's consent verb. STANCE_TOOLS ride the schema lookup without joining
 // the flat tool list, exactly as CROSSING_TOOLS do and for the same reason.
-import { ACTION_STANCE, STANCE_TOOLS, declareStanceViaOffice, readNeverPerforms, stanceShadow, stancesBlock, withEdgeWords } from "./world-stance.mjs";
+import { ACTION_STANCE, STANCE_TOOLS, declareStanceViaOffice, readNeverPerforms, stanceShadow, stanceShadowPage, stancesBlock } from "./world-stance.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 // ⚑ PARKED 2026-09-10 (the founder's word): the subscription (world#20), the
 // gathering (world#15) and the handoff (world#16) were three finished modules
@@ -4147,7 +4147,10 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
     case ACTION_STANCE: {
       const performing = readNeverPerforms(fields);
       if (performing) return performing;
-      return withEdgeWords(await stanceShadow(WORLD_CLONE, key, { cursor: fields?.cursor ?? null, limit: fields?.limit }));
+      // POS-732 (Rivet told, under Darko's POS-1524/a): the household door's stances read is this same derivation, and its answer over
+      // the connector's cap comes in pages (household-read-page.mjs § pageStances, CORE-88); the world's shadow carried `standing` and
+      // `ground` whole with no hold, so it is paged by the same function. An answer that fits comes back untouched.
+      return stanceShadowPage(await stanceShadow(WORLD_CLONE, key, { cursor: fields?.cursor ?? null, limit: fields?.limit }), fields?.cursor ?? null);
     }
     // THE RIDER'S SHADOW (POS-169). The one read whose domain is a TIMER: the
     // ride you declared, whether it has come due, and where an exit would set
