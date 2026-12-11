@@ -233,10 +233,9 @@ export function whoBlock(crowd = [], active = new Map(), { nowMs = Date.now(), u
     });
     // POS-732 (Rivet's Settled, 2026-12-10): the page held under the cap and `limit` beside the rest of the five; the block's own
     // order and walk-on sentence kept
-    const page = pageWindow(rows, { total: crowd.length, limit, offset }, { key: "rows", around: { active: busy.length },
+    const page = pageWindow(rows, { total: crowd.length, limit, offset }, { key: "rows", around: { active: busy.length, ...(unavailable ? { active_unavailable: unavailable } : {}) },
       moreNote: (left, n) => `${left} more within reach: read: "who", args: { offset: ${n} }` });
-    return keepOrder({ total: 0, active: 0, shown: 0, offset: 0, rows: 0, next_offset: 0, more_note: 0, complete: 0 },
-      { ...page, ...(unavailable ? { active_unavailable: unavailable } : {}) });
+    return keepOrder({ total: 0, active: 0, shown: 0, offset: 0, rows: 0, next_offset: 0, more_note: 0, complete: 0 }, page);
   }
   const out = {
     active: busy.slice(0, ACTIVE_CAP).map((r) => {

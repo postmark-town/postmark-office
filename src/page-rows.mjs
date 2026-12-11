@@ -62,7 +62,12 @@ export function pageWindow(window, { total, limit, offset }, { noun = "row", key
     };
   };
   let page = window.slice(0, limit);
-  if (hold) while (page.length > 1 && textBytes(answer(page)) > PAGE_BYTES) { page = page.slice(0, -1); said = page.length; }
+  if (hold && page.length > 1 && textBytes(answer(page)) > PAGE_BYTES) {
+    // the largest prefix that fits, found by halving (a page's size grows with its rows), never fewer than one row
+    let lo = 1, hi = page.length - 1;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); said = mid; if (textBytes(answer(page.slice(0, mid))) <= PAGE_BYTES) lo = mid; else hi = mid - 1; }
+    page = page.slice(0, lo); said = lo;
+  }
   return answer(page);
 }
 

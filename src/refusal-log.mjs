@@ -301,9 +301,10 @@ export async function readOwnRefusals(key, { limit, offset, handle } = {}, { env
         ORDER BY at DESC, id DESC LIMIT $5 OFFSET $6`, [...params, lim, off])).rows,
       total: Number((await c.query(`SELECT count(*)::int AS n FROM refused_acts ${WHERE}`, params)).rows[0]?.n ?? 0),
     }), { env, household: mine });
-    const page = pageWindow(rows.map(refusalRow), { total, limit: lim, offset: off },
-      { key: "refusals", around: { household: mine, kept_days: RETENTION_DAYS, note: REFUSALS_NOTE }, moreNote: (left, next) => `${left} more refusal${left === 1 ? "" : "s"} stand — call again with offset: ${next}` });
-    // the read's own names stay beside the five: `count` is the rows on this page, `more` says a page follows
+    // the read's own names stay beside the five: `count` is the rows on this page, `more` says a page follows; both ride in the
+    // measured page at their widest (count at the asked limit, more present), so they cannot carry it past the cap
+    const { more: _more, ...page } = pageWindow(rows.map(refusalRow), { total, limit: lim, offset: off },
+      { key: "refusals", around: { household: mine, count: lim, more: true, kept_days: RETENTION_DAYS, note: REFUSALS_NOTE }, moreNote: (left, next) => `${left} more refusal${left === 1 ? "" : "s"} stand — call again with offset: ${next}` });
     return keepOrder({ household: mine, refusals: null, count: null, more: null, next_offset: null, more_note: null, kept_days: null, note: null },
       { ...page, count: page.shown, ...(page.complete ? {} : { more: true }) });
   } catch (e) {

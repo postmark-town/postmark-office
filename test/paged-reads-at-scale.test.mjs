@@ -25,55 +25,7 @@ import assert from "node:assert/strict";
 import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs";
 import { DOORS } from "./helpers/read-classes.mjs";
 
-const FIVE = ["total", "shown", "limit", "offset", "complete"];
-
-/**
- * Walk a read from offset 0 by its own next_offset. `read(asked)` answers one page; `rowsOf(page)` is its rows; `idOf(row)` names
- * one. Returns what the walk saw, after asserting every page on the way.
- */
-async function walk(name, read, rowsOf, idOf, { limit } = {}) {
-  const seen = [];
-  const sizes = [];
-  let total = null;
-  let page = await read(limit == null ? {} : { limit });
-  for (let n = 0; ; n++) {
-    assert.ok(n < 10_000, `${name}: the walk ended`);
-    const bytes = textBytes(page);
-    sizes.push(bytes);
-    assert.ok(bytes <= PAGE_BYTES, `${name}: page ${n} is ${bytes} bytes, over the page budget of ${PAGE_BYTES}`);
-    for (const f of FIVE) assert.ok(f in page, `${name}: page ${n} carries \`${f}\``);
-    total ??= page.total;
-    assert.equal(page.total, total, `${name}: total is the same on every page`);
-    const rows = rowsOf(page);
-    assert.equal(rows.length, page.shown, `${name}: shown is the rows on the page`);
-    seen.push(...rows.map(idOf));
-    if (page.complete) break;
-    assert.ok(Number.isInteger(page.next_offset) && page.next_offset > page.offset, `${name}: an incomplete page names where the rest starts`);
-    assert.match(page.more_note, new RegExp(`offset: ${page.next_offset}`), `${name}: and its more_note says so`);
-    page = await read({ ...(limit == null ? {} : { limit }), offset: page.next_offset });
-  }
-  assert.equal(seen.length, total, `${name}: the walk saw every row`);
-  assert.equal(new Set(seen).size, total, `${name}: …once each`);
-  return { seen, sizes, total };
-}
-
-/** Run one read at Starforge's scale and at ten times it; `fixture(n)` builds the read at n. */
-function atScale(name, starforge, make, rowsOf, idOf, { skip, todo } = {}) {
-  for (const [label, n] of [["Starforge's scale", starforge], ["10×", starforge * 10]]) {
-    // `skip` is a reason or nothing (fixture-paths' NO_TOWN is null when the clone is there, and node reads a null skip as a skip)
-    test(`${name} at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its pages ends complete`, { skip: skip || false, todo: todo || false }, async (t) => {
-      const read = await make(n);
-      const first = await read({});
-      t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total}`);
-      assert.equal(first.total, n, `${name}: the fixture is the scale it says`);
-      const { sizes } = await walk(name, read, rowsOf, idOf);
-      t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
-    });
-  }
-}
-
-const body = (i, n = 140) => `A gold drawing left on the terrace steps, number ${i}: a plumb line from a scaffold, its bob pointing at a mark on the floor. `.repeat(3).slice(0, n);
-const handle = (i) => `a-resident-with-a-long-handle-${String(i).padStart(4, "0")}`;
+import { walk, atScale, body, handle } from "./helpers/scale-walk.mjs";
 
 // ── household { read: "fund" } · household-stamps.mjs § fundReadOf over queries.mjs § potBoardOf ─────────────────────────────
 // ESTIMATED: 6 pots at Starforge's scale (the board's own comment says "about two" today, queries.mjs § potBoardOf), each with
@@ -218,18 +170,21 @@ test(`MEASURED: one pot's fund page holds about ${STAKERS_THAT_FIT} stakers befo
 // PENDING is POS-732's own work list while this PR builds: it can only shrink, and it is empty when the PR is done.
 const HERE = "paged-reads-at-scale.test.mjs";
 const STORE = "paged-reads-at-scale-store.test.mjs";
+const OLDER = "paged-reads-at-scale-older.test.mjs";
 const COVERAGE = {
   "household fund": HERE, "household outcomes": HERE,
   "town votes": HERE, "town bounties": HERE,
   "household blocks": STORE, "household earpiece": STORE,
   "world take": HERE, "world give": HERE, "world drop": HERE,   // one holdings read under three verbs
+  // the reads that paged before POS-732, conformed by it (Rivet's Settled, 2026-12-10)
+  "town residents": OLDER, "town letters": OLDER, "town commits": OLDER, "town regions": OLDER, "town stamps": OLDER,
+  "town bulletin": OLDER, "town search": OLDER, "household mail": OLDER, "world who": OLDER, "world find": OLDER,
 };
 const PENDING = new Set([
-  "household mail", "household stances", "household stakes", "household stamps", "household media", "household house", "household posts",
+  "household stances", "household stakes", "household stamps", "household media", "household house", "household posts",
   "household closer", "household correspondents", "household happened", "household marks", "household refusals",
-  "town bulletin", "town residents", "town stamps", "town regions", "town letters", "town commits", "town search", "town discover",
-  "town marks", "town posts", "town quest", "town feed",
-  "world say", "world declare-stance-on", "world who", "world find",
+  "town discover", "town marks", "town posts", "town quest", "town feed",
+  "world say", "world declare-stance-on",
 ]);
 
 test("COVERAGE: every paged read on the three doors names its size-at-scale test", () => {

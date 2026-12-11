@@ -19,6 +19,7 @@ import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWind
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
 import { STANDING } from "./town-mail.mjs"; // what a letter written but not sailed is called, said once (POS-375)
 import { pageRows, keepOrder } from "./page-rows.mjs"; // POS-732: the bulletin teaser's page
+import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: search's letters page, held as the pager holds
 
 // ── EACH LIST READ'S WALK-ON SENTENCE, ONCE (POS-732) ──────────────────────
 // The builders below answer these, and the agent's doors answer the same words when they hold a page under the cap (mcp.mjs §
@@ -2823,7 +2824,8 @@ export function bulletinTeaserOf(all, { limit = BULLETIN_PAGE, offset = 0 } = {}
   // POS-732 (Rivet's Settled, 2026-12-10): the one pager, so the teaser carries the five fields and is held under the cap, at every
   // door that asks for a page (the agent's, the doorstep's segment, which IS this read at limit 3, and REST's ?limit=). The bare
   // REST listing (bulletinList) is not this function and is unchanged. `more` (how many older) stays beside the five.
-  const page = pageRows(bulletinNewestFirst(all), { limit: n, offset }, { key: "entries", moreNote: MORE_NOTES.bulletin });
+  // `more` is measured with the page (the list's whole count stands in: the real one has no more digits), so it cannot carry it past the cap
+  const { more: _bound, ...page } = pageRows(bulletinNewestFirst(all), { limit: n, offset }, { key: "entries", moreNote: MORE_NOTES.bulletin, around: { more: all.length } });
   return keepOrder({ total: 0, shown: 0, offset: 0, complete: 0, more: 0, next_offset: 0, more_note: 0, entries: 0 },
     { ...page, ...(page.complete ? {} : { more: page.total - page.next_offset }) });
 }
@@ -3003,6 +3005,31 @@ export function searchPage({ q, n, start, lettersTotal, residentsTotal, resident
     residents,
     letters,
   };
+}
+
+/**
+ * search_town's letters page, held (POS-732; Rivet's Settled, 2026-12-10: "Search keeps its fields under a named exemption, with its
+ * letters page held and the default at 20; no rename"). Its `shown` and `matches` are per-bucket objects, so the five fields are
+ * not added; the letters list, the one that pages, is trimmed from its end until the answer fits, and every letters count, the
+ * cap flag and the walk-on pair say the page that went out. The residents bucket is a fixed ten and rides as it was. Applied at
+ * the agent's doors (mcp.mjs § search_town); REST /search keeps searchPage's answer.
+ */
+export function searchHeld(r) {
+  if (!Array.isArray(r?.letters)) return r;
+  let out = r;
+  while (out.letters.length > 1 && textBytes(out) > PAGE_BYTES) {
+    const letters = out.letters.slice(0, -1);
+    const total = out.matches?.letters ?? 0;
+    const next = (out.offset ?? 0) + letters.length;
+    const complete = next >= total;
+    const { next_offset: _n, more_note: _m, letters: _l, ...rest } = out;
+    out = {
+      ...rest, shown: { ...out.shown, letters: letters.length }, capped: { ...out.capped, letters: !complete }, limit: letters.length, complete,
+      ...(complete ? {} : { next_offset: next, more_note: MORE_NOTES.search(total - next, next, out.q) }),
+      letters,
+    };
+  }
+  return out;
 }
 
 // The town's mail pulse. Deterministic per checkout: "today" is the newest

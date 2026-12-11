@@ -11,7 +11,7 @@
 import { dateFilterDefect } from "./date-filter.mjs";
 import { classifyMcpRead, classifyMcpAct } from "./read-timing.mjs"; // POS-1064/b: which requests the timing record is for (measurement only)
 import { readBody, isBodyTooLarge, refuseTooLarge } from "./body.mjs";
-import { identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
+import { identityOf, DOORSTEP_SEGMENTS, MORE_NOTES, searchHeld } from "./queries.mjs";
 import { storeAnswer, repoLog as repoLogFromStore, regionList as regionListFromStore, bulletinTeaser as bulletinTeaserFromStore, bulletinEntry as bulletinEntryFromStore, home as homeFromStore, stampsRoster as stampsRosterFromStore, stampsDetail as stampsDetailFromStore, questIndexRows, questBoardOfRows } from "./town-index-store.mjs"; // POS-268: the town index, the store's
 import { withLastActiveOn } from "./last-active.mjs"; // the roster's and the card's last_active, from the store's acts (POS-481)
 import { DOC_NAMES, docsAnswer } from "./town-index.mjs"; // town { read: "docs" }: the docs value, shaped
@@ -62,7 +62,6 @@ import { TOWN_POST_TOOLS, EVENT_POST_PROPERTIES, QUEST_POST_PROPERTIES, BUG_POST
 import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
 import { TITLE_MAX } from "./events.mjs";
 import { holdPage, pageAsked } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at the agent's doors
-import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: search's own hold measures as the pager does
 import { ideaPostsForTank } from "./idea-store.mjs";
 
 // With IDEA_POSTS on, an idea is a post, and the card teaches that FIRST: the
@@ -743,30 +742,6 @@ async function fromStore(fn, then = null) {
 // names (page-rows.mjs § holdPage). REST reaches the same builders without these, so the site's snapshot readers see no change.
 const atPage = (a) => ({ ...(a ?? {}), ...pageAsked(a) });
 
-/**
- * search_town's letters page, held (POS-732; Rivet's Settled, 2026-12-10: "Search keeps its fields under a named exemption, with its
- * letters page held and the default at 20; no rename"). Its `shown` and `matches` are per-bucket objects, so the five fields are
- * not added; the letters list, the one that pages, is trimmed from its end until the answer fits, and every letters count, the
- * cap flag and the walk-on pair say the page that went out. The residents bucket is a fixed ten and rides as it was.
- */
-function holdSearch(r) {
-  if (!Array.isArray(r?.letters)) return r;
-  let out = r;
-  while (out.letters.length > 1 && textBytes(out) > PAGE_BYTES) {
-    const letters = out.letters.slice(0, -1);
-    const total = out.matches?.letters ?? 0;
-    const next = (out.offset ?? 0) + letters.length;
-    const complete = next >= total;
-    const { next_offset: _n, more_note: _m, letters: _l, ...rest } = out;
-    out = {
-      ...rest, shown: { ...out.shown, letters: letters.length }, capped: { ...out.capped, letters: !complete }, limit: letters.length, complete,
-      ...(complete ? {} : { next_offset: next, more_note: MORE_NOTES.search(total - next, next, out.q) }),
-      letters,
-    };
-  }
-  return out;
-}
-
 // EXPORTED 2026-08-25 so the doorstep-bundle falsifier dispatches through the
 // REAL door rather than a second dispatcher built to look like it. The bundle's
 // whole claim is that each segment IS the answer of the read it names; a test
@@ -912,7 +887,7 @@ export async function callTool(name, args, ctx) {
       return answerOpening(l, key);
     }
     case "search_town": {
-      return fromStore(async (c) => holdSearch(await townIndexStore.search(c, args.q ?? "", pageAsked(args)))); // POS-732
+      return fromStore(async (c) => searchHeld(await townIndexStore.search(c, args.q ?? "", pageAsked(args)))); // POS-732 (queries.mjs § searchHeld)
     }
     // discovery (POS-497): one bounded page, or its refusal (town-index-store.mjs § discover)
     case "discover_town": return fromStore((c) => townIndexStore.discover(c, args ?? {}));
