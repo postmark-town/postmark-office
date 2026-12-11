@@ -59,6 +59,7 @@ import { houseCompanions } from "./house-companions.mjs"; // POS-1070: each decl
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bundle call, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states (pure; its readers load late)
+import { holdPage } from "./page-rows.mjs"; // POS-732: the house page, held under the cap
 
 /** The doorstep keys that are the same on every resident's page: carried once, at the top. */
 export const HOUSE_ONCE = Object.freeze(["clocks", "psa", "town", "bulletin", "town_pulse"]);
@@ -387,7 +388,7 @@ async function houseBundleOf({ household = null } = {}, ctx = {}) {
 // composed here at all: they ride every doorstep and the full answer.
 
 /** How many members a page carries when no limit is named, and the most it may. */
-export const HOUSE_PAGE = 10;
+export const HOUSE_PAGE = 20; // POS-732: the one default (Darko, 2026-11-16: "limit (default 20)"); was 10, with no ruling of its own
 export const HOUSE_PAGE_MAX = 50;
 
 /** Each member's whole read: the resident's doorstep, which is public. */
@@ -502,7 +503,7 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
     ({ handle, at, ...(moving ? { moving } : {}), last_active, last_active_crossing, ...rest }));
 
   const whole = `household { read: "house", args: { household: "${house.slug}", full: true } }`;
-  return {
+  const answer = {
     read: "house", household: house.slug,
     name: house.rec.name ?? null, // never `human` (POS-394): the house's display name only
     members_from: house.from,
@@ -546,6 +547,8 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
     ...(lastActiveUnavailable ? { last_active_unavailable: lastActiveUnavailable } : {}),
     members: rows,
   };
+  // POS-732: the page is held under the cap (members from its end), its walk-on sentence as it was
+  return holdPage(answer, "members", { moreNote: (left, n) => `${left} further member${left === 1 ? "" : "s"} — call again with offset: ${n}` });
 }
 
 // ── household { read: "needs-you" } ──────────────────────────────────────────

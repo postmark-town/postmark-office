@@ -29,23 +29,89 @@ export const PAGE_MAX = 200;
  *   answer, which rides with the page and counts against the cap; `hold: false` skips the cap (a read whose
  *   rows are already small).
  */
-export function pageRows(all, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, max = PAGE_MAX, key = "rows", around = {}, hold = true } = {}) {
-  const n = Math.min(Math.max(wholeNumber(asked.limit) || dflt, 1), max);
-  const start = Math.max(wholeNumber(asked.offset) || 0, 0);
-  let said = n; // the page size the answer names: the caller's, or what fit under the cap
+export function pageRows(all, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, max = PAGE_MAX, key = "rows", around = {}, hold = true, moreNote = null } = {}) {
+  const { limit: n, offset: start } = pageAsked(asked, { dflt, max });
+  return pageWindow(all.slice(start, start + n), { total: all.length, limit: n, offset: start }, { noun, key, around, hold, moreNote });
+}
+
+/** The caller's `limit` and `offset`, read the one way: a whole number, floored at 1 and capped at `max`, else the default; offset ≥ 0. */
+export function pageAsked(asked = {}, { dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
+  return {
+    limit: Math.min(Math.max(wholeNumber(asked?.limit) || dflt, 1), max),
+    offset: Math.max(wholeNumber(asked?.offset) || 0, 0),
+  };
+}
+
+/**
+ * ONE PAGE OF A WINDOW ALREADY READ (POS-732, the older reads). A read whose store hands back only the page (SQL `LIMIT` and
+ * `OFFSET`) has the window and the whole list's count, not the whole list; this is pageRows' answer over that window: the five
+ * fields, the walk-on pair while there is more, and the same hold under the cap (it trims the window from its end and names
+ * the smaller `limit`). `window` starts at `offset`; `total` counts the whole list. `moreNote(left, next)` words a read's own
+ * walk-on sentence where it had one; it must name "offset: <next>", as every more_note does.
+ */
+export function pageWindow(window, { total, limit, offset }, { noun = "row", key = "rows", around = {}, hold = true, moreNote = null } = {}) {
+  let said = limit; // the page size the answer names: the caller's, or what fit under the cap
   const answer = (page) => {
-    const next = start + page.length;
-    const complete = next >= all.length;
-    const left = all.length - next;
+    const next = offset + page.length;
+    const complete = next >= total;
+    const left = total - next;
     return {
-      ...around, total: all.length, shown: page.length, limit: said, offset: start, complete,
-      ...(complete ? {} : { next_offset: next, more_note: `${left} further ${noun}${left === 1 ? "" : "s"} — call again with offset: ${next}` }),
+      ...around, total, shown: page.length, limit: said, offset, complete,
+      ...(complete ? {} : { next_offset: next, more_note: moreNote ? moreNote(left, next) : `${left} further ${noun}${left === 1 ? "" : "s"} — call again with offset: ${next}` }),
       [key]: page,
     };
   };
-  let page = all.slice(start, start + n);
+  let page = window.slice(0, limit);
   if (hold) while (page.length > 1 && textBytes(answer(page)) > PAGE_BYTES) { page = page.slice(0, -1); said = page.length; }
   return answer(page);
+}
+
+/**
+ * AN OLDER READ'S PAGE, CONFORMED (POS-732; Rivet's Settled, 2026-12-10: "the five fields added beside the existing names, the byte
+ * hold, and the default limit at 20"). `answer` is the page a read's own builder made at the asked `limit` and `offset`; this
+ * answers the same page through pageWindow: the five fields set (a read that named its total otherwise passes `total`, and keeps
+ * its own name beside it), the walk-on pair while there is more, and the window held under the cap. Every other field rides as it
+ * was. A field that counted the rows ON the page under another name (`count` on letters and commits) is named in `shownAlso` and
+ * follows `shown`. A refusal, or an answer with no row list, is returned as it came. Applied at the agent's doors only: REST, which
+ * the site's snapshot readers walk by `batch.length < limit`, keeps the builder's answer.
+ */
+export function holdPage(answer, key, { noun = "row", total = answer?.total, limit = answer?.limit, offset = answer?.offset ?? 0, shownAlso = [], moreNote = null, hold = true } = {}) {
+  if (!answer || answer.error || !Array.isArray(answer[key])) return answer;
+  const { total: _t, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, [key]: rows, ...around } = answer;
+  const page = pageWindow(rows, { total: Number(total) || 0, limit: Number(limit) || rows.length || 1, offset: Number(offset) || 0 }, { noun, key, around, hold, moreNote });
+  for (const k of shownAlso) page[k] = page.shown;
+  return keepOrder(answer, page);
+}
+
+/**
+ * THE ANSWER KEEPS ITS OWN ORDER (POS-732): `page`'s fields in `answer`'s key order, a walk-on pair the page no longer has dropped,
+ * and the fields `answer` lacked added after them, so a read that already carried the five reads the same as before wherever
+ * nothing was cut, and one that gained them gains them at its end.
+ */
+export function keepOrder(answer, page) {
+  const out = {};
+  for (const k of Object.keys(answer)) if (k in page) out[k] = page[k];
+  for (const k of Object.keys(page)) if (!(k in out)) out[k] = page[k];
+  return out;
+}
+
+/**
+ * A READ WHOSE LISTS SHARE ONE `limit`, HELD BY ASKING AGAIN (POS-732; Rivet's Settled, 2026-12-10, on mail's awaiting view: "keeps its
+ * prefixed fields, each list held and walked"). `build(n)` answers the read at `limit: n`; an answer over the cap is asked again at a
+ * smaller one, so every count, cursor and note is the builder's own at the page that goes out (POS-1102's in-step trim). An answer
+ * that fits, a refusal, or `n` at 1 ends it. The sync form is for a pure builder over rows already read.
+ */
+export function holdByLimit(build, limit) {
+  let n = limit;
+  let out = build(n);
+  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = build(n); }
+  return out;
+}
+export async function holdByLimitAsync(build, limit) {
+  let n = limit;
+  let out = await build(n);
+  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = await build(n); }
+  return out;
 }
 
 /**

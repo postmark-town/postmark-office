@@ -22,7 +22,6 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs";
 import { DOORS } from "./helpers/read-classes.mjs";
 
@@ -81,7 +80,7 @@ const handle = (i) => `a-resident-with-a-long-handle-${String(i).padStart(4, "0"
 // 40 stakers; at 10× 60 pots. Each pot's stakers are its own and stay whole (Rivet's Settled), so their count is held at the
 // Starforge figure on both fixtures: what scales is the number of pots the read lists. A pot's stakers at 10× are a separate
 // measurement, below.
-import { fundReadOf, questsRead, withPotsPaged } from "../src/household-stamps.mjs";
+import { fundReadOf } from "../src/household-stamps.mjs";
 import { potBoardOf, withGivers } from "../src/queries.mjs";
 
 const potFile = (i) => ({ pot: `the-pot-of-the-${String(i).padStart(3, "0")}th-need`, status: i % 3 ? "open" : "closed", title: `Keep the ${i}th light on`,
@@ -97,30 +96,9 @@ const boardOf = async (pots, perPot) => (await withGivers(potBoardOf(potRows(pot
 atScale('household { read: "fund" }', 6, async (n) => { const list = await boardOf(n); return async (asked) => fundReadOf(list, { page: asked }); },
   (p) => p.pots, (r) => r.pot);
 
-// ── household { read: "quests" } · household-stamps.mjs § questsRead, the store index stubbed with the board's own rows ─────────
-// The quests themselves are the town's registry, whole on every page (Rivet's Settled); the pots page, as fund's do. The quest
-// rows are the town's own board (tools/quest-progress.mjs § boardForHandle) over the pinned registry (MEASURED: 18 quests at
-// e9cb5e87e), for a resident with no progress folded yet.
-import { townClone, townModuleUrl, NO_TOWN } from "./fixture-paths.mjs";
-import { join } from "node:path";
-const TOWN = townClone();
-const REGISTRY = TOWN ? JSON.parse(readFileSync(join(TOWN, "quest-registry.json"), "utf8")) : null;
-const { boardForHandle } = TOWN ? await import(townModuleUrl("tools", "quest-progress.mjs")) : {};
-const questRows = () => boardForHandle(REGISTRY, null, "a-resident", "2026-12-10").quests.map((q) => ({ ...q, measured: typeof q.progress === "number" }));
-const questIx = async (pots) => { const board = potBoardOf(potRows(pots)); return { questBoard: async () => ({ quests: questRows() }), potBoard: async () => board }; };
-
-// ⚠ ON DARKO'S CALL (POS-732, Rivet 2026-12-10): MEASURED, the town's own board rows for the 17 offered quests are 10,557 bytes
-// before a single pot, over the 9,000-byte budget, so "quests[] whole as the registry, pots paged" cannot fit a page. These run
-// and report as todo until the shape is answered; they are not a pass.
-const QUESTS_UNSURE = "the registry's rows alone pass the page budget (10,557 bytes measured): quests paged in step with pots is on Darko's Call (POS-732)";
-atScale('household { read: "quests" }', 6, async (n) => { const ix = await questIx(n); return async (asked) => questsRead("a-resident", { ix, page: asked }); },
-  (p) => p.pots.list, (r) => r.id, { skip: NO_TOWN, todo: QUESTS_UNSURE });
-
-// ── town { read: "quests" } · household-stamps.mjs § withPotsPaged over the town board's answer (mcp.mjs § read_quests) ─────────
-atScale('town { read: "quests" }', 6, async (n) => {
-  const board = { handle: "a-resident", today: "2026-12-10", quests: questRows(), pots: potBoardOf(potRows(n)) };
-  return async (asked) => withPotsPaged(board, asked);
-}, (p) => p.pots.list, (r) => r.id, { skip: NO_TOWN, todo: QUESTS_UNSURE });
+// household and town { read: "quests" } are in debt, on Darko's Call (POS-732): MEASURED, the town's own board rows for its 17 offered
+// quests (tools/quest-progress.mjs § boardForHandle over the pinned registry, e9cb5e87e) are 10,557 bytes before a single pot, so the
+// quests and the pots page in step or not at all. Until the call they answer whole, and a debt read has no size test here.
 
 // ── household { read: "outcomes" } · claim-effects.mjs § outcomesPage over § claimEffectsFrom's own events ─────────────────────
 // ESTIMATED: 40 events in the morning window at Starforge's scale (POS-720's house-read fixture), 400 at 10×. The events are
@@ -168,6 +146,7 @@ atScale('town { read: "bounties" }', 30, async (n) => { const b = boardOfNotices
 // ESTIMATED: 50 things in one resident's hands at Starforge's scale (sweets and kept things), 500 at 10×.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openDynamic } from "../src/dynamic-store.mjs";
 import { declareHoldingFlipped, callHoldTool } from "../src/world-hold.mjs";
 import { useGuardReader } from "../src/world2-guards.mjs";
@@ -240,8 +219,8 @@ test(`MEASURED: one pot's fund page holds about ${STAKERS_THAT_FIT} stakers befo
 const HERE = "paged-reads-at-scale.test.mjs";
 const STORE = "paged-reads-at-scale-store.test.mjs";
 const COVERAGE = {
-  "household fund": HERE, "household quests": HERE, "household outcomes": HERE,
-  "town quests": HERE, "town votes": HERE, "town bounties": HERE,
+  "household fund": HERE, "household outcomes": HERE,
+  "town votes": HERE, "town bounties": HERE,
   "household blocks": STORE, "household earpiece": STORE,
   "world take": HERE, "world give": HERE, "world drop": HERE,   // one holdings read under three verbs
 };

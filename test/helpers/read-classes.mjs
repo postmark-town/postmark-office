@@ -30,7 +30,9 @@ export const HOUSEHOLD_CLASSES = {
   stakes: ["list"],   // until 2026-11-17 (POS-1102, Darko: "Page it at 20") a debt: bare was every row (POS-902); now limit/offset page both parts at 20
   address: ["bounded", "one card"], home: ["bounded", "one page"], standing: ["bounded", "one fixed block of numbers"],
   stamps: ["list"],
-  quests: ["list"],   // until 2026-12-10 a debt (audit item 4); now the pots page, and quests[] is the town's registry, whole (Rivet's Settled, POS-732)
+  // A STOP STANDS (POS-732, on Darko's Call 2026-12-10): the registry's rows alone pass the page budget (10,557 bytes measured), so the
+  // quests and the pots page in step or not at all; until the call this read answers as it always has (Rivet's Settled, 2026-12-10)
+  quests: ["debt", "the registry and every pot, whole: paging both in step is on Darko's Call (POS-732)"],
   fund: ["list"],     // until 2026-12-10 a debt (audit item 4); now the pots page, each pot's stakers whole
   media: ["list"],
   letter: ["bounded", "one letter"],
@@ -58,7 +60,9 @@ export const TOWN_CLASSES = {
   // offset by; it takes `limit` and walks by `cursor`, which is the ruled cursor kind (POS-497 slice one, "Bounded pages: pass back cursor")
   discover: ["cursor", "a work-bounded walk by cursor, filtering as it goes (POS-497)"],
   marks: ["list"],
-  quests: ["list"],   // until 2026-12-10 a debt (audit item 4); now the pots page, and quests[] is the town's registry, whole (Rivet's Settled, POS-732)
+  // A STOP STANDS (POS-732, on Darko's Call 2026-12-10): the registry's rows alone pass the page budget (10,557 bytes measured), so the
+  // quests and the pots page in step or not at all; until the call this read answers as it always has (Rivet's Settled, 2026-12-10)
+  quests: ["debt", "the registry and every pot, whole: paging both in step is on Darko's Call (POS-732)"],
   bounties: ["list"], // until 2026-12-10 a debt: every notice on the board, no page
   // A STOP STANDS on each of these three (POS-732, on Darko's Call 2026-12-10): several lists in one answer, and what a page of them is waits on his word.
   ideas: ["debt", "two lists, idea marks and idea posts: the page's shape is on Darko's Call (POS-732)"],
@@ -128,6 +132,7 @@ export const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ
 export const STOPS = {
   "town calendar": "Darko's Call, POS-732 (three lists)", "town event": "Darko's Call, POS-732 (the calendar's other name)",
   "town ideas": "Darko's Call, POS-732 (two lists)",
+  "household quests": "Darko's Call, POS-732 (quests and pots in step)", "town quests": "Darko's Call, POS-732 (quests and pots in step)",
   "world leave-mark": "Darko's Call, POS-732 (five lists in step)",
   "world since:": "POS-687, unbounded by design", "world since_crossing:": "POS-687, unbounded by design",
 };

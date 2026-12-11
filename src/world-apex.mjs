@@ -57,13 +57,15 @@ import { explainAnswer, explainPath, encodeCursor, decodeCursor, CURSOR_RENAMES_
 import { entityKindOf, investigateResident, RECENT_SQL, RECENT_CAP } from "./world-investigate-entity.mjs"; // POS-632 PR-4: the entity read
 import { PUBLIC_ACTS as PUBLIC_ACTS_FOR_INVESTIGATE, ACTIVE_WINDOW_MS as ACTIVE_WINDOW_FOR_INVESTIGATE } from "./world-read-v2.mjs"; // POS-632 PR-4: the entity read's public acts and window
 import { SOURCE_ACT_READ, readSourceAct } from "./source-act.mjs"; // WLD-146: the Worldkeeper reads one source act
+import { holdPage, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: find's page, held under the cap at this door
+import { findMoreNote } from "./world-find.mjs"; // POS-732: find's walk-on sentence, once
 import { join } from "node:path";
 
 import {
   WORLD_CLONE,
   WORLD_TOOLS,
   activeNotices,
-  callWorldTool,
+  callWorldTool as worldToolCall, // readDomainFor binds its own callWorldTool: this, or a test's spy (POS-732)
   currentCrossing,
   leaveMarkViaOffice,
   withdrawMarkViaOffice,
@@ -2283,7 +2285,10 @@ export const FIND_FOCUS_WORDS = Object.freeze({ offset: "find_offset", limit: "f
 async function findOn(args, key) {
   const payload = findFocusArgs(args);
   if (!payload) return null;
-  const found = await worldFind(payload, key, { words: FIND_FOCUS_WORDS });
+  // POS-732: the default page is 20 here too, held under the cap (below), `total` beside `matches`
+  const asked = await worldFind({ ...payload, limit: payload.limit ?? PAGE_DEFAULT }, key, { words: FIND_FOCUS_WORDS });
+  const found = asked && !asked.error ? holdPage(asked, "hits", { total: asked.matches,
+    moreNote: (left, next) => findMoreNote(left, next, asked.q ?? String(payload.q ?? "").trim(), FIND_FOCUS_WORDS) }) : asked;
   // C6 (Darko 2026-10-15 12:09): the living creatures a find names ride beside
   // the marks, nearest first, with distance and bearing (creatures-read.mjs).
   if (found && !found.error) {
@@ -4033,7 +4038,7 @@ const findRenamed = (q) => [{ ...renamedRow("read", FIND_READ, `world { find: ${
 export const FIND_READ_FIELDS = Object.freeze({
   q: { type: "string", description: "the name, slug or id of the mark you are looking for — an exact id first, then names and slugs starting with it, then containing it" },
   offset: { type: "number", description: "walk past the first hits — the answer's next_offset" },
-  limit: { type: "number", description: "how many hits (default 10, at most 50)" },
+  limit: { type: "number", description: "how many hits (default 20, at most 50; a page longer than the page budget carries the hits that fit)" },
 });
 const FIND_CARD = Object.freeze({ action: FIND_READ, blurb: FIND_CLAUSE, via: "the office — no class mark grants it, and it performs nothing", fields: FIND_READ_FIELDS });
 
@@ -4051,14 +4056,15 @@ const holdingsPage = (fields) => Object.fromEntries(["limit", "offset"].filter((
 // seam is reachable. It takes no key it did not already take and performs
 // nothing; a read never does.
 export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
+  // ctx.callWorldTool: a test's spy on what a shadow read sends its flat tool (POS-732: the holdings' pager fields); the door passes none
+  const callWorldTool = ctx.callWorldTool ?? worldToolCall;
   const call = async (tool, send) => {
     try {
       // ctx carries town-side facts the world tools cannot fetch themselves —
       // today the town roll, which `world { read: "walk" }` needs so the walkers
       // answer covers every resident and not only those with a record of having
       // moved. This IS the door the #1864 report came through.
-      // ctx.callWorldTool: a test's spy on what a shadow read sends its flat tool (POS-732: the holdings' pager fields); the door passes none
-      const r = await (ctx.callWorldTool ?? callWorldTool)(tool, { ...send, ...(fields?.handle ? { handle: fields.handle } : {}) }, key, ctx);
+      const r = await callWorldTool(tool, { ...send, ...(fields?.handle ? { handle: fields.handle } : {}) }, key, ctx);
       return r?.error ? r : r;
     } catch (e) {
       if (!e?.code) throw e;
@@ -4212,10 +4218,12 @@ async function apexReadAction(args, key, ctx = {}) {
     const bad = validateReadArgs({ read: FIND_READ, tool: `world { read: "${FIND_READ}" }`,
       properties: FIND_READ_FIELDS, fields, exempt: ["handle"] });
     if (bad) return bounce(422, bad.defect, bad.hint, { ...bad.extra, card: FIND_CARD, renamed: findRenamed("") });
-    const found = await worldFind(fields, key);
+    // POS-732 (Rivet's Settled, 2026-12-10): the default page is 20 here, held under the cap, `total` beside `matches`
+    const found = await worldFind({ ...fields, limit: fields.limit ?? PAGE_DEFAULT }, key);
     const renamed = findRenamed(fields.q == null ? "" : String(fields.q).trim());
     if (found?.error) return { ...found, read: FIND_READ, card: FIND_CARD, renamed };
-    return { read: FIND_READ, card: FIND_CARD, ...found, renamed };
+    return holdPage({ read: FIND_READ, card: FIND_CARD, ...found, renamed }, "hits",
+      { total: found.matches, moreNote: (left, next) => findMoreNote(left, next, found.q ?? String(fields.q ?? "").trim()) });
   }
 
   // A CREATURE'S AFFORDED ACTION, READ (the 2026-10-24 bug post): the bare read lists
@@ -4656,7 +4664,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     // add (the telling's context_budget), then call again where `descend` points.
     depth: { type: "number", description: "with mark: or investigate:, how far down to read (default 1, the look's own level). The levels below ride in `beneath`, under one cap on bodies; `descend` names the ids to look at next." },
     find_offset: { type: "number", description: "with find:, walk past the first hits — the previous answer's found.next_offset" },
-    find_limit: { type: "number", description: "with find:, how many hits (default 10, at most 50)" },
+    find_limit: { type: "number", description: "with find:, how many hits (default 20, at most 50; a page longer than the page budget carries the hits that fit)" },
     // WLD-187 (POS-844 call 4): the spectator look. Not an act's own `args.at`; this is the call's own word.
     at: { type: ["string", "object"], description: "LOOK FROM somewhere as nobody — a mark or place name (as find: takes it), or \"x,y\" in metres. The answer is the compact read there: now, view, who and heard. You are not standing there: you are not in who, nothing is recorded and there is no can, so it never acts and never reads an action. It stands alone (no do:, read:, mark:, find:…). A name that matches none or several answers with find:'s hits, never a guess." },
     with_image: { type: "boolean", description: "with mark:, also bring that mark's picture back as image bytes if it has one and it fits under the inline cap. The url rides in the answer either way; this only decides whether the office spends the bytes." },

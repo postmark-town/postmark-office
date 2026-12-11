@@ -18,6 +18,24 @@ import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's o
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
 import { STANDING } from "./town-mail.mjs"; // what a letter written but not sailed is called, said once (POS-375)
+import { pageRows, keepOrder } from "./page-rows.mjs"; // POS-732: the bulletin teaser's page
+
+// ── EACH LIST READ'S WALK-ON SENTENCE, ONCE (POS-732) ──────────────────────
+// The builders below answer these, and the agent's doors answer the same words when they hold a page under the cap (mcp.mjs §
+// holdPage's callers), so a held page and an unheld one say the same sentence. `left` is how many rows follow the page, `next`
+// where they start.
+const s = (n) => (n === 1 ? "" : "s");
+export const MORE_NOTES = Object.freeze({
+  residents: (left, next) => `${left} further resident${s(left)} on the roll — call again with offset: ${next} (limit up to 200), or narrow with since: "YYYY-MM-DD" to ask who arrived lately`,
+  mailbox: (left, next) => `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or read_letter { id } for any one in full`,
+  letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
+  commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
+  correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
+  stamps: (left, next) => `${left} further account${s(left)} hold stamps — call again with offset: ${next} (limit up to 200). Accounts outnumber residents because escrow (stake:*) accounts are rows too.`,
+  bulletin: (left, next) => `${left} older entr${left === 1 ? "y" : "ies"} stand on the board — read_bulletin { offset: ${next} } walks to them, and read_bulletin { slug } opens any one of them in full`,
+  search: (left, next, q) => `${left} further letter${s(left)} match "${q}" — call again with offset: ${next} (limit up to 200)`,
+  regions: (left, next) => `${left} further region${s(left)} in the atlas — call again with offset: ${next}`,
+});
 
 // The caller's OWN resolved identity (GET /me, MCP whoami) — not town data, the
 // answer to "who does this credential make me at the door?" Pure shaping over the
@@ -321,7 +339,7 @@ export function residentPageOf(roll, { limit, offset, since, office } = {}) {
     ...(since ? { since: String(since) } : {}),
     ...(office === true || office === false ? { office } : {}),
     ...(complete ? {} : { next_offset: next,
-      more_note: `${matched.length - next} further resident${matched.length - next === 1 ? "" : "s"} on the roll — call again with offset: ${next} (limit up to 200), or narrow with since: "YYYY-MM-DD" to ask who arrived lately` }),
+      more_note: MORE_NOTES.residents(matched.length - next, next) }),
     residents,
   };
 }
@@ -557,7 +575,7 @@ export function mailListOf(handle, box, page) {
     total: page.total, limit: page.limit, offset: page.offset, shown: page.letters.length,
     complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${page.total - next} further letter${page.total - next === 1 ? "" : "s"} in this box — call again with offset: ${next} (limit up to 200), or read_letter { id } for any one in full` }),
+      more_note: MORE_NOTES.mailbox(page.total - next, next) }),
     letters: page.letters,
   };
 }
@@ -615,7 +633,7 @@ export function letterListPage({ total, rows, limit, offset, full, digests, asOf
   return {
     total, shown: rows.length, count: rows.length, limit, offset, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${total - next} further letter${total - next === 1 ? "" : "s"} match this filter — call again with offset: ${next} (limit up to ${letterPageCap({ digests })})` }),
+      more_note: MORE_NOTES.letters(total - next, next, letterPageCap({ digests })) }),
     ...(digests ? { digests: true } : full ? { full: true } : {}),
     as_of: asOf, letters: rows.map(shape),
   };
@@ -645,7 +663,7 @@ export function repoLogPage({ total, limit, offset }, commits) {
   return {
     total, shown: commits.length, count: commits.length, limit, offset, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${total - next} further commit${total - next === 1 ? "" : "s"} match this filter — call again with offset: ${next} (limit up to 200)` }),
+      more_note: MORE_NOTES.commits(total - next, next) }),
     note: "the town's own history, from the town's own door — ops are git status letters (A added, M modified, D deleted); files capped at 100/commit, and a commit that hit the cap says so with files_total; when path is given, only matching files are listed",
     commits,
   };
@@ -853,7 +871,7 @@ export function correspondentsOf(rows, handle, { limit, offset } = {}) {
     // who learned the pattern at one paged read must not have to relearn it at
     // the tenth. Caught by the fresh reviewer, 2026-09-07.
     ...(complete ? {} : { next_offset: next,
-      more_note: `${list.length - next} further correspondent${list.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
+      more_note: MORE_NOTES.correspondents(list.length - next, next) }),
     correspondents: page,
     // The one sentence that stops this list being read as a scoreboard. It is
     // the town's own, quoted from the law the awaiting view already carries.
@@ -1872,7 +1890,7 @@ export function stampsRosterPage({ minted, accounts, n, start }, balances) {
     shown: balances.length,
     limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${accounts - next} further account${accounts - next === 1 ? "" : "s"} hold stamps — call again with offset: ${next} (limit up to 200). Accounts outnumber residents because escrow (stake:*) accounts are rows too.` }),
+      more_note: MORE_NOTES.stamps(accounts - next, next) }),
     balances,
     note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — you can't forge a stamp without forging the mail",
   };
@@ -2802,19 +2820,12 @@ export function bulletinTeaserOf(all, { limit = BULLETIN_PAGE, offset = 0 } = {}
   // unbounded `read_bulletin` with no slug; with the doorstep asking for three
   // entries, a reader who wants the fourth should not have to fetch all of
   // them. Same `limit`+`offset` clamp shape as letterList's.
-  const start = Math.max(wholeNumber(offset) || 0, 0);
-  const entries = bulletinNewestFirst(all).slice(start, start + n);
-  const next = start + entries.length;
-  const complete = next >= all.length;
-  return {
-    total: all.length,
-    shown: entries.length,
-    ...(start ? { offset: start } : {}),
-    complete,
-    ...(complete ? {} : { more: all.length - next, next_offset: next,
-      more_note: `${all.length - next} older entr${all.length - next === 1 ? "y" : "ies"} stand on the board — read_bulletin { offset: ${next} } walks to them, and read_bulletin { slug } opens any one of them in full` }),
-    entries,
-  };
+  // POS-732 (Rivet's Settled, 2026-12-10): the one pager, so the teaser carries the five fields and is held under the cap, at every
+  // door that asks for a page (the agent's, the doorstep's segment, which IS this read at limit 3, and REST's ?limit=). The bare
+  // REST listing (bulletinList) is not this function and is unchanged. `more` (how many older) stays beside the five.
+  const page = pageRows(bulletinNewestFirst(all), { limit: n, offset }, { key: "entries", moreNote: MORE_NOTES.bulletin });
+  return keepOrder({ total: 0, shown: 0, offset: 0, complete: 0, more: 0, next_offset: 0, more_note: 0, entries: 0 },
+    { ...page, ...(page.complete ? {} : { more: page.total - page.next_offset }) });
 }
 
 // ── THE REGISTRAR'S WEEK — the PSA fold that rides every doorstep ───────────
@@ -2985,7 +2996,7 @@ export function searchPage({ q, n, start, lettersTotal, residentsTotal, resident
     capped: { letters: !complete, residents: residentsTotal > residents.length },
     limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${lettersTotal - next} further letter${lettersTotal - next === 1 ? "" : "s"} match "${q}" — call again with offset: ${next} (limit up to 200)` }),
+      more_note: MORE_NOTES.search(lettersTotal - next, next, q) }),
     ...(residentsTotal > residents.length
       ? { residents_note: `${residentsTotal - residents.length} further resident${residentsTotal - residents.length === 1 ? "" : "s"} match — an exact handle leads this list, then handles starting with your term, then handles containing it, then residents whose card or prose mentions it. Read the roll with list_residents` }
       : {}),
@@ -3083,7 +3094,7 @@ export function regionPage({ total, n, start }, regions) {
   return {
     total, shown: regions.length, limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${total - next} further region${total - next === 1 ? "" : "s"} in the atlas — call again with offset: ${next}` }),
+      more_note: MORE_NOTES.regions(total - next, next) }),
     regions,
   };
 }

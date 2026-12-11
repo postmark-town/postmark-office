@@ -360,6 +360,10 @@ test("7 · each list is cut at the cap and says the true total", async () => {
 // POS-732: the deeper read walks each list in the one paging pattern. A call that names neither `limit` nor `offset` is the bounded
 // preview (the doorstep's segment is that same answer), and a cut preview says how to go on.
 test("7c · a cut list says `next_offset`, and `limit`/`offset` walk it: every post once, the total never moving", async () => {
+  // a preview that fits is the doorstep segment as it always was: no page fields at all (POS-732 keeps it so; POS-1102's rule)
+  const whole = await read("wright");
+  assert.ok(whole.put_up.total <= POSTS_CAP, `the fixture's own posts fit one preview (${whole.put_up.total})`);
+  assert.deepEqual(["limit", "offset", "complete", "next_offset"].filter((k) => k in whole.put_up), [], "a preview that fits carries no page fields");
   const extra = [];
   for (let i = 0; i < POSTS_CAP + 5; i++) {
     const id = `wright/walk-${String(i).padStart(2, "0")}`;
@@ -370,7 +374,9 @@ test("7c · a cut list says `next_offset`, and `limit`/`offset` walk it: every p
     const bare = await read("wright");
     assert.equal(bare.put_up.next_offset, POSTS_CAP, "a cut preview names where it goes on");
     assert.match(bare.put_up.more_note, /further posts? — call again with offset: 20$/);
-    assert.equal(bare.put_up.complete, undefined, "the bare shape is the doorstep segment's: no page fields beyond the cut's own pair");
+    // until 2026-12-10 this asserted the cut preview carried no page fields beyond its pair (#1085); POS-732 (Rivet's Settled: the five
+    // fields on every paged read) gives a CUT preview all five, and a preview that fits still carries none (held at this test's top)
+    assert.deepEqual([bare.put_up.limit, bare.put_up.offset, bare.put_up.complete], [POSTS_CAP, 0, false], "a cut preview carries the five fields");
     const seen = [];
     let walked = null;
     for (let off = 0, guard = 0; off != null && guard < 20; guard++) {

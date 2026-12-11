@@ -37,6 +37,7 @@ import { DOORSTEP_SEGMENTS, INDEX_SEGMENTS, SEGMENT_META, BUNDLE_LAW, PSA_SLUG }
 import { storeIndexPooled, doorstep as storeDoorstep, __resetRosterForTest } from "../src/town-index-store.mjs";
 import { doorstepBundle } from "../src/doorstep-bundle.mjs";
 import { LADDER_NOTE } from "../src/paper-fresh.mjs";
+import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs"; // POS-732: the awaiting view's page budget
 import { appendTownJournal } from "../src/town-journal.mjs";
 import { callTool } from "../src/mcp.mjs";
 import { ACT_SHADOW_READS } from "../src/household-apex.mjs";
@@ -313,7 +314,11 @@ test("awaiting is DERIVED FROM THE WHOLE LEDGER, then bounded", async () => {
   assert.equal(tight.conversations_total, 30, "the total is the ledger's, never the page's");
   assert.equal(tight.outgoing_total, 1);
   assert.equal(a.conversations_total, 30);
-  assert.equal(a.conversations.length, 20);
+  // until 2026-12-10 this asserted a 20-row page; POS-732 holds the view under the page budget (Rivet's Settled: "each list held and
+  // walked"), and this fixture's twenty rows of prose pass it, so the page is the rows that fit, said by its own counts
+  assert.ok(a.conversations.length >= 1 && a.conversations.length <= 20 && a.conversations.length === a.conversations_shown, `the held page says its own size (${a.conversations.length})`);
+  assert.ok(textBytes(a) <= PAGE_BYTES, `the view is ${textBytes(a)} bytes, under the page budget`);
+  assert.equal(a.conversations_next_offset, a.conversations.length, "and the walk goes on from where it was cut");
   assert.notEqual(a.conversations_total, a.conversations.length);
   assert.equal(a.summary.last_word_yours, 25, "the law's own numbers ride through untouched");
   assert.match(a.language, /sequence, never debt/);
@@ -698,7 +703,8 @@ test("THE CUT: slim drops the connector's fat blocks, and the REST bundle keeps 
   // The rows, and the per-row prose on them. THE NOUN: this view spells the
   // mail ledger's rows `letter_threads`; the REST page still says
   // `conversations`, and so does the read the pointer names.
-  assert.equal(fat.awaiting.conversations.length, 20);
+  // until 2026-12-10 this was 20; POS-732 holds the view under the page budget, and this fixture's twenty rows of prose pass it
+  assert.ok(fat.awaiting.conversations.length >= 5 && fat.awaiting.conversations.length <= 20 && fat.awaiting.conversations.length === fat.awaiting.conversations_shown);
   assert.equal(slim.awaiting.letter_threads.length, 5);
   assert.equal(slim.awaiting.conversations, undefined, "the old noun is gone from this view, not carried beside the new one");
   assert.ok(fat.awaiting.conversations.every((c) => "reason" in c), "the fixture's rows carry prose to cut");

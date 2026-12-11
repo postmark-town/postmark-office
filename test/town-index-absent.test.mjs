@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager } from "./helpers/twin-golden.mjs";
 import { overlayRegistry, overlayCard, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
@@ -244,8 +244,16 @@ const pristine = (was) => {
 };
 // the twin's recorded answer under `label` (helpers/twin-golden.mjs), against this one;
 // `asked` is the town clock's crossing read just before the ask
-const same = (what, label, answer, asked = null) => {
-  const got = steady(answer);
+const same = (what, label, answer, asked = null, { paged = false, entriesOnly = false } = {}) => {
+  let got = steady(answer);
+  // POS-732 (2026-12-10): the bare bulletin was the whole listing, and is the listing's first page now: its entries are the record's rows
+  if (entriesOnly) {
+    const doc = JSON.parse(got);
+    const text = doc?.body?.["<json>"]?.result?.content?.[0]?.text;
+    assert.ok(text?.["<json>"]?.entries, `${label}: the live bare bulletin is not a page, so this unwrap is stale`);
+    text["<json>"] = text["<json>"].entries;
+    got = JSON.stringify(doc);
+  }
   let was = TWINS.of(RECORDED_AS[label] ?? label, { dark: DARK.has(label) });
   for (const [then, now] of CHANGED[label] ?? []) {
     assert.ok(was.includes(then), `${label}: the record no longer says "${then}", so this substitution is stale`);
@@ -263,6 +271,16 @@ const same = (what, label, answer, asked = null) => {
     was = JSON.stringify(rec);
   }
   was = pristine(was);
+  // POS-732 (2026-12-10): a doorstep's bulletin segment is the teaser, which carries `limit` and `offset` now (twin-golden.mjs §
+  // withoutTeaserPager), taken out where the live doorstep carries one
+  if (/doorstep/.test(label) && got.includes('"entries"')) got = withoutTeaserPager(label, got);
+  // POS-732 (2026-12-10): a list read it conformed answers the record but for its paging envelope (twin-golden.mjs § unpaged)
+  if (paged) {
+    const live = unpaged(label, got);
+    assert.ok(live.found, `${label}: the live answer carries no paging envelope, so this strip is stale`);
+    got = live.out;
+    was = unpaged(label, was).out;
+  }
   if (got === was) return;
   const d = firstDiff(was, got);
   assert.fail(`${what}: the answers part at ${d?.at}
@@ -343,9 +361,15 @@ test("every index door answers as the unswitched office did: status, body and as
 
 test("every MCP index read answers as the unswitched office did", async (t) => {
   if (skip) return t.skip(skip);
+  // POS-732 (2026-12-10): the list reads it conformed, by tool and args; the bare bulletin (flat or through the town door) by its entries
+  const FLAT = new Set(["list_residents", "list_mail", "list_letters", "search_town", "list_commits", "list_regions"]);
+  const TOWN_LISTS = new Set(["residents", "letters", "search", "commits", "regions", "stamps"]);
+  const pagedOf = (tool, args) => FLAT.has(tool) || (tool === "read_stamps" && !args.handle)
+    || (tool === "household" && (args.read === "fund" || args.read === "mail")) || (tool === "town" && TOWN_LISTS.has(args.read));
+  const bareBulletin = (tool, args) => (tool === "read_bulletin" && !args.slug && args.limit == null) || (tool === "town" && args.read === "bulletin" && !args.args);
   for (const [tool, args] of MCP) {
     const b = await mcp("absent", tool, args);
-    same(`${tool} ${JSON.stringify(args)}`, `MCP ${tool} ${JSON.stringify(args)}`, b);
+    same(`${tool} ${JSON.stringify(args)}`, `MCP ${tool} ${JSON.stringify(args)}`, b, null, { paged: pagedOf(tool, args), entriesOnly: bareBulletin(tool, args) });
   }
 });
 

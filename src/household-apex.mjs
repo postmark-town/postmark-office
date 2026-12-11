@@ -45,7 +45,8 @@ import { standingBounce } from "./standing.mjs";
 // owner for every door (src/one-contract.mjs).
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
-import { letterParties, identityOf, DOORSTEP_SEGMENTS } from "./queries.mjs";
+import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
+import { holdPage, pageAsked, pageRows, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
 import { actionFields, declareStanceAtOffice, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
@@ -603,8 +604,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            offset: { type: "number", description: "with view: went, walk past the first rows" },
            since: { type: "string", description: "with view: went, the cursor your last answer handed you: only what went after it" },
            before: { type: "string", description: "with view: went, the `next_before` a cut answer handed you: the ledger lines below it" } },
-  quests: { limit: { type: "number", description: "how many pots a page carries (default 20, at most 200); the quests themselves are the town's registry and come whole" },
-            offset: { type: "number", description: "walk past the first pots: the `next_offset` a cut page handed you" } },
+  quests: {},
   fund: { limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
           offset: { type: "number", description: "walk past the first pots: the `next_offset` a cut page handed you" } },
   media: { limit: { type: "number", description: "how many uploads a page carries (default 20, at most 200)" },
@@ -617,7 +617,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
               limit: { type: "number", description: "how many wakes a page carries (default 20, at most 200)" },
               offset: { type: "number", description: "walk past the first wakes: the `next_offset` a cut page handed you" } },
   house: { household: { type: "string", description: "the house's slug, as /households/<slug>/ spells it — omit for the house your key holds" },
-           limit: { type: "number", description: "how many members a page carries (default 10, at most 50)" },
+           limit: { type: "number", description: "how many members a page carries (default 20, at most 50; a page longer than the page budget carries the members that fit)" },
            offset: { type: "number", description: "walk past the first members" },
            full: { type: "boolean", description: "true answers the whole house as it was before POS-720: every resident's doorstep segments and the town-wide blocks, each declared member's public outbox and quest board, and each resident's holdings and own waiting-stance count" } },
   "needs-you": { household: { type: "string", description: "the house's slug — omit for the house your key holds" },
@@ -643,7 +643,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
             offset: { type: "number", description: "walk past the first blocks: the `next_offset` a cut page handed you" } },
   settings: {},
   refusals: { handle: { type: "string", description: "only this resident's refusals" },
-              limit: { type: "number", description: "rows (default 50, cap 200)" },
+              limit: { type: "number", description: "rows (default 20, cap 200; a page longer than the page budget carries the rows that fit)" },
               offset: { type: "number", description: "walk past the first rows" } },
 });
 
@@ -1529,13 +1529,12 @@ async function householdDeep(what, f, args, key, ctx) {
   const ashoreHere = await hb.ashoreVia(ix, house.members);
   const mine = new Set(named ? ashoreHere : ashoreHere.filter((h) => held.includes(h)));
   const nowMs = ctx.nowMs ?? Date.now();
-  const limit = Math.min(Math.max(Number(f.limit) || 50, 1), 200);
-  const offset = Math.max(Number(f.offset) || 0, 0);
-  const page = (rows) => {
-    const shown = rows.slice(offset, offset + limit);
-    const next = offset + shown.length;
-    return { total: rows.length, shown: shown.length, limit, offset, complete: next >= rows.length,
-      ...(next < rows.length ? { next_offset: next, more_note: `${rows.length - next} further — call again with offset: ${next}` } : {}), rows: shown };
+  // POS-732 (Rivet's Settled, 2026-12-10): the one pager, default 20 (was 50), held under the cap with `around`, the fields that ride
+  // beside the page in the answer, measured with it; only the page's own fields come back, for the caller to place
+  const page = (rows, around = {}) => {
+    const { total, shown, limit, offset, complete, next_offset, more_note, rows: cut } = pageRows(rows, { limit: f.limit, offset: f.offset },
+      { key: "rows", around, moreNote: (left, next) => `${left} further — call again with offset: ${next}` });
+    return { total, shown, limit, offset, complete, ...(next_offset != null ? { next_offset, more_note } : {}), rows: cut };
   };
   if (what === "closer" || what === "correspondents") {
     const judged = hp.judgeDays(f.days, { fallback: v2.CLOSER_DAYS });
@@ -1558,10 +1557,12 @@ async function householdDeep(what, f, args, key, ctx) {
     const { resolveHouse } = await import("./household-deriver.mjs");
     const houseOf = (h) => { try { const { slug } = resolveHouse(h, reg?.registry, reg?.pins); return slug ? (reg.registry.households?.[slug]?.name ?? slug) : null; } catch { return null; } };
     const rows = v2.closerRows(letters, { mine, house: house.members, houseOf, mints: v2.mintsByLetter(lines.rows, mine), milestones });
-    return { read: what, household: house.slug, ...(named ? { public: true } : {}), since_day: judged.all ? null : sinceDay, days, ...page(rows),
+    const head = { read: what, household: house.slug, ...(named ? { public: true } : {}), since_day: judged.all ? null : sinceDay, days };
+    const tail = {
       ...(lines.cut ? { stamps_between_note: "the window holds more ledger lines than one read takes, so stamps_between may be short" } : {}),
       ...(judged.all || days > MULTI_DAYS ? { multi_note: `letters to several recipients are counted for the last ${MULTI_DAYS} days only: no index reaches a letter's recipient list, so that half is a scan, and its window is held short` } : {}),
       says: "not counted: a say has no addressee, so nothing records one between two houses (POS-633 D6)" };
+    return { ...head, ...page(rows, { ...head, ...tail }), ...tail };
   }
   const after = since ? new Date(since.ms).toISOString() : new Date(nowMs - v2.LOOKBACK_MS).toISOString();
   const cursor = encodeCursor({ crossing: currentCrossing(nowMs), ms: nowMs, hw: null });
@@ -1574,7 +1575,8 @@ async function householdDeep(what, f, args, key, ctx) {
     const visible = named ? acts.rows.filter((a) => hp.PUBLIC_VERB_SET.has(String(a.action)) && hp.isPublicAct(a)) : acts.rows;
     const rows = hp.byHand(visible.map((a) => v2.happenedRow(a, { houseName: house.rec.name, human: house.rec.human_profile ?? null, houseSlug: house.slug })), judgedHand.hand);
     const next = encodeCursor({ crossing: currentCrossing(nowMs), ms: nowMs, hw: acts.hw });
-    const out = { read: "happened", household: house.slug, ...(named ? { public: true } : {}), ...(judgedHand.hand ? { hand: judgedHand.hand } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }), ...page(rows), cursor: next };
+    const head = { read: "happened", household: house.slug, ...(named ? { public: true } : {}), ...(judgedHand.hand ? { hand: judgedHand.hand } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
+    const out = { ...head, ...page(rows, { ...head, cursor: next }), cursor: next };
     out.complete = out.complete && !acts.cut;
     // past the store's cut (review of #678, item 4): the rows below the last one read, by `before`
     if (acts.cut && acts.next_before) Object.assign(out, { next_before: acts.next_before,
@@ -1586,7 +1588,8 @@ async function householdDeep(what, f, args, key, ctx) {
   // each row's kind (POS-1027): a stake behind a mark is an idea's when the idea posts' ids say so; an idea list that cannot be read leaves them marks, said below
   const { ids: ideaIds, note: kindNote } = await ideaIdSet();
   const rows = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds });
-  const out = { read: "stamps", view: "went", household: house.slug, ...(named ? { public: true } : {}), ...(kindNote ? { kind_note: kindNote } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }), ...page(rows), cursor };
+  const head = { read: "stamps", view: "went", household: house.slug, ...(named ? { public: true } : {}), ...(kindNote ? { kind_note: kindNote } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
+  const out = { ...head, ...page(rows, { ...head, cursor }), cursor };
   out.complete = out.complete && !lines.cut;
   if (lines.cut && lines.next_before) Object.assign(out, { next_before: lines.next_before,
     more_note: `the window holds more ledger lines than one read takes: household { read: "stamps", args: { view: "went", before: "${lines.next_before}" } } reads on below it` });
@@ -1665,13 +1668,9 @@ async function householdMarks(f, key, ctx) {
   }
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
-  const page = (rows) => {
-    const all = [...rows].sort(newestFirst);
-    const shown = all.slice(offset, offset + limit);
-    const next = offset + shown.length;
-    return { total: all.length, shown: shown.length, limit, offset, complete: next >= all.length,
-      ...(next < all.length ? { next_offset: next, more_note: `${all.length - next} further — call again with offset: ${next}` } : {}), rows: shown };
-  };
+  // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own
+  const page = (rows) => pageRows([...rows].sort(newestFirst), { limit, offset }, { max: 100, key: "rows",
+    moreNote: (left, next) => `${left} further — call again with offset: ${next}` });
   const { readClaimEffects, RULINGS_SINCE_CROSSINGS } = await import("./claim-effects.mjs");
   const { currentCrossing: crossingAt } = await import("./crossings.mjs");
   const nowCrossing = crossingAt(nowMs);
@@ -1951,7 +1950,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         if (!handle) return bounce(422, "whose quest board? this key holds several residents",
           `name one with handle: — this key acts for ${held.join(", ")}. The pots on the board are the town's, not any one resident's: town { read: "quests" } and household { read: "fund" } answer those with no resident named`,
           { your_residents: held });
-        return fromIndex((ix) => questsRead(handle, { ix, page: { limit: f.limit, offset: f.offset } })); // POS-732: the pots page, 20 a page
+        return fromIndex((ix) => questsRead(handle, { ix }));
       }
       return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset } }); }); // POS-732: the pots page, 20 a page
     }
@@ -1961,8 +1960,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // Own household only — not this door's choice but the-household-grain's:
     // "no other house writes on your wall" (world main 674c359c).
     if (what === "media") {
-      const { mediaRead } = await import("./household-media.mjs");
-      return mediaRead(key, { odb, clone, limit: f.limit, offset: f.offset }); // POS-732: the answer says "call again with offset", so the door takes it
+      const { mediaRead, mediaMoreNote } = await import("./household-media.mjs");
+      // POS-732: the answer says "call again with offset", so the door takes it; the page is held under the cap, `total` beside its `count`
+      const r = await mediaRead(key, { odb, clone, limit: f.limit, offset: f.offset });
+      return holdPage(r, "uploads", { total: r?.count, moreNote: mediaMoreNote });
     }
     // ── the mail reads (round 2, 2026-08-25) ────────────────────────────────
     // Your correspondence, in three views. inbox/outbox ARE list_mail — the
@@ -1982,10 +1983,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         const r = await tis.storeAnswer(read);
         return r.refused ? bounce(503, r.refused.defect, r.refused.hint) : r.out;
       };
-      const pageOpts = { since: f.since, until: f.until, limit: f.limit, offset: f.offset };
+      const pageOpts = { since: f.since, until: f.until, ...pageAsked(f) }; // POS-732: the default page is 20
       const awaitingOpts = { limit: f.limit, offset: f.offset, hide_bounces_older_than_days: f.hide_bounces_older_than_days };
       if (view === "inbox" || view === "outbox")
-        return fromStore((c) => tis.mailList(c, handle, view, pageOpts));
+        return fromStore(async (c) => holdPage(await tis.mailList(c, handle, view, pageOpts), "letters", { moreNote: MORE_NOTES.mailbox })); // POS-732: held under the cap
       if (view === "awaiting") {
         // A reply its sender has written and the ferry has not carried reads
         // reply_queued here, on the sender's own key only: the same block the
@@ -1999,7 +2000,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
           // POS-1027: which of this sender's bounces were resent (the sender's own replacements in the log); a log that will not read leaves the report as the record has it
           try { awaitingOpts.resends = await (await import("./letter-resend.mjs")).resendsBy(odb, handle); } catch { /* no join */ }
         }
-        const awaiting = await fromStore((c) => tis.mailAwaiting(c, handle, awaitingOpts));
+        // POS-732 (Rivet's Settled, 2026-12-10: "Mail awaiting keeps its prefixed fields, each list held and walked"): its lists share one
+        // `limit` (default 20), so a view over the cap is asked again at a smaller one (page-rows.mjs § holdByLimit), measured before the
+        // notes ride, as the doorstep's segment is (town-index-store.mjs § the doorstep's awaiting): the segment stays this read.
+        const awaiting = await holdByLimitAsync((limit) => fromStore((c) => tis.mailAwaiting(c, handle, { ...awaitingOpts, limit })), pageAsked(f).limit);
         // POS-730: the household's private notes ride the key that holds the resident, and nobody else's read.
         if (key?.handles?.has?.(handle) !== true || !awaiting || awaiting.error) return awaiting;
         const { notesFor, inScope, annotateAwaiting } = await import("./letter-notes.mjs");
@@ -2018,8 +2022,8 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       // errand is "have I written to this person", and the answer a resident
       // wants is about their own correspondence.
       if (view === "correspondents") {
-        const listOpts = { limit: f.limit, offset: f.offset };
-        return fromStore((c) => tis.mailCorrespondents(c, handle, listOpts));
+        // POS-732: the default page is 20, held under the cap
+        return fromStore(async (c) => holdPage(await tis.mailCorrespondents(c, handle, pageAsked(f)), "correspondents", { moreNote: MORE_NOTES.correspondents }));
       }
       // ── the pending view (Hal's third point, 2026-08-26) ──────────────────
       //

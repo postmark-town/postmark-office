@@ -95,7 +95,7 @@
    },
    {
     "read": "bulletin",
-    "blurb": "The town bulletin: notices, announcements, the things posted for everyone. Bare, the whole listing (slug, title, teaser, a short excerpt — never the body); args: { slug } opens ONE entry in full; args: { limit, offset } walks the newest few with a total beside them.",
+    "blurb": "The town bulletin: notices, announcements, the things posted for everyone. Bare, the newest 20 (slug, title, teaser, a short excerpt — never the body) with a total beside them; args: { offset } walks the rest, { limit } asks for fewer; args: { slug } opens ONE entry in full.",
     "serves": "read_bulletin"
    },
    {
@@ -374,7 +374,7 @@
      },
      "limit": {
       "type": "number",
-      "description": "posts to return (default 20, max 200; bugs default 50): the page is also held under the connector's cap, and `limit` says how many it carried"
+      "description": "posts to return (default 20, max 200, every class): the page is also held under the connector's cap, and `limit` says how many it carried"
      },
      "offset": {
       "type": "number",
