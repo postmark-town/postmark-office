@@ -28,7 +28,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { changedBetween, checkRequest, ferry, fingerprint, killStragglers, runTool, SNAPSHOT_SOCKET, SOCKET, socketFor, stragglerPids, symlinksUnder, TOOLS } from "../tools/town-tool-sandbox.mjs";
+import { changedBetween, checkRequest, ferry, fingerprint, killStragglers, runTool, sandboxTrustEnv, SNAPSHOT_SOCKET, SOCKET, socketFor, stragglerPids, symlinksUnder, TOOLS } from "../tools/town-tool-sandbox.mjs";
+import { UAT_TRUST_PATH } from "../src/stamp-trust.mjs";
 import { DECOY_ENV } from "./helpers/town-tool-socket.mjs";
 import { pinTown } from "./helpers/pinned-town.mjs";
 

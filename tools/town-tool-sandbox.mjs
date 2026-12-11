@@ -114,6 +114,13 @@
 // src/stamp-verify-pinned.mjs and src/town-pins (the two units). The client alone
 // loads tools/stamp-verify-owed.mjs, lazily, for its pure owed classifier; serve
 // never does.
+//
+// ── UAT'S STAMP TRUST (POS-1214) ────────────────────────────────────────────
+// On UAT only, the unit's drop-in sets STAMP_UAT_TRUST to one fixed path and
+// binds that file and src/stamp-trust.mjs read-only. serve then passes the
+// verify tool that PATH (sandboxTrustEnv), never the key's bytes and never
+// anything from the client; src/stamp-trust.mjs is imported only then. Without
+// it, as in production, nothing here changes.
 
 import { createConnection, Socket } from "node:net";
 import { spawnSync } from "node:child_process";
@@ -309,7 +316,7 @@ export async function serve(cloneArg, { inUnit = false, snapshotArg = null } = {
     // environment, never from the client and never as key bytes. In production it is {}.
     const trust = tool === "verify" ? await sandboxTrustEnv(process.env, ownClone) : {};
     const r = spawnSync(process.execPath, argv, {
-      cwd: root, env: { PATH: "/usr/bin:/bin", HOME: dir, ...env }, stdio: ["ignore", "pipe", "pipe"],
+      cwd: root, env: { PATH: "/usr/bin:/bin", HOME: dir, ...env, ...trust }, stdio: ["ignore", "pipe", "pipe"],
       timeout: STEP_MS, killSignal: "SIGKILL", maxBuffer: MAX_OUTPUT,
     });
     const exit = r.status ?? 1;
