@@ -643,6 +643,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   house: { household: { type: "string", description: "the house's slug, as /households/<slug>/ spells it — omit for the house your key holds" },
            limit: { type: "number", description: "how many members a page carries (default 10, at most 50)" },
            offset: { type: "number", description: "walk past the first members" },
+           doorstep: { type: "boolean", description: "true adds one `doorstep` field: the house's doorstep projection the Hearth's quests, votes, nearby, here and doorstep parts read (public town facts once; Needs-you, unread, quest progress and each held resident's own place, nearby and happenings only for the residents your credential holds). Without it the answer is unchanged" },
            full: { type: "boolean", description: "true answers the whole house as it was before POS-720: every resident's doorstep segments and the town-wide blocks, each declared member's public outbox and quest board, and each resident's holdings and own waiting-stance count" } },
   "needs-you": { household: { type: "string", description: "the house's slug — omit for the house your key holds" },
                  part: { type: "string", description: "connector only: one part of a paged answer: set_downs_awaiting | takes_awaiting | unplaced_bounces | key_asks | likeness_question | stakes_at_risk | alerts | recountings_awaiting" },
@@ -2290,6 +2291,13 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
           ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix })
           : await housePage({ household: f.household, limit: f.limit, offset: f.offset }, { key, asOf, clone, odb, ix });
       if (r?.refused) return bounce(...r.refused);
+      if (what === "house" && (f.doorstep === true || f.doorstep === "true")) {
+        // POS-1311: ONE house-wide doorstep projection for the Hearth's five parts, additive and opt-in; the public Hearth bundle never passes the flag (it reads with no key)
+        const { houseDoorstep } = await import("./house-doorstep.mjs");
+        const d = await houseDoorstep({ household: f.household, key }, { clone, odb, asOf, ix, db, pen, rdb: ctx.rdb, ...(ctx.readers ? { readers: ctx.readers } : {}) });
+        if (d?.refused) return bounce(...d.refused);
+        return { ...r, doorstep: d };
+      }
       if (what !== "needs-you") return r;
       // CORE-88: needs-you that would not fit the connector comes in parts and pages (household-read-page.mjs); one that fits is returned as it was
       const { pageNeeds } = await import("./household-read-page.mjs");
