@@ -191,7 +191,8 @@ database binding in their environment (`bind.mjs`: `WORLD2_*_URL` and libpq `PG*
   `world-snapshot-seal.mjs § sealDecision` in the runner's own process, on the copy only, and
   `settlement-printout.mjs print --dry-run` (which runs the World's pinned `marks-fold.mjs` over the run's World clone);
 - the **town repository's code** at the capture's town commit, which the clearing's stamp ingest reads, and its
-  read-only `tools/world-stake.mjs --escrow --json` when the preflight disagrees;
+  read-only `tools/world-stake.mjs --escrow --json` when the preflight disagrees, run from the Office's own pinned copy
+  through the loader (`src/town-tool.mjs § townToolArgv`), held to the run's town checkout;
 - the **World repository's code** at the capture's World commit: `tools/harm-gate.mjs` and its `npm run test:candle`.
 
 All of them can read the post-policy copy and the work directory, and what they print reaches the journal as above.

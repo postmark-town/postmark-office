@@ -65,6 +65,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { childEnv, SCRATCH_DB } from "./bind.mjs";
+import { isPinStop, townToolArgv } from "../town-tool.mjs";
 import { verifyCapture, MAX_RUN_LAG_MS } from "./manifest.mjs";
 import { policyPin, policySql, READBACK_SQL, readbackProblems } from "./policy.mjs";
 import { composeVerdict, newRunId, STAGES } from "./verdict.mjs";
@@ -175,7 +176,8 @@ export async function sealOnTheCopy(client, copy, { through }) {
       sealed.push({ window: Number(d.window_id), settlement: Number(h.sealed_settlement), digest: h.digest });
     } catch (e) {
       await q("ROLLBACK").catch(() => {});
-      throw Object.assign(new Error(`S${d.settlement} (window ${d.window_id}) could not be sealed on the copy: ${String(e?.message ?? e).split("\n")[0]}`), { code: "seal-refused", reason: e?.reason ?? null });
+      // the seal's own error rides as `cause`, for the run's log only (seal-copy's stage logs it); it never enters the verdict
+      throw Object.assign(new Error(`S${d.settlement} (window ${d.window_id}) could not be sealed on the copy`), { code: "seal-refused", reason: e?.reason ?? null, cause: e });
     }
   }
   return { sealed };
@@ -442,7 +444,12 @@ export async function runShadow({
     if (!pre.length) return;
     const keeps = pre.filter((p) => p.status === "disagrees").flatMap((p) => p.keeps ?? []);
     if (keeps.length) {
-      const e = await exec(node, ["tools/world-stake.mjs", "--escrow", "--json", "--repo", work.town], { cwd: work.town, out: file("escrow.json") });
+      // the town's own read-only view, THROUGH THE LOADER (src/town-tool.mjs § townToolArgv): the office runs only the town code it
+      // pinned, held to the run's town checkout, `--repo` the checkout and nothing else
+      let argv;
+      try { argv = townToolArgv(work.town, "world-stake.mjs", ["--escrow", "--json"]); }
+      catch (err) { log(`[settlement-shadow] seal-dry: the town's stake view is not the pinned one: ${isPinStop(err) ? err.code : "unreadable"}`); throw new StageStop("internal"); }
+      const e = await exec(node, argv, { cwd: work.town, out: file("escrow.json") });
       let rows = null;
       try { rows = JSON.parse(e.stdout.toString("utf8")); } catch { /* below */ }
       if (e.code !== 0 || !Array.isArray(rows)) throw new StageStop("internal");
@@ -456,7 +463,7 @@ export async function runShadow({
     try { await owner((c) => sealOnTheCopy(c, scratchCtx, { through: m.window.id })); }
     catch (e) {
       if (e?.code === "not-the-copy") { log(`[settlement-shadow] seal-copy: ${e.message}`); throw new StageStop("not-the-copy"); }
-      if (e?.code === "seal-refused") { log(`[settlement-shadow] seal-copy: ${e.message}`); throw new StageStop("seal-refused", { outcome: "refused" }); }
+      if (e?.code === "seal-refused") { log(`[settlement-shadow] seal-copy: ${e.message}: ${String(e.cause?.message ?? e.cause).split("\n")[0]}`); throw new StageStop("seal-refused", { outcome: "refused" }); }
       throw e;
     }
   });
