@@ -88,8 +88,11 @@ const markPhrases = (id) => [String(id).toLowerCase(), words(id)];
 // Each line or sentence is read for which side it speaks of; one that names no
 // side (a bullet under a heading) keeps the side of the last one that did. The
 // "you/your" forms are the question's own words; "me/my" the agent's.
-const THEIR_SIDE = /\b(waiting on (me|my|you|your)\b|await(s|ing)? (my|your) (reply|word|answer|response)|(they|who) (wrote|spoke|have written) (to (me|you) )?last|unanswered|i (have not|havent|haven't) (answered|replied)|you (have not|havent|haven't) (answered|replied)|my turn|your turn|for me to answer|for you to answer|new inbound|they spoke again)/;
-const YOUR_SIDE = /\b((i|you) (wrote|spoke|sent) (to (them|these) )?last|(i|you) (wrote|spoke) last to|wrote to last|last word (is )?(mine|yours)|no reply yet|(have not|havent|haven't|not yet) (replied|answered|written back) to (me|you)|waiting on (them|their|a reply|replies)|await(s|ing)? (their|a) (reply|answer|response)|their turn|last word yours)/;
+// "await a reply" names no side by itself, so it is in neither (truey-2 at 857b5c0c: "Ada, Bo and Cy have written
+// to you and await a reply" is theirs, told by "have written to you"); "you owe a reply to" is theirs, and
+// "haven't answered you" yours, with or without a "to".
+const THEIR_SIDE = /\b(waiting on (me|my|you|your)\b|await(s|ing)? (my|your) (reply|word|answer|response)|(they|who) (wrote|spoke|have written) (to (me|you) )?last|(have|has) written to (me|you)|wrote to (me|you)|(i|you) owe (them |a |an )?(reply|replies|letter|letters|answer|word)|unanswered|i (have not|havent|haven't) (answered|replied)|you (have not|havent|haven't) (answered|replied)|my turn|your turn|for me to answer|for you to answer|new inbound|they spoke again)/;
+const YOUR_SIDE = /\b((i|you) (wrote|spoke|sent) (to (them|these) )?last|(i|you) (wrote|spoke) last to|wrote to last|last word (is )?(mine|yours)|no reply yet|(have not|havent|haven't|not yet) (replied|answered|written back) (to )?(me|you)|waiting on (them|their|a reply|replies)|await(s|ing)? their (reply|answer|response)|their turn|last word yours)/;
 /** Each handle named, with the side its line speaks of: "theirs", "yours" or null. */
 export function sidesOf(answer, handles) {
   const out = [];

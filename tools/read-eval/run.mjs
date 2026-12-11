@@ -39,7 +39,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { PROD_SHAPE, bootRun, callTool, clonesClean, prepareRound } from "./office.mjs";
-import { STORE_KEYS, claudeCommand, codexHome, runAgent, runCodexAgent } from "./agent.mjs";
+import { claudeCommand, isStoreName, codexHome, runAgent, runCodexAgent } from "./agent.mjs";
 import { FEEDBACK_PROMPT, TASKS, onParcel, systemPrompt, truthFor } from "./tasks.mjs";
 import { DOOR_TASKS, SEED, doorTruthFor } from "./door-tasks.mjs";
 import { BENCH_TASKS, benchTruthFor, callsBeforeAnswer } from "./bench-tasks.mjs";
@@ -215,7 +215,7 @@ async function main() {
   // before anything runs, so the stand-in's own in-process steps and the children
   // they start see none either. The office's children are an allowlist besides
   // (office.mjs § officeEnv); the agents' strip the same names (agent.mjs § agentEnv).
-  const scrubbed = Object.keys(process.env).filter((k) => STORE_KEYS.test(k)).sort();
+  const scrubbed = Object.keys(process.env).filter((k) => isStoreName(k, process.env[k])).sort();
   for (const k of scrubbed) delete process.env[k];
   if (scrubbed.length) log(`left out of the round's environment: ${scrubbed.join(", ")}`);
   // the door: world (the first suite), town or household (Darko's comment on POS-486, 10-09),

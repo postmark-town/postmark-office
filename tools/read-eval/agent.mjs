@@ -119,12 +119,16 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 export function agentEnv(base = process.env) {
   const e = { ...base };
   for (const k of Object.keys(e)) {
-    if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN|CLAUDECODE)$/.test(k) || /^CLAUDE_CODE_/.test(k) || STORE_KEYS.test(k)) delete e[k];
+    if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN|CLAUDECODE)$/.test(k) || /^CLAUDE_CODE_/.test(k) || isStoreName(k, e[k])) delete e[k];
   }
   return { ...e, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
 }
 /** A name that can reach a store, a bucket or a cloud account (office.mjs § officeEnv keeps the office from all of them; the agent needs none). */
-export const STORE_KEYS = /^(R2_|AWS_|S3_|WORLD_GRAPH_|DATABASE_URL$|PG)|_(PG_URL|DATABASE_URL|DB_URL)$/;
+// (WORLD2_ is every store role the office takes, STANCE, INGEST, CLEARING, OFFICE and SCRATCH among them; truey-2 at
+// 857b5c0c. OFFICE_STORE_SERVER is not one of these: it is how the stand-in finds this tree's own Postgres.)
+export const STORE_KEYS = /^(R2_|AWS_|S3_|WORLD_GRAPH_|WORLD2_|POSTGRES|DATABASE_URL$|PG)|_(PG_URL|DATABASE_URL|DB_URL)$/;
+/** A name the round leaves out: one STORE_KEYS names, or any *_URL whose value is a Postgres address. */
+export const isStoreName = (k, v) => STORE_KEYS.test(k) || (/_URL$/.test(k) && /^postgres(ql)?:\/\//i.test(String(v ?? "")));
 
 /**
  * One errand. `dir` is the run's folder under the tree (the agent's cwd);

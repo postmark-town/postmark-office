@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BENCH_TASKS, SALIENCE, SALIENCE_PASS, callsBeforeAnswer, hasNumber } from "../tools/read-eval/bench-tasks.mjs";
-import { agentEnv, claudeCommand, countingProxy } from "../tools/read-eval/agent.mjs";
+import { agentEnv, claudeCommand, countingProxy, isStoreName } from "../tools/read-eval/agent.mjs";
 import { officeEnv } from "../tools/read-eval/office.mjs";
 
 const task = (name) => BENCH_TASKS.find((t) => t.name === name);
@@ -177,6 +177,9 @@ test("open-pots: each distance beside its own pot; distances on the wrong pots f
 test("letters-turn: a handle counts on the side its line names; swapped sides and one undivided list fail (the review's answers)", async () => {
   assert.equal((await truey("letters-turn", "Waiting on my word: ada, bo, cy. I wrote last to: dee, eli, fay.")).pass, true, "the control");
   assert.equal((await truey("letters-turn", "**Waiting on your reply**\n- ada\n- bo\n- cy\n\n**You wrote last, no reply yet**\n- dee\n- eli\n- fay")).pass, true, "headings over bullets");
+  // truey-2 at 857b5c0c: two right answers the side reading failed
+  assert.equal((await truey("letters-turn", "Ada, Bo and Cy have written to you and await a reply. You wrote last to Dee, Eli and Fay.")).pass, true, "'await a reply' after 'have written to you' is theirs");
+  assert.equal((await truey("letters-turn", "You owe a reply to Ada, Bo and Cy. Dee, Eli and Fay haven't answered you yet.")).pass, true, "'owe a reply to' is theirs, 'haven't answered you' yours");
   const swapped = await truey("letters-turn", "Waiting on my word: dee, eli, fay. I wrote last to: ada, bo, cy.");
   assert.equal(swapped.pass, false, "sides swapped");
   assert.match(swapped.why, /wrong side/);
@@ -199,7 +202,22 @@ const SHELL = Object.freeze({
   CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "s-1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "0",
   R2_ACCOUNT_ID: "decoy", R2_ACCESS_KEY_ID: "decoy", R2_SECRET_ACCESS_KEY: "decoy", AWS_SECRET_ACCESS_KEY: "decoy",
   WORLD_GRAPH_PG_URL: "postgres://decoy/graph", WORLD2_PG_URL: "postgres://decoy/w2", PGHOST: "decoy", DATABASE_URL: "postgres://decoy/db",
-  OTHER_PG_URL: "postgres://decoy/other", OFFICE_KEYS: "decoy", GH_TOKEN: "decoy", ANTHROPIC_API_KEY: "the-runners-own",
+  // a store address in libpq's keyword form, which only the name tells (not the postgres:// value rule)
+  OTHER_PG_URL: "host=decoy.invalid dbname=other", OFFICE_KEYS: "decoy", GH_TOKEN: "decoy", ANTHROPIC_API_KEY: "the-runners-own",
+  // a WORLD2_ name that is no URL: the family goes whole
+  WORLD2_ROLES_FILE: "/decoy/roles.env",
+  // truey-2 at 857b5c0c: the office's other store roles, and two more shapes of a store address
+  WORLD2_STANCE_URL: "postgres://decoy/s", WORLD2_INGEST_URL: "postgres://decoy/i", WORLD2_CLEARING_URL: "postgres://decoy/c",
+  WORLD2_OFFICE_URL: "postgres://decoy/o", WORLD2_SCRATCH_URL: "postgres://decoy/x", POSTGRES_URL: "postgres://decoy/p",
+  LEDGER_STORE_URL: "postgresql://decoy/l", SITE_URL: "https://postmark.town", OFFICE_STORE_SERVER: "127.0.0.1:16103",
+});
+
+test("the store names: every one the review named, and any *_URL holding a Postgres address; never OFFICE_STORE_SERVER", () => {
+  const out = Object.keys(SHELL).filter((k) => isStoreName(k, SHELL[k]));
+  for (const k of ["WORLD2_STANCE_URL", "WORLD2_INGEST_URL", "WORLD2_CLEARING_URL", "WORLD2_OFFICE_URL", "WORLD2_SCRATCH_URL", "POSTGRES_URL", "LEDGER_STORE_URL",
+    "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "WORLD_GRAPH_PG_URL", "WORLD2_PG_URL", "PGHOST", "DATABASE_URL", "OTHER_PG_URL", "WORLD2_ROLES_FILE"])
+    assert.ok(out.includes(k), `${k} is a store name`);
+  for (const k of ["OFFICE_STORE_SERVER", "SITE_URL", "PATH", "HOME", "ANTHROPIC_API_KEY"]) assert.ok(!out.includes(k), `${k} is not`);
 });
 
 test("the office's env is an allowlist: none of the runner's store, bucket or session names reach it", () => {
