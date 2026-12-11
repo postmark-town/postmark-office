@@ -56,7 +56,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE=town-index.json
 TOOL="$WORLD2_OFFICE/world2/tools/town-index-ingest.mjs"
 DIR="$WORLD2_LAB/ingest-clones/town-index"
-URL="https://github.com/postmark-town/postmark.git"
+# prod's origin by default; W2_TOWN_URL wins, as in world2-refresh-clone.sh (CORE-165: UAT sets it to its stub)
+URL="${W2_TOWN_URL:-https://github.com/postmark-town/postmark.git}"
 
 # THE ONE SWITCH (POS-341 part 4). STAMP_LINES lives in /etc/postmark-office.env
 # (the ferry and the keep tick read it there), and with it set the quest rows

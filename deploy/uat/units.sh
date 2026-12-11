@@ -54,6 +54,14 @@ for f in "$SRC"/postmark-*.service "$SRC"/postmark-*.socket; do
         echo "[Service]"
         echo "Slice=$UAT_SLICE"
         echo "Environment=PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/sbin"
+        # The store's ingest (world2-refresh-clone.sh, town-index-ingest.sh) reads UAT's stubs, never prod's live
+        # repos: its first clone and the blessed tag lookup take these (CORE-165, 2026-11-28: without them UAT's
+        # clearing ingested prod's live town). Every unit gets them; a unit that runs no ingest ignores them.
+        echo "Environment=W2_TOWN_URL=/srv/uat-stubs/postmark.git"
+        echo "Environment=W2_WORLD_URL=/srv/uat-stubs/postmark-world.git"
+        # The site refresh bakes UAT's town from its stub (CORE-165, 2026-11-28). Its world stays GitHub's until the
+        # npm world install has an override; its code is the frozen release's, from GitHub's postmark-site.
+        if [ "$u" = postmark-site-refresh.service ]; then echo "Environment=TOWN_REMOTE=/srv/uat-stubs/postmark.git"; fi
         # prod pushes to GitHub over the network; UAT pushes to its local stubs, which a ProtectSystem=strict
         # unit can't write unless they are named (crossing-save, 2026-11-24 00:00Z: "unable to create
         # temporary object directory"). The leading - ignores the path on a box without stubs.
