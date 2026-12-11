@@ -54,7 +54,7 @@ import { probeOf, isUnreachable, UNREACHABLE_DEFECT } from "./index-probe.mjs"; 
 import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
 import { withRev, revOf, splitGlobal, parseKnown, GLOBAL_VERSION } from "./doorstep-rev.mjs"; // POS-1086: a doorstep's content revision, REST doors only
-import { giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
+import { giftAdmission, giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
 import { makeMaintenance, sendMaintenance } from "./maintenance.mjs";
 import { fundVerifyViaOffice, intakeDisclosure, POT_RE as FUND_POT_RE, INTAKE as FUND_INTAKE } from "./fund.mjs";
 import { channelOf, countAct, actsByChannel } from "./channel.mjs";
@@ -2824,15 +2824,19 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     // /ops/ site page is only presentation). by: + date are server-derived.
     if (req.method === "POST" && path === "/ops/gift") {
       // The spending door asks the role registry NOW (POS-352): a revoke lands
-      // at the next call, never at the next refresh.
-      if (!(await principalNow(rdb, key)))
-        return bounce(res, 403, "the ops desk is the principal's", "this desk mints founder gifts and answers only to Keemin's GitHub sign-in");
+      // at the next call, never at the next refresh. POS-810: the principal or
+      // Wright's own gift role admits it, and the admitting role is the author.
+      const admitted = await giftAdmission(rdb, key);
+      if (!admitted.ok && admitted.reason === "store-unreadable")
+        return bounce(res, 503, "the gift door could not read the role registry", "nothing was minted: the office could not open its own book of roles, so it refused rather than guess");
+      if (!admitted.ok)
+        return bounce(res, 403, "the ops desk is the principal's, and Wright's gift role's", "this desk mints founder gifts and answers only to the principal's GitHub sign-in or to the account holding the gift-wright role");
       if (!canWrite)
         return bounce(res, 409, "not-yet-open", "the office has no town clone configured; the desk is dark");
       readJsonBody(req).then(async (raw) => {
         try {
           const payload = JSON.parse(raw || "{}");
-          const result = await giftViaOffice(TOWN_CLONE, payload, key);
+          const result = await giftViaOffice(TOWN_CLONE, payload, key, admitted);
           return j(res, 200, result); // 200: a gift is a pen commit, done now (no ferry)
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
