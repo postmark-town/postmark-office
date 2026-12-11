@@ -25,7 +25,9 @@
 //       and, by the same reasoning, the clearing (the candle's lock) and the town index (a run
 //       lock the ferry's crossing waits on: "Crossings come first").
 //   R4  "a drop-in per fenced unit by the repo's naming", holding the slice line and nothing
-//       else, with no other drop-in in deploy/ setting a slice, a quota or pinned cores on the unit.
+//       else, with no other drop-in in deploy/ setting a slice, a quota or pinned cores on the unit,
+//       and with nothing else under deploy/ naming the slice: a unit is fenced by any drop-in that
+//       names it, whatever the drop-in is called.
 //   R5  "Step 1 fences only units that hold no lock anyone else waits on"; step 2 is "the
 //       settlement, its by-hand twin and the shadow (three)", built "so that following the note's
 //       step 1 commands cannot install a step 2 drop-in".
@@ -105,13 +107,18 @@ function sectionsOf(text) {
   return out;
 }
 
-/** deploy/ as the fence sees it: the slice, every .conf, every service file, and the units whose file is only on the box. */
+/** deploy/ as the fence sees it: every file under it by its path from deploy/ (a top-level file is its bare name), and the units whose file is only on the box. */
 function readDeploy() {
   const files = {};
-  for (const n of readdirSync(DEPLOY)) {
-    if (n.endsWith(".slice") || n.endsWith(".conf") || /^postmark-.*\.service$/.test(n)) files[n] = read(n);
-  }
-  const manifest = JSON.parse(read("box-rollcall-manifest.json"));
+  const walk = (rel) => {
+    for (const e of readdirSync(join(DEPLOY, rel), { withFileTypes: true })) {
+      const path = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path);
+      else files[path] = read(path);
+    }
+  };
+  walk("");
+  const manifest = JSON.parse(files["box-rollcall-manifest.json"]);
   return { files, boxOnly: manifest.units.filter((r) => r.box_only).map((r) => r.unit) };
 }
 
@@ -129,6 +136,7 @@ function dropinsFor(unit, files) {
   const byName = new RegExp(`^${esc}-dropin-(.+)\\.conf$`);
   const byHeader = new RegExp(`/etc/systemd/system/${esc}\\.d/([A-Za-z0-9._-]+\\.conf)`, "g");
   for (const [file, text] of Object.entries(files)) {
+    if (!file.endsWith(".conf")) continue; // a note or a script that mentions a drop-in's path is not a drop-in
     const named = byName.exec(file);
     if (named) found.set(`${file}\n${named[1]}.conf`, { file, installed: `${named[1]}.conf` });
     for (const m of text.matchAll(byHeader)) found.set(`${file}\n${m[1]}`, { file, installed: m[1] });
@@ -138,10 +146,19 @@ function dropinsFor(unit, files) {
 
 /** Every way the files break a rule, one sentence each. An empty list is the fence as decided. */
 function fenceFindings({ files, boxOnly }) {
-  const slices = Object.keys(files).filter((n) => n.endsWith(".slice")).sort();
+  const slices = Object.keys(files).filter((n) => n.endsWith(".slice") && !n.includes("/")).sort();
   if (slices.length !== 1) return [`R1: deploy/ holds ${slices.length} slice files (${slices.join(", ") || "none"}); the fence is "one slice file"`];
   const [slice] = slices;
   const out = [];
+
+  // R3 and R4, from the other side. A unit is in the fence if ANY installed drop-in names the slice,
+  // whatever that drop-in is called, so the lists above are only as good as this: nothing under
+  // deploy/ names the slice but the slice file, the fence's own drop-ins (each read below, in its
+  // step) and the note.
+  for (const [file, text] of Object.entries(files)) {
+    if (file === slice || file === "CORE-FENCE.md" || STEP_FILE[1].test(file) || STEP_FILE[2].test(file)) continue;
+    if (text.includes(slice)) out.push(`R4: ${file} names ${slice} and is not one of the fence's own files; a unit put in the fence under another drop-in's name is fenced all the same, and no list here would know`);
+  }
 
   // R2. systemd nests slices by the dashes in their names: a name with no dash is a child of the
   // root, beside system.slice. One dash and it is inside another slice, and it is another shape.
@@ -201,7 +218,8 @@ test("the core fence as shipped: one weighted top-level slice, a slice-only drop
   const deploy = readDeploy();
   assert.ok(Object.keys(deploy.files).filter((n) => /^postmark-.*\.service$/.test(n)).length > 25, "read fewer than 26 service files from deploy/; the reader is wrong");
   assert.deepEqual(fenceFindings(deploy), []);
-  assert.deepEqual(Object.keys(deploy.files).filter((n) => n.endsWith(".slice")), [SLICE], "the slice has the name this file and the note give it");
+  assert.ok(Object.keys(deploy.files).length > 100 && deploy.files["_archived/postmark-reads.slice"] !== undefined, "control: the reader takes every file under deploy/, folders included");
+  assert.deepEqual(Object.keys(deploy.files).filter((n) => n.endsWith(".slice") && !n.includes("/")), [SLICE],"the slice has the name this file and the note give it");
   assert.deepEqual(fencedUnits(deploy, 1), FENCED_STEP_1, "step 1's units are the list above, each with its drop-in, and no other");
   assert.deepEqual(fencedUnits(deploy, 2), FENCED_STEP_2, "step 2's units are exactly the three lock holders");
   assert.deepEqual([...FENCED_STEP_1, ...FENCED_STEP_2].filter((u) => NEVER[u] || (FENCED_STEP_1.includes(u) && FENCED_STEP_2.includes(u))), [], "no unit is on two lists");
@@ -280,6 +298,12 @@ test("each fault, planted alone, is named, and it is the only finding", (t) => {
     /^R4: postmark-media-sweep\.service-dropin-apply\.conf, installed on postmark-media-sweep\.service as apply\.conf, sets AllowedCPUs=3; it sorts before the fence's core-fence\.conf$/);
   planted("a shared drop-in, found by its own header, that sets a weight", (d) => { d.files["postmark-world2-office-tree.conf"] += "CPUWeight=500\n"; },
     /^R4: postmark-world2-office-tree\.conf, installed on postmark-world2-(backup|ingest|law-ingest|notary)\.service as office-tree\.conf, sets CPUWeight=500; it sorts after/, 4);
+  planted("the ferry put in the fence under another drop-in's name", (d) => { d.files["postmark-ferry.service-dropin-quiet.conf"] = fenceLines; },
+    /^R4: postmark-ferry\.service-dropin-quiet\.conf names postmarkfence\.slice and is not one of the fence's own files/);
+  planted("the earpiece's own unit file naming the slice", (d) => { d.files["postmark-earpiece.service"] += `\nSlice=${SLICE}\n`; },
+    /^R4: postmark-earpiece\.service names postmarkfence\.slice and is not one of the fence's own files/);
+  planted("a script that starts its work in the slice", (d) => { d.files["office-keep.sh"] += `\nsystemd-run --slice=${SLICE} true\n`; },
+    /^R4: office-keep\.sh names postmarkfence\.slice and is not one of the fence's own files/);
   planted("a drop-in for a unit nobody can read", (d) => { d.files[dropinOf("postmark-planted.service")] = fenceLines; }, /^R4: .* fences postmark-planted\.service, which is not in deploy\/ and has no box_only row/);
   planted("the dev office's box_only row gone", (d) => { d.boxOnly = d.boxOnly.filter((u) => u !== "postmark-office-dev.service"); }, /^R4: .* fences postmark-office-dev\.service, which is not in deploy\//);
   planted("a fenced unit whose own file names a slice", (d) => { d.files["postmark-site-refresh.service"] += "\nSlice=system.slice\n"; }, /^R4: postmark-site-refresh\.service's own file sets Slice=system\.slice/);

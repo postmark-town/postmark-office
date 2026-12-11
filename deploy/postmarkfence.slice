@@ -36,11 +36,14 @@
 # The fence's share does not shrink as the crowd grows. At 25 it would be 0.8
 # of a core, which is more than a one-thread job gets today once four other
 # threads are busy: in a crowd that hands the job more, not less. At 10 the
-# fence gives less than today until about ten other threads are busy. It is not
-# lower still because the fenced jobs have limits of their own to finish inside
-# (the site refresh's 45 minutes, the backup's hour). 10 is chosen, not
-# measured. CORE-FENCE.md § The number says what to read and which way to move
-# it.
+# fence gives less than today until about ten other threads are busy.
+#
+# 10 IS A STARTING NUMBER, chosen and not measured. Against the site refresh's
+# 45-minute limit it is borderline, not clear: in a crowd that lasts a whole run
+# the fence delivers about 16 core-minutes before the unit is killed. What a run
+# costs in CPU on a busy evening is in the journal today, and it is the reading
+# to take before this is installed. CORE-FENCE.md § The number turns it into a
+# weight.
 #
 # NO CPUQuota AND NO AllowedCPUs, on purpose. Either would slow a fenced job on
 # an idle box, and that buys residents nothing.

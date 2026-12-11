@@ -50,9 +50,23 @@ Today a background job shares thread for thread, so a job with T busy threads am
 
 - **At 25 the fence takes nothing from a one-thread job in any of these rows,** and gives it more from the second row down. Step 1's jobs are expected to keep one or two threads busy (expected, not measured). For such a job 25 would change little, and in a crowd it would hand the job more than today.
 - **At 10 the fence takes from a one-thread job until about ten other threads are busy,** and from a two-thread job until about twenty. Past that it gives.
-- **It is not lower,** because the fenced jobs have limits of their own (the site refresh's 45 minutes, the backup's hour). At 5 the fence is under a fifth of a core, and a site build that takes 12 to 22 minutes on a busy evening would not finish inside its limit in a sustained crowd.
+- **Against the site refresh's 45 minutes, 10 is borderline, not clear.** In a crowd that lasts a whole run, the fence can deliver at most 45 × 0.36, about 16 core-minutes, before the unit is killed (about 36 at 25, about 9 at 5). A run that needs 20 CPU-minutes would take about 55 minutes at 10. Nobody has read what a run needs.
+- **The worst case, plainly:** through an evening-long crowd every run could time out. The last good build stays served, nothing new publishes until the crowd eases or the weight is raised, and the sentinel reads the site refresh STALE once its report is 90 minutes old (three ticks, `tools/site-sentinel.mjs`; the roll-call's row at 100).
 
-10 is chosen, not measured. Two readings would settle it, and neither has been taken: how many threads a site build keeps busy, and how many the Office and Postgres keep busy when a crowd is in. `top -H -b -n 1 | head -40` during each shows the busy threads, and the first figure in `/proc/loadavg` is the count wanting a core, averaged over a minute.
+**10 is a starting number, chosen and not measured.** Two readings would settle it, and neither has been taken.
+
+**First, and before anything is installed: what a site-refresh run costs in CPU on a busy evening.** systemd writes it to the journal today, if accounting is on: `journalctl -u postmark-site-refresh.service --since -2d | grep Consumed`. A run that needs C CPU-minutes needs a share of C / 45 cores to finish at all through a whole-run crowd, and the weight that gives a share of c cores is 100 × c / (4 − c):
+
+| A run's CPU time | Weight that just finishes it in 45 minutes | Weight that finishes it with room, in 30 |
+|---|---|---|
+| 8 minutes | 5 | 7 |
+| 16 minutes | 10 | 15 |
+| 24 minutes | 15 | 25 |
+| 36 minutes | 25 | 43 |
+
+This is the worst case: the crowd lasts the whole run and the site refresh has the fence to itself. Whatever weight it gives is the lowest worth installing.
+
+**Second: how many threads a site build keeps busy, and how many the Office and Postgres keep busy when a crowd is in.** `top -H -b -n 1 | head -40` during each shows the busy threads, and it is the better of the two readings. The first figure in `/proc/loadavg` over-counts: on Linux it also includes tasks blocked on disk, not only those wanting a core.
 
 **Moving it.** Residents still slowed while a fenced job runs: lower it. A fenced job missing its limit while the fence's `cpu.pressure` is high (§ What to watch): raise it. Change the file in the repo and install it again, so the repo and the box agree. If the weight has ever been turned by hand, revert that first, or the file changes nothing (§ Turning the weight).
 
@@ -88,7 +102,7 @@ This table is the instrument for that rule. The test's lists are names; a name c
 | Unit | `Nice`, own limit | What it locks | For how long, by the code's own account | Who waits |
 |---|---|---|---|---|
 | `postmark-site-refresh.service` | none, 45 minutes | its own `refresh.lock`, `flock -n` (`deploy/site-refresh.sh:293,383-387`) | the whole run | nobody: a second run stands down at once |
-| `postmark-world2-ingest.service` | 10, 600 s | one Postgres transaction per pen (`world2/tools/law-ingest.mjs:581-622`, `world2/tools/stamp-ingest.mjs:156-188`) | its deletes, inserts and one head row | no reader. The clearing's first step runs the stamp pen too, before it takes the candle (`world2/tools/clearing-job.mjs:106-107,128`), and would wait on that head row. The unit is parked |
+| `postmark-world2-ingest.service` | 10, 600 s | one Postgres transaction per pen (`world2/tools/law-ingest.mjs:581-622`, `world2/tools/stamp-ingest.mjs:156-188`) | its deletes, inserts and one head row | no reader. The clearing's first step runs the stamp pen too, before it takes the candle (`world2/tools/clearing-job.mjs:106-107,128`), and would wait on that head row. Its stamp pen also refreshes the checkout `ingest-clones/town` with `reset --hard` and `clean` (`deploy/world2-ingest.sh:119-120,198`, `deploy/world2-refresh-clone.sh:112-115`), and the clearing refreshes and reads that same checkout first (`deploy/world2-clearing.sh:107,164`): a collision makes the clearing exit `cannot-run` (`:167`), and then the settlement has no docket. So today. **The unit is parked. It is the one step 1 unit that touches what a crossing depends on, so un-parking it is a reason to take it out of the fence first** |
 | `postmark-world2-law-ingest.service` | 10, 600 s | one Postgres transaction (`law-ingest.mjs:581-622`) | the same | no reader, and it is `law_projection`'s only writer |
 | `postmark-world2-notary.service` | 10, 1800 s | none found | | nobody. It refreshes a checkout the clearing also refreshes, with no lock (`deploy/world2-notary.sh:115-116`, `deploy/world2-clearing.sh:108,238`): so today, and their clocks are over an hour apart |
 | `postmark-world2-backup.service` | 15 and idle IO, 3600 s | `pg_dump` holds ACCESS SHARE on every table (`deploy/world2-backup.sh:140-141`) | the length of the dump, which the fence can stretch: `--format=custom` compresses in the fenced process | nothing a resident does. A migration waits, and while it waits residents' queries on that table queue behind it. Don't run a migration during the backup |
@@ -152,7 +166,8 @@ for f in /srv/postmark-office/deploy/postmark-*.service-dropin-core-fence*.conf;
 Nothing is restarted. `daemon-reload` is not a restart: each fenced oneshot moves at its next start, and the dev office at its next restart. The loop below matches the nine step 1 files and cannot match a step 2 file.
 
 ```sh
-# 0. Before: write down what is there
+# 0. Before: the reading that decides the weight, then what is there
+journalctl -u postmark-site-refresh.service --since -2d | grep Consumed       # a busy evening's run: its CPU time against § The number's table. Take this FIRST
 cat /sys/fs/cgroup/cgroup.subtree_control /sys/fs/cgroup/system.slice/cgroup.subtree_control
 grep -lsE '^(Slice|CPUWeight|CPUQuota|AllowedCPUs)=' /etc/systemd/system/postmark-*.d/*.conf      # expect nothing
 systemctl show system.slice -p MemoryMax -p MemoryHigh -p TasksMax -p CPUQuotaPerSecUSec -p AllowedCPUs -p IOWeight   # anything set here stops applying to a unit that leaves system.slice
@@ -243,7 +258,7 @@ Two readings serve every row:
 
 **In step 1's first week:**
 
-1. **The site refresh's 45-minute limit.** On a busy evening a pass has taken 12 to 22 minutes and a run may take two (`DEPLOY.md` § Two site rebuilds per run), so it had little room before the fence. Read `systemctl show postmark-site-refresh.service -p Result`: `timeout` is the limit. A run killed there publishes nothing, the site keeps serving the last build, the next run tries again, and the sentinel reads the missing report as stale (the roll-call's row goes stale at 100 minutes). One timeout on a crowded evening is the fence doing its job. A pattern means raise the weight.
+1. **The site refresh's 45-minute limit.** On a busy evening a pass has taken 12 to 22 minutes and a run may take two (`DEPLOY.md` § Two site rebuilds per run). The script already refuses to start a pass that would end past 40 minutes, judging by how long the pass before it took (`deploy/site-refresh.sh:274-279,910-917`). So the kill needs one pass to overrun: a first pass that runs past 45 minutes by itself, or a later pass that runs much longer than the one before it. A crowd arriving mid-run with the fence on is exactly that case. Read `systemctl show postmark-site-refresh.service -p Result`: `timeout` is the limit. A run killed there writes no report and publishes nothing, the site keeps serving the last build, the next run tries again, and the sentinel reads STALE once the last report is 90 minutes old (the roll-call's row at 100). One timeout on a crowded evening is the fence doing its job. A pattern means raise the weight (§ The number).
 2. **Any unit hitting its own limit** (the step 1 table). `systemctl list-units 'postmark-*' --state=failed`, then `-p Result` on each: `timeout`. The roll-call reads the same as ALARM-failed, and the sentinel's law pen probe goes stale at 45 minutes. A backup that didn't finish is the one that matters most.
 3. **Whether residents are better off.** The roll-call's row "the office's thread", `worst_24h` in `/srv/postmark-office/telemetry/loop-lag-4380.json`, and `GET /api/ops/loop-lag`. Compare the same hours before and after. The fence is working when the minutes a site build runs stop standing out.
 4. **What is not fenced should not get worse.** The town index's 15-minute beat (`at` in `/srv/world2-lab/state/town-index.json`; the roll-call's row goes stale at 45 minutes) and the settlement's finish.
@@ -299,6 +314,8 @@ systemctl daemon-reload
 Of step 1's nine the Testing site runs two, the site refresh and the law ingest. Of step 2's three it runs the settlement and its by-hand twin. The rest are masked there, or not there at all. Rerunning the kit's `units.sh` rewrites `uat.conf` only and leaves these files alone. To take it out there: remove each `zz-core-fence*.conf`, reload, stop the slice when it is empty, and remove the slice file.
 
 **What to try:** no fence, against the fence at 10. If the number is in question, at 25 too (`systemctl set-property --runtime uat-postmarkfence.slice CPUWeight=25`, and `revert` after).
+
+**Take the "no fence" reading before the first install there.** Once the nested slice has run, CPU control may stay on inside `uat.slice` after the fence is taken out, and then "no fence" is no longer today's sharing. Read `/sys/fs/cgroup/uat.slice/cgroup.subtree_control` alongside every reading: with `cpu` in it, the units there are being scheduled as groups.
 
 1. Load the Testing site's Office as a crowd would, start the site refresh, and read the Office's loop lag in each state.
 2. Under the same load, read how long the site refresh took against its limit.
