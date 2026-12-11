@@ -53,6 +53,7 @@ const ALLOWED = {
   "ceremony.mjs": [1, `${OWN}: a log variable`],
   "clone-fresh.mjs": [1, `${OWN}: a classifier (POS-382): it reads git's own refusal of a pull to tell dirt (the named 503) from any other pull failure, and never says the text`],
   "crossing-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
+  "crossing-pen.mjs": [1, `${OWN}: PenUnreachableError's ruled sentence, as crossing-exec's single-log lane relays it (POS-1523: the same pen in the office's own process)`],
   "declare-exec.mjs": [1, `${OWN}: mintRefusal relays a refusal (an HTTP status) by its own defect; any other error, codeless or foreign, is FAULT_LOGGED above it`],
   "drop-recovery.mjs": [2, `${OPERATOR} (the drop-recovery pass's report)`],
   "dynamic-store.mjs": [1, `${OWN}: a status field`],

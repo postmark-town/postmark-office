@@ -90,5 +90,14 @@ export async function captured(run) {
   return { result, rows: s.rows };
 }
 
+/**
+ * Run `fn` outside any watch. The crossing pass written in this process
+ * (crossing-pen.mjs) writes its row this way: the pen's own note of the row
+ * (world2-pen.mjs § insertAct) reaches no watch, and the door tells the watch
+ * the act's id once the write has answered, as it does for the child's row
+ * (world-apex.mjs § crossingDeps.record). One note per row on either road.
+ */
+export const outsideWatch = (fn) => watch.exit(fn);
+
 /** Whether this code runs inside a watched act (tests: a creature's write must not). */
 export const insideWatchedAct = () => !!watch.getStore();

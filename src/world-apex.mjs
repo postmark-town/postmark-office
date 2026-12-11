@@ -104,6 +104,7 @@ import { WORLD_STAKE_TOOLS, callWorldStakeTool } from "./world-stake.mjs";
 // is live now). Imported for the dispatch table (`enter` / `exit` below), the
 // `fields` lookup and the pen (`CROSSING_EXEC`, run under the town lock).
 import { CROSSING_EXEC, CROSSING_TOOLS, VEHICLE_CLASS, enterViaOffice, exitViaOffice } from "./world-crossings.mjs";
+import { crossingRoad, recordCrossingInProcess } from "./crossing-pen.mjs"; // POS-1523: the same pen in this process, behind WORLD_CROSSING_IN_PROCESS (off by default)
 // The vehicle's act. RIDE_TOOLS ride the SCHEMA lookup beside CROSSING_TOOLS
 // and for the same reason: an apex action's `fields` come from the flat
 // tool it dispatches to, so an action with no schema is an action whose card
@@ -559,19 +560,29 @@ export function crossingDeps() {
     // WLD-5 B: what each door that asks for something holds now, from the record (a throw is the door's 503)
     doorHoldings: async (holders) => doorHoldingsOf(holders),
     record: async ({ handle, act, at, lines, summary, mark = null, via = null, set_down_at = null, arrived = null, arrival_of = null, dungeon = null, locked_until = null, left_at = null, fled = null, fled_by = null }) => {
-      const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
-      let out;
-      try {
-        out = await execUnderTownLock(CROSSING_EXEC, JSON.stringify({ handle, act, at, lines, summary, mark, via, set_down_at, arrived, ...(arrival_of ? { arrival_of } : {}), ...(dungeon && locked_until ? { dungeon, locked_until, left_at } : {}), ...(fled ? { fled, ...(fled_by ? { fled_by } : {}) } : {}) }),
-          { ...process.env, WORLD_CLONE });
-      } catch (e) {
-        if (lockTimedOut(e)) { const err = new Error(LOCK_BUSY.defect); Object.assign(err, LOCK_BUSY); throw err; }
-        throw trippedError("the crossing pass tripped", e); // its stderr goes to the log (POS-578)
+      // What the pen is handed, as the one string both of its roads read.
+      const wire = JSON.stringify({ handle, act, at, lines, summary, mark, via, set_down_at, arrived, ...(arrival_of ? { arrival_of } : {}), ...(dungeon && locked_until ? { dungeon, locked_until, left_at } : {}), ...(fled ? { fled, ...(fled_by ? { fled_by } : {}) } : {}) });
+      let result;
+      if (crossingRoad() === "in-process") {
+        // WORLD_CROSSING_IN_PROCESS=1 (crossing-pen.mjs, POS-1523): the same row and the same answer, written in this
+        // process on the office's own pen, with no child and no town lock. Off, or wherever the child would not have
+        // taken its single-log lane, the road below runs as it always has.
+        result = await recordCrossingInProcess(wire, { clone: WORLD_CLONE });
+      } else {
+        const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
+        let out;
+        try {
+          out = await execUnderTownLock(CROSSING_EXEC, wire, { ...process.env, WORLD_CLONE });
+        } catch (e) {
+          if (lockTimedOut(e)) { const err = new Error(LOCK_BUSY.defect); Object.assign(err, LOCK_BUSY); throw err; }
+          throw trippedError("the crossing pass tripped", e); // its stderr goes to the log (POS-578)
+        }
+        result = JSON.parse(out.trim().split("\n").at(-1));
       }
-      const result = JSON.parse(out.trim().split("\n").at(-1));
       if (result.error) { const err = new Error(result.error.defect); Object.assign(err, result.error); throw err; }
-      // The pass wrote its row in a child process, so the act door's creatures
-      // are told its id here; the hook reads the rest back (POS-637 PR-B).
+      // The pass wrote its row in a child process (or outside the watch, in this
+      // one), so the act door's creatures are told its id here; the hook reads
+      // the rest back (POS-637 PR-B).
       if (result.seq != null) noteActWritten({ actor: handle, action: act ?? "enter" }, result.seq);
       return result;
     },

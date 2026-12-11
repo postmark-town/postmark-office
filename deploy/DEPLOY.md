@@ -1305,6 +1305,40 @@ household branch the old pen left it on and back to `main`, once, and says so:
 `[world-pool] shared clone moved off draft/<x> → main`. That clone stands on
 main from then on, which is what the read path always wanted from it.
 
+### An enter or exit written in the office's own process: `WORLD_CROSSING_IN_PROCESS`, OFF (POS-1523)
+
+An enter or exit writes one store row. By default a child process writes it
+(`crossing-exec.mjs`), under an exclusive `flock` on `town.lock`, so enters and
+exits go one at a time and wait behind the ferry, the save and the tick. With
+the flag on, the office writes the same row itself, on its own pen pool, with
+no child and no lock (`src/crossing-pen.mjs`). The row and the answer are the
+same on both roads; `test/crossing-in-process.test.mjs` compares them.
+
+| the office's env file | An enter or exit |
+|---|---|
+| unset (the default), or any value but `1` | **OFF.** The child under the town lock, as before. |
+| `WORLD_CROSSING_IN_PROCESS=1` | **ON.** Written in the office's process. The child still writes it when `WORLD_SINGLE_LOG` is not `1`. |
+
+- **Leave it unset** until Darko says to flip it.
+- **To flip it, dev first:** add the line to `/etc/postmark-office-dev.env`,
+  then `sudo systemctl restart postmark-office-dev`. Watch dev through a ferry
+  crossing, a save and a few keeping ticks. Then the same line in
+  `/etc/postmark-office.env` and `sudo systemctl restart postmark-office`. The
+  flag is read at every call, but the env file is read only when the service starts.
+- **To check which road ran:** the office log has one line per enter or exit.
+  OFF it is `[town-lock] crossing-exec.mjs total=…ms`; ON it is
+  `[crossing-pen] in-process total=…ms`.
+- **What to watch while ON:**
+  - `refused=503` on a `[crossing-pen]` line, or `[world2-pen] FLIPPED WRITE REFUSED`:
+    the store could not be reached, or no pen connection came free in time. Each
+    enter holds one of the pen pool's six connections for one transaction.
+  - `[arrivals] … held` staying above zero: the arrival tick's own enters are
+    not landing.
+  - Any resident entered twice for one walk. There should be none: the store
+    refuses the second inside the write (`arrivalOnceGuard`).
+- **To undo:** take the line out, or set it to anything but `1`, and restart.
+  Nothing needs converting: rows written on either road are the same rows.
+
 ### The store's record of who came ashore (071, POS-444, 2026-10-08)
 
 A house the declaration door answers `settled: true` used to be refused mail as
