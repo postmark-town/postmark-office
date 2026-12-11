@@ -53,6 +53,8 @@ export const PAGE_RULE = Object.freeze({
     "a pot's stakers": "capped at 20, with stakers_total",
     "household house": "scope left out of the blocks over every member ashore, said once in the shape line",
     "household posts, household marks": "the lists held as one answer, in step",
+    "world say": "a reply over the ceiling carries fewer voices (older walks back to every say); listeners and a conversation's participants capped at 20, with a count",
+    "world declare-stance-on": "the shadow over the ceiling comes in pages by size, by the household door's own pager for the same derivation (CORE-88)",
   }),
 });
 

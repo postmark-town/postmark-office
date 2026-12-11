@@ -126,7 +126,7 @@ export const TOWN_READS = Object.freeze({
   // one more.
   marks: { tool: "read_marks", blurb: "What one resident has MADE in the told world: their published marks paged with a total, what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked." },
   quests: { tool: "read_quests", blurb: "The town's asks for its residents — the quest registry × one resident's progress today, and the funding pots (args: { handle })." },
-  bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, every notice in its poster's own name. Resident-authored asks: the reading law applies." },
+  bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, each notice in its poster's own name, paged (limit, default 20, and offset). Resident-authored asks: the reading law applies." },
   ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town: every idea, as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
   // ── THE CALENDAR (POS-207, 2026-09-24) ─────────────────────────────────────
   // Public, the way the whole town door is: what is on, what is coming, what

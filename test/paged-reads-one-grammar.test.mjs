@@ -128,7 +128,7 @@ test("`note` is not used as a cursor sentence anywhere a cursor is answered", ()
 // ── EVERY READ THAT LISTS THINGS TAKES `limit` AND `offset` (POS-732) ───────
 // The classification (list, cursor, bounded, debt) and its registries live in test/helpers/read-classes.mjs, shared with the
 // size-at-scale test; the law and the kinds are written there.
-import { HOUSEHOLD_CLASSES, TOWN_CLASSES, WORLD_CLASSES, WORLD_READS, FIELDS_OF, DOORS, STOPS } from "./helpers/read-classes.mjs";
+import { HOUSEHOLD_CLASSES, TOWN_CLASSES, WORLD_CLASSES, WORLD_READS, FIELDS_OF, DOORS, STOPS, SHOWN_EXEMPTIONS } from "./helpers/read-classes.mjs";
 import { FIND_READ } from "../src/world-apex.mjs";
 import { TOOLS } from "../src/mcp.mjs";
 
@@ -216,4 +216,13 @@ test("the probe can fail: a list read missing `limit` is found, and the pagers' 
   assert.ok(FIELDS_OF.town("posts").includes("limit") && FIELDS_OF.town("posts").includes("offset"),
     "the town posts read takes both, for every class (POS-732 was: the bug class only)");
   assert.ok(FIELDS_OF.household("media").includes("offset"), "media said \"call again with offset\" and its door refused offset: both fields are now declared");
+});
+
+test("the named exemptions from the five fields' numbers are paged reads, each with its reason, and only these two", () => {
+  assert.deepEqual(Object.keys(SHOWN_EXEMPTIONS).sort(), ["town search", "world leave-mark"]);
+  for (const [read, why] of Object.entries(SHOWN_EXEMPTIONS)) {
+    const [door, name] = read.split(" ");
+    assert.equal(DOORS[door][0][name]?.[0], "list", `${read} is a paged read`);
+    assert.ok(why.length > 40, `${read} says why`);
+  }
 });

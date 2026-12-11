@@ -33,7 +33,7 @@ export const HOUSEHOLD_CLASSES = {
   // until 2026-12-10 a debt on Darko's Call: the registry's rows alone pass the page budget (10,557 bytes measured); ruled POS-1524/a,
   // the quests and pots.list page in step (page-rows.mjs § pageInStep)
   quests: ["list"],
-  fund: ["list"],     // until 2026-12-10 a debt (audit item 4); now the pots page, each pot's stakers whole
+  fund: ["list"],     // until 2026-12-10 a debt (audit item 4); now the pots page, each pot's stakers the biggest 20 with a count (POS-1524/a)
   media: ["list"],
   letter: ["bounded", "one letter"],
   earpiece: ["list"], // until 2026-12-10 a debt: every wake for one event, no page
@@ -128,6 +128,13 @@ export const FIELDS_OF = {
   world: worldFields,
 };
 export const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ_FIELDS)], town: [TOWN_CLASSES, Object.keys(TOWN_READS)], world: [WORLD_CLASSES, WORLD_READS] };
+
+// THE NAMED EXEMPTIONS FROM THE FIVE FIELDS' NUMBERS (POS-732). Two paged reads keep a page field under their own long-standing shape
+// instead of the five fields' single number, so their size tests read the five through a `view` (test/helpers/scale-walk.mjs):
+export const SHOWN_EXEMPTIONS = {
+  "town search": "its per-bucket counts (letters and residents) stay its own names (Rivet's Settled, 2026-12-10: \"Search keeps its fields under a named exemption\"; queries.mjs § searchHeld)",
+  "world leave-mark": "`shown` (and `counts`) were a per-shelf object before POS-732 and stay one; `total` is the five shelves' sum (Rivet, 2026-12-11, on truey-2's review; world.mjs § portfolioTail)",
+};
 
 // THE DEBT HOLDS ONLY WHAT A STOP STANDS ON (POS-732's acceptance). Every read still in debt is named here with the STOP that holds it; a read
 // joins this list only by somebody editing it, and a read that leaves the debt leaves it here too.

@@ -4,7 +4,8 @@
 // budget, measured with its own textBytes), the five fields there, `total` the same throughout, `shown` the rows on the page, an
 // incomplete page naming where the rest starts (and its more_note saying so), and at the end every row seen exactly once.
 // `atScale` runs one read at Starforge's scale and at ten times it. A read whose page fields sit under its own names (search's
-// per-bucket counts, Rivet's named exemption) passes `view`, which answers the five from its page.
+// per-bucket counts, and leave-mark's per-shelf `shown`: the named exemptions, read-classes.mjs § SHOWN_EXEMPTIONS) passes `view`,
+// which answers the five from its page.
 
 import test from "node:test";
 import assert from "node:assert/strict";

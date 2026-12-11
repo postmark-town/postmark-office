@@ -279,7 +279,7 @@ const COVERAGE = {
   // the reads that paged before POS-732, conformed by it (Rivet's Settled, 2026-12-10)
   "town residents": OLDER, "town letters": OLDER, "town commits": OLDER, "town regions": OLDER, "town stamps": OLDER,
   "town bulletin": OLDER, "town search": OLDER, "household mail": OLDER, "world who": OLDER, "world find": OLDER,
-  "town feed": CURSOR, "household house": CURSOR,   // the house at Starforge's scale; its 10× is todo, the frame on Darko's Call
+  "town feed": CURSOR, "household house": CURSOR,   // the house at Starforge's scale and at 10× (the frame's scope said once, POS-1524/a)
   "household media": CURSOR,
   "household closer": HOUSE, "household correspondents": HOUSE, "household happened": HOUSE, "household stamps": HOUSE,   // stamps: its paged view, went
   "household marks": HOUSE, "household refusals": STORE, "household posts": "household-posts.test.mjs",
