@@ -288,9 +288,10 @@ const COVERAGE = {
   // older suites that now hold the read at Starforge's scale and at 10×, each beside the read's own tests
   "household stances": "household-read-page.test.mjs", "household stakes": "pos1100-house-stakes-doors.test.mjs",
   "town posts": STORE, "town quest": STORE, "town marks": "wld-12-global-marks-read.test.mjs", "town discover": "town-discovery.test.mjs",
+  "world say": "voices.test.mjs",
 };
 const PENDING = new Set([
-  "world say", "world declare-stance-on",
+  "world declare-stance-on",
 ]);
 
 test("COVERAGE: every paged read on the three doors names its size-at-scale test", () => {
