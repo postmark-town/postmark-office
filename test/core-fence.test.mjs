@@ -216,9 +216,11 @@ test("each fault, planted alone, is named, and it is the only finding", (t) => {
   const fenceLines = `[Service]\nSlice=${SLICE}\n`;
   const copy = () => ({ files: { ...real.files }, boxOnly: [...real.boxOnly] });
 
-  // The plantings are read against a clean fence. When deploy/ itself has a finding the first test is
-  // red and names it; this one stands aside, so that red is the only one to read.
-  if (fenceFindings(copy()).length) return t.skip("deploy/ has a finding of its own (the first test names it); the planted faults need a clean fence");
+  // The plantings are read against a clean, whole fence. When deploy/ itself has a finding, or a
+  // fenced unit's drop-in is missing, the first test is red and names it; this one stands aside, so
+  // that red is the only one to read.
+  const whole = JSON.stringify([fencedUnits(real, 1), fencedUnits(real, 2)]) === JSON.stringify([FENCED_STEP_1, FENCED_STEP_2]);
+  if (fenceFindings(copy()).length || !whole) return t.skip("deploy/ has a finding of its own, or not every fenced unit has its drop-in (the first test names it); the planted faults need a clean, whole fence");
 
   /** Plant one fault in a fresh copy; the planting must change the reading, and the findings must be exactly the `count` expected. */
   const planted = (what, plant, expected, count = 1) => {
