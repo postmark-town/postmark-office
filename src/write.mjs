@@ -15,6 +15,7 @@ import { dirname, join, relative, isAbsolute, resolve } from "node:path";
 
 import { nextCrossingAt, nextCrossingForReceipt } from "./crossings.mjs";
 import { probeOf } from "./index-probe.mjs";
+import { pokeRefresh } from "./refresh-poke.mjs"; // POS-1522: a landed commit says "survey now" to the site refresh
 
 const MAX_BODY = 100_000; // size courtesy (bytes of markdown body)
 
@@ -387,6 +388,11 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
       if (upstream) { commit = upstream; break; }
       throw movedCloneError(`this write's commit is not on the rebased clone and its change is not upstream, so it names no landing`);
     }
+    // LANDED, SO THE SITE REFRESH MAY LOOK NOW (POS-1522, slice 1e). origin/main holds the commit, which is where the box's
+    // site refresh reads the town from, so a poke left here is never ahead of what its survey will find. Inside the
+    // TOWN_PUSH branch on purpose: a commit that stayed in this clone moved nothing the refresh can see. It is made and
+    // forgotten (refresh-poke.mjs): no wait, no throw, and off unless SITE_REFRESH_POKE_DIR names a directory.
+    pokeRefresh("pen");
   }
   return commit;
 }
