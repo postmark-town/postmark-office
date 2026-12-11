@@ -213,8 +213,12 @@ const shadowCard = shadowRetired
   ? (moved.state === "missing"
     ? { label: "settlement shadow — moved", value: "moved",
         sub: "rehearsed on the Beelink since the cutover (POS-1446) · no verdict delivered yet" }
-    : { label: "next crossing (shadow, Beelink)", value: esc(moved.state),
-        sub: `${esc(String(moved.why).slice(0, 100))}${moved.age_h != null ? ` · captured ${moved.age_h}h ago` : ""}`,
+    // POS-1542 (verdict/2): the warnings beside the verdict, in its value, never cut short: a warning nobody sees is no rehearsal.
+    // AND THE READING WHOLE (review F3; Jetto 12-11: "The ops card must show the not-certified list whole, on its own line or uncut"):
+    // a green that drops "sealed on the copy, unpaid" or "the returns paying" is the reading the contract forbids. readDelivered's
+    // sentence is composed only from the verdict's closed words, so it is bounded; it is escaped as before, never cut
+    : { label: "next crossing (shadow, Beelink)", value: `${esc(moved.state)}${moved.warnings?.length ? ` · ${moved.warnings.length} warning${moved.warnings.length === 1 ? "" : "s"}` : ""}`,
+        sub: `${moved.warnings?.length ? `${esc(moved.warnings.map((w) => w.code).join(", "))} · ` : ""}${esc(String(moved.why))}${moved.age_h != null ? ` · captured ${moved.age_h}h ago` : ""}`,
         status: moved.health === "ok" ? "ok" : moved.state === "would-refuse" ? "bad" : "warn" })
   : shadowParked
   ? { label: "settlement shadow — parked", value: "parked",

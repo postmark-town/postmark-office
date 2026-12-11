@@ -2,14 +2,6 @@
   "_doc": "The office suite's known reds on the train, as CI measures them (.github/workflows/suite.yml, POS-417). One row per test: file, name (the test's own name, exactly as node:test reports it), reason, owner (the Linear issue that owns the fix: a child of POS-419 per cause), date (listed on) and until (review by): a row past its until is printed as overdue, which does not fail the run. The CI summary fails on a red that is NOT here, and also on a row whose test passed (delete the row) or no longer exists. `flaky: true` is a flake: when it reds, its file runs once more, and green on that retry is allowed while red twice fails the run. Fixing the reds is POS-419.",
   "failures": [
     {
-      "file": "test/settlement-shadow-runner.test.mjs",
-      "name": "(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the rehearsal, where the old --rehearse never sees it; a decoy store named by the runner's own environment never moves; nothing is published",
-      "reason": "incomplete, truthfully: on week 52 joined with week 50 (POS-1518), week 52's shadow runner rehearses the crossing week 50 replaced (POS-1025/d saves the decision and seals it after paying; the shadow never seals), so it cannot fold the window's settlement (selection.settlement.unread) and its verdict is incomplete (snapshot.digest null); POS-1542 retargets the runner and blocks week 52's launch",
-      "owner": "POS-1542",
-      "date": "2026-12-11",
-      "until": "2026-12-18"
-    },
-    {
       "file": "test/wld164-flee-read.test.mjs",
       "name": "the act whose press takes a HOUSEMATE to 0 says their nerve is gone and what the office does, beside who paid; the actor and the others carry no such line",
       "reason": "intermittent: red in attempt 1 and green in whole attempt 2 of suite run 44364665198 at the same Office head e32c67cd (all eight shards and the verdict passed on attempt 2); cause not established (a clock boundary is only a hypothesis); repair is WLD-199, which removes the row",

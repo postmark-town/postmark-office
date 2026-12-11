@@ -69,6 +69,9 @@ export function childEnv(scratch, { from = process.env, home, tmp } = {}) {
     ...(scratch.password == null ? {} : { PGPASSWORD: scratch.password }),
     // the store crossing is the one the box runs (settlement-auto.sh's own variable)
     SETTLEMENT_SOURCE: "store",
+    // NO TOWN RETURN IS EVER WRITTEN (POS-1542): the town's writer pays only when SETTLEMENT_DRY is absent from the environment
+    // at all (src/town-return.mjs § townReturnWrite), so a child that were ever asked with --town-returns still pays nobody
+    SETTLEMENT_DRY: "1",
     // git has no credential, no prompt, no config but the repository's own: nothing a push could authenticate with
     GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false", SSH_ASKPASS: "/bin/false", GIT_SSH_COMMAND: "/bin/false",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
