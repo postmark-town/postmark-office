@@ -90,7 +90,8 @@ import { appendActFlipped, appendJournal, laneFlipped } from "./world-journal.mj
 // the office learns "pool" once per table — see world2-acts.mjs § THE STANCE
 // READ'S OWN CREDENTIAL.
 import { stanceQuery } from "./world2-acts.mjs";
-import { importEngineAt, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
+import { importBlessedWorldTool, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
+import { isWorldPinStop, worldPinUnavailable } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
 import {
   AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
   lawMarksAt, lawShaFor, onCurrentVersion, readVersions,
@@ -762,6 +763,17 @@ function stanceWorldFor(repo, want) {
   return loading.promise;
 }
 
+/**
+ * consent.mjs § firstCoverOrder from the engine at the newest blessing, under the World pins' at rule (POS-1078 /a /c;
+ * world-branches.mjs § importBlessedWorldTool), or null when that engine has none or cannot be read (the whole-mark order, as
+ * before). A blessing whose consent or its closure differs from the pin THROWS (WORLD_PIN_MISMATCH): the stance read stops by
+ * name, and is never folded in the whole-mark order as though the engine were older.
+ */
+export async function engineFirstCoverOrder(repo) {
+  try { return (await importBlessedWorldTool(repo, "consent.mjs")).firstCoverOrder ?? null; }
+  catch (e) { if (isWorldPinStop(e)) throw e; return null; }
+}
+
 export async function worldForStances(repo, { dbPath: _dbPath = null, env = process.env } = {}) {
   const state = publishedState(repo).state;
   // The fold's own handle → household map (WORLD/households.json, carried into
@@ -818,8 +830,7 @@ export async function worldForStances(repo, { dbPath: _dbPath = null, env = proc
   // no date or footprint joins a candidate. An engine that cannot answer per
   // cell (one older than the rule, or one that cannot be read) leaves the
   // whole-mark order, which is what its own fold reads too.
-  let firstCoverOrder = null;
-  try { firstCoverOrder = (await importEngineAt(repo, "consent.mjs")).firstCoverOrder ?? null; } catch { firstCoverOrder = null; }
+  const firstCoverOrder = await engineFirstCoverOrder(repo);
   const records = new Map();
   const recordOf = (m) => {
     const id = String(m?.id ?? "");
@@ -1394,7 +1405,8 @@ export async function stancesForHandles(handles, { cursor = null, limit = PAGE_S
     return answer;
   } catch (e) {
     return {
-      unavailable: `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})`,
+      // POS-1078: a World pin stop is the office's own words under 503 world-pin-mismatch, never "the record did not answer"
+      unavailable: worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})`,
       awaiting: [], standing: [],
     };
   }
@@ -1423,7 +1435,7 @@ export async function stanceCountsForHandles(handles, { repo = null, dbPath = nu
     try {
       inbox = await inboxOf(repo ?? WORLD_CLONE, { handles: new Set([first]) }, { dbPath });
     } catch (e) {
-      out.set(first, { unavailable: `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})` });
+      out.set(first, { unavailable: worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the consent inbox")})` });
       continue;
     }
     if (inbox.unavailable || !Array.isArray(inbox.candidates)) {

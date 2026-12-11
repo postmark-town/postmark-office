@@ -33,6 +33,7 @@ import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { amendmentLossAnswer, lossOf, recordTextOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, on this lane's answers too
 import { ensureDraftCheckout } from "./world-branches.mjs";
+import { importWorldToolAtHead, isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { isDroppedUnitMark } from "./world-stacks.mjs";
 import { extendsFromMarks, isSited } from "./world-grants.mjs"; // the kind rung (LOGOS v2, O1)
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
@@ -89,7 +90,18 @@ async function main() {
 
   const tools = join(CLONE, "tools");
   const tEngine = performance.now();
-  const foldMod = await import(pathToFileURL(join(tools, "marks-fold.mjs")));
+  // POS-1078 /a /c: the clone's working marks-fold (the code this door ran before) under the World pins' at rule at the
+  // clone's HEAD (src/world-tool.mjs § worldToolAtHead): the working files must be HEAD's; HEAD inside the pins' history (a
+  // parked draft cut before the pin, too) runs its own code as before; a later HEAD runs the pinned copy, or stops here by
+  // name, before any checkout or write: the door answers the office's own words under `503 world-pin-mismatch`, as the
+  // town's exec doors answer theirs, and the World's sentence goes to stderr (the office's log), never into the answer.
+  let foldMod;
+  try { foldMod = await importWorldToolAtHead(CLONE, "marks-fold.mjs"); }
+  catch (e) {
+    if (!isWorldPinStop(e)) throw e;
+    const a = worldPinStopAnswer(e);
+    return err(a.code, a.defect, a.hint);
+  }
   const { loadMarks, containmentParents, containmentParentOf, placementParent, worldRootOf,
           PARCEL_EXTENT_M,
           worldToFile, ringToFile, COORDS_FIELD, COORDS_RELATIVE } = foldMod;

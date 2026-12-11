@@ -379,6 +379,33 @@ systemctl show postmark-office-dev.service -p Environment -p ActiveEnterTimestam
 `dev-seed-advance.sh` and `sandbox-reset.sh` run the freshen and name the same folder;
 `tools/dev-rehearsal.mjs` reads it at `<dev tree>/town-pins-dev`.
 
+### The office runs only the World code it pinned, for marks-fold and consent (POS-1078)
+
+The World's `tools/marks-fold.mjs` and `tools/consent.mjs`, with every file they import
+by a relative path, are held by the office's own pins (`src/world-pins/`, named in its
+`PINS.json`, carried with each release; `src/world-tool.mjs`) at every step that reads
+them, the settlement's and the snapshot's folds included (Darko, POS-1078 /a, 2026-11-16:
+"Only the store ones"; /c, 2026-11-30: "Pin it, and the World waits"). The rule is keyed on
+the World commit each step reads:
+- **a commit inside the pins' history** (the pins' World commit or one of its ancestors)
+  runs its own code at that commit, as before; it needs no new pin. A replay of old law,
+  dev's `sandbox/seed` and a stale parked draft are this case;
+- **a later commit** runs the pinned copy when its closure is byte-equal to the pins, and
+  stops that step by name when it is not (the answer `503 world-pin-mismatch` in the office's
+  own words; the log names the file: `[world-tool] the World's <file> is not the copy the
+  office pinned …`).
+
+**So the World waits for the office.** A World PR that changes `marks-fold.mjs`,
+`consent.mjs` or anything in their closure merges **only once the office release carrying
+its pin is LIVE**: `node tools/world-pins.mjs --covers <the World PR's head>` (against the live
+release, `GET /api/release`) must answer `covered`. The office pin PR is `node tools/world-pins.mjs
+--write --world <world checkout> --ref <the World commit>`, then `--check --world <checkout>`,
+and it ships with the office's own release; until that release is live, the World PR waits.
+The repository that answers "inside the pins' history" must hold the pins' World commit
+(prod's world clone and the ingest clones do); where it cannot place it, the step falls to
+the byte compare against the pins, which is safe but stops older laws. No box step: the pins
+ship in the release tree.
+
 ### The dev seed advance (POS-791)
 
 Moving dev's `sandbox/seed` is its own step, one tool, run by hand on its own day

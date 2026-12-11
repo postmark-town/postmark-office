@@ -36,6 +36,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { pinnedTown } from "./helpers/pinned-town.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, git } from "./helpers/settlement-seed.mjs";
@@ -196,6 +197,7 @@ git(ENGINE, "init", "-q");
 git(ENGINE, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
 git(ENGINE, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine: the town's return, WLD-203's shape");
 const LAW = git(ENGINE, "rev-parse", "HEAD");
+pinFixtureWorld(ENGINE);   // POS-1078: the stand-in engine is one the office has pinned (its law_sha runs its own code)
 
 // The scratch town: the office's pinned tools (the POS-1139 code), a test key.
 const SHED = "bo/shed", NAME = "bo/shed-name";

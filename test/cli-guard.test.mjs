@@ -222,6 +222,7 @@ const ROSTER = {
   // POS-1166: the operator's read-only dry pass refuses a missing --town before it reads or clones anything.
   "tools/keep-dry-pass.mjs": { args: [], code: 2, needle: "usage: node tools/keep-dry-pass.mjs --town" },
   "tools/town-pins.mjs": { args: [], code: 2, needle: "usage: town-pins.mjs --write" }, // POS-994: writes or checks the office's pins
+  "tools/world-pins.mjs": { args: [], code: 2, needle: "usage: world-pins.mjs --write" }, // POS-1078: writes or checks the office's World pins
   "tools/site-sentinel.mjs": { args: ["--now", "not-a-date", "--dry-run", "--state", NOWHERE_OUT, "--out", NOWHERE_OUT], env: { SENTINEL_DISCORD_WEBHOOK: undefined }, code: 1, needle: "site-sentinel" },
   // The PayPal rail (POS-183 part 2): no PAYPAL_ENV, so it refuses before it reads
   // a credential, a clone, PayPal or the ledger.
@@ -378,6 +379,10 @@ function* walk(dir) {
     // entry guards are the town's own, and the office runs them only through
     // src/town-tool.mjs (on this roster), never as an entry of its own.
     if (e === "town-pins" && dir.endsWith("src")) continue;
+    // POS-1078: src/world-pins/ is the same for the WORLD's marks-fold and consent
+    // (marks-fold's own CLI entry is the World's; the office imports the pinned
+    // copy only through src/world-tool.mjs, never as an entry of its own).
+    if (e === "world-pins" && dir.endsWith("src")) continue;
     const p = join(dir, e);
     if (statSync(p).isDirectory()) yield* walk(p);
     else if (/\.(mjs|js|cjs)$/.test(e)) yield p;

@@ -32,6 +32,7 @@ import {
   // draftDeltaForKey is reached through world2-guards' guardedDraftsForKey, which unions it with the record (POS-5 slice 1; the sqlite draftsForKey went with dynamic.db, POS-269)
   draftBranch,
   engineDirAt,
+  importBlessedWorldTool,
   importEngineAt,
   mainRef,
   publishedSkeleton,
@@ -39,6 +40,7 @@ import {
   readAtRef,
   resolvedWorldHousehold,
 } from "./world-branches.mjs";
+import { WORLD_MODULES, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
 import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
@@ -149,7 +151,14 @@ function engineDir() {
   return engineDirAt(WORLD_CLONE);
 }
 
-const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", file)));
+// THE TWO NEXT TO THE STORE, UNDER THE WORLD PINS (POS-1078 /a, Darko 2026-11-16: "Only the store ones"; /c, 2026-11-30).
+// marks-fold.mjs and consent.mjs load from the blessing under the at rule (world-branches.mjs § importBlessedWorldTool): a
+// blessing inside the pins' history runs its own code as before, a later one runs the pinned copy, and one whose copy differs
+// stops by name (WORLD_PIN_MISMATCH), which a caller never reads as "an older engine". The other modules load from the
+// blessing as before (accepted as they are, POS-1078 /a).
+const engineImport = (file) => WORLD_MODULES.includes(file)
+  ? importBlessedWorldTool(WORLD_CLONE, file)
+  : import(pathToFileURL(join(engineDir(), "tools", file)));
 
 // IS THIS A SPARK? THE WORLD'S ANSWER, NEVER THE OFFICE'S (POS-1035, placement A; World #391 at 3dee06d4). The World owns the
 // spark class and its place rules: `tools/mark-kind.mjs § isSparkIn` over the class index of the marks in hand. An engine that
@@ -157,9 +166,9 @@ const engineImport = (file) => import(pathToFileURL(join(engineDir(), "tools", f
 // never placed by a rule this office made up. `sparkWorld()` hands back the engine's spark helpers too, or null.
 async function sparkWorld() {
   try {
-    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch(() => ({}))]);
+    const [mk, sp, fold] = await Promise.all([engineImport("mark-kind.mjs"), engineImport("spark.mjs").catch(() => null), engineImport("marks-fold.mjs").catch((e) => { if (isWorldPinStop(e)) throw e; return {}; })]);
     return typeof mk.isSparkIn === "function" ? { mk, sp, fold } : null;
-  } catch { return null; }
+  } catch (e) { if (isWorldPinStop(e)) throw e; return null; }   // POS-1078: a pin stop stops, it is never "no spark class here"
 }
 /**
  * ONE ROOM'S PLACE, THE WORLD'S ONE RULE (POS-1035; WLD-173-v1, tools/spark.mjs § roomsPlace): `[bounds]` of exactly one room →
@@ -4459,7 +4468,8 @@ export async function witnessStampAt(handle, here, known = null) {
 
 /** The clone's own dials, read at the engine ref rather than out of whatever branch the tree is parked on. */
 async function foldConstants() {
-  try { return await engineImport("marks-fold.mjs"); } catch { return {}; }
+  // POS-1078: a pin stop is thrown, never read as an engine with no dials (which would fold with the defaults)
+  try { return await engineImport("marks-fold.mjs"); } catch (e) { if (isWorldPinStop(e)) throw e; return {}; }
 }
 
 // THE SWEEP'S UNPUBLISH RULE, from the engine at the blessed ref (postmark#3757):

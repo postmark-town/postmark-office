@@ -108,6 +108,7 @@ import { getMeta, openDynamic, putMeta, singleLogEnabled } from "./dynamic-store
 import { markRecord } from "./mark-record.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
 import { draftBranch, mainRef, materializeAtRef, readAtRef, refExists } from "./world-branches.mjs";
+import { importWorldToolAt, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import {
   ACTION_WITHDRAW, CLASS_MARK, frozenFilingAt, isNestedFiling, journalHead, pathFor, readJournal,
 } from "./world-journal.mjs";
@@ -736,8 +737,10 @@ export async function archiveToR2({ repo, stateDir, run = null } = {}) {
 export async function fileFramer(repo) {
   let fold, state, rootRecord;
   try {
-    const dir = materializeAtRef(repo, mainRef(repo), "tools");
-    fold = await import(pathToFileURL(join(dir, "tools", "marks-fold.mjs")));
+    const main = mainRef(repo);
+    const dir = materializeAtRef(repo, main, "tools");
+    // POS-1078 /a /c: main's marks-fold under the World pins' at rule at main's commit (src/world-tool.mjs).
+    fold = await importWorldToolAt(dir, main, "marks-fold.mjs", { gitRepo: repo });
     state = JSON.parse(readAtRef(repo, mainRef(repo), "WORLD/world-state.json"));
     // THE ROOT RECORD, NOT THE FOLDED STATE. `coords: relative` is a field on
     // the root mark's `mark.md`; the fold does not carry it through to
@@ -749,7 +752,13 @@ export async function fileFramer(repo) {
     // `leave-exec.mjs` gets this right by reading raw records; this reads the
     // one raw record it needs, at the ref.
     rootRecord = readAtRef(repo, mainRef(repo), `${ROOT_PREFIX}/mark.md`);
-  } catch { return null; }
+  } catch (e) {
+    // POS-1078 /c: a pin stop THROWS into the caller's fault path (the drain's, the settlement printout's, the crossing's
+    // write-down). Null here means "do not convert", which writes a record in another frame: never the answer to "main's
+    // marks-fold is not the copy the office reviewed".
+    if (isWorldPinStop(e)) throw e;
+    return null;
+  }
   if (typeof fold.worldToFile !== "function") return null;
   const declared = String(rootRecord ?? "").match(new RegExp(`^${fold.COORDS_FIELD}:\\s*(.+)$`, "m"))?.[1]?.trim();
   const relative = fold.COORDS_FIELD && declared === fold.COORDS_RELATIVE;

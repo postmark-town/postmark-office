@@ -102,6 +102,7 @@ import { withHouseholdBlock, householdsFor, residentOrder } from "./households.m
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { lawForAnAct } from "./act-law.mjs"; // POS-680 part 2: a world act stands on the law the store has now
 import { isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
+import { isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: and so is the World's
 import { noteMcpRefusal } from "./refusal-log.mjs"; // POS-1003: a refused act is kept, privately, for 90 days
 
 // Tools that WRITE — gated on a signed-in door. Called without a credential
@@ -1361,6 +1362,7 @@ async function handleMessage(msg, ctx) {
           return refusal(msg.id, { error: "bounce", code: 503, defect: STORE_LOST, hint: writeShaped(name, args) ? ACT_RETRY : READ_RETRY, retry_after: STORE_RETRY_AFTER_S }, { compact: true });
         }
         if (isPinStop(e)) return refusal(msg.id, { error: "bounce", code: 503, defect: "town-pin-mismatch", hint: pinStopHint(e) }, { compact: true }); // POS-994
+        if (isWorldPinStop(e)) return refusal(msg.id, { error: "bounce", ...worldPinStopAnswer(e) }, { compact: true }); // POS-1078: the World's twin
         return refusal(msg.id, { error: "bounce", defect: "the office tripped", hint: faultLogged(`mcp ${name}: the office tripped`, e) }, { compact: true });
       }
     }

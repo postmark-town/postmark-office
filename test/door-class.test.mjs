@@ -39,6 +39,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: the landed door law's World is one the office has pinned
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { markRecord } from "../src/mark-record.mjs";
@@ -81,6 +82,7 @@ if (!SKIP) {
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
   execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "the landed door law over a synthetic canon"]);
+  pinFixtureWorld(repo);   // POS-1078: the landed door law's World is one the office has pinned
   store = await startStore({ db: "pos1238_door_class" });
   // THE JOURNAL ROAD, prod's flags (mark-footprint-caps.test.mjs's): D5 also runs the git road, by the flag
   Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: repo, WORLD_SINGLE_LOG: "1",

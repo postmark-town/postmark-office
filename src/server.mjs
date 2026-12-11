@@ -104,6 +104,7 @@ import { heardDoor } from "./arrival-heard.mjs"; // POS-292: how arrivals heard,
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { installRejectionGuard } from "./rejection-guard.mjs";
 import { PIN_STOP_HINT, isPinStop } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
+import { WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: and so is the World's
 
 // POS-709: a promise nobody awaited is logged loudly and the office keeps
 // serving; before this, Node's default exit took every resident's door down.
@@ -785,7 +786,9 @@ const bounce = (res, code, defect, hint, field, cause) => {
 // hint the office's own words, what differs in the log.
 const bounceFault = (res, defect, e, code = 500) => isPinStop(e)
   ? bounce(res, 503, "town-pin-mismatch", PIN_STOP_HINT, undefined, e)
-  : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
+  : isWorldPinStop(e)   // POS-1078: the World's twin, in the office's own words; what differs is logged
+    ? bounce(res, 503, WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, undefined, e)
+    : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
 
 // ── THE CONTRACT AT THE PLAIN API (POS-70 box 1) ─────────────────────────────
 //
