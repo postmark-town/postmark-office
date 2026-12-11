@@ -31,7 +31,7 @@ import { OFFICE_ROOT } from "./fixture-paths.mjs";
 delete process.env.OFFICE_KEEP;
 delete process.env.INVOCATION_ID;
 const { planQuestPays, renderPlan, parseQuestPlan, planDiffers, planDigest, isMarkedLetter, commentItems, letterItems, recipientOf, housesFrom, deliveredLetters, fetchComments, townEngine, main, QUEST_SOURCES,
-  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, paidHouseOf, receiptMessage } =
+  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage, paidHouseOf } =
   await import("../tools/quest-pay-plan.mjs");
 
 const Q = "read-v2-feedback";

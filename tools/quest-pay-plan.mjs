@@ -242,7 +242,7 @@ export function housesFromRoll(households, { keyOf, hasRoom, date }) {
  * paidHouseOf; `paid` is keyed by it): "already paid" and "the household's other
  * entry in this plan" are each a question about the house, not the spelling.
  */
-export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), sameHouse = (k) => k, accepted = new Set() }) {
+export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), accepted = new Set(), sameHouse = (k) => k }) {
   const rows = [];
   const held = new Map(); // household -> the ref that holds it in this plan, across both sources (Q1)
   // An item with no day (a Hearth entry whose merge was not read) sorts first, so the order stays total.
