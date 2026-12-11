@@ -229,7 +229,8 @@ export async function stanceCountsOf(handles, { readers = {} } = {}) {
     const { stanceCountsForHandles } = readers.stanceCounts ? { stanceCountsForHandles: readers.stanceCounts } : await import("./world-stance.mjs");
     counts = await stanceCountsForHandles(handles);
   } catch (e) {
-    const unavailable = `the consent inbox could not be read (${plainReason(e, "record", "the house's stance counts")})`;
+    // POS-1078: a World pin stop is the office's own words under 503 world-pin-mismatch
+    const unavailable = (await import("./world-tool.mjs")).worldPinUnavailable(e) ?? `the consent inbox could not be read (${plainReason(e, "record", "the house's stance counts")})`;
     return Object.fromEntries(handles.map((h) => [h, block(h, { unavailable })]));
   }
   return Object.fromEntries(handles.map((h) => {

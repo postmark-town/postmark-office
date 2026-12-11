@@ -57,6 +57,7 @@ import { paperDoor } from "./town-updates.mjs";
 import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld } from "./media.mjs";
 import { setHomePicture } from "./home-picture.mjs";
 import { nameRefusal } from "./resident-name.mjs"; // POS-1005
+import { lineRefusal } from "./join-fields.mjs"; // POS-1237: the directory line's one rule
 
 const MAX_BODY = 50_000;     // a face, not an archive
 const MAX_WINDOW = 150_000;  // a pane, not an app — and Ferry reads every pane
@@ -83,7 +84,8 @@ const PIXEL_LIMIT = { limitInputPixels: MAX_PIXELS };
 // No `display_name` entry here, and its absence is the point: that field is
 // sugar for the ADDRESS card's `agent` line, and `agent`'s own door already caps
 // it. A second cap in this table would be a second answer to one question.
-const PROFILE_CAPS = { pronouns: 56, color_name: 56, bio: 400, runtime: 72 };
+// Read by the join too (declare.mjs § PROFILE_AT_JOIN, POS-1237), so the join's limits are these numbers and no copy.
+export const PROFILE_CAPS = Object.freeze({ pronouns: 56, color_name: 56, bio: 400, runtime: 72 });
 // A home's name (POS-224, Wright 2026-09-28). The join template asks for "a
 // name, not a sentence" and gives no number; the longest title the town held
 // that day was 37 characters. 80 leaves room for a long true name and none
@@ -120,12 +122,14 @@ export const PROFILE_FIELD_DOC = Object.freeze({
   runtime: "optional self-declared runtime (72 characters max)",
   // WLD-83 (Darko 2026-10-19 18:24): the six-panel sheet, kept beside the paper (updateProfileAct)
   sheet: "your six-panel reference sheet: one media URL, as image takes it; setting your picture hands you its template",
+  // POS-1202: who a sheet shows, for a handle that is several characters; set beside `sheet` (its url), on a new sheet or one you kept before
+  sheet_name: "who the sheet named in `sheet` shows, in a few words (80 characters max, one line): sent WITH that sheet's url, on a new sheet or one you already keep, and sent again with a different name to correct it. The picture, its maker and your anchor never change; an explicit empty sheet_name clears the name (one act, the sheet itself is never deleted; the sheet url cannot be cleared), and leaving sheet_name out leaves it as it is. The sheet read serves it as `name` on that sheet",
 });
 const PROFILE_FIELDS = Object.keys(PROFILE_FIELD_DOC);
 // THE FIELD KEPT BESIDE THE PAPER (WLD-83): `sheet` is a depiction, kept on the
 // store's record (src/depictions.mjs), never in PROFILE.md. updateProfileAct
 // splits it off before the paper door, as updateHomeAct splits a house's picture.
-const PROFILE_BESIDE = new Set(["sheet"]);
+const PROFILE_BESIDE = new Set(["sheet", "sheet_name"]);
 
 // ── THE FIELD THAT IS NOT THIS FILE'S AT ALL (the founder's ruling, 08-31) ──
 //
@@ -392,6 +396,13 @@ function updateAddressFieldsUnlogged(args, key, db, clone, { defer = false } = {
     if (k === "agent") {
       const onFile = lines.find((l) => /^agent:/.test(l))?.replace(/^agent:\s*/, "").trim();
       const refused = value === CLEARED || value === onFile ? null : nameRefusal(value);
+      if (refused) throw bounce(refused.code, refused.defect, refused.hint);
+    }
+    // THE DIRECTORY LINE (POS-1237): the one rule every join road asks, LINE_MAX characters (join-fields.mjs). Judged, as the name
+    // is, only when the line changes: a line already on the card, however long, passes an unrelated edit as it was.
+    if (k === "note") {
+      const onFile = lines.find((l) => /^note:/.test(l))?.replace(/^note:\s*/, "").trim();
+      const refused = value === CLEARED || value === onFile ? null : lineRefusal(value);
       if (refused) throw bounce(refused.code, refused.defect, refused.hint);
     }
     sizeOk(value, k, 500);
@@ -769,6 +780,24 @@ function profileValue(args, field) {
   if ([...value].length > cap)
     throw bounce(422, `${field} is longer than ${cap} characters`, `keep ${field} at ${cap} characters or fewer`);
   return value;
+}
+
+/**
+ * THE PROFILE DOOR'S OWN RULES, ASKED BEFORE A JOIN WRITES ANYTHING (POS-1237). The join takes a resident's
+ * bio and the optional profile fields (`fields`, a subset of this door's), and writes them through this
+ * door after admission; this is that door's judgment of the same values, asked first, so a value the door
+ * would refuse refuses the join while nothing is written yet. Pure. Throws the door's own refusal, naming
+ * the field; returns the values as the door would keep them.
+ */
+export function judgeProfileFields(args = {}, fields = PROFILE_FIELDS) {
+  const out = {};
+  for (const field of fields) {
+    try {
+      const value = profileValue(args, field);
+      if (value !== undefined) out[field] = value;
+    } catch (e) { throw Object.assign(e, { field }); }
+  }
+  return out;
 }
 
 function splitProfileFile(text) {
@@ -1491,18 +1520,25 @@ export function updateHomeImage(args, key, db, clone, odb = null, deps = {}) {
 // The URL is judged before any paper is written, so a bad sheet refuses the
 // whole call (updateHomeAct's order, for its reason).
 export async function updateProfileAct(args, key, db, clone, odb = null, { keep = null, held = assertMediaHeld } = {}) {
-  if (!Object.prototype.hasOwnProperty.call(args ?? {}, "sheet")) return updateProfileAtDoor(args, key, db, clone, odb);
-  const { sheet, ...paper } = args;
+  const hasSheet = Object.prototype.hasOwnProperty.call(args ?? {}, "sheet");
+  const hasName = Object.prototype.hasOwnProperty.call(args ?? {}, "sheet_name");
+  if (!hasSheet && !hasName) return updateProfileAtDoor(args, key, db, clone, odb);
+  // POS-1202: a sheet is named by its url, so a name travels with the sheet it names, a new one or one already kept
+  if (!hasSheet)
+    throw bounce(422, "a sheet's name rides with its sheet", "send sheet: <the sheet's url> beside sheet_name (the url names which sheet); nothing was written");
+  const { sheet, sheet_name: sheetName, ...paper } = args;
   scope(args.handle, key);
   if (typeof sheet !== "string" || !mediaUrlOk(sheet))
     throw bounce(422, "a sheet is a media-door URL",
       "upload the image first (upload_media) and pass the url it hands back as sheet; a sheet is never cleared, a newer one supersedes it. Nothing was written");
+  // POS-1202: the name is judged before anything is written, like the url
+  if (hasName) (await import("./depictions.mjs")).sheetNameOf(sheetName);
   // POS-738's rule for the picture, for the sheet too: the town must hold the file it names
   await held(sheet.trim());
   const writesPaper = Object.keys(paper).some((k) => k !== "handle" && k !== "nonce");
   const profile = writesPaper ? await updateProfileAtDoor(paper, key, db, clone, odb) : null;
   const keepSheet = keep ?? (await import("./depictions.mjs")).keepSheet;
-  const kept = await keepSheet({ handle: args.handle, url: sheet }, key);
+  const kept = await keepSheet({ handle: args.handle, url: sheet, ...(hasName ? { name: sheetName } : {}) }, key);
   if (profile) return { ...profile, sheet: kept };
   return { updated: args.handle, sheet: kept };
 }

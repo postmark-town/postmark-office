@@ -102,7 +102,14 @@ export function marksFromRows(markRows = [], lawRows = []) {
     }
     const parentSlug = row.parent != null ? (slugByUuid.get(String(row.parent)) ?? null) : null;
     if (CONTINUED.has(row.kind)) {
-      rec.parent = parentSlug ?? parentIsLaw ?? d._explicitParent ?? d._parentMarkId ?? undefined;
+      // POS-1180 (WLD-237): the record's own `parent_id` declaration is the LAST source, behind every one above it (the
+      // resolved row parent, the law parent, the as-authored parent, the directory's parent) and only for the continuations
+      // (a property, a sited mark and a parcel never take an authored parent from it). It carries the declared id as it is:
+      // nothing is resolved, forced or filled in here, and the fold derives the placement and tier from it as it does for a file.
+      const declared = typeof d.parent_id === "string" && d.parent_id !== "" ? d.parent_id : null;
+      const named = parentSlug ?? parentIsLaw ?? d._explicitParent ?? d._parentMarkId ?? null;
+      rec.parent = named ?? declared ?? undefined;
+      if (named == null && declared != null && d._parentMarkId === null) rec._parentMarkId = declared;   // an explicit null is no parent: the declared one is the fold's directory parent
       if (rec.parent === undefined) delete rec.parent;
     } else if (row.kind === "property") {
       // walkMarks: a property stands under the class (or property) it belongs to
@@ -322,12 +329,13 @@ export function resetStoreFoldCache() { cache.key = null; cache.state = null; ca
  * the fold that runs here.
  */
 export async function officeStoreFold({ p, repo, fileState }) {
-  const { blessed, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
-  const { join } = await import("node:path");
-  const { pathToFileURL } = await import("node:url");
-  const b = blessed(repo);
+  const { blessedHeld, materializeAtRef, readJsonAtRef } = await import("./world-branches.mjs");
+  const b = blessedHeld(repo);   // POS-1078 (Truey's R1): the blessing's sha is its own ref's commit with replacements off, or this fold stops
   const tools = materializeAtRef(repo, b.ref, "tools");
-  const { fold } = await import(pathToFileURL(join(tools, "tools", "marks-fold.mjs")).href);
+  // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs): inside the pins' history its
+  // own code as before; after it the pinned copy; a copy that differs stops this fold by name, never folds unreviewed code.
+  const { importWorldToolAt } = await import("./world-tool.mjs");
+  const { fold } = await importWorldToolAt(tools, b.sha, "marks-fold.mjs", { gitRepo: repo });
   const terrain = readJsonAtRef(repo, b.ref, "WORLD/skeleton.json");
   // The households are the STORE's `identities`, read through the fold's own
   // queryable (POS-350), never the blessed ref's WORLD/households.json.

@@ -11,6 +11,7 @@
 //   node --test test/world-pool.test.mjs
 
 import test, { after } from "node:test";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -155,6 +156,7 @@ git("add", "-A");
 git("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "published main");
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_POOL_DIR = pool;
 process.env.WORLD_POOL_SIZE = "2"; // deliberately smaller than the households below
 const { leaveMarkViaOffice, walkViaOffice } = await import("../src/world.mjs");

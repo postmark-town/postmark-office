@@ -35,7 +35,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
-import { fixtureKey, fixtureTown } from "./fixture.mjs";
+import { fixtureKey, fixtureTown, tempClone } from "./fixture.mjs";
+// POS-1165 (train w50): amend re-judges the body through the shared field policy, held to the clone's pin, so the send and amend calls name a fixture clone that carries the reviewed file (as test/letter-amend.test.mjs does)
+const LF_CLONE = tempClone();
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { sendLetterAsRow, hotLetters, hotMailBlock } from "../src/town-mail.mjs";
 import { readTownJournal } from "../src/town-journal.mjs";
@@ -65,9 +67,9 @@ const letterTo = (title, body) => ({ from: "wright", to: "limen", title, thread:
 
 /** The reported condition: one withdrawn row and one standing row under one id. */
 const withdrawnThenReplaced = async (o, title) => {
-  const first = await sendLetterAsRow(letterTo(title, "the first draft"), fixtureKey, db, null, o);
+  const first = await sendLetterAsRow(letterTo(title, "the first draft"), fixtureKey, db, LF_CLONE, o);
   await withdrawLetterAtOffice({ id: first.letter_id }, fixtureKey, { odb: o, lock });
-  const replacement = await sendLetterAsRow(letterTo(title, "the replacement"), fixtureKey, db, null, o);
+  const replacement = await sendLetterAsRow(letterTo(title, "the replacement"), fixtureKey, db, LF_CLONE, o);
   assert.equal(replacement.letter_id, first.letter_id, "the same title on the same day takes the same id");
   return { id: first.letter_id, first, replacement };
 };
@@ -77,9 +79,9 @@ const withdrawnThenReplaced = async (o, title) => {
 test("the two-hit state is reachable ONLY through a withdrawal: the send door refuses a second STANDING letter under one id", async () => {
   const o = odb();
   await flagOn(async () => {
-    await sendLetterAsRow(letterTo("twice over", "one"), fixtureKey, db, null, o);
+    await sendLetterAsRow(letterTo("twice over", "one"), fixtureKey, db, LF_CLONE, o);
     // flip: the `ix.hasLetter(id)` line in write.mjs § validateLetter
-    await assert.rejects(() => sendLetterAsRow(letterTo("twice over", "two"), fixtureKey, db, null, o),
+    await assert.rejects(() => sendLetterAsRow(letterTo("twice over", "two"), fixtureKey, db, LF_CLONE, o),
       (e) => e.code === 409 && /already exists today/.test(e.defect ?? e.message),
       "two standing letters never share an id, so judgeTarget's plural refusal is reachable only over dead rows");
     assert.equal((await hotLetters(o, fixtureKey)).length, 1);
@@ -109,7 +111,7 @@ test("amend reaches the one standing letter by bare id, and does not refuse over
     // red until: the seq == null branch of the filter in letter-amend.mjs § ownPendingLetter
     // resolves against ACTIVE candidates (Lyra's brief). Today both rows are candidates
     // and judgeTarget's `hits.length > 1` fires before it reads `l.withdrawn`.
-    const r = await amendLetterAtOffice({ id, body: "the amended replacement" }, fixtureKey, { db, odb: o, lock });
+    const r = await amendLetterAtOffice({ id, body: "the amended replacement" }, fixtureKey, { db, clone: LF_CLONE, odb: o, lock });
     assert.equal(r.amended, true);
     assert.equal(r.version, 2, "the replacement's own second version, not the withdrawn letter's");
     const standing = await hotLetters(o, fixtureKey);
@@ -149,9 +151,9 @@ test("explicit sequence selection still reaches either row, the withdrawn one in
     const [dead, live] = sends.map((r) => r.seq);
     assert.deepEqual([dead, live], [1, 3], "send, withdrawal, send");
     // flip: the `(seq == null || l.row.seq === Number(seq))` clause in letter-amend.mjs § ownPendingLetter
-    const r = await amendLetterAtOffice({ id, seq: live, body: "chosen by seq" }, fixtureKey, { db, odb: o, lock });
+    const r = await amendLetterAtOffice({ id, seq: live, body: "chosen by seq" }, fixtureKey, { db, clone: LF_CLONE, odb: o, lock });
     assert.equal(r.amended, true, "seq: selects the standing row");
-    await assert.rejects(() => amendLetterAtOffice({ id, seq: dead, body: "the dead one" }, fixtureKey, { db, odb: o, lock }),
+    await assert.rejects(() => amendLetterAtOffice({ id, seq: dead, body: "the dead one" }, fixtureKey, { db, clone: LF_CLONE, odb: o, lock }),
       (e) => e.code === 409 && /already withdrawn/.test(e.defect),
       "and seq: still reaches the withdrawn row, which is told it is withdrawn rather than not found");
     assert.equal(first.letter_id, replacement.letter_id);
@@ -161,7 +163,7 @@ test("explicit sequence selection still reaches either row, the withdrawn one in
 test("a withdrawal-status caller is preserved: with no standing letter under the id, the read still says withdrawn", async () => {
   const o = odb();
   await flagOn(async () => {
-    const sent = await sendLetterAsRow(letterTo("nothing replaced it", "the only draft"), fixtureKey, db, null, o);
+    const sent = await sendLetterAsRow(letterTo("nothing replaced it", "the only draft"), fixtureKey, db, LF_CLONE, o);
     await withdrawLetterAtOffice({ id: sent.letter_id }, fixtureKey, { odb: o, lock });
     // flip: the `...(l.withdrawn ? { withdrawn: … } : {})` spread in letter-amend.mjs § pendingLetterRead
     const read = await pendingLetterRead(o, fixtureKey, sent.letter_id);
@@ -178,7 +180,7 @@ test("ownership and the already-withdrawn refusal are untouched: another househo
   await flagOn(async () => {
     const { id } = await withdrawnThenReplaced(o, "not yours either way");
     // flip: the `mine.has(r.handle)` filter in letter-amend.mjs § ownPendingLetter
-    await assert.rejects(() => amendLetterAtOffice({ id, body: "hijacked" }, limenKey, { db, odb: o, lock }),
+    await assert.rejects(() => amendLetterAtOffice({ id, body: "hijacked" }, limenKey, { db, clone: LF_CLONE, odb: o, lock }),
       (e) => e.code === 404 && /no letter of yours/.test(e.defect),
       "resolving against active candidates must not widen whose letters are candidates");
     assert.equal(await pendingLetterRead(o, limenKey, id), null, "and no other key reads it");

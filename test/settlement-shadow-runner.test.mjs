@@ -323,6 +323,11 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
   const docket = JSON.parse(readFileSync(join(work, "docket.json"), "utf8"));
   assert.equal(docket.window, WIN, "the rehearsal's docket is the OPEN window's, cleared on the copy");
   assert.match(readFileSync(join(work, "fold-input.json"), "utf8"), /wright\/the-bell/, "and the bell is in what the fold reads");
+  // POS-1518 (the money-path review of #1426, finding 1; kept on Wright's word: "Your reviewer's added assertion is the
+  // proof"): the rehearsal folded the window's settlement. On week 52 joined with week 50 it cannot (week 50's clearing
+  // saves its decision and the shadow never seals), so this is red, truthfully, until POS-1542 retargets the runner.
+  assert.equal(JSON.parse(readFileSync(join(work, "fold-input.json"), "utf8")).selection?.settlement?.unread, undefined,
+    "the window's settlement was folded (POS-1542)");
   const sweep = JSON.parse(readFileSync(join(work, "sweep.json"), "utf8"));
   assert.ok(sweep.published.some((p) => (p.id ?? p.mark ?? p) === "wright/the-bell"), `and the sweep composed it into the World: ${JSON.stringify({ published: sweep.published, left_drafted: sweep.left_drafted, quarantined: sweep.quarantined }).slice(0, 1500)}`);
   assert.equal(verdict.status, "would-settle", JSON.stringify({ ...verdict, stages: undefined }));
