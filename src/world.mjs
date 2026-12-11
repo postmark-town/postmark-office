@@ -947,8 +947,19 @@ async function projectedPresenceRows(atMs) {
   const snap = await positionProjection.snapshot();
   const departures = snap.departures.filter((d) => d.handle !== VESSEL_HANDLE);
   const placed = placedAt("presence", snap.epoch);
+  // POS-1269: THE RIDERS' FRAMES ARE READ AT THE INSTANT ASKED, not held from the one the grid was built at. The cached grid's key notices who rides, the fold and the
+  // walk epoch, none of which moves when only the HULL does, so a grid kept across a sailing re-asked its drifting (carried) riders through frames from the build
+  // instant: they stood where the hull WAS, and a say from aboard, a minute on, found no fellow rider within earshot. The instant a question is asked at is the
+  // grid's own `at`; the build-time read answers that one instant and nothing later, and a re-read that cannot be made keeps what was held (as before).
+  const framesAt = async (at) => {
+    if (!frames || at === atMs) return frames;
+    try {
+      const { withVehicleRiders } = await import("./dynamic-presence.mjs");
+      return (await withVehicleRiders(null, { world: w, repo: WORLD_CLONE, atMs: at })) ?? frames;
+    } catch { return frames; }
+  };
   const rowsFor = async (handles, at) => {
-    const rows = withFrames(placed({ world: w, departures, at: clock.fractionalCrossing(at), where }), frames);
+    const rows = withFrames(placed({ world: w, departures, at: clock.fractionalCrossing(at), where }), await framesAt(at));
     if (!handles) return rows;
     const want = new Set(handles);
     return rows.filter((r) => want.has(r.handle));
