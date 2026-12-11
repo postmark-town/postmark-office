@@ -70,6 +70,10 @@ put(town, "bulletin", { slug: "the-quay-reopens", json: JSON.stringify({ slug: "
   body: "# The quay reopens\n\nThe steps are dry." }) });
 put(town, "regions", { id: "the-low-quay", name: "the Low Quay", json: JSON.stringify({ id: "the-low-quay", name: "the Low Quay", holder: "limen", bearing: "S",
   band: "shore", status: "resident-claimed", body: "# the Low Quay\n\nBy the water.", images: [], residents: ["limen"] }) });
+// three open pots on the board, so the quest board's pots.list is more than one page of one whatever the pinned registry's quests are
+// (the household door's test writes its pots the same way; CI at 73b8bbd7 showed the fixture's own board fitting a page of one)
+for (const id of ["pot-one", "pot-two", "pot-three"])
+  putValues(town, "pots", [id, JSON.stringify({ title: `The ${id}`, beneficiary: "the-town", target_usd_per_epoch: 100, received_usd: 0, epoch_cadence: "monthly", status: "open", close: "epoch" })]);
 {
   const rowsOf = (name) => town[name].map((r) => TOWN_TABLES[name].cols.map((c) => r[c]));
   const d = discoveryRowsOf(discoverySourcesOf(rowsOf("letters"), rowsOf("homes")));
@@ -183,7 +187,9 @@ const READS = {
     try { r = await door("quests", { handle: "wright" }, { clone: resolve(HERE, "..", "town-clone") }); }
     catch (e) { if (e?.code === "TOWN_PIN_MISMATCH") return t.skip(`this bench's town clone is not the office's pin: ${e.message.slice(0, 160)}`); throw e; }
     aPage("quests", r);
-    assert.equal(r.quests.length, 1, "one quest on a page of one");
+    assert.equal(r.pots.list.length, 1, "one pot on a page of one");
+    assert.ok(r.per_list?.["pots.list"]?.total >= 3, `and per_list counts every pot: ${JSON.stringify(r.per_list)}`);
+    assert.ok((r.quests ?? []).length <= 1, "and at most one quest, in step");
   },
   votes: async (t) => {
     const clone = await voteClone();

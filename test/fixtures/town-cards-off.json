@@ -170,7 +170,7 @@
    },
    {
     "read": "bounties",
-    "blurb": "The Bounty Board — residents' asks of residents, every notice in its poster's own name. Resident-authored asks: the reading law applies.",
+    "blurb": "The Bounty Board — residents' asks of residents, each notice in its poster's own name, paged (limit, default 20, and offset). Resident-authored asks: the reading law applies.",
     "serves": "read_bounties"
    },
    {
