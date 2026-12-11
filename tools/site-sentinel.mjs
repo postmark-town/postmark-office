@@ -1204,9 +1204,15 @@ export function classifyShadowSlot({ stage = null, manifestError = null, read = 
   }
   if (stage !== "retired") return null;
   if (!read) return { verdict: "WARN", reason: `the settlement shadow's slot (${slot}) was not read`, finding: "unread" };
-  const detail = { state: read.state, ...(read.age_h != null ? { age_h: read.age_h } : {}), ...(read.verdict ? { window: read.verdict.window.id, run_id: read.verdict.run_id } : {}) };
+  // POS-1542 (verdict/2): each warning is named, in the reason (readDelivered puts them first) and in the detail
+  const warnings = (read.warnings ?? []).map((w) => `${w.code} at ${w.stage}`);
+  const detail = { state: read.state, ...(read.age_h != null ? { age_h: read.age_h } : {}), ...(read.verdict ? { window: read.verdict.window.id, run_id: read.verdict.run_id } : {}),
+    ...(warnings.length ? { warnings } : {}) };
   if (read.health === "ok") return { verdict: "OK", reason: read.why, finding: "would-settle", detail };
-  return { verdict: "WARN", reason: `the settlement shadow says ${read.state}: ${read.why}`, finding: read.state, detail };
+  // A WOULD-SETTLE WITH WARNINGS IS NEVER PLAIN GREEN (Jetto on POS-1542): WARN, the level between OK and DOWN, never DOWN (the town
+  // is not held: after the seal the crossing only raises alarms, POS-1025/c), and its finding says it is the warned kind
+  const finding = read.state === "would-settle" && warnings.length ? "would-settle-with-warnings" : read.state;
+  return { verdict: "WARN", reason: `the settlement shadow says ${read.state}: ${read.why}`, finding, detail };
 }
 
 export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfterMs = 45 * MINUTE, path = "the law pen's state" } = {}) {
