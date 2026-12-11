@@ -13,8 +13,8 @@
 //   node tools/read-eval/run.mjs --door bench --office-ref release/<week>.<n> --out <dir> [--repeats 2]
 //
 // `--door bench` is bench-tasks.mjs's eight tasks at the one variant `prod`;
-// `--office-ref` serves that ref's office from a detached worktree beside the
-// results (officeAt, below) while the harness and its tasks are this tree's, and
+// `--office-ref` serves that ref's office from a detached worktree under this
+// tree's .read-eval/ (officeAt, below) while the harness and its tasks are this tree's, and
 // the round file names both shas. Add `--controls` first to prove the graders on
 // that office with no agent. The release prod serves is the newest
 // `release/<week>.<n>` tag (postmark-internal SHIPPING § 2.9).
@@ -33,7 +33,7 @@
 // Postgres) and its clones. Nothing reaches dev or prod.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -68,27 +68,31 @@ const stamp = () => new Date().toISOString();
 const log = (s) => console.log(`[${stamp().slice(11, 19)}Z] ${s}`);
 
 /**
- * THE OFFICE AT A REF (POS-790): a detached worktree of `ref` at <out>/office-<sha>,
- * made once and reused, whose node_modules, town-clone and world-clone are this
- * tree's (symlinks; nothing is installed or fetched). That holds only while the
- * ref and this tree agree on what those three are, so it refuses otherwise: the
- * lockfile, the clone pins (test/clone-pins.json) and the town's pinned code
- * (src/town-pins). The worktree is left for the operator: `git worktree remove
- * <dir>` when the round is done.
+ * THE OFFICE AT A REF (POS-790): a detached worktree of `ref` at
+ * <this tree>/.read-eval/office-<sha> (git-ignored), made once and reused.
+ * Nothing is installed, fetched or linked into it: a package it imports
+ * resolves up the folders to this tree's node_modules, and the stand-in is
+ * handed this tree's town and world clones as its sources (office.mjs §
+ * prepareRound); the office itself writes only to the stand-in's scratch
+ * clones, named in its env. That holds only while the ref and this tree agree
+ * on those, so it refuses otherwise: the lockfile, the clone pins
+ * (test/clone-pins.json) and the town's pinned code (src/town-pins). No link
+ * means no junction for a remover to follow on Windows (CRAFT/WINDOWS-AND-BASH),
+ * so the worktree goes with a plain `git worktree remove <dir>` when the round
+ * is done; the harness leaves it.
  */
-function officeAt(ref, out) {
+function officeAt(ref) {
   const g = (...a) => execFileSync("git", ["-C", OFFICE, ...a], { encoding: "utf8" }).trim();
   const sha = g("rev-parse", "--verify", `${ref}^{commit}`);
   for (const p of ["package-lock.json", "test/clone-pins.json", "src/town-pins"]) {
     try { g("diff", "--quiet", sha, "HEAD", "--", p); }
-    catch { throw new Error(`${ref} (${sha.slice(0, 9)}) and this tree differ in ${p}: its office cannot borrow this tree's node_modules and clones; serve it from a pool tree of its own`); }
+    catch { throw new Error(`${ref} (${sha.slice(0, 9)}) and this tree differ in ${p}: its office cannot use this tree's node_modules and clones; serve it from a pool tree of its own`); }
   }
-  const dir = join(out, `office-${sha.slice(0, 9)}`);
+  const dir = join(OFFICE, ".read-eval", `office-${sha.slice(0, 9)}`);
   if (!existsSync(dir)) {
+    mkdirSync(dirname(dir), { recursive: true });
     g("worktree", "add", "--detach", dir, sha);
-    // a junction on Windows (a directory symlink there needs an elevated shell), a symlink elsewhere
-    for (const p of ["node_modules", "town-clone", "world-clone"]) symlinkSync(join(OFFICE, p), join(dir, p), process.platform === "win32" ? "junction" : "dir");
-    log(`office ${ref} at ${dir} (${sha.slice(0, 9)}); remove it with: git worktree remove ${dir}`);
+    log(`office ${ref} at ${dir} (${sha.slice(0, 9)}); when the round is done: git worktree remove ${dir}`);
   }
   if (execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== sha) throw new Error(`${dir} is not at ${ref} (${sha})`);
   return dir;
@@ -213,8 +217,8 @@ async function main() {
   if (door === "bench" ? variants.some((v) => v !== "prod") : variants.some((v) => !v.startsWith(P)))
     throw new Error(door === "bench" ? "the bench's one variant is prod, the read shapes prod serves" : `the ${door} door's variants are ${P}0, ${P}1, ${P}2`);
   mkdirSync(out, { recursive: true });
-  // the office served: this tree, or the ref's own office beside the results (officeAt)
-  const served = a["office-ref"] ? officeAt(String(a["office-ref"]), out) : OFFICE;
+  // the office served: this tree, or the ref's own office in a worktree under .read-eval/ (officeAt)
+  const served = a["office-ref"] ? officeAt(String(a["office-ref"])) : OFFICE;
   const taskIds = range(a.tasks ?? `1-${SUITE.length}`);
   const repeats = Number(a.repeats ?? 2);
   // ONE AT A TIME. The Letta server allows two, but the runs share the round's

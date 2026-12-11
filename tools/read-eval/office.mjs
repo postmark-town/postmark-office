@@ -64,7 +64,8 @@ const envOf = (file) => Object.fromEntries(readFileSync(file, "utf8").trim().spl
  */
 export async function prepareRound({ handle, dir, seed = null, office = OFFICE, ingest = false, log = () => {} }) {
   const { localDevTarget, withTownPins } = await from(office, "test/helpers/dev-target.mjs");
-  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", log });
+  // the sources are this tree's clones, whichever office is served (run.mjs § officeAt)
+  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: join(OFFICE, "world-clone"), log });
   try {
     // the world graph snapshot, written the way the box's hydration writes it
     const rows = join(dev.dir, "world-rows.json");
