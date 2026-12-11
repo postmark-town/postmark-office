@@ -211,7 +211,17 @@ async function both(label, payload, opts = {}) {
 
 // ── the differential ─────────────────────────────────────────────────────────
 
+/** Start both stores' act ids from one number, so each arm compares receipts (`seq`) on its own, whatever ran before it. */
+async function alignActIds() {
+  const next = Math.max(...await Promise.all([offApi, onApi].map(async (api) => Number((await api.query("SELECT coalesce(max(id), 0) AS hw FROM acts")).rows[0].hw)))) + 1000;
+  for (const s of [off, on]) {
+    const owner = await s.connect("world2_owner");
+    try { await owner.query(`ALTER TABLE acts ALTER COLUMN id RESTART WITH ${next}`); } finally { await owner.end(); }
+  }
+}
+
 async function differential(arm) {
+  await alignActIds();
   const now = Date.now();
   const at = grammar.stampAt(ferryOf(now));
   const t0 = now - 5000;
@@ -376,7 +386,7 @@ test("THE TWO STORES AGREE ROW FOR ROW · every act either road wrote, every col
   const all = async (api) => (await api.query("SELECT * FROM acts ORDER BY id")).rows.map((r) => { for (const k of CLOCKS) delete r[k]; return r; });
   const a = await all(offApi), b = await all(onApi);
   const passages = b.filter((r) => r.class === "frame");
-  assert.ok(passages.length >= 36, `the differential wrote its passages (${passages.length})`);
+  assert.equal(passages.length, 36, "the differential's 18 written passages, on each of its two arms");
   assert.deepEqual(b, a);
   assert.deepEqual([...new Set(passages.map((r) => r.route))], [null], "no passage row on either road carries a route");
   assert.deepEqual([...new Set(passages.map((r) => r.nonce))], [null], "nor a retry key");
