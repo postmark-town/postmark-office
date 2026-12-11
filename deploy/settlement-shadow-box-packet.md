@@ -13,14 +13,19 @@ readers make of it are the Office's, in `src/settlement-shadow/verdict.mjs`, tes
 
 ### 1.1 What the producer hands the receiver
 
-One file, the verdict, at most **16 KiB**, UTF-8 JSON, schema `postmark.settlement-shadow.verdict/1`. The producer writes
+One file, the verdict, at most **16 KiB**, UTF-8 JSON, schema `postmark.settlement-shadow.verdict/2` (POS-1542). The producer writes
 it to its outbox (`tools/settlement-shadow.mjs run --out <dir>`) as `<dir>/verdict-<run_id>.json`, atomically, after the
 run's scratch database is dropped. The contract is **closed**: every key is listed here, and a verdict with any other
 key is invalid. There is no free-text field, so no stderr, log line, claimant or row can travel in it.
 
+**`verdict/2` adds one key to `verdict/1`, `warnings`** (Jetto, as POS-1463's owner, on POS-1542). Everything else keeps
+v1's shape; its stage list and refusal codes are week 50's crossing's (below). A v1 verdict, from a runner not yet
+upgraded, is still a verdict: the receiver accepts **`verdict/1` and `verdict/2`, and nothing else**, and reads each by its
+own stages and codes.
+
 | Field | Meaning |
 |---|---|
-| `schema` | `postmark.settlement-shadow.verdict/1` |
+| `schema` | `postmark.settlement-shadow.verdict/2` (a `/1` is read by v1's rules) |
 | `run_id` | 32 hex, unique per run |
 | `producer` | `uat-settlement-shadow` |
 | `status` | `would-settle` · `would-refuse` · `incomplete`, **derived** from the stages (never passed in) |
@@ -28,12 +33,13 @@ key is invalid. There is no free-text field, so no stderr, log line, claimant or
 | `capture` | `{ id, at, dump_sha256, dump_bytes, manifest_sha256, cost: { cpu_s, wall_s } }`: the prod capture; `cost` is what taking it cost prod (Wright's condition 1), measured by the capture itself, or null |
 | `copy` | `{ capture_id, restored_at, policy, dropped }`: the scratch copy; `policy` pins the data policy (`shadow-policy/<n>@<sha256>`); `dropped` is whether the scratch database was dropped |
 | `pins` | `{ office, world, town, law }`: the commits the run used (40 hex or null) |
-| `snapshot` | `{ window_id, digest }`: the sealed snapshot the scratch clearing wrote (`world_snapshots.digest`), or nulls |
+| `snapshot` | `{ window_id, digest }`: the window's **saved decision** the scratch clearing wrote (`settlement_decisions.header.digest`: week 50's clearing saves, and the crossing seals that header after paying, POS-1025/d), or nulls. A v1 verdict's is the sealed snapshot's |
 | `unseen` | `{ from, to, minutes }`: from the capture to the window's close, the part of the window the copy did not see (Wright's condition 2) |
 | `started_at`, `completed_at` | the run's own instants |
 | `expires_at` | `capture.at` + 14 h. **Freshness is the capture's**, never the delivery's |
-| `stages` | the twelve stages in order, each `{ name, outcome, ms }`; outcome `ok` · `refused` · `failed` · `not-run` · `budget` |
-| `refusal` | null, or `{ stage, code, count }` with `code` from the fixed list in `REFUSAL_CODES` |
+| `stages` | the sixteen stages in order, each `{ name, outcome, ms }`; outcome `ok` · `refused` · `failed` · `not-run` · `budget`. They are week 50's crossing step for step (§ 1.4): `verify-capture`, `restore`, `policy`, `open-window`, `registry`, `clear`, `docket`, `seal-dry`, `pay-returns`, `seal-copy`, `photograph`, `printout`, `harm`, `publish`, `suite`, `drop`. **`registry`, `pay-returns`, `photograph` and `publish` are the crossing's steps a shadow does not rehearse, and are always `not-run`** (`NOT_REHEARSED`); a verdict saying otherwise is invalid. v1's twelve stages are the old crossing's |
+| `refusal` | null, or `{ stage, code, count }` with `code` from the fixed list in `REFUSAL_CODES` (v1's in `REFUSAL_CODES_V1`) |
+| `warnings` | v2 only: a list of `{ stage, code }`, at most 2, `code` from the closed set `harm-named` (at `harm`) and `suite-red` (at `suite`), each once and only from a stage that ran `ok`. After the seal the crossing only raises alarms there (POS-1025/c), so a warning never changes the status. An unknown code, a code at another stage, a repeat or an over-long list is invalid |
 | `resources` | `{ cpu_s, max_rss_bytes, disk_peak_bytes, wall_s, budget: { cpu_s, memory_bytes, wall_s }, exhausted }` |
 
 ### 1.2 What the receiver must do on prod
@@ -48,8 +54,11 @@ node /srv/postmark-office/tools/settlement-shadow.mjs accept --verdict <received
 byte of the received file, whatever its size, before parsing anything. It refuses, writing nothing, when the verdict is:
 - **oversize, not JSON, or invalid** under the contract, including internal consistency: the copy is the capture's, the
   snapshot is the window's, the capture was taken inside the window, a measured overrun is marked exhausted, and the
-  status matches the evidence. A `would-settle` needs complete evidence: every stage ok, every pin a commit, this
-  window's sealed snapshot, the copy restored and dropped, and the budget held by measurement;
+  status matches the evidence. A v2 `would-settle` needs complete evidence: every stage the shadow rehearses `ok` and
+  each one it does not `not-run`, every pin a commit, this window's saved decision's digest, the copy restored and
+  dropped, and the budget held by measurement. The runner's own printout check adds that the printout printed this
+  window's own settlement, its number and digest equal to the saved decision's (`printout-mismatch` otherwise,
+  incomplete). A schema other than `verdict/1` or `verdict/2` is invalid;
 - **from the future**: a capture or completion more than 5 minutes ahead of prod's clock;
 - **replayed or older**: the slot already holds this `run_id`, or a capture at least as new.
 
@@ -74,19 +83,50 @@ delivery. The receiver keeps its own key and transport log. Nothing of either en
 
 | State | Health | When |
 |---|---|---|
-| `would-settle` | **ok** | valid, its digest matches the receipt, it is the high water, the capture is under 14 h old, and the copy was dropped |
+| `would-settle` | **ok** | valid, its digest matches the receipt, it is the high water, the capture is under 14 h old, the copy was dropped, **and it carries no warning** |
+| `would-settle` with warnings | warn | the same, carrying one or more `warnings`: **never plain green** (Jetto). The reader names each warning first (`WARNINGS: harm-named at harm, …`); the sentinel's § 22 is WARN, its finding `would-settle-with-warnings`, the warnings in its detail; the ops card's value says `would-settle · N warnings` and lists them beside it |
 | `would-refuse` | warn | a finding: the next crossing would refuse at the named stage |
 | `incomplete` | warn | the run could not answer (input, machinery or budget) |
 | `expired` | warn | the capture is older than 14 h, however recently it arrived |
 | `missing`, `unreadable`, `invalid`, `replayed` | warn | not evidence |
 
-Only `would-settle` is ever green.
+Only `would-settle` with no warning is ever green.
+
+**What a green does NOT certify.** A v2 reader's own sentence says it, so a reader who never opens this packet still sees
+it: "sealed on the copy, unpaid; not certified: the household registry's re-derivation …; the town's returns paying and
+POS-1138's gate after them (paying moves stamps); the archive's photograph of the window's acts (STATE/log); world main's
+push, the settlement tag, the store's record of the printout and the witness (publication)". A would-settle says the
+crossing would clear, seal and print this window's saved settlement as the copy holds it. It does **not** say the
+returns will pay, that POS-1138's gate will pass, or that anything publishes.
 
 The readers move with the cutover and not before (§ 4.3). The site sentinel's § 22 judges the slot only once the roll-call
 manifest row `postmark-settlement-shadow.timer` is `retired`. The World report's shadow card then reads the same slot, or
 says `moved` while nothing has been delivered. Neither reads the retired prod file
 (`/srv/postmark-harbor/settlement-shadow.json`) after the cutover. While the row is `parked`, the card stays the neutral
 parked card (#1371) and the sentinel has no shadow probe.
+
+### 1.4 What the run rehearses: week 50's crossing, step by step (POS-1542)
+
+POS-1518's money-path review of #1426, finding 1: "The shadow can say `would-settle` without reading the window's
+settlement, and it rehearses a crossing week 50 replaced." Wright: "week 52 does not go live with a shadow that cannot
+rehearse the crossing prod runs." So the run is `deploy/settlement-auto.sh`'s chain, on the copy (`runner.mjs § THE
+STAGES`). **Every stage the verdict names was run, and every step the crossing runs is either rehearsed or named as not.**
+
+| The crossing's step | The shadow's stage | What the shadow does |
+|---|---|---|
+| re-derive the household registry | `registry` | **not rehearsed** (`not-run`): the printout reads `WORLD/households.json` as the World pin holds it |
+| the candle clears the window (await-clearing) | `clear`, `docket` | the real clearing for the open window, committed only on the copy; `--rehearse` names it; its digest is the **saved decision's** |
+| `settlement-seal.mjs --through W`, with its preflight (POS-1292) | `seal-dry` | `--dry-run`, never `--town-returns`, the preflight bound to the run's town and World clones as the crossing binds them. **would-refuse** when an earlier saved decision is still unsealed (`seal-held`), when the preflight disagrees on a removal whose kept marks carry stamps by the town's own stake ledger (`seal-blocked`, the town-return exec's own check), or when the tool refuses (`seal-refused`). A disagreement on an unfunded removal, or a preflight that could not measure, is a crossing warning with no v2 code: `preflight-warned`, incomplete |
+| pay each saved removal's town returns, then POS-1138's gate | `pay-returns` | **not rehearsed** (`not-run`): paying moves stamps |
+| seal the saved decisions in number order | `seal-copy` | `sealDecision` for each saved decision through W, **on the copy only**: before it writes, the store must be the run's own copy (`current_database()` is the copy's `shadow_…` name), else `not-the-copy`, nothing sealed. Unpaid. The seal the crossing would make, so the printout reads a seal as the crossing's does |
+| the archive's photograph (STATE/log) | `photograph` | **not rehearsed** (`not-run`) |
+| `settlement-printout.mjs print --window W` | `printout` | `--dry-run` into the run's World clone at main, as week 50's prod shadow runs it. Its refusal is **would-refuse** (`printout-refused`). It must have printed W's own saved settlement, number and digest, else `printout-mismatch` (incomplete) |
+| the harm gate over the printed tree | `harm` | run as the crossing runs it, the printout's delta as the acts: a finding is a **warning** (`harm-named`) |
+| push main, tag `settlement/S<n>`, record the printout, the witness | `publish` | **not rehearsed** (`not-run`): publication |
+| the grammar suite (`npm run test:candle`) | `suite` | run as the crossing runs it: a red is a **warning** (`suite-red`) |
+
+**would-refuse stays only for what holds the town** (Jetto): the clearing refusing, the seal's dry run holding, the printout
+refusing. Every child is also told `SETTLEMENT_DRY=1` (`bind.mjs`), so the town's writer would pay nobody even if asked.
 
 ## 2. The data and access policy (Wright's condition 3)
 
@@ -141,16 +181,18 @@ verbatim. The policy is not Testing's scrub copied, and the database's name gran
 | in transit | the capture | the carriage (§ 4.1) | one transfer |
 | Beelink: `/var/lib/settlement-shadow/inbox/` | the capture (raw dump) | `postmark-shadow`, root, and before the restore only the Office's own code (verify, restore) | until its restore succeeds. `run --inbox` removes **every** capture there the moment the restore succeeds, **before any town or World program runs** (`runner.mjs § onRestored`); if that removal fails the run stops `internal` and nothing else runs. A run that never restores removes them when it ends |
 | Beelink: the run's PostgreSQL, data in `/var/lib/settlement-shadow/work/scratch/pg/`, socket in `/run/settlement-shadow/` | the restored copy, after the policy | `postmark-shadow` and root, **which includes the town and World repository code the run executes** (below). There is no TCP listener; the socket directory is 0700; `pg_hba` allows only that local socket | one run. The `drop` stage drops the database and tears the cluster down; `copy.dropped` is true **only when the postmaster is confirmed gone** (its PID, read before the stop) and its files are removed. A server that will not stop keeps its files, the verdict says `dropped: false` (`drop-failed`, incomplete), and the work directory is kept for the cleanup below |
-| Beelink: `/var/lib/settlement-shadow/work/` | the fold input, sweep and harm JSON, the World clone the run wrote down into, `pg_restore.log` and each child's `.err`. These can hold slugs, handles and claim bodies | `postmark-shadow`, root, and the repository code below | one run, when it ends normally: removed whole once the copy is confirmed dropped |
+| Beelink: `/var/lib/settlement-shadow/work/` | the seal's dry answer, the town's stake view when the preflight disagrees, the printout's answer, its acts, the harm JSON and suite log, the World clone the printout wrote into, `pg_restore.log` and each child's `.err`. These can hold slugs, handles and claim bodies | `postmark-shadow`, root, and the repository code below | one run, when it ends normally: removed whole once the copy is confirmed dropped |
 | Beelink: the unit's journal | the first 8 and last 12 lines of each child's stderr, town and World code's included, which can name slugs and handles | the Beelink's journal readers | the Beelink's journal retention: **name it at the box go**, or cap it for this unit |
 
 **Who executes code with the copy in reach.** These run as `postmark-shadow`, inside the unit, with the copy's
 database binding in their environment (`bind.mjs`: `WORLD2_*_URL` and libpq `PG*`, all naming the scratch database):
-- the Office's chain: `clearing-job.mjs` (with the town's stamp ingest), `await-clearing.mjs`, `fold-input-cli.mjs` and
-  `store-writedown.mjs`;
-- the **town repository's code** at the capture's town commit, which the clearing's stamp ingest reads;
-- the **World repository's code** at the capture's World commit: `tools/settlement-sweep.mjs`, `tools/harm-gate.mjs`
-  and its `npm test`.
+- the Office's chain, week 50's crossing (§ 1.4): `clearing-job.mjs` (with the town's stamp ingest), `await-clearing.mjs`,
+  `settlement-seal.mjs --dry-run` (its preflight rebuilds the World's verdict in the run's World clone),
+  `world-snapshot-seal.mjs § sealDecision` in the runner's own process, on the copy only, and
+  `settlement-printout.mjs print --dry-run` (which runs the World's pinned `marks-fold.mjs` over the run's World clone);
+- the **town repository's code** at the capture's town commit, which the clearing's stamp ingest reads, and its
+  read-only `tools/world-stake.mjs --escrow --json` when the preflight disagrees;
+- the **World repository's code** at the capture's World commit: `tools/harm-gate.mjs` and its `npm run test:candle`.
 
 All of them can read the post-policy copy and the work directory, and what they print reaches the journal as above.
 None of them runs while the raw capture is on disk.
@@ -215,6 +257,12 @@ The proposed batch is one core, 4 GiB and no swap, inside `uat.slice` (the share
 **Shipping installs nothing.** A release carries the four unit files in `deploy/` and the code; no step of a release
 copies a unit into systemd, enables one, or starts one.
 
+**THE INSTALL ORDER FOR `verdict/2` (POS-1542; Jetto, as POS-1463's owner): the receiver on prod first, the Beelink's
+runner after.** Prod's `accept` and its readers must be at an Office release that carries this change (it accepts
+`verdict/1` and `verdict/2`) **before** the Beelink's `office/` checkout is moved to a release whose runner emits v2.
+Otherwise prod refuses every v2 verdict as `invalid` and the slot ages out. The other order is safe: the new receiver
+still accepts a v1 from an old runner. Both are Jetto's box steps, at Darko's box go.
+
 ### 4.1 Prod
 
 1. Make `/srv/postmark-harbor/settlement-shadow-outbox/` (`meepo`, 0700).
@@ -250,6 +298,8 @@ copies a unit into systemd, enables one, or starts one.
    sh -c 'for s in <each listed socket>; do test -S "$s" && echo "REACHABLE $s"; done; true'`.
    Nothing may print. This build did not run it: it is the box go's host step, and it reads only socket names.
 5. Install `deploy/settlement-shadow-uat.service` and `.timer`. It will not start without `/etc/postmark-uat/marker`.
+   Its `office/` checkout moves to a release whose runner emits `verdict/2` only **after** prod's receiver accepts v2
+   (the install order above).
 6. The verdict's way back is POS-1463's. Its install step on prod is `accept` (§ 1.2).
 
 ### 4.3 The cutover

@@ -4,7 +4,7 @@
 // next crossing on the Beelink, on a disposable copy of prod's store, and prod receives this verdict and nothing else:
 // no database, no image, no log, no claimant, no stderr (Rivet's plan on POS-1446, § 3; Wright's fit, 2026-12-08).
 //
-// THE CONTRACT (`postmark.settlement-shadow.verdict/1`) is closed: every key is named below, every value is a number,
+// THE CONTRACT (`postmark.settlement-shadow.verdict/1`, and `/2` below with its one added key) is closed: every key is named below, every value is a number,
 // a hash, an instant or a word from a fixed list, and the whole is bounded (MAX_VERDICT_BYTES). There is no free-text
 // field, so a refusal can name its stage, its code and a count, and nothing a resident wrote or a tool printed can ride
 // along. A key this file does not know makes the verdict invalid: a producer that adds a field adds it here first.
@@ -18,7 +18,7 @@
 //     sentinel and the World card can never disagree about whether the shadow is green.
 //
 // WHAT IS NEVER GREEN (Rivet's plan, § 3; the brief): missing, invalid, incomplete, expired, wrong-copy, replayed. Only a
-// fresh, valid, internally consistent `would-settle` whose copy was dropped reads `ok`. `would-refuse` is a finding and
+// fresh, valid, internally consistent `would-settle` whose copy was dropped, and that carries no warning, reads `ok`. `would-refuse` is a finding and
 // reads `warn`, as the shadow's refusals always have. FRESHNESS IS THE CAPTURE'S: the age is measured from
 // `capture.at`, the instant the copy of prod was taken, never from when the verdict arrived, so a late or re-sent
 // delivery cannot make an old copy look new.
@@ -27,7 +27,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
-export const VERDICT_SCHEMA = "postmark.settlement-shadow.verdict/1";
+// ── VERDICT/2 (POS-1542; Jetto, as POS-1463's owner, 11 December) ─────────────
+//
+// Week 50 replaced the crossing the first runner rehearsed (POS-1025/d, "Save first, then pay"), so the runner now rehearses
+// week 50's chain (runner.mjs § THE STAGES) and its stage list is new. `verdict/2` adds ONE key, `warnings`: a bounded list
+// of `{stage, code}` from a closed set. After the seal, the harm gate and the World's suite only raise alarms (POS-1025/c,
+// "Report only"), so a finding there is a would-settle WITH its warning, never a would-refuse, and a would-settle with
+// warnings is never plain green (readDelivered). The rest of the shape is v1's. A v2 verdict also names, in its stage list,
+// each step of the crossing a shadow does not rehearse (NOT_REHEARSED): such a stage is always `not-run`, so a reader of the
+// verdict alone sees what a would-settle does not certify. The receiver accepts `verdict/1` and `verdict/2` and nothing
+// else; it is installed on prod before any runner emits v2 (the box packet's install order).
+export const VERDICT_SCHEMA_V1 = "postmark.settlement-shadow.verdict/1";
+export const VERDICT_SCHEMA_V2 = "postmark.settlement-shadow.verdict/2";
+/** What this producer composes. */
+export const VERDICT_SCHEMA = VERDICT_SCHEMA_V2;
+/** What the receiver accepts, and nothing else. */
+export const ACCEPTED_SCHEMAS = Object.freeze([VERDICT_SCHEMA_V1, VERDICT_SCHEMA_V2]);
 export const DELIVERED_SCHEMA = "postmark.settlement-shadow.delivered/1";
 export const PRODUCER = "uat-settlement-shadow";
 /** The slot's one file, under the slot directory (on prod: /srv/postmark-harbor/settlement-shadow). */
@@ -43,28 +58,71 @@ export const MAX_AGE_MS = 14 * 60 * 60 * 1000;
 /** A producer's clock may run a little ahead of prod's; anything further ahead is not a capture of the past. */
 export const MAX_SKEW_MS = 5 * 60 * 1000;
 
-/** The stages, in the order a run takes them (src/settlement-shadow/runner.mjs). */
-export const STAGES = Object.freeze([
+/** verdict/1's stages: the crossing week 50 replaced (fold input, store write-down, World sweep). Read, never composed. */
+export const STAGES_V1 = Object.freeze([
   "verify-capture", "restore", "policy", "open-window", "clear", "docket",
   "fold-input", "writedown", "sweep", "harm", "suite", "drop",
 ]);
+/**
+ * verdict/2's stages, in the order a run takes them (src/settlement-shadow/runner.mjs § THE STAGES), which is week 50's crossing
+ * (deploy/settlement-auto.sh) on the copy. The four in NOT_REHEARSED are the crossing's own steps that a shadow does not run.
+ */
+export const STAGES = Object.freeze([
+  "verify-capture", "restore", "policy", "open-window", "registry", "clear", "docket",
+  "seal-dry", "pay-returns", "seal-copy", "photograph", "printout", "harm", "publish", "suite", "drop",
+]);
+/**
+ * THE CROSSING'S STEPS A SHADOW DOES NOT REHEARSE, and why, in the words a reader is given (readDelivered). In a v2 verdict
+ * each is always `not-run`: a would-settle does NOT certify any of them.
+ */
+export const NOT_REHEARSED = Object.freeze({
+  "registry": "the household registry's re-derivation (the printout reads WORLD/households.json as the World pin holds it)",
+  "pay-returns": "the town's returns paying and POS-1138's gate after them (paying moves stamps)",
+  "photograph": "the archive's photograph of the window's acts (STATE/log)",
+  "publish": "world main's push, the settlement tag, the store's record of the printout and the witness (publication)",
+});
+export const STAGES_OF = Object.freeze({ [VERDICT_SCHEMA_V1]: STAGES_V1, [VERDICT_SCHEMA_V2]: STAGES });
 /** A stage's outcome: ok; refused (the crossing would refuse here); failed (the machinery could not answer); not-run; budget (cut off by its limit). */
 export const OUTCOMES = Object.freeze(["ok", "refused", "failed", "not-run", "budget"]);
 /**
  * THE SAFE REFUSAL CODES: a stage and a word, never a message. Input codes (the copy itself is wrong) make a verdict
  * `incomplete`, never `would-refuse`: a stale or wrong copy says nothing about the next crossing.
  */
-export const REFUSAL_CODES = Object.freeze({
+const INPUT_AND_MACHINERY = {
   // the copy, before anything runs on it: these are INPUT faults
   "capture-unreadable": "input", "capture-checksum": "input", "capture-stale": "input", "capture-after-close": "input",
   "pin-missing": "input", "wrong-copy": "input", "open-window-count": "input",
   // the machinery: also incomplete, never a finding about the crossing
   "restore-failed": "machinery", "policy-failed": "machinery", "drop-failed": "machinery", "budget-exhausted": "machinery",
   "harm-could-not-gate": "machinery", "internal": "machinery",
-  // THE CROSSING WOULD REFUSE: findings, hours ahead of the clock
+};
+/** verdict/1's codes (read, never composed). */
+export const REFUSAL_CODES_V1 = Object.freeze({
+  ...INPUT_AND_MACHINERY,
   "clearing-refused": "finding", "docket-wrong-window": "finding", "fold-refused": "finding",
   "writedown-refused": "finding", "sweep-refused": "finding", "harm-named": "finding", "suite-red": "finding",
 });
+/**
+ * verdict/2's codes. WOULD-REFUSE STAYS ONLY FOR WHAT HOLDS THE TOWN (Jetto): the clearing refusing, the seal's dry run holding
+ * (`seal-held`: an earlier saved decision is still unsealed; `seal-blocked`: the preflight's funded wrong removal, POS-1292;
+ * `seal-refused`: the seal tool refuses), and the printout refusing. `harm-named` and `suite-red` are WARNINGS (WARNING_CODES),
+ * not refusals. Incomplete, never a finding: `not-the-copy` (the seal on the copy was pointed at a store that is not the run's
+ * own copy, and refused before writing), `preflight-warned` (the preflight disagreed on an unfunded removal or could not
+ * measure: the crossing warns there, and no v2 warning code names it, so the shadow certifies nothing past it), and
+ * `printout-mismatch` (the printout did not print this window's own saved settlement, number and digest: the evidence is
+ * about something else).
+ */
+export const REFUSAL_CODES = Object.freeze({
+  ...INPUT_AND_MACHINERY,
+  "not-the-copy": "machinery", "preflight-warned": "machinery", "printout-mismatch": "machinery",
+  "clearing-refused": "finding", "docket-wrong-window": "finding",
+  "seal-held": "finding", "seal-blocked": "finding", "seal-refused": "finding", "printout-refused": "finding",
+});
+export const CODES_OF = Object.freeze({ [VERDICT_SCHEMA_V1]: REFUSAL_CODES_V1, [VERDICT_SCHEMA_V2]: REFUSAL_CODES });
+/** verdict/2's warnings, a closed set: each code and the one stage that may raise it (POS-1025/c, "Report only"). */
+export const WARNING_CODES = Object.freeze({ "harm-named": "harm", "suite-red": "suite" });
+/** The warnings list's bound: each code at most once, so it can never be longer than the set. */
+export const MAX_WARNINGS = Object.keys(WARNING_CODES).length;
 export const STATUSES = Object.freeze(["would-settle", "would-refuse", "incomplete"]);
 
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -103,11 +161,18 @@ const nullOr = (v, ok) => v === null || ok(v);
  * the shape, the bounds and the internal consistency that makes `wrong-copy` detectable: the copy is the capture's, the
  * snapshot is the window's, the unseen interval runs from the capture to the window's close.
  */
+const KEYS_V1 = ["schema", "run_id", "producer", "status", "window", "capture", "copy", "pins", "snapshot", "unseen",
+  "started_at", "completed_at", "expires_at", "stages", "refusal", "resources"];
+const KEYS_V2 = [...KEYS_V1.slice(0, KEYS_V1.indexOf("refusal") + 1), "warnings", "resources"];
+const KEYS_OF = { [VERDICT_SCHEMA_V1]: KEYS_V1, [VERDICT_SCHEMA_V2]: KEYS_V2 };
+
 export function verdictProblems(v) {
   const p = [];
-  if (!exactKeys(v, ["schema", "run_id", "producer", "status", "window", "capture", "copy", "pins", "snapshot", "unseen",
-    "started_at", "completed_at", "expires_at", "stages", "refusal", "resources"], "verdict", p)) return p;
-  if (v.schema !== VERDICT_SCHEMA) p.push(`schema is not ${VERDICT_SCHEMA}`);
+  // the schema first: it says which keys, stages and codes the rest is judged by, and nothing but v1 and v2 is a verdict
+  if (!v || typeof v !== "object" || Array.isArray(v)) return ["verdict is not an object"];
+  if (!ACCEPTED_SCHEMAS.includes(v.schema)) return [`schema is not one of ${ACCEPTED_SCHEMAS.join(", ")}`];
+  const schema = v.schema, stagesOf = STAGES_OF[schema], codes = CODES_OF[schema];
+  if (!exactKeys(v, KEYS_OF[schema], "verdict", p)) return p;
   if (typeof v.run_id !== "string" || !RUN_ID.test(v.run_id)) p.push("run_id is not 32 hex");
   if (v.producer !== PRODUCER) p.push(`producer is not ${PRODUCER}`);
   if (!STATUSES.includes(v.status)) p.push("status is not a known status");
@@ -144,19 +209,22 @@ export function verdictProblems(v) {
     if (!isNum(v.unseen.minutes, { max: 24 * 60 })) p.push("unseen.minutes is not a span");
   }
   for (const k of ["started_at", "completed_at", "expires_at"]) if (!isIso(v[k])) p.push(`${k} is not an instant`);
-  if (!Array.isArray(v.stages) || v.stages.length !== STAGES.length) p.push(`stages is not the ${STAGES.length} stages`);
+  if (!Array.isArray(v.stages) || v.stages.length !== stagesOf.length) p.push(`stages is not the ${stagesOf.length} stages`);
   else v.stages.forEach((s, i) => {
     if (exactKeys(s, ["name", "outcome", "ms"], `stages[${i}]`, p)) {
-      if (s.name !== STAGES[i]) p.push(`stages[${i}] is not ${STAGES[i]}`);
+      if (s.name !== stagesOf[i]) p.push(`stages[${i}] is not ${stagesOf[i]}`);
       if (!OUTCOMES.includes(s.outcome)) p.push(`stages[${i}].outcome is not an outcome`);
       if (!isInt(s.ms, { max: 7 * 24 * 3600 * 1000 })) p.push(`stages[${i}].ms is not a duration`);
+      // a step the shadow does not rehearse is never said to have run, whatever else the verdict says
+      if (schema === VERDICT_SCHEMA_V2 && Object.hasOwn(NOT_REHEARSED, s.name) && s.outcome !== "not-run") p.push(`stages[${i}] (${s.name}) is not rehearsed, and says ${s.outcome}`);
     }
   });
   if (v.refusal !== null && exactKeys(v.refusal, ["stage", "code", "count"], "refusal", p)) {
-    if (!STAGES.includes(v.refusal.stage)) p.push("refusal.stage is not a stage");
-    if (!Object.hasOwn(REFUSAL_CODES, v.refusal.code)) p.push("refusal.code is not a safe code");
+    if (!stagesOf.includes(v.refusal.stage)) p.push("refusal.stage is not a stage");
+    if (!Object.hasOwn(codes, v.refusal.code)) p.push("refusal.code is not a safe code");
     if (!nullOr(v.refusal.count, (n) => isInt(n))) p.push("refusal.count is not a count");
   }
+  if (schema === VERDICT_SCHEMA_V2) p.push(...warningsProblems(v.warnings, v.stages));
   if (exactKeys(v.resources, ["cpu_s", "max_rss_bytes", "disk_peak_bytes", "wall_s", "budget", "exhausted"], "resources", p)) {
     const r = v.resources;
     if (!isNum(r.cpu_s) || !isNum(r.wall_s)) p.push("resources' cpu_s and wall_s are not measurements");
@@ -180,8 +248,28 @@ export function verdictProblems(v) {
   if (ms(v.expires_at) !== ms(v.capture.at) + MAX_AGE_MS) p.push("expires_at is not the capture's age limit");
   // a measured overrun is exhaustion whatever the flag says (Rivet's contract read, finding 1): the flag cannot hide it
   if (overBudget(v.resources) && v.resources.exhausted !== true) p.push("resources measured over budget, and not marked exhausted");
-  const expected = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window);
+  const expected = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window, { schema });
   if (expected !== v.status) p.push(`status says ${v.status}, the stages say ${expected}`);
+  return p;
+}
+
+/**
+ * EVERY PROBLEM WITH A v2 `warnings` LIST: an array of at most MAX_WARNINGS `{stage, code}`, each code from WARNING_CODES at
+ * the one stage that raises it, each code once, and only from a stage that ran to its end (`ok`). [] when it is one.
+ */
+export function warningsProblems(warnings, stages = null) {
+  if (!Array.isArray(warnings)) return ["warnings is not a list"];
+  if (warnings.length > MAX_WARNINGS) return [`warnings is over its bound (${MAX_WARNINGS})`];
+  const p = [], seen = new Set();
+  warnings.forEach((w, i) => {
+    if (!exactKeys(w, ["stage", "code"], `warnings[${i}]`, p)) return;
+    if (!Object.hasOwn(WARNING_CODES, w.code)) { p.push(`warnings[${i}].code is not a warning code`); return; }
+    if (w.stage !== WARNING_CODES[w.code]) p.push(`warnings[${i}] is ${w.code}, which only ${WARNING_CODES[w.code]} raises`);
+    if (seen.has(w.code)) p.push(`warnings[${i}] is ${w.code} twice`);
+    seen.add(w.code);
+    const s = Array.isArray(stages) ? stages.find((x) => x?.name === w.stage) : null;
+    if (stages && s?.outcome !== "ok") p.push(`warnings[${i}] comes from ${w.stage}, which did not run to its end`);
+  });
   return p;
 }
 
@@ -198,15 +286,19 @@ export function overBudget(r) {
  * stage passed; every pin is a commit; the sealed snapshot is this window's, with its digest; the copy was restored and
  * dropped; the budget held by the flag AND by the measurements, peak memory measured. would-refuse only when a stage
  * refused with a FINDING code. Anything else is incomplete. Nulls stay lawful for an incomplete run, which is what they mean.
+ * `schema` says whose rules (v1's by default, for a verdict/1 a receiver still reads): under v2 every stage the shadow
+ * rehearses ran `ok` and every step it does not rehearse (NOT_REHEARSED) is `not-run`. Warnings never change the status.
  */
-export function statusOf(stages, refusal, resources, copy, snapshot, pins, window) {
-  if (refusal && REFUSAL_CODES[refusal.code] === "finding") {
+export function statusOf(stages, refusal, resources, copy, snapshot, pins, window, { schema = VERDICT_SCHEMA_V1 } = {}) {
+  const codes = CODES_OF[schema] ?? REFUSAL_CODES_V1;
+  if (refusal && codes[refusal.code] === "finding") {
     const s = stages.find((x) => x.name === refusal.stage);
     return s?.outcome === "refused" ? "would-refuse" : "incomplete";
   }
   if (refusal) return "incomplete";
   if (resources.exhausted || overBudget(resources) || resources.max_rss_bytes === null) return "incomplete";
-  if (!stages.every((s) => s.outcome === "ok")) return "incomplete";
+  const rehearsed = (s) => schema !== VERDICT_SCHEMA_V2 || !Object.hasOwn(NOT_REHEARSED, s.name);
+  if (!stages.every((s) => (rehearsed(s) ? s.outcome === "ok" : s.outcome === "not-run"))) return "incomplete";
   if (!pins || !["office", "world", "town", "law"].every((k) => typeof pins[k] === "string" && /^[0-9a-f]{40}$/.test(pins[k]))) return "incomplete";
   if (!snapshot.digest || snapshot.window_id !== window?.id) return "incomplete";
   if (copy.dropped !== true || copy.restored_at === null) return "incomplete";
@@ -218,17 +310,16 @@ export function statusOf(stages, refusal, resources, copy, snapshot, pins, windo
  * validated, so a producer can never emit what the receiver would refuse.
  */
 export function composeVerdict(parts) {
-  const v = { schema: VERDICT_SCHEMA, producer: PRODUCER, ...parts };
+  const v = { schema: VERDICT_SCHEMA, producer: PRODUCER, warnings: [], ...parts };
   v.resources = { ...v.resources, exhausted: v.resources.exhausted === true || overBudget(v.resources) };
   v.expires_at = new Date(ms(v.capture.at) + MAX_AGE_MS).toISOString();
   v.unseen = {
     from: v.capture.at, to: v.window.closes_at,
     minutes: Math.round(((ms(v.window.closes_at) - ms(v.capture.at)) / 60000) * 100) / 100,
   };
-  v.status = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window);
+  v.status = statusOf(v.stages, v.refusal, v.resources, v.copy, v.snapshot, v.pins, v.window, { schema: v.schema });
   const ordered = {};
-  for (const k of ["schema", "run_id", "producer", "status", "window", "capture", "copy", "pins", "snapshot", "unseen",
-    "started_at", "completed_at", "expires_at", "stages", "refusal", "resources"]) ordered[k] = v[k];
+  for (const k of KEYS_OF[v.schema] ?? KEYS_V2) ordered[k] = v[k];
   const problems = verdictProblems(ordered);
   if (problems.length) throw new Error(`the shadow composed no verdict: ${problems.join("; ")}`);
   if (Buffer.byteLength(JSON.stringify(ordered)) > MAX_VERDICT_BYTES) throw new Error("the shadow's verdict is over its size");
@@ -343,9 +434,17 @@ export function readDelivered(delivered, { now = Date.now(), maxAgeMs = MAX_AGE_
   const age_h = Math.round((ageMs / 3.6e6) * 10) / 10;
   if (ageMs < -MAX_SKEW_MS) return { health: "warn", state: "invalid", verdict: v, why: "the capture is dated in the future" };
   if (ageMs > maxAgeMs || now > ms(v.expires_at)) return { health: "warn", state: "expired", verdict: v, age_h, why: `the copy it rehearsed was taken ${age_h} h ago` };
-  if (v.status === "incomplete") return { health: "warn", state: "incomplete", verdict: v, age_h, why: v.refusal ? `stopped at ${v.refusal.stage}: ${v.refusal.code}` : "the run did not finish every stage" };
-  if (v.status === "would-refuse") return { health: "warn", state: "would-refuse", verdict: v, age_h, why: `the next crossing would refuse at ${v.refusal.stage}: ${v.refusal.code}` };
-  return { health: "ok", state: "would-settle", verdict: v, age_h, why: `window ${v.window.id} would settle; ${v.unseen.minutes} min of it not seen by the copy` };
+  // A WARNING NOBODY SEES IS THE SAME AS NO REHEARSAL OF THAT STAGE (Jetto): each one is named first, so a reader that cuts
+  // the sentence short (the ops card) still shows it, and a would-settle that carries one is never `ok`
+  const warnings = v.schema === VERDICT_SCHEMA_V2 ? v.warnings : [];
+  const warned = warnings.length ? `WARNINGS: ${warnings.map((w) => `${w.code} at ${w.stage}`).join(", ")} (POS-1025/c: reported, never a hold); ` : "";
+  if (v.status === "incomplete") return { health: "warn", state: "incomplete", verdict: v, warnings, age_h, why: `${warned}${v.refusal ? `stopped at ${v.refusal.stage}: ${v.refusal.code}` : "the run did not finish every stage"}` };
+  if (v.status === "would-refuse") return { health: "warn", state: "would-refuse", verdict: v, warnings, age_h, why: `${warned}the next crossing would refuse at ${v.refusal.stage}: ${v.refusal.code}` };
+  const unseen = `${v.unseen.minutes} min of it not seen by the copy`;
+  if (v.schema !== VERDICT_SCHEMA_V2) return { health: "ok", state: "would-settle", verdict: v, warnings, age_h, why: `window ${v.window.id} would settle; ${unseen}` };
+  // WHAT A v2 WOULD-SETTLE DOES AND DOES NOT CERTIFY, where a reader of the verdict sees it, not only in the box packet (Jetto)
+  const why = `${warned}window ${v.window.id} would settle: sealed on the copy, unpaid; not certified: ${Object.values(NOT_REHEARSED).join("; ")}; ${unseen}`;
+  return { health: warnings.length ? "warn" : "ok", state: "would-settle", verdict: v, warnings, age_h, why };
 }
 
 /** Read the slot file at `slotDir` (the readers' one call). */

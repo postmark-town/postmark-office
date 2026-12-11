@@ -15,19 +15,26 @@
 //
 // The brief's falsifiers, on invented data:
 //   (a) an open claim absent from the last closed docket reaches the rehearsal: the old `--rehearse` on the same copy
-//       names the closed window, whose docket does not hold it; the runner clears the open window and folds it;
-//   (b) an open composition that refuses, refuses (would-refuse, at its stage, with its code);
+//       names the closed window, whose docket does not hold it; the runner clears the open window, seals its saved
+//       decision on the copy and PRINTS it (POS-1542: week 50's crossing), the printout's settlement being the saved one;
+//   (b) what holds the town refuses (an earlier unsealed decision, a printout that refuses), and what the crossing only
+//       alarms on after the seal (a harm finding, a red suite) is a would-settle WITH its warning (POS-1025/c);
 //   (c) a stale copy, a wrong copy and an absent pin fail closed (incomplete, never would-settle);
 //   (d) environment leakage cannot connect to prod or Testing: the runner's process carries decoy store settings that
 //       name a second database, and nothing in that database moves;
 //   (e) no publication is reachable: the World's origin is untouched, and the run's World clone pushes nowhere.
 //
 // WHAT RUNS FOR REAL: the runner (src/settlement-shadow/runner.mjs), the real world2/tools/clearing-job.mjs with its
-// stamp ingest over the suite's own town clone, the real await-clearing.mjs --rehearse, fold-input-cli.mjs,
-// store-writedown.mjs, and the World's own settlement-sweep.mjs and harm-gate.mjs, against the suite's store (a real
-// PostgreSQL). WHAT DOES NOT: the dump and its restore (pg_dump and pg_restore are the box's; the copy is seeded here
-// instead), and the World's full `npm test`, which a fixture commit replaces with one quick script (its outcome is
-// what the run reads).
+// stamp ingest over the suite's own town clone, the real await-clearing.mjs --rehearse, settlement-seal.mjs --dry-run
+// with its preflight, world-snapshot-seal.mjs § sealDecision on the copy, settlement-printout.mjs print --dry-run (with
+// the World's pinned marks-fold), and the World's own harm-gate.mjs, against the suite's store (a real PostgreSQL), whose
+// copy holds window WIN-1 sealed and printed as S1 by the store's own seal (the printout's base). WHAT DOES NOT: the dump
+// and its restore (pg_dump and pg_restore are the box's; the copy is seeded here instead), the World's full suite, which
+// a fixture commit replaces with one quick script (its outcome is what the run reads), and, where a case says so, the
+// World's harm gate, replaced by one that names harm. A funded preflight block (`seal-blocked`) is held at its rule
+// (`fundedKeeps`), not driven through a saved decision with town returns.
+//
+// Run with the World pins helper, as package.json and CI do: --import ./test/helpers/world-pins-env.mjs
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -139,13 +146,18 @@ const SUITES = {
   green: "node -e \"process.exit(0)\"",
   "refuses-the-bell": "node -e \"const r=require('fs').readdirSync('WORLD/marks',{recursive:true}).some((p)=>String(p).split('/').includes('the-bell'));if(r)console.log('not ok 1 - the bell may not stand');process.exit(r?1:0)\"",
 };
-/** The World at the suite's commit, with its full suite replaced by one quick script (SUITES). */
-function fixtureWorld({ suite = "green" } = {}) {
+/**
+ * The World at the suite's commit, with its full suite replaced by one quick script (SUITES): the crossing runs
+ * `npm run test:candle` (settlement-auto.sh § THE GRAMMAR SUITE), so both names run it. `harm: "names"` replaces the World's
+ * harm gate with one that names harm on any printout (exit 1 with its checks), as the real gate answers a finding.
+ */
+function fixtureWorld({ suite = "green", harm = null } = {}) {
   const dir = fresh("world");
   execFileSync("git", ["-c", "advice.detachedHead=false", "clone", "-q", "--local", WORLD, dir], { stdio: "ignore" });
   const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-  pkg.scripts = { test: SUITES[suite] };
+  pkg.scripts = { test: SUITES[suite], "test:candle": SUITES[suite] };
   writeFileSync(join(dir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
+  if (harm === "names") writeFileSync(join(dir, "tools", "harm-gate.mjs"), "console.log(JSON.stringify({ checks: [{ name: 'a resident harmed (fixture)', ok: false, rows: ['wright/the-bell'] }] }));\nprocess.exit(1);\n");
   git(dir, "commit", "-qam", "fixture: the World's suite, quick");
   return { dir, sha: git(dir, "rev-parse", "HEAD"), originHead: git(dir, "rev-parse", "HEAD") };
 }
@@ -174,8 +186,13 @@ const HH = "hh:starforge"; // wright's household, as WORLD/households.json names
 /**
  * A copy of prod: window WIN-1 closed, with claim A (the lamp, invented ground) locked into a standing mark; window WIN
  * open, holding claim B (the bell) pending on wright's household's own parcel.
+ *
+ * WHAT PROD HOLDS BEFORE WIN CLOSES (week 50's crossing, POS-1542): WIN-1 settled as S1, sealed by the store's own seal and
+ * PRINTED at the World's main (`printed: "sealed"`, the default: the printout's base, its P). `printed: "saved"` is a WIN-1
+ * whose decision was saved and never sealed (a held seal: the crossing would seal it first, or hold); `printed: "none"` is a
+ * copy with no printout at all, which the printout refuses (`no-base`).
  */
-async function seedCopy(store, { secondOpen = false, noLaw = false, law = "1".repeat(40) } = {}) {
+async function seedCopy(store, { secondOpen = false, noLaw = false, law = "1".repeat(40), printed = "sealed", printedAt = law } = {}) {
   const c = await store.connect("world2_owner");
   try {
     for (const id of [WIN - 1, WIN]) {
@@ -203,6 +220,16 @@ async function seedCopy(store, { secondOpen = false, noLaw = false, law = "1".re
     await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
        VALUES ($1, 'sited', 'wright', $4, 'pending', 'A bell, filed after the last close.', $2, $3::box, 0, '{"tier":"home","date":"2026-12-20"}', 'wright/the-bell')`,
       [WIN, JSON.stringify({ slug: "wright/the-bell", at: B, extent: ext }), box(B, ext), HH]);
+    // S1 for window WIN-1, by the store's own seal (world-snapshot-seal.mjs), as prod's last settlement left it
+    const { sealSnapshot, sealPrepare, saveDecision } = await import("../world2/tools/world-snapshot-seal.mjs");
+    const q = (t, a) => c.query(t, a);
+    if (printed === "sealed") {
+      await sealSnapshot(q, { windowId: WIN - 1, settlement: 1 });
+      await c.query("SELECT * FROM record_printout($1, $2)", [WIN - 1, printedAt]);
+    } else if (printed === "saved") {
+      const prepared = await sealPrepare(q);
+      await saveDecision(q, { windowId: WIN - 1, settlement: 1, day: "2026-12-19", at: new Date(OPENS(WIN).getTime()).toISOString(), prepared });
+    }
   } finally { await c.end(); }
 }
 
@@ -332,31 +359,85 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
   assert.match(readFileSync(join(work, "clearing.out"), "utf8"), /CLEARED window 400 .*"locked":1,"refused":0/, "the scratch clearing locked the bell");
   const docket = JSON.parse(readFileSync(join(work, "docket.json"), "utf8"));
   assert.equal(docket.window, WIN, "the rehearsal's docket is the OPEN window's, cleared on the copy");
-  assert.match(readFileSync(join(work, "fold-input.json"), "utf8"), /wright\/the-bell/, "and the bell is in what the fold reads");
-  // POS-1518 (the money-path review of #1426, finding 1; kept on Wright's word: "Your reviewer's added assertion is the
-  // proof"): the rehearsal folded the window's settlement. On week 52 joined with week 50 it cannot (week 50's clearing
-  // saves its decision and the shadow never seals), so this is red, truthfully, until POS-1542 retargets the runner.
-  assert.equal(JSON.parse(readFileSync(join(work, "fold-input.json"), "utf8")).selection?.settlement?.unread, undefined,
-    "the window's settlement was folded (POS-1542)");
-  const sweep = JSON.parse(readFileSync(join(work, "sweep.json"), "utf8"));
-  assert.ok(sweep.published.some((p) => (p.id ?? p.mark ?? p) === "wright/the-bell"), `and the sweep composed it into the World: ${JSON.stringify({ published: sweep.published, left_drafted: sweep.left_drafted, quarantined: sweep.quarantined }).slice(0, 1500)}`);
+  // WEEK 50'S CROSSING, REHEARSED (POS-1542): the seal's dry run named WIN's saved decision, and nothing before it
+  const sealDry = JSON.parse(readFileSync(join(work, "seal-dry.json"), "utf8"));
+  assert.equal(sealDry.status, "dry");
+  assert.deepEqual(sealDry.would.map((d) => d.window), [WIN], "the one saved decision through WIN is WIN's: no earlier seal holds it");
+  const printout = JSON.parse(readFileSync(join(work, "printout.json"), "utf8"));
+  assert.ok(printout.written.some((w) => w.id === "wright/the-bell"), `the printout prints the bell: ${JSON.stringify(printout.written)}`);
+  // THE REVIEWER'S ASSERTION, IN ITS NEW FORM (POS-1518 finding 1, kept on Wright's word; Jetto on POS-1542): a would-settle
+  // needs the printout to have printed THIS window's own settlement, its number and digest equal to the saved decision's
+  assert.equal(printout.window, WIN, "the printout printed window WIN");
+  assert.equal(printout.settlement, 2, "as S2, the number WIN's decision was saved under (S1 is WIN-1's, printed)");
+  assert.equal(printout.snapshot.digest, verdict.snapshot.digest, "and the digest it printed is the saved decision's, which the verdict names");
+  assert.notEqual(printout.base.printout_sha, null, "measured from the last printout (S1), as the crossing's is");
   assert.equal(verdict.status, "would-settle", JSON.stringify({ ...verdict, stages: undefined }));
+  assert.deepEqual(verdict.warnings, [], "a green World raises no warning");
   assert.equal(verdict.window.id, WIN);
   assert.equal(verdict.snapshot.window_id, WIN);
-  assert.match(verdict.snapshot.digest, /^[0-9a-f]{64}$/, "the scratch clearing sealed the window");
+  assert.match(verdict.snapshot.digest, /^[0-9a-f]{64}$/, "the saved decision's digest");
+  // every stage the verdict names was run, and every step of the crossing it does not run is named as not
+  assert.deepEqual(verdict.stages.filter((x) => x.outcome !== "ok").map((x) => [x.name, x.outcome]),
+    [["registry", "not-run"], ["pay-returns", "not-run"], ["photograph", "not-run"], ["publish", "not-run"]]);
+  const { readDelivered, verdictDigest, DELIVERED_SCHEMA } = await import("../src/settlement-shadow/verdict.mjs");
+  const read = readDelivered({ schema: DELIVERED_SCHEMA, verdict_sha256: verdictDigest(verdict), high_water_capture_at: verdict.capture.at, verdict });
+  assert.equal(read.health, "ok");
+  assert.match(read.why, /sealed on the copy, unpaid; not certified: .*the town's returns paying and POS-1138's gate/, "a reader of the verdict alone sees what a green does not certify");
 });
 
-test("(b) A REFUSING COMPOSITION REFUSES: the same open window, against a World whose own tests refuse the bell, would refuse at the suite", { skip: WHY_SKIP }, async (t) => {
+/** The verdict's outcomes, the four steps it does not rehearse named `not-run` and every other stage `ok`, as one list. */
+const ALL_RAN = ["ok", "ok", "ok", "ok", "not-run", "ok", "ok", "ok", "not-run", "ok", "not-run", "ok", "ok", "not-run", "ok", "ok"];
+
+test("(b) A RED SUITE AFTER THE SEAL WARNS, NEVER REFUSES (POS-1025/c, \"Report only\"): a World whose own tests refuse the bell is a would-settle WITH its warning, and never plain green", { skip: WHY_SKIP }, async (t) => {
   const world = fixtureWorld({ suite: "refuses-the-bell" });
   const s = await storeScratch({ law: world.sha }).catch((e) => ({ failed: e }));
   if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
   const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
-  t.diagnostic(`sweep: ${readFileSync(join(work, "sweep.json"), "utf8").slice(0, 1500)}`);
+  t.diagnostic(`suite: ${readFileSync(join(work, "suite.log"), "utf8").slice(0, 500)}`);
   assert.deepEqual(verdictProblems(verdict), []);
-  assert.equal(verdict.status, "would-refuse", JSON.stringify({ ...verdict, stages: undefined }));
-  assert.deepEqual(verdict.refusal, { stage: "suite", code: "suite-red", count: null });
-  assert.deepEqual(verdict.stages.map((x) => x.outcome), [...Array(10).fill("ok"), "refused", "ok"], "every stage before it ran ok; the drop still ran");
+  assert.equal(verdict.status, "would-settle", JSON.stringify({ ...verdict, stages: undefined }));
+  assert.equal(verdict.refusal, null);
+  assert.deepEqual(verdict.warnings, [{ stage: "suite", code: "suite-red" }]);
+  assert.deepEqual(verdict.stages.map((x) => x.outcome), ALL_RAN, "every stage ran; the suite's red is a warning, not an outcome");
+  const { readDelivered, verdictDigest, DELIVERED_SCHEMA } = await import("../src/settlement-shadow/verdict.mjs");
+  const read = readDelivered({ schema: DELIVERED_SCHEMA, verdict_sha256: verdictDigest(verdict), high_water_capture_at: verdict.capture.at, verdict });
+  assert.deepEqual([read.health, read.state], ["warn", "would-settle"], "a would-settle with warnings is never plain green");
+  assert.match(read.why, /^WARNINGS: suite-red at suite/);
   assert.equal(s.dropped(), true);
+});
+
+test("(b) A HARM FINDING AFTER THE SEAL WARNS, NEVER REFUSES: a World whose harm gate names harm on the printout is a would-settle with harm-named", { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld({ harm: "names" });
+  const s = await storeScratch({ law: world.sha }).catch((e) => ({ failed: e }));
+  if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+  const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
+  assert.deepEqual(verdictProblems(verdict), []);
+  const acts = JSON.parse(readFileSync(join(work, "acts.json"), "utf8"));
+  assert.deepEqual(acts.published, JSON.parse(readFileSync(join(work, "printout.json"), "utf8")).written.map((w) => ({ id: w.id })), "the gate is asked about the printout's own delta");
+  assert.ok(acts.published.some((a) => a.id === "wright/the-bell"), "the bell among it");
+  assert.equal(verdict.status, "would-settle", JSON.stringify({ ...verdict, stages: undefined }));
+  assert.deepEqual(verdict.warnings, [{ stage: "harm", code: "harm-named" }]);
+  assert.deepEqual(verdict.stages.map((x) => x.outcome), ALL_RAN);
+});
+
+test("(b) WHAT HOLDS THE TOWN STILL REFUSES: an earlier saved decision left unsealed holds the seal (seal-held), and a printout with no base refuses (printout-refused); each is would-refuse at its stage, and the copy is dropped", { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld();
+  for (const [what, printed, stage, code, count] of [
+    ["WIN-1's decision saved and never sealed", "saved", "seal-dry", "seal-held", 1],
+    ["no printout before this one", "none", "printout", "printout-refused", null],
+  ]) {
+    const s = await storeScratch({ law: world.sha, printed }).catch((e) => ({ failed: e }));
+    if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+    const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
+    assert.deepEqual(verdictProblems(verdict), [], what);
+    assert.equal(verdict.status, "would-refuse", `${what}: ${JSON.stringify({ ...verdict, stages: undefined })}`);
+    assert.deepEqual(verdict.refusal, { stage, code, count }, what);
+    assert.equal(verdict.stages.find((x) => x.name === stage).outcome, "refused", what);
+    assert.ok(verdict.stages.slice(verdict.stages.findIndex((x) => x.name === stage) + 1, -1).every((x) => x.outcome === "not-run"), `${what}: nothing after it ran`);
+    assert.equal(verdict.stages.at(-1).outcome, "ok", `${what}: the drop still ran`);
+    assert.equal(s.dropped(), true, what);
+    if (code === "printout-refused") assert.equal(JSON.parse(readFileSync(join(work, "printout.json"), "utf8")).refused, "no-base", "the printout's own refusal");
+  }
 });
 
 /** A scratch provider that must never be opened: a capture refused at verify-capture never reaches a database. */
@@ -406,6 +487,62 @@ test("(c) WRONG COPIES AND ABSENT LAW FAIL CLOSED at the copy: incomplete, never
     assert.deepEqual([verdict.refusal.stage, verdict.refusal.code], ["open-window", code], what);
     assert.equal(s.dropped(), true, `${what}: the copy was dropped`);
   }
+});
+
+// ── the seal on the copy, and the checks around it (POS-1542) ────────────────
+
+test("THE SEAL ON THE COPY ONLY (Jetto: \"it can only ever run against the disposable copy\"): pointed at any other store, or at a copy that is not this run's, it refuses by name and writes nothing; on the run's own copy it seals the saved decision exactly", { skip: WHY_SKIP }, async (t) => {
+  const { sealOnTheCopy } = await import("../src/settlement-shadow/runner.mjs");
+  const count = async (store) => { const c = await store.connect("world2_owner"); try { return (await c.query("SELECT count(*)::int AS n FROM world_snapshots")).rows[0].n; } finally { await c.end(); } };
+  // a store that is NOT a shadow's copy, holding a decision saved and not sealed: the case a leaked binding would reach
+  const prod = await startStore({ db: "decoy_prod_seal" });
+  t.after(() => prod.stop());
+  await seedCopy(prod, { printed: "saved" });
+  const copy = await startStore({ db: `shadow_${hex24()}` });
+  t.after(() => copy.stop());
+  await seedCopy(copy, { printed: "saved" });
+  const [prodBefore, copyBefore] = [await count(prod), await count(copy)];
+  const onProd = await prod.connect("world2_owner");
+  try {
+    await assert.rejects(sealOnTheCopy(onProd, { database: copy.database }, { through: WIN }), (e) => e.code === "not-the-copy", "the run's copy is named, and the store is another");
+    await assert.rejects(sealOnTheCopy(onProd, { database: prod.database }, { through: WIN }), (e) => e.code === "not-the-copy", "a store whose name is no shadow's is never a copy, whatever the run was told");
+  } finally { await onProd.end(); }
+  assert.equal(await count(prod), prodBefore, "nothing was sealed on it");
+  const onCopy = await copy.connect("world2_owner");
+  try {
+    await assert.rejects(sealOnTheCopy(onCopy, { database: `shadow_${hex24()}` }, { through: WIN }), (e) => e.code === "not-the-copy", "a copy that is not this run's");
+    assert.equal(await count(copy), copyBefore, "nothing sealed by a refused call");
+    const { rows: [d] } = await onCopy.query("SELECT header->>'digest' AS digest FROM settlement_decisions WHERE window_id = $1", [WIN - 1]);
+    const r = await sealOnTheCopy(onCopy, { database: copy.database }, { through: WIN });
+    assert.deepEqual(r.sealed, [{ window: WIN - 1, settlement: 1, digest: d.digest }], "the saved header, sealed as it was saved: the seal the crossing would make");
+    assert.equal((await onCopy.query("SELECT count(*)::int AS n FROM world_snapshots WHERE window_id = $1 AND digest = $2", [WIN - 1, d.digest])).rows[0].n, 1);
+  } finally { await onCopy.end(); }
+});
+
+test("THE PREFLIGHT'S BLOCK IS THE TOWN-RETURN EXEC'S OWN: a kept mark carrying stamps is funded (it blocks), one with none or a mark the World does not keep is not", async () => {
+  const { fundedKeeps } = await import("../src/settlement-shadow/runner.mjs");
+  const rows = [{ holder: "rei", mark: "ann/plot", n: 3 }, { holder: "bo", mark: "ann/plot", n: 2 }, { holder: "cy", mark: "cy/bench", n: 4 }, { holder: "dee", mark: "ann/shed", n: 0 }];
+  assert.deepEqual(fundedKeeps(rows, ["ann/plot", "ann/shed"]), { "ann/plot": 5 }, "stamps summed per kept mark; a zero position funds nothing");
+  assert.deepEqual(fundedKeeps(rows, ["ann/shed"]), {}, "a kept mark with no stamps: an unfunded disagreement, a warning in the crossing, never a block");
+  assert.deepEqual(fundedKeeps(rows, []), {});
+  assert.deepEqual(fundedKeeps(null, ["ann/plot"]), {});
+});
+
+test("THE REVIEWER'S ASSERTION, NEW FORM: a printout is the saved decision's only when it printed THIS window, as its saved number, with its saved digest; another window's printout is never would-settle", async () => {
+  const { printedIsSaved } = await import("../src/settlement-shadow/runner.mjs");
+  const D = "d".repeat(64), E = "e".repeat(64);
+  const saved = { settlement: 2, digest: D };
+  const printed = { status: "dry", window: WIN, settlement: 2, snapshot: { id: 9, digest: D } };
+  assert.equal(printedIsSaved(printed, saved, WIN), true);
+  for (const [what, p, s] of [
+    ["another window's settlement", { ...printed, window: WIN - 1, settlement: 1 }, saved],
+    ["another window, the same number", { ...printed, window: WIN - 1 }, saved],
+    ["another number", { ...printed, settlement: 3 }, saved],
+    ["another digest", { ...printed, snapshot: { id: 9, digest: E } }, saved],
+    ["a printout that is not this run's dry one", { ...printed, status: "already-printed" }, saved],
+    ["no saved decision's digest", printed, { settlement: 2, digest: null }],
+    ["no saved decision's number", printed, { settlement: null, digest: D }],
+  ]) assert.equal(printedIsSaved(p, s, WIN), false, what);
 });
 
 // ── prod's capture ───────────────────────────────────────────────────────────
