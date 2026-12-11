@@ -26,14 +26,18 @@
 //
 // ── THE FLIPS (run after the commit; the red lines go in the report) ────────
 //
-//   1. the proof stops comparing the count and the ids' sum: "a late commit
-//      beside a new row" goes red (the late row is missing for ever).
+//   1. the proof stops comparing the count: "a late commit beside a new row" and
+//      "a row gone" go red BY THE REASON ONLY. The ids' sum is a second tell
+//      for the same rows, so the answer stays right and names the sum. With
+//      the count AND the sum gone, "a late commit beside a new row" and the
+//      differential go red on the rows: the late commit is missing for ever.
 //   2. the new rows are appended without asking whether they sort after the
 //      kept tail: "an earlier instant, under an order that carries it" goes red.
 //   3. a count that fell answers the kept rows: "a row gone" goes red.
-//   4. the proof stops comparing the store: "the table rebuilt" goes red.
+//   4. the proof stops comparing the store: "the table rebuilt" goes red on the
+//      rows, "the server restarted" by the reason.
 //   5. the proof stops comparing the ids' sum: "a row gone beside a late commit
-//      and a new row" goes red.
+//      and a new row" goes red on the rows.
 //
 // Invented data throughout: made-up handles and mark ids, fixed instants. No
 // row here is any resident's.
@@ -305,7 +309,7 @@ test("a late commit: the lower id becomes visible after the higher one was read,
   r = await bothAgree("the lower id commits");
   assert.deepEqual(r.b.got.rows.map((x) => x.seq).slice(-3), [low - 1, low, high], "the late commit is missing from the grown set, or out of its place");
   assert.equal(r.b.last.how, "whole", "a late commit cannot be appended: the set is read again");
-  assert.match(r.b.last.why, /late commit/);
+  assert.match(r.b.last.why, /^a late commit: the count grew and the head did not move/);
 });
 
 test("a late commit beside a new row: the head moves, the suffix looks whole, and only the count says a row is unaccounted for", async () => {
@@ -324,7 +328,7 @@ test("a late commit beside a new row: the head moves, the suffix looks whole, an
   assert.deepEqual(r.b.got.rows.map((x) => x.seq).slice(-3), [low, high, newer],
     "the late commit is missing: reading `id > kept head` alone would never see it again");
   assert.equal(r.b.last.how, "whole");
-  assert.match(r.b.last.why, /count/, "the count is the tell: it grew by two and one row came back past the head");
+  assert.match(r.b.last.why, /^the count does not add up/, "the count is the tell: it grew by two and one row came back past the head");
   // and the set that follows is grown from the right place
   await put(api1, { handle: HANDLES[9], marks: [MARKS[0]] });
   r = await bothAgree("one more passage after the fallback");
@@ -346,7 +350,7 @@ test("a row gone: a kept row deleted behind the trigger's back is gone from the 
   let r = await bothAgree("one kept row deleted");
   assert.deepEqual(r.b.got.rows.map((x) => x.seq), ids.filter((id) => id !== ids[2]), "the deleted row is still in the grown set");
   assert.equal(r.b.last.how, "whole");
-  assert.match(r.b.last.why, /gone/);
+  assert.match(r.b.last.why, /^a row gone: the count fell/);
 
   // gone, with new rows beside it: the count still grows, and does not add up
   assert.equal(await deleteAsOwner([ids[4]]), 1);
@@ -355,7 +359,7 @@ test("a row gone: a kept row deleted behind the trigger's back is gone from the 
   r = await bothAgree("a kept row deleted beside two new ones");
   assert.deepEqual(r.b.got.rows.map((x) => x.seq), [...ids.filter((id) => id !== ids[2] && id !== ids[4]), a, b]);
   assert.equal(r.b.last.how, "whole");
-  assert.match(r.b.last.why, /count/);
+  assert.match(r.b.last.why, /^the count does not add up/);
 });
 
 test("a row gone beside a late commit and a new row: the count adds up, and the ids' sum does not", async () => {
@@ -376,7 +380,7 @@ test("a row gone beside a late commit and a new row: the count adds up, and the 
   r = await bothAgree("a delete, a late commit and a new row between two looks");
   assert.deepEqual(r.b.got.rows.map((x) => x.seq), [...ids.filter((id) => id !== ids[1]), low, high, newer]);
   assert.equal(r.b.last.how, "whole");
-  assert.match(r.b.last.why, /sum/, "one gone and one late leave the count right; the ids no longer add up");
+  assert.match(r.b.last.why, /^the ids' sum does not add up/, "one gone and one late leave the count right; the ids no longer add up");
 });
 
 // ── ordering ────────────────────────────────────────────────────────────────
@@ -414,7 +418,7 @@ test("an earlier instant, under an order that carries it: the new row sorts befo
     assert.deepEqual(r.a.got.rows.map((x) => x.seq), [early, ...ids, later], "the control: under this order the whole re-read puts the early row first");
     assert.deepEqual(r.b.got.rows.map((x) => x.seq), [early, ...ids, later], "the early row was appended after rows it sorts before");
     assert.equal(r.b.last.how, "whole");
-    assert.match(r.b.last.why, /order/);
+    assert.match(r.b.last.why, /^the order: a new row sorts before the kept tail/);
   } finally { seams(); for (const m of Object.values(INSTANCES)) m.__forgetPassages(); }
 });
 
@@ -542,7 +546,7 @@ test("the table rebuilt under the same ids (a restore): the kept rows are anothe
   assert.deepEqual(r.b.got.rows.map((x) => x.seq), [1, 2, 3, 4, 5, 6, 7]);
   assert.notDeepEqual(r.b.got.rows.slice(0, 5), old.b.got.rows, "the control: the rebuilt table's first five rows are not the old five");
   assert.equal(r.b.last.how, "whole");
-  assert.match(r.b.last.why, /store/);
+  assert.match(r.b.last.why, /^another store at the same address/);
 });
 
 test("the server restarted (a reconnect): the kept set is not grown across it", async () => {
@@ -557,7 +561,7 @@ test("the server restarted (a reconnect): the kept set is not grown across it", 
   const r = await bothAgree("one passage after the restart");
   assert.equal(r.b.got.rows.length, 5);
   assert.equal(r.b.last.how, "whole", "the same rows are there, and the read does not take that on trust");
-  assert.match(r.b.last.why, /store/);
+  assert.match(r.b.last.why, /^another store at the same address/);
   await put(api1, { handle: HANDLES[5], marks: [MARKS[5]] });
   assert.equal((await bothAgree("and one more")).b.last.how, "grown", "after one whole read on the new server, the set grows again");
 });
