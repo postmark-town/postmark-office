@@ -3533,6 +3533,8 @@ sudo systemctl enable --now postmark-tmp-janitor.timer postmark-disk-watch.timer
 
 The real headroom is a bigger volume (38G today); that is a console change, not this file's.
 
+**The cores.** A proposed fence for the background units, a slice and one more drop-in each, is written and not installed: `deploy/CORE-FENCE.md` (POS-1523).
+
 ## One alarm route: the disk watch retires into the sentinel; the refresh's log loses its page lines (POS-556, POS-557, 2026-10-10)
 
 Darko, 2026-10-10: *"make sure we do it clean so there's ONE route to get to the Meepo bot on discord that the fleet also listens to."* The sentinel is that route (§ The site sentinel). The disk watch posted on its own timer through the same webhook; it is now the sentinel's `disk_root` probe, on the same 85% line, with the same words. What changes for a reader: the alarm arrives in the sentinel's message (`DOWN — the box's root disk: at 87% used (4.9G free; alarm at 85%). …`), it repeats every 12 hours while the disk stays over (the sentinel's reminder; the watch's was 6), it says RECOVERED when the disk is back under, and /fleet sees it on the board as `probes[key=disk_root]`.
