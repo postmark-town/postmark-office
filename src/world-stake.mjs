@@ -34,6 +34,7 @@ import { heldFor, clipTo, stampsBlock, toConfirm, RULE_MARK, NOTHING_MOVED } fro
 import { householdLookup } from "./households.mjs"; // POS-545: the portfolio's roster is the store's registry
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
+import { callOnWorker, onCall, workerCallable } from "./read-workers.mjs"; // POS-1221: the stake's two reads are asked of a read worker (POS-1219's seam)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOWN_CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -135,8 +136,57 @@ export function emptyPurseRefusalFor({ n, held }) {
     "shows what pays.", { held: 0, requested: n });
 }
 
-/** What a resident holds, read from this office's town clone (`heldFor`), for the leave-mark door's pre-check. */
-export const heldAtOffice = (handle) => heldFor(TOWN_CLONE, handle);
+// ── THE STAKE'S TWO READS ARE ASKED OF A READ WORKER (POS-1221) ─────────────────────────────────────────────────────────────────
+//
+// WHY THE STEP HOLDS THE THREAD, from the code. The stake door's reads before anything moves are SYNCHRONOUS work on the thread that
+// runs the act: `markExists` reads the published state at its ref (`publishedState`: git run with execFileSync, the world-state JSON
+// parsed, the marks scanned) and the caller's own sketchbook delta (`guardedDraftsForKey`: git again), and `heldFor` reads the town's
+// stamp ledger (`heldFromIndex`: the tail after the store's tip read from the file, parsed and folded, and the WHOLE ledger parsed and
+// folded when the tip is not a line of it). An `async` function does not move any of that off the thread: each is a pause of the whole
+// office for as long as it computes, and an act's `m_stake` span (one measured at 9.3 s of an 11 s handler) is elapsed time that
+// includes every such pause and whatever else held the loop meanwhile, not a CPU attribution to either read. The ledger child that
+// WRITES already runs through async execFile and is not touched.
+//
+// WHAT MOVES. Only the two READS, to a read worker through the seam POS-1219 built for an act's look (`callOnWorker` / `onCall`,
+// docs/read-workers.md § CALLS). They read the same files and the same store a worker already reads for its own GETs, and return plain
+// data. Nothing here writes, so the worker is no writer: the promotion, the ledger exec, the locks, the clipping, the preview and the
+// order of effects stay on this thread exactly as they were. WHEN NO WORKER ANSWERS (no pool, none ready, a payload that cannot be
+// cloned, a handler that threw, the wait bound) the read is done here, as before: a call never refuses and never answers what this
+// thread could not have. That fallback re-reads; it never re-runs a write, and a write is never asked of a worker.
+export const STAKE_WAIT_MS = 10_000;
+const STAKE_EXISTS = "stake-exists";
+const STAKE_HELD = "stake-held";
+let askSeam = null;
+let waitMs = STAKE_WAIT_MS;
+/** Test seam: who the stake's reads are asked of, `(name, payload) → answer | null`, and how long the act waits; null restores the read pool and the bound. */
+export const __setStakeCallerForTest = (fn, { wait = STAKE_WAIT_MS } = {}) => { askSeam = fn ?? null; waitMs = wait; };
+const answeredWithin = (p, ms) => {
+  let timer = null;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok(null), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+};
+const offMain = async (name, payload, here) => {
+  const ask = askSeam ?? (workerCallable() ? callOnWorker : null);
+  if (ask) {
+    try {
+      // the deadline rides with the call (as the act's look's does): a worker that reaches it after the act stopped waiting reads nothing
+      const got = await answeredWithin(ask(name, { ...payload, deadline: Date.now() + waitMs }), waitMs);
+      if (got && typeof got === "object" && got.answered === true) return got.value;
+    } catch { /* a read that threw there is read here */ }
+  }
+  return here();
+};
+const pastDeadline = (deadline) => Number.isFinite(deadline) && Date.now() > deadline;
+// The worker's side: the same two functions, on the same arguments. `answered: true` is what tells a null answer from no answer.
+onCall(STAKE_EXISTS, async ({ mark, key, deadline = null }) => (pastDeadline(deadline) ? null : { answered: true, value: await markExists(mark, key) }));
+onCall(STAKE_HELD, async ({ handle, deadline = null }) => (pastDeadline(deadline) ? null : { answered: true, value: await heldFor(TOWN_CLONE, handle) }));
+/** Test seam: the two reads themselves, as a worker answers them. */
+export const __stakeReadsForTest = { exists: (mark, key) => markExists(mark, key), held: (handle) => heldFor(TOWN_CLONE, handle) };
+
+/** What a resident holds, read from this office's town clone (`heldFor`), for the leave-mark door's pre-check. Asked of a read worker when one answers (POS-1221). */
+export const heldAtOffice = (handle) => offMain(STAKE_HELD, { handle }, () => heldFor(TOWN_CLONE, handle));
+/** The stake door's own gate, `markExists`, asked of a read worker when one answers (POS-1221). */
+const markExistsOffMain = (mark, key = null) => offMain(STAKE_EXISTS, { mark, key }, () => markExists(mark, key));
 
 // ── THE GROUND, JUDGED (POS-674) ────────────────────────────────────────────
 //
@@ -610,7 +660,7 @@ export async function runExec(payload) {
 // Defaults are the real ones, so no caller changes and the office is untouched.
 export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   const {
-    exists = markExists,
+    exists = markExistsOffMain,
     ledger = runExec,
     promote = async (p) => (await import("./world2-claims.mjs")).promoteDraftOnStake(p),
     standing = async (p) => (await import("./world2-claims.mjs")).markStandingStatus(p),
