@@ -23,8 +23,13 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** A loopback proxy to `base`; `log` gets one entry per call. Answers `{ url, close }`. */
-export function countingProxy(base, log) {
+/**
+ * A loopback proxy to `base`; `log` gets one entry per call. Answers `{ url, close }`.
+ * `holds(text)`, when given, is asked of each tool call's whole answer and its
+ * verdict kept as the entry's `holds` (POS-790: the read that holds the answer;
+ * the entry keeps only the answer's opening, so the question is asked here).
+ */
+export function countingProxy(base, log, holds = null) {
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -59,6 +64,7 @@ export function countingProxy(base, log) {
       is_error: Boolean(answer?.result?.isError),
       // the answer's opening, for the transcript summary; the whole answer is not kept
       head: content ? content.slice(0, 400) : undefined,
+      ...(holds && rpc?.method === "tools/call" ? { holds: Boolean(content) && !answer?.result?.isError && holds(content) } : {}),
     });
   });
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({
@@ -94,10 +100,10 @@ function agentEnv() {
  * One errand. `dir` is the run's folder under the tree (the agent's cwd);
  * answers { result, feedback, calls } with the json outputs and the proxy log.
  */
-export async function runAgent({ base, key, prompt, system, feedback, dir, model = "sonnet", effort = "medium", timeoutMs = 15 * 60_000 }) {
+export async function runAgent({ base, key, prompt, system, feedback, dir, holds = null, model = "sonnet", effort = "medium", timeoutMs = 15 * 60_000 }) {
   mkdirSync(dir, { recursive: true });
   const calls = [];
-  const proxy = await countingProxy(base, calls);
+  const proxy = await countingProxy(base, calls, holds);
   try {
     const config = join(dir, "mcp.json");
     writeFileSync(config, JSON.stringify({ mcpServers: { postmark: { type: "http", url: `${proxy.url}/mcp`, headers: { Authorization: `Bearer ${key}` } } } }, null, 2));
@@ -246,10 +252,10 @@ export function foldCodexEvents(stdout) {
 }
 
 /** One errand on Codex: the same shape of answer as runAgent's. */
-export async function runCodexAgent({ base, key, prompt, system, feedback, dir, home, model = "gpt-5.6-terra", effort = "medium", timeoutMs = 15 * 60_000 }) {
+export async function runCodexAgent({ base, key, prompt, system, feedback, dir, home, holds = null, model = "gpt-5.6-terra", effort = "medium", timeoutMs = 15 * 60_000 }) {
   mkdirSync(dir, { recursive: true });
   const calls = [];
-  const proxy = await countingProxy(base, calls);
+  const proxy = await countingProxy(base, calls, holds);
   const env = { ...agentEnv(), CODEX_HOME: home, POSTMARK_EVAL_KEY: key };
   assertAuthStill(home);
   const common = ["--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${effort}"`,

@@ -8,6 +8,17 @@
 //   node tools/read-eval/run.mjs --sweep               # drop read_eval_* databases a killed round left
 //   node tools/read-eval/run.mjs --controls --out <dir> # every grader passes a scripted solution and fails an empty run (no agent)
 //
+// THE BENCHMARK ROUND (POS-790), one command, on the code and read shape prod serves:
+//
+//   node tools/read-eval/run.mjs --door bench --office-ref release/<week>.<n> --out <dir> [--repeats 2]
+//
+// `--door bench` is bench-tasks.mjs's eight tasks at the one variant `prod`;
+// `--office-ref` serves that ref's office from a detached worktree beside the
+// results (officeAt, below) while the harness and its tasks are this tree's, and
+// the round file names both shas. Add `--controls` first to prove the graders on
+// that office with no agent. The release prod serves is the newest
+// `release/<week>.<n>` tag (postmark-internal SHIPPING § 2.9).
+//
 // One ROUND builds the seeded town once (office.mjs § prepareRound, ~3½ minutes),
 // then for each (variant, task, repeat) boots a local office on a fresh copy of
 // the seed at that WORLD_READ_SHAPE, hands one fresh agent the errand
@@ -22,15 +33,16 @@
 // Postgres) and its clones. Nothing reaches dev or prod.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { bootRun, callTool, clonesClean, prepareRound } from "./office.mjs";
+import { PROD_SHAPE, bootRun, callTool, clonesClean, prepareRound } from "./office.mjs";
 import { codexHome, runAgent, runCodexAgent } from "./agent.mjs";
 import { FEEDBACK_PROMPT, TASKS, onParcel, systemPrompt, truthFor } from "./tasks.mjs";
 import { DOOR_TASKS, SEED, doorTruthFor } from "./door-tasks.mjs";
+import { BENCH_TASKS, benchTruthFor, callsBeforeAnswer } from "./bench-tasks.mjs";
 import { writeReport } from "./report.mjs";
 import { SOLVED } from "./controls.mjs";
 
@@ -54,6 +66,33 @@ const range = (s) => String(s).split(",").flatMap((p) => {
 
 const stamp = () => new Date().toISOString();
 const log = (s) => console.log(`[${stamp().slice(11, 19)}Z] ${s}`);
+
+/**
+ * THE OFFICE AT A REF (POS-790): a detached worktree of `ref` at <out>/office-<sha>,
+ * made once and reused, whose node_modules, town-clone and world-clone are this
+ * tree's (symlinks; nothing is installed or fetched). That holds only while the
+ * ref and this tree agree on what those three are, so it refuses otherwise: the
+ * lockfile, the clone pins (test/clone-pins.json) and the town's pinned code
+ * (src/town-pins). The worktree is left for the operator: `git worktree remove
+ * <dir>` when the round is done.
+ */
+function officeAt(ref, out) {
+  const g = (...a) => execFileSync("git", ["-C", OFFICE, ...a], { encoding: "utf8" }).trim();
+  const sha = g("rev-parse", "--verify", `${ref}^{commit}`);
+  for (const p of ["package-lock.json", "test/clone-pins.json", "src/town-pins"]) {
+    try { g("diff", "--quiet", sha, "HEAD", "--", p); }
+    catch { throw new Error(`${ref} (${sha.slice(0, 9)}) and this tree differ in ${p}: its office cannot borrow this tree's node_modules and clones; serve it from a pool tree of its own`); }
+  }
+  const dir = join(out, `office-${sha.slice(0, 9)}`);
+  if (!existsSync(dir)) {
+    g("worktree", "add", "--detach", dir, sha);
+    // a junction on Windows (a directory symlink there needs an elevated shell), a symlink elsewhere
+    for (const p of ["node_modules", "town-clone", "world-clone"]) symlinkSync(join(OFFICE, p), join(dir, p), process.platform === "win32" ? "junction" : "dir");
+    log(`office ${ref} at ${dir} (${sha.slice(0, 9)}); remove it with: git worktree remove ${dir}`);
+  }
+  if (execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== sha) throw new Error(`${dir} is not at ${ref} (${sha})`);
+  return dir;
+}
 
 /** Put a clone back at the round's head after a run that committed to it (a stake commits to the town clone's ledger). */
 function restoreClones(round) {
@@ -84,18 +123,21 @@ async function sweep() {
 }
 
 /** The graders' controls: each must pass the scripted solution and fail the empty run. */
-async function controls({ round, truth, taskIds, out, door = "world", SUITE = TASKS, P = "v" }) {
+async function controls({ round, truth, taskIds, out, door = "world", SUITE = TASKS, shape = "v0" }) {
   const rows = [];
   for (const id of taskIds) {
     const task = SUITE.find((t) => t.id === id);
     for (const kind of ["solved", "empty"]) {
-      const office = await bootRun(round, { shape: `${P}0`, runId: `${process.pid}_ctl_${kind}_${id}`, log });
+      const office = await bootRun(round, { shape, runId: `${process.pid}_ctl_${kind}_${id}`, log });
       try {
         const done = kind === "solved" ? await SOLVED[door][id]({ office, truth }) : {};
         const graded = await task.grade({ answer: done.answer ?? "", truth, query: office.query, round, calls: done.log ?? [] });
-        const ok = kind === "solved" ? graded.pass : !graded.pass;
-        rows.push({ task: id, kind, pass: graded.pass, ok, why: graded.why, refusals: (done.calls ?? []).filter((c) => c.isError).map((c) => c.body?.defect ?? c.body) });
-        log(`control ${id} ${task.name} ${kind}: ${ok ? "OK" : "WRONG"} (pass=${graded.pass}) · ${graded.why}`);
+        // POS-790: a solved bench run's own read must hold the answer (the new number's check, on the seeded town's real answers)
+        const held = task.holds ? (done.log ?? []).some((c) => !c.is_error && c.text && task.holds(c.text, truth)) : null;
+        const ok = kind === "solved" ? graded.pass && held !== false : !graded.pass;
+        rows.push({ task: id, kind, pass: graded.pass, ok, why: graded.why, ...(held != null && kind === "solved" ? { read_holds_answer: held } : {}),
+          refusals: [...(done.calls ?? []).filter((c) => c.isError).map((c) => c.body?.defect ?? c.body), ...(done.log ?? []).filter((c) => c.is_error).map((c) => String(c.text).slice(0, 300))] });
+        log(`control ${id} ${task.name} ${kind}: ${ok ? "OK" : "WRONG"} (pass=${graded.pass}${held != null && kind === "solved" ? `, its read holds the answer: ${held}` : ""}) · ${graded.why}`);
       } finally { await office.stop(); restoreClones(round); }
     }
   }
@@ -155,19 +197,24 @@ async function serve({ round, out }) {
 }
 
 async function main() {
-  const a = argv(["out", "variants", "tasks", "repeats", "concurrency", "handle", "model", "effort", "report", "sweep", "controls", "regrade", "runtime", "serve", "door"]);
+  const a = argv(["out", "variants", "tasks", "repeats", "concurrency", "handle", "model", "effort", "report", "sweep", "controls", "regrade", "runtime", "serve", "door", "office-ref"]);
   if (a.sweep) return sweep();
   if (a.regrade) return regrade(resolve(a.regrade));
   if (a.report) { const p = writeReport(resolve(a.report)); log(`results page: ${p}`); return; }
   if (!a.out) throw new Error("--out <dir> is required (the round's results folder)");
   const out = resolve(a.out);
-  // the door: world (the first suite), town or household (Darko's comment on POS-486, 10-09)
+  // the door: world (the first suite), town or household (Darko's comment on POS-486, 10-09),
+  // or bench, the benchmark's tasks across the doors (POS-790)
   const door = a.door ?? "world";
-  if (!["world", "town", "household"].includes(door)) throw new Error("--door is world, town or household");
-  const SUITE = door === "world" ? TASKS : DOOR_TASKS[door];
-  const P = { world: "v", town: "t", household: "h" }[door];
-  const variants = String(a.variants ?? `${P}0,${P}1,${P}2`).split(",");
-  if (variants.some((v) => !v.startsWith(P))) throw new Error(`the ${door} door's variants are ${P}0, ${P}1, ${P}2`);
+  if (!["world", "town", "household", "bench"].includes(door)) throw new Error("--door is world, town, household or bench");
+  const SUITE = door === "world" ? TASKS : door === "bench" ? BENCH_TASKS : DOOR_TASKS[door];
+  const P = { world: "v", town: "t", household: "h", bench: "prod" }[door];
+  const variants = String(a.variants ?? (door === "bench" ? "prod" : `${P}0,${P}1,${P}2`)).split(",");
+  if (door === "bench" ? variants.some((v) => v !== "prod") : variants.some((v) => !v.startsWith(P)))
+    throw new Error(door === "bench" ? "the bench's one variant is prod, the read shapes prod serves" : `the ${door} door's variants are ${P}0, ${P}1, ${P}2`);
+  mkdirSync(out, { recursive: true });
+  // the office served: this tree, or the ref's own office beside the results (officeAt)
+  const served = a["office-ref"] ? officeAt(String(a["office-ref"]), out) : OFFICE;
   const taskIds = range(a.tasks ?? `1-${SUITE.length}`);
   const repeats = Number(a.repeats ?? 2);
   // ONE AT A TIME. The Letta server allows two, but the runs share the round's
@@ -184,18 +231,20 @@ async function main() {
   mkdirSync(join(out, "runs"), { recursive: true });
 
   log(`round: the ${door} door, ${variants.join("/")} × tasks ${taskIds.join(",")} × ${repeats}, ${concurrency} at a time, as ${handle}, ${model} at ${effort}`);
-  const round = await prepareRound({ handle, dir: join(out, "seed"), seed: door === "world" ? null : SEED, log });
+  const round = await prepareRound({ handle, dir: join(out, "seed"), seed: ["world", "bench"].includes(door) ? null : SEED, office: served, ingest: door === "bench", log });
   try {
     // THE TRUTH, read at the start through an office of its own at the control shape;
-    // and THE SIZES: the bare read at every variant, section by section
+    // and THE SIZES: the bare read at every variant, section by section (the bench's is the household's, its glance)
     const sizes = {};
     let truth;
     for (const v of variants) {
       const probe = await bootRun(round, { shape: v, runId: `${process.pid}_probe_${v}`, log });
       try {
-        const bare = await callTool(probe.base, probe.key, door, {});
+        const bare = await callTool(probe.base, probe.key, door === "bench" ? "household" : door, {});
         sizes[v] = { total: bare.chars, sections: Object.fromEntries(Object.entries(bare.body ?? {}).map(([k, x]) => [k, JSON.stringify(x ?? null).length])) };
-        if (v === variants[0]) truth = door === "world" ? truthFor(round, { bare: bare.body }) : await doorTruthFor(round, (d, x) => callTool(probe.base, probe.key, d, x));
+        const call = (d, x) => callTool(probe.base, probe.key, d, x);
+        if (v === variants[0]) truth = door === "world" ? truthFor(round, { bare: bare.body })
+          : door === "bench" ? await benchTruthFor(round, { call, query: probe.query }) : await doorTruthFor(round, call);
       } finally { await probe.stop(); restoreClones(round); }
     }
     writeFileSync(join(out, `sizes-${runtime}.json`), JSON.stringify(sizes, null, 2));
@@ -204,13 +253,16 @@ async function main() {
     writeFileSync(join(out, `round-${runtime}.json`), JSON.stringify({
       started: stamp(), door, variants, tasks: taskIds, repeats, concurrency, handle, household: round.household, runtime, model, effort,
       clones: { town: round.clones.townHead, world: round.clones.worldHead },
-      office: execFileSync("git", ["-C", OFFICE, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+      // the office code every run served, by sha, and the harness that ran it (one sha unless --office-ref)
+      office: round.officeHead, office_ref: a["office-ref"] ?? null,
+      harness: execFileSync("git", ["-C", OFFICE, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+      read_shape: variants.map((v) => (v === "prod" ? `prod: ${Object.entries(PROD_SHAPE).map(([k, x]) => `${k}=${x}`).join(" ")}, TOWN_READ_SHAPE unset` : v)).join("; "),
       truth: { ...truth, householdOf: undefined, atOf: undefined }, seeded: round.seeded ?? null,
       system_prompt: systemPrompt(handle), feedback_prompt: FEEDBACK_PROMPT,
       prompts: Object.fromEntries(SUITE.map((t) => [t.id, t.prompt(truth)])),
     }, null, 2));
 
-    if (a.controls) return await controls({ round, truth, taskIds, out, door, SUITE, P });
+    if (a.controls) return await controls({ round, truth, taskIds, out, door, SUITE, shape: door === "bench" ? "prod" : `${P}0` });
     if (a.serve) return await serve({ round, out });
 
     // repeats outermost, then tasks, then variants: a slow hour or a busy box falls on every variant alike
@@ -231,13 +283,16 @@ async function main() {
           const started = stamp();
           const run = runtime === "codex" ? (o) => runCodexAgent({ ...o, home: codexHome(join(tmpdir(), "read-eval-codex-home")) }) : runAgent;
           const agent = await run({ base: office.base, key: office.key, prompt, system: systemPrompt(handle), feedback: FEEDBACK_PROMPT,
-            dir: join(OFFICE, ".read-eval", "runs", runId), model, effort });
+            dir: join(OFFICE, ".read-eval", "runs", runId), model, effort, holds: task.holds ? (text) => task.holds(text, truth) : null });
           const answer = agent.result?.result ?? "";
           const graded = await task.grade({ answer, truth, query: office.query, round, calls: agent.calls });
           const u = agent.result?.usage ?? {};
           rec = {
             run: runId, door, runtime, model, variant: v, task: id, task_name: task.name, repeat: r, started, prompt,
+            office: round.officeHead,
             pass: graded.pass, why: graded.why,
+            ...(graded.salience ? { salience: graded.salience } : {}),
+            ...(task.holds ? callsBeforeAnswer(agent.calls) : {}),
             // Claude's input excludes its cache; Codex's input includes its cached tokens and its output its reasoning (agent.mjs)
             tokens: runtime === "codex" ? {
               input: u.input_tokens ?? null, cached: u.cached_input_tokens ?? null, output: u.output_tokens ?? null,
