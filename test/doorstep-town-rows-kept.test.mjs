@@ -9,11 +9,19 @@
 // the sha and `now()`). So that row moves with every ingest that could have written a row. `town_meta.as_of` does not: a seal's audit run again at
 // the same sha, and a reseed at the same sha, write rows and leave `as_of` where it was (the cases below marked SAME SHA).
 //
-// WHAT THIS FILE HOLDS, on a throwaway git town (invented residents ada, bex, cyd, dee) written by the REAL ingest:
+// WHAT THIS FILE HOLDS, on a throwaway git town (invented residents ada, bex, cyd, dee, eve) written by the REAL ingest:
 //   · byte equality: every doorstep body and its `rev`, off (today's reads) against on (the kept rows), fresh and kept;
 //   · one case per writer: the write is made through `ingest`, nothing is forgotten, and the next doorstep on the kept path equals today's reads;
+//   · the overlaps (OVERLAP): an ingest that commits in the middle of one doorstep, at each place where that could make a page today's reads
+//     cannot compose, on two connections so two doorsteps really are open at once;
 //   · the limits: no head row keeps nothing; a failed read keeps nothing; a stamp that moved mid-read keeps nothing; two module instances share nothing;
 //   · the count: statements per doorstep, off and on.
+//
+// WHAT ITS EQUALITY CANNOT SEE. "Equal to today's reads" compares the kept path with `today()`, the same doorstep with the kept rows switched
+// off, in this same process. The two share the roster's memo (keyed on `as_of`, § rosterRows) and POS-1086's folds, so anything stale in BOTH is
+// invisible here: the arrivals after a write at the same sha are the known one (the SAME SHA cases assert the pulse and the bulletin, which
+// are read from the store, and say nothing of arrivals). And the `rev` assertion is `revOf` of two bodies already asserted byte-equal: it holds
+// that one body has one rev, nothing more.
 //
 // The town's own tools are the office's pinned copies (test/helpers/pinned-town.mjs § pinnedTown: code, byte for byte); every row is invented.
 //
@@ -50,14 +58,16 @@ const posting = (title, posted, body) => `---\ntitle: ${title}\nposted: ${posted
 const LEDGER_HEAD = "# Mail ledger\n\nAppend-only record of every delivery **and every bounce**.\n\n";
 const LINE_1 = "- 2026-09-01 · bex-2026-09-01-to-ada-first · bex → ada · thread: new\n";
 const LINE_2 = "- 2026-09-02 · ada-2026-09-02-to-bex-reply · ada → bex · thread: bex-2026-09-01-to-ada-first\n";
+const LINE_3 = "- 2026-09-04 · cyd-2026-09-04-to-ada-tide · cyd → ada · thread: new\n";
 
 const NOW = Date.parse("2026-09-05T09:30:00Z");
-let store = null, pen = null, reader = null, pool = null;
+let store = null, pen = null, reader = null, other = null, pool = null;
 
 before(async () => {
   store = await startStore({ db: "doorstep_town_rows" });
   pen = await store.connect("law_ingester");     // the ingest's own role: the only one granted INSERT and DELETE on town_*
   reader = await store.connect("office_api");    // the office's role, for the reads this file counts
+  other = await store.connect("office_api");     // a second doorstep's connection, for the overlaps
   const { default: pg } = await import("pg");
   pool = new pg.Pool({ connectionString: store.url("office_api"), max: 3 });
   pool.on("error", () => {});
@@ -85,7 +95,7 @@ after(async () => {
   tis.__setDoorstepTownWideKeepForTest(true);
   tis.__setTownIndexPoolForTest(null);
   if (pool) await pool.end().catch(() => {});
-  for (const c of [pen, reader]) if (c) await c.end().catch(() => {});
+  for (const c of [pen, reader, other]) if (c) await c.end().catch(() => {});
   if (store?.stop) await store.stop();
   rmSync(tmp, { recursive: true, force: true });
 });
@@ -109,22 +119,37 @@ async function crossTo(msg, edit, { snapshot = false } = {}) {
 }
 const asOfNow = async () => (await reader.query("SELECT value FROM town_meta WHERE key = 'as_of'")).rows[0]?.value ?? null;
 
-/** A client that counts the statements run through it, and can be told to do something (or fail) when one matches. */
-function counting(client, { when = null, then = null } = {}) {
-  const c = { n: 0, sql: [], fired: 0,
+/**
+ * A client that counts the statements run through it, and can be told to do something (or fail) around one of them: `then` runs BEFORE the
+ * `nth` statement matching `when` is sent, `after` once that statement has answered.
+ */
+function counting(client, { when = null, nth = 1, then = null, after = null } = {}) {
+  const c = { n: 0, sql: [], seen: 0,
     async query(sql, params) {
       c.n += 1; c.sql.push(String(sql));
-      if (when && when.test(String(sql)) && c.fired++ === 0) await then();
-      return client.query(sql, params);
+      const hit = when !== null && when.test(String(sql)) && ++c.seen === nth;
+      if (hit && then) await then();
+      const r = await client.query(sql, params);
+      if (hit && after) await after();
+      return r;
     } };
   return c;
 }
-/** `doorstepRows` in a READ ONLY transaction of its own, as the pen runs it; answers the rows and the statements it took (BEGIN and COMMIT not counted). */
-async function rowsOf(mod, handle, hooks = {}) {
-  const c = counting(reader, hooks);
-  await reader.query("BEGIN READ ONLY");
-  try { const rows = await mod.doorstepRows(c, handle); await reader.query("COMMIT"); return { rows, n: c.n, sql: c.sql }; }
-  catch (e) { await reader.query("ROLLBACK").catch(() => {}); throw e; }
+/** The stamp's statement (town-index-store.mjs § TOWN_INDEX_STAMP_SQL): the one read of projection_heads by its repo. */
+const STAMP = /projection_heads\b[^;]*repo = \$1/;
+/** `doorstepRows` in a READ ONLY transaction of `conn`'s own, as the pen runs it; answers the rows and the statements it took (BEGIN and COMMIT not counted). */
+async function rowsOf(mod, handle, hooks = {}, conn = reader) {
+  const c = counting(conn, hooks);
+  await conn.query("BEGIN READ ONLY");
+  try { const rows = await mod.doorstepRows(c, handle); await conn.query("COMMIT"); return { rows, n: c.n, sql: c.sql }; }
+  catch (e) { await conn.query("ROLLBACK").catch(() => {}); throw e; }
+}
+/** The page those rows compose (the composition also leaves the roster's memo at the rows' `as_of`, § rosterOf). */
+const pageOf = (rows, handle) => tis.doorstepFromRows(rows, handle, { nowMs: NOW });
+/** Today's rows on `conn`: the kept rows switched off for this one read. */
+async function todayRows(handle, conn = reader) {
+  tis.__setDoorstepTownWideKeepForTest(false);
+  try { return (await rowsOf(tis, handle, {}, conn)).rows; } finally { tis.__setDoorstepTownWideKeepForTest(true); }
 }
 
 /**
@@ -173,7 +198,7 @@ test("EQUAL · every doorstep body and its rev: today's reads, the kept path rea
   assert.equal(await compose("nobody-here"), null, "a handle the town does not hold is null on the kept path too");
 });
 
-test("COUNT · statements per doorstep: 13 fewer on the kept path (14 not run, the stamp's one read added)", async () => {
+test("COUNT · statements per doorstep: 12 fewer on the kept path (14 not run, the stamp's two reads added)", async () => {
   await bytes("ada");   // a composed doorstep leaves the roster's own memo warm (town-index-store.mjs § rosterOf), as every doorstep after the first finds it
   tis.__setDoorstepTownWideKeepForTest(false);
   let off;
@@ -186,10 +211,10 @@ test("COUNT · statements per doorstep: 13 fewer on the kept path (14 not run, t
   const without = (a, b) => { const left = [...a]; for (const s of b) { const i = left.indexOf(s); if (i >= 0) left.splice(i, 1); } return left; };
   const notRun = without(off.sql, served.sql), added = without(served.sql, off.sql);
   console.log(`# statements per doorstep (doorstepRows, one resident, roster memo warm): today ${off.n} · kept path reading afresh ${fresh.n} · served from kept rows ${served.n}`);
-  assert.deepEqual(without(fresh.sql, off.sql).map((s) => /FROM (\w+)/.exec(s)[1]), ["projection_heads", "projection_heads"], "reading afresh runs today's statements and the stamp's read, before the rows and after them");
+  assert.deepEqual(without(fresh.sql, off.sql).map((s) => STAMP.test(s)), [true, true], "reading afresh runs today's statements and the stamp's read, before the rows and after them");
   assert.equal(without(off.sql, fresh.sql).length, 0);
-  assert.equal(added.length, 1, "served from kept rows, one statement is new");
-  assert.match(added[0], /FROM projection_heads WHERE repo = \$1/, "the stamp's read, in this doorstep's own transaction");
+  assert.deepEqual(added.map((s) => STAMP.test(s)), [true, true], "served from kept rows, two statements are new, both the stamp's read, in this doorstep's own transaction");
+  assert.deepEqual([STAMP.test(served.sql[2]), STAMP.test(served.sql.at(-1))], [true, true], "one after the doorstep's own as_of, one after the last of its own rows");
   const of = (re) => notRun.filter((s) => re.test(s)).length;
   assert.deepEqual({
     bulletin: of(/^SELECT slug, json FROM town_bulletin ORDER BY/), psa: of(/^SELECT json FROM town_bulletin WHERE slug = \$1/),
@@ -199,7 +224,7 @@ test("COUNT · statements per doorstep: 13 fewer on the kept path (14 not run, t
     as_of: of(/FROM town_meta WHERE key = 'as_of'/),
   }, { bulletin: 1, psa: 1, pulse: 6, counts: 5, as_of: 1 }, "what is not run: the bulletin, the PSA, the pulse's eight and the town's three (the delivery count and the resident count are one SQL text in both, so they are counted together in `counts`), and the roster's second read of as_of");
   assert.equal(notRun.length, 14);
-  assert.equal(served.n, off.n - 13, "13 fewer statements a doorstep: 14 not run, the stamp's read added");
+  assert.equal(served.n, off.n - 12, "12 fewer statements a doorstep: 14 not run, the stamp's two reads added");
   // the whole page's lease, as the bulk door takes it (§ doorstepPageRows: the core above, then standing, the copy and the quest reads, each under a savepoint)
   const page = async () => { const c = counting(reader); await reader.query("BEGIN READ ONLY"); try { await tis.doorstepPageRows(c, "ada"); return c.n; } finally { await reader.query("COMMIT").catch(() => {}); } };
   tis.__setDoorstepTownWideKeepForTest(false);
@@ -207,7 +232,7 @@ test("COUNT · statements per doorstep: 13 fewer on the kept path (14 not run, t
   try { pageOff = await page(); } finally { tis.__setDoorstepTownWideKeepForTest(true); }
   const pageOn = await page();
   console.log(`# statements in the page's one lease (doorstepPageRows): today ${pageOff} · served from kept rows ${pageOn}`);
-  assert.equal(pageOn, pageOff - 13, "the page's lease is the same 13 statements shorter");
+  assert.equal(pageOn, pageOff - 12, "the page's lease is the same 12 statements shorter");
   assert.equal(JSON.stringify(tis.doorstepFromRows(served.rows, "ada", { nowMs: NOW })), JSON.stringify(tis.doorstepFromRows(off.rows, "ada", { nowMs: NOW })), "and the page composed from them is the same page");
 });
 
@@ -346,6 +371,109 @@ test("LIMIT · a stamp that moves while the rows are being read keeps nothing", 
   const next = JSON.parse(await bytes("bex"));
   assert.ok(slugs(next).includes("third"), "the next doorstep reads afresh and sees the posting");
   assert.ok(kept().stamp, "and its rows, read under one stamp, are kept");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// the overlaps: an ingest that commits in the middle of one doorstep
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// Each page is held to the page today's reads compose AFTER the commit, with one difference today's doorstep has too: a doorstep that read its
+// `as_of` before the commit carries that label on rows read after it.
+const relabelled = (page, from, to) => JSON.stringify(page).replaceAll(from, to);
+
+test("OVERLAP · an ingest that commits right after a doorstep's first stamp read, the kept rows in hand: none of them is used, and the page is one index's", async () => {
+  tis.__forgetDoorstepTownWideForTest();
+  const first = pageOf((await rowsOf(tis, "ada")).rows, "ada");   // keeps, and leaves the roster's memo warm
+  const was = kept();
+  assert.ok(was.stamp, "rows stand kept, or this proves nothing");
+  const taken = await rowsOf(tis, "ada", { when: STAMP, nth: 1, after: () => crossTo("ferry: one delivered, and a notice", () => {
+    put("WHITE_PAGES/ada/inbox/cyd-2026-09-04-to-ada-tide.md", letter("cyd-2026-09-04-to-ada-tide", "cyd", "ada", "2026-09-04"));
+    put("WHITE_PAGES/mail-ledger.md", LEDGER_HEAD + LINE_1 + LINE_2 + LINE_3);
+    put("TOWN_BULLETIN/tide.md", posting("tide", "2026-09-01", "High water at noon."));
+  }) });
+  const page = pageOf(taken.rows, "ada");
+  // today reads the resident's own delivery count BEFORE the town's, so "own count new, town's count old" is a page today cannot compose
+  assert.deepEqual([page.counts.received, page.town.deliveries], [first.counts.received + 1, first.town.deliveries + 1], "the resident's own delivery count and the town's are one index's: both the new one");
+  assert.ok(slugs(page).includes("tide"), "and so is the bulletin");
+  assert.deepEqual({ kept: kept().kept, read: kept().read }, { kept: was.kept, read: was.read + 1 }, "the kept rows were not taken: the stamp read after the doorstep's own rows had moved, so it read everything");
+  assert.equal(taken.sql.filter((s) => STAMP.test(s)).length, 3, "three stamp reads: before its own rows, after them (moved), and after the full read (the same, so kept)");
+  const after = pageOf(await todayRows("ada", other), "ada");
+  assert.equal(page.as_of, first.as_of, "its label is the as_of it read before the commit, as today's doorstep's would be");
+  assert.notEqual(after.as_of, first.as_of);
+  assert.equal(relabelled(page, first.as_of, after.as_of), JSON.stringify(after), "and but for that label it is the page today's reads compose after the commit");
+  assert.equal(JSON.stringify(pageOf((await rowsOf(tis, "ada")).rows, "ada")), JSON.stringify(after), "the next doorstep takes the rows that full read kept, and is today's page whole");
+  assert.equal(kept().kept, was.kept + 1);
+});
+
+test("OVERLAP · an ingest that commits between a doorstep's as_of read and its stamp read, the new index's rows already kept: they are not taken under the old label, and the arrivals are the new index's", async () => {
+  tis.__forgetDoorstepTownWideForTest();
+  const warm = pageOf((await rowsOf(tis, "ada")).rows, "ada");   // the roster's memo stands at the old as_of
+  assert.ok(!warm.town.latestArrivals.some((a) => a.handle === "eve"));
+  // this doorstep has read its as_of (the old one). Before its stamp read: eve's commit, and a doorstep on another connection reads and keeps the new
+  // index's rows. That one is not composed yet, so the roster's memo still stands at the old as_of, as it does while a composition waits its turn.
+  const one = await rowsOf(tis, "ada", { when: STAMP, nth: 1, then: async () => {
+    await crossTo("eve: joined", () => { put("WHITE_PAGES/eve/ADDRESS.md", address("eve", "2026-09-05")); put("WHITE_PAGES/eve/HOME/HOME.md", home("eve")); });
+    await rowsOf(tis, "bex", {}, other);
+  } });
+  assert.deepEqual({ read: kept().read, kept: kept().kept }, { read: 3, kept: 0 }, "three full reads (the warm one, the other connection's, this one's) and nothing taken: this doorstep's own as_of is not the as_of beside its stamp");
+  const page = pageOf(one.rows, "ada");
+  assert.equal(page.as_of, warm.as_of, "the label it read before the commit");
+  assert.equal(page.town.residents, warm.town.residents + 1, "the town's count is the new index's");
+  assert.ok(page.town.latestArrivals.some((a) => a.handle === "eve"), "and so are the arrivals: today's roster reads as_of again after the doorstep's own, so today's page lists eve here");
+  const after = pageOf(await todayRows("ada", other), "ada");
+  assert.equal(relabelled(page, warm.as_of, after.as_of), JSON.stringify(after), "but for the label, the page today's reads compose after the commit");
+  const next = pageOf((await rowsOf(tis, "bex", {}, other)).rows, "bex");
+  assert.equal(kept().kept, 1, "a doorstep that starts after the commit takes the kept rows");
+  assert.ok(next.town.latestArrivals.some((a) => a.handle === "eve"));
+  assert.equal(JSON.stringify(next), JSON.stringify(pageOf(await todayRows("bex", other), "bex")), "and is today's page");
+});
+
+test("OVERLAP · no order among keeps: an older doorstep's keep lands after a newer one's and replaces it; the next doorstep reads afresh and is today's page", async () => {
+  tis.__forgetDoorstepTownWideForTest();
+  let newer = null;
+  // doorstep A's stamp read after its rows has answered (the old stamp). Before A hears it: an ingest commits, and doorstep B reads and keeps the new index's rows.
+  const a = await rowsOf(tis, "ada", { when: STAMP, nth: 2, after: async () => {
+    await crossTo("bulletin: posted while a doorstep was open", () => put("TOWN_BULLETIN/overlap.md", posting("overlap", "2026-09-02", "Posted while a doorstep was open.")));
+    await rowsOf(tis, "bex", {}, other);
+    newer = kept().stamp;
+  } });
+  const older = kept().stamp;
+  assert.ok(newer && older && older !== newer, "A's keep (the older stamp's rows, whole) replaced B's");
+  assert.ok(!a.rows.bulletin.some((r) => r.slug === "overlap"), "A's own rows are the old index's");
+  const was = kept();
+  const next = pageOf((await rowsOf(tis, "cyd", {}, other)).rows, "cyd");
+  assert.deepEqual({ read: kept().read, kept: kept().kept }, { read: was.read + 1, kept: was.kept }, "the next doorstep read the stamp itself, found the entry another stamp's, and read afresh: one read, nothing stale taken");
+  assert.ok(slugs(next).includes("overlap"), "the posting is on its page");
+  assert.equal(JSON.stringify(next), JSON.stringify(pageOf(await todayRows("cyd", other), "cyd")), "and the page is today's page");
+  assert.equal(kept().stamp, newer, "the entry is the newer stamp's again");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// the stamp's own text
+// ═══════════════════════════════════════════════════════════════════════════
+
+test("STAMP · the head row's sha, xmin and instant: the office's role reads all three, the text is the same across reads of an unchanged row (a freeze included), and a write at the same sha moves the xmin", async () => {
+  tis.__forgetDoorstepTownWideForTest();
+  await rowsOf(tis, "ada");
+  const one = kept().stamp;
+  assert.match(one, /^[0-9a-f]{40} \d+ \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}$/, "sha, xmin, the instant to the microsecond");
+  const head = (await reader.query("SELECT sha, xmin::text AS xmin FROM projection_heads WHERE repo = $1", [HEAD_KEY])).rows[0];   // as office_api: a system column takes the table's own grant
+  assert.ok(one.startsWith(`${head.sha} ${head.xmin} `), "the xmin in the stamp is the head row's");
+  tis.__forgetDoorstepTownWideForTest();
+  await rowsOf(tis, "bex", {}, other);
+  assert.equal(kept().stamp, one, "another doorstep, another connection, the same text");
+  const owner = await store.connect("world2_owner");
+  try { await owner.query("VACUUM (FREEZE) projection_heads"); } finally { await owner.end().catch(() => {}); }
+  const was = kept();
+  await rowsOf(tis, "ada");
+  assert.deepEqual(kept(), { read: was.read, kept: was.kept + 1, stamp: one }, "after a freeze of the row the text is still the same, and the kept rows are taken");
+  const asOf = await asOfNow();
+  await ingest(pen, { townRepo: town, sha: git("rev-parse", "HEAD").trim(), seed: true, reseed: true });
+  assert.equal(await asOfNow(), asOf, "a reseed at the same sha");
+  await rowsOf(tis, "ada");
+  const [sha, xmin] = kept().stamp.split(" ");
+  assert.equal(sha, head.sha, "the same sha");
+  assert.notEqual(xmin, head.xmin, "another transaction wrote the row: another xmin");
 });
 
 test("LIMIT · a failed town-wide read is not kept, and the next doorstep reads afresh", async () => {

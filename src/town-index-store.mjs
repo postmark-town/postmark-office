@@ -1005,8 +1005,8 @@ export async function doorstep(q, handle, _asOf, opts = {}) {
 // 27 September 2026 (POS-277): "let's aim to have essentially everything snapshotted per settlement/clearing, and only live compute the delta
 // between settlement snapshots."
 //
-// THE STAMP IS THE INGEST'S HEAD ROW (`projection_heads['town-index']`: the sha and the instant of the transaction that wrote it), read in
-// the doorstep's own transaction. Why it is sound for these rows, and `town_meta.as_of` alone is not:
+// THE STAMP IS THE INGEST'S HEAD ROW (`projection_heads['town-index']`: its sha, the instant of the transaction that wrote it and that row
+// version's xmin, § THE STAMP'S THREE PARTS below), read in the doorstep's own transaction. Why it is sound for these rows, and `town_meta.as_of` alone is not:
 //   · they come from five tables (town_bulletin, town_ledger, town_letters, town_threads, town_residents). By grant only `law_ingester` may
 //     INSERT or DELETE there, and nobody may UPDATE (world2/schema/033_town_index.sql; the office's own role, `office_api`, reads only);
 //   · the one code path that writes them is world2/tools/town-index-ingest.mjs § ingest: ONE transaction, which either returns before writing
@@ -1021,23 +1021,41 @@ export async function doorstep(q, handle, _asOf, opts = {}) {
 // NO HEAD ROW, NOTHING KEPT. A store whose rows were written around the ingest (a test's fixture town) has no stamp, and every doorstep reads
 // everything, as before.
 //
+// THE STAMP'S THREE PARTS: the head row's sha, its instant and its `xmin` (the transaction that wrote that row version; a system column, read
+// with the table's own SELECT grant). The instant is `now()` at the ingest's BEGIN, taken before its advisory lock, so two ingests at one sha
+// that began in the same microsecond would share sha and instant; they cannot share an xmin. The text is the same across reads of an unchanged
+// row, a VACUUM FREEZE of it included (the column shows the row version's own xmin either way; the test holds both).
+//
 // ONE TRANSACTION IS NOT ONE SNAPSHOT. The pen's `BEGIN READ ONLY` is READ COMMITTED: each statement sees what was committed when it ran, so
-// an ingest can commit between two statements of one doorstep (it always could). So the rows are kept only when the stamp read AFTER them
-// equals the stamp read BEFORE them: a kept set is then exactly its stamp's rows, never part of one index and part of the next. A doorstep
-// that takes kept rows gets the town as of the stamp it read itself; its own rows are read after, as they always were.
+// an ingest can commit between two statements of one doorstep (it always could). Two rules follow, and both read the stamp a second time:
+//   · KEEPING: the rows are kept only when the stamp read AFTER them equals the stamp read BEFORE them. A kept set is then exactly its stamp's
+//     rows, never part of one index and part of the next.
+//   · TAKING: a doorstep takes the kept rows only when (a) its stamp is the kept one, (b) the `as_of` it read for its own label is the index's
+//     `as_of` in that same stamp statement, so no ingest landed between the two, and (c) the stamp read again AFTER its own rows is still that
+//     stamp. Its page is then one index's, label, arrivals, town and resident alike. Without (c) an ingest landing after the stamp read gave a
+//     page today's reads cannot compose (the resident's new delivery count beside the town's old one: today reads the resident's count BEFORE
+//     the town's). When (c) fails the doorstep reads everything, as below, under the stamp it has just read.
 //
 // ONE ENTRY, PER MODULE INSTANCE (each read worker keeps its own): a moved stamp reads afresh and replaces it. The rows are handed out frozen,
 // to the doorstep that read them and to every doorstep after.
+//
+// NO ORDER AMONG KEEPS. Nothing here says which of two stamps is the newer, so a doorstep that began under an older index and finishes late
+// can replace a newer entry with its own (older, whole) rows. That costs the next doorstep one read afresh and can never serve a stale page:
+// taking needs the doorstep's OWN stamp to equal the entry's, and a doorstep that reads the newer stamp does not take an older entry.
 /** projection_heads.repo for the town index: world2/tools/town-index-ingest.mjs § HEAD_KEY (the test holds the two equal). */
 export const TOWN_INDEX_HEAD = "town-index";
-const TOWN_INDEX_STAMP_SQL = `SELECT sha, to_char(ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at FROM projection_heads WHERE repo = $1`;
-/** The index's write stamp (the head row's sha and instant, to the microsecond), or null when the store has no head row. */
+// one statement, so one snapshot: the head row's three parts and the index's `as_of` beside them; always one row (no head row: its parts are null)
+const TOWN_INDEX_STAMP_SQL = `SELECT (SELECT value FROM town_meta WHERE key = 'as_of') AS as_of, h.sha, h.xmin::text AS xmin,
+       to_char(h.ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at
+  FROM (SELECT 1) AS one LEFT JOIN projection_heads h ON h.repo = $1`;
+/** `{ stamp, asOf }`: the index's write stamp (the head row's sha, xmin and instant; null when the store has no head row) and the `as_of` that stands beside it. */
 async function townIndexStamp(q) {
   const r = (await q.query(TOWN_INDEX_STAMP_SQL, [TOWN_INDEX_HEAD])).rows[0];
-  return r ? `${r.sha} ${r.at}` : null;
+  return { stamp: r?.sha == null ? null : `${r.sha} ${r.xmin} ${r.at}`, asOf: r?.as_of ?? null };
 }
+const NO_STAMP = Object.freeze({ stamp: null, asOf: null });
 let townWideKeep = true;   // false only through the test seam: every doorstep reads everything, as before POS-1523
-let townWideKept = null;   // { stamp, asOf, rows: { bulletin, pulse, psa, town } }
+let townWideKept = null;   // { stamp, rows: { bulletin, pulse, psa, town } }
 const townWideCounts = { read: 0, kept: 0 };
 /** Tests and the campaign's bench only: switch the kept rows off (every doorstep reads the town-wide rows, as before) or back on. What is kept stays. */
 export function __setDoorstepTownWideKeepForTest(on) { townWideKeep = on !== false; }
@@ -1059,14 +1077,13 @@ export async function doorstepRows(q, handle, opts = {}) {
   const asOf = await townIndexAsOf(q);
   const offset = Math.max(wholeNumber(conversationsOffset) || 0, 0);
   const one = (sql, params = []) => count(q, sql, params);
-  // THE TOWN-WIDE ROWS, KEPT (POS-1523; § THE TOWN-WIDE ROWS OF A DOORSTEP above): the index's write stamp, read in this doorstep's own transaction.
-  // The same stamp as the kept rows': this resident's own rows are read and the kept town-wide rows are taken. Any other stamp, or none: the
-  // literal below reads everything, as it always did.
-  const stamp = townWideKeep ? await townIndexStamp(q) : null;
-  const held = stamp !== null && townWideKept?.stamp === stamp && townWideKept.asOf === asOf ? townWideKept.rows : null;
+  // THE TOWN-WIDE ROWS, KEPT (POS-1523; § THE TOWN-WIDE ROWS OF A DOORSTEP above, TAKING): the index's write stamp, read in this doorstep's own
+  // transaction. The kept rows' stamp, under the `as_of` this doorstep read: the resident's own rows are read, the stamp is read again, and if
+  // it has not moved the kept town-wide rows are taken. Anything else: the literal below reads everything, as it always did.
+  let at = townWideKeep ? await townIndexStamp(q) : NO_STAMP;
+  const held = at.stamp !== null && townWideKept?.stamp === at.stamp && at.asOf === asOf ? townWideKept.rows : null;
   if (held) {
-    townWideCounts.kept += 1;
-    return {
+    const own = {
       asOf,
       arrivals: await rosterRows(q, asOf),
       awaiting: await mailAwaitingRows(q, handle, { offset, standing }),
@@ -1078,8 +1095,10 @@ export async function doorstepRows(q, handle, opts = {}) {
         received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
         sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
       },
-      ...held,   // bulletin, pulse, psa, town
     };
+    const after = await townIndexStamp(q);
+    if (after.stamp === at.stamp) { townWideCounts.kept += 1; return { ...own, ...held }; }   // bulletin, pulse, psa, town
+    at = after;   // an ingest landed while this doorstep read its own rows: nothing of them is used, and the page is read whole under the new stamp
   }
   const rows = {
     asOf,
@@ -1103,9 +1122,9 @@ export async function doorstepRows(q, handle, opts = {}) {
     },
   };
   // kept only when the stamp read again AFTER the rows is the stamp read before them: the rows are then that stamp's, whole (a failed read threw above)
-  if (stamp !== null && (await townIndexStamp(q)) === stamp) {
+  if (at.stamp !== null && (await townIndexStamp(q)).stamp === at.stamp) {
     const { bulletin, pulse, psa, town } = rows;
-    townWideKept = { stamp, asOf, rows: deepFreeze({ bulletin, pulse, psa, town }) };
+    townWideKept = { stamp: at.stamp, rows: deepFreeze({ bulletin, pulse, psa, town }) };
   }
   if (townWideKeep) townWideCounts.read += 1;
   return rows;
