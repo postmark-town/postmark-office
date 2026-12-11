@@ -5528,7 +5528,9 @@ export async function leaveMarkViaOffice(worldClone, payload = {}, key = null, o
 // `stake` is the inline stake's door, injectable for world-stake.mjs § `deps`'s reason (postmark#4772): the bounce
 // that stranded mari's idea was the town lock, which only linux's flock can hold, so a falsifier stands in for that one
 // collaborator and drives everything else for real. Default: the real stake door. No payload can set it either.
-async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, stake = null } = {}) {
+// `operator` IS THE REPAIR DOOR'S, AND ONLY ITS AMEND PASSES IT (POS-1025/b; mark-repair.mjs § repairMarkAtOffice): the
+// mark's own author and household, judged by every guard below as their own amend; no payload can set it.
+async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, stake = null, operator = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   // ── MARKS MADE INTO A HOLDER (LOGOS v2, lane O2; 16:02 items 1–2) ─────────
