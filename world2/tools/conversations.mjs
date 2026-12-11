@@ -75,7 +75,7 @@ export { roomsOf, roomsOfInSteps }; // the record's rooms, for every reader of t
 
 export const VENDOR = Object.freeze({
   voices: { repo: "postmark-town/postmark-office", path: "src/voices.mjs",
-            blob: "db3b0dacae1419b92adfc6f2a050bb8b1ee8fb83", at: "8b8cb42f56d09127e5020e31f1f85b63bd081041" }, // POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1132: voices.mjs carries stood_with and the speaker line; the vendored threadOf is unchanged (the equality tests hold). POS-1152: the start-place mark rides the same functions
+            blob: "a5d36bbc6e3b418a080b1ca17c2435dfe33fcda0", at: "3cf8e24210164c65774b28f2a0a152b35896ba6d" }, // POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1232: voices.mjs hands the opt-in room voice page (roomLines) to findConversation; the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). POS-1185: voices.mjs names a say's room before its act is penned and its rooms are src/rooms.mjs's (imported by both, not vendored); the vendored clusterVoices is unchanged, and threadOf and rootPlaceOf take the room's own name in both copies (the equality tests hold)
   journal: { repo: "postmark-town/postmark-office", path: "src/world-journal.mjs",
              blob: "70c5a1f8ee751062678c696aee40975fcf969cd7", at: "207cdaa52314ffc4ab16109c10dddbead1c92bdd" },
 });
