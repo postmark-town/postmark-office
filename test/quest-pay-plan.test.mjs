@@ -31,7 +31,7 @@ import { OFFICE_ROOT } from "./fixture-paths.mjs";
 delete process.env.OFFICE_KEEP;
 delete process.env.INVOCATION_ID;
 const { planQuestPays, renderPlan, parseQuestPlan, planDiffers, planDigest, isMarkedLetter, commentItems, letterItems, recipientOf, housesFrom, deliveredLetters, fetchComments, townEngine, main, QUEST_SOURCES,
-  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, paidHouseOf } =
+  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, paidHouseOf, receiptMessage } =
   await import("../tools/quest-pay-plan.mjs");
 
 const Q = "read-v2-feedback";
@@ -785,4 +785,70 @@ test("POS-1398 · one house in one plan is paid once whichever spelling its resi
   const rows = planQuestPays({ items: hearthItems([E("window-one", "kai", "2026-11-20"), E("window-two", "kai-bot", "2026-11-21")], { source: HSOURCE }),
     quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-12-06", sameHouse: paidHouseOf(registry) });
   assert.deepEqual(rows.map((r) => [r.ref, r.owed, r.why]), [["hearth:window-one", true, "owed"], ["hearth:window-two", false, "duplicate: the household's hearth:window-one is the one paid"]]);
+});
+
+// ── POS-1518: THE JOIN OF POS-1265 (week 50, --accept-author) AND POS-1398 / POS-1309 (week 52, sameHouse, landStampedTold) ──
+// Week 52 carries POS-1398's house comparison and POS-1309's told landing; week 50 carries POS-1265's acceptance and its receipt.
+// The restoration joins them in planQuestPays and in main's apply. One pass, through the pass's own main, where all three meet:
+// kai's entry is already paid under the house's older key (POS-1398), the lantern's entry is owed only by an accepted correction
+// (POS-1265), and the landing commit is the receipt (POS-1265: "names the entry, the correcting sha and that it was accepted by flag").
+// Red on week 52's side alone (`accepted` is no parameter), on week 50's alone (kai owed twice: no sameHouse), and on the inline
+// receipt (no acceptance in the landed message).
+test("POS-1518 · one pass, both weeks: an older key's payment holds the house (POS-1398), an accepted correction is owed and its landed receipt names the acceptance (POS-1265)", async () => {
+  const dir = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    const g = (args, at, who = ["t", "t@t"]) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
+      { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at, GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+    // a third household (ivy's, keyed by her account), and its entry, merged naming no resident, then corrected to ivy by a later commit
+    writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 }, ivy: { login: "ivy-gh", id: 5151 } }));
+    writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ households: { ...WINDOW_ROLL.households,
+      "the-candle-house": { name: "The Candle House", accounts: [{ login: "ivy-gh", id: 5151 }], residents: ["ivy"] } } }));
+    g(["add", "."], "2026-12-02T14:00:00Z"); g(["commit", "-q", "-m", "the roll: the candle house"], "2026-12-02T14:00:00Z");
+    const H = "PROJECTS/household-hearths/candle";
+    mkdirSync(join(dir, H), { recursive: true });
+    writeFileSync(join(dir, H, "hearth.html"), "<hearth-house></hearth-house>\n");
+    writeFileSync(join(dir, H, "hearth.md"), "---\nauthor: candle-folk\n---\nA candle.\n");
+    g(["add", "."], "2026-12-02T15:00:00Z"); g(["commit", "-q", "-m", "candle: a Hearth (#5210)"], "2026-12-02T15:00:00Z");
+    writeFileSync(join(dir, H, "hearth.md"), "---\nauthor: ivy\n---\nA candle.\n");
+    g(["add", "."], "2026-12-03T15:00:00Z"); g(["commit", "-q", "-m", "candle: its author is ivy"], "2026-12-03T15:00:00Z", ["Wright", "wright@example.invalid"]);
+    const correction = g(["rev-parse", "HEAD"], "2026-12-03T15:00:00Z");
+    const minted = [];
+    const spawn = (town, argv) => {
+      if (argv.includes("--quest-mint")) {
+        const at = (k) => argv[argv.indexOf(k) + 1];
+        minted.push(at("--household"));
+        writeFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), readFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "utf8")
+          + `- ${at("--date")} · MINT → ${at("--quest-mint")} · 10 · for: quest:${at("--quest")}/${at("--household")} · by: the-town\n`);
+      }
+      return { status: 0, stdout: "", stderr: "" }; // the mint as above; the town's verify, green
+    };
+    const was = process.env.TOWN_PINS_DIR;
+    process.env.TOWN_PINS_DIR = pinTown(dir);
+    try {
+      const pass = async (extra) => { const out = []; const code = await main(["--town", dir, "--quest", HQ, "--date", "2026-12-06", "--accept-author", "hearth:candle", ...extra],
+        { spawn, log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} }); return { code, text: out.join("\n") }; };
+      const plan = await pass([]);
+      assert.equal(plan.code, 0, plan.text);
+      // POS-1398: kai's 22 November payment under gh:316808893 holds the house now keyed hh:the-window-household
+      assert.deepEqual(sectionOf(plan.text, "ALREADY PAID").map((l) => l.split(" · ").slice(0, 3).join(" · ")), ["  hearth:the-window-household · kai · hh:the-window-household"],
+        "the house already paid under its older key is not owed again");
+      // POS-1265: the corrected entry is owed by its accepted author, and the plan shows the acceptance
+      const owed = parseQuestPlan(plan.text).owed.map((r) => [r.ref, r.handle, r.household]);
+      assert.deepEqual(owed, [["hearth:the-lantern-house", "wren", "hh:the-lantern-house"], ["hearth:candle", "ivy", "gh:5151"]],
+        "the lantern house as before, and the candle entry owed only by its accepted correction; kai's house is owed nothing");
+      assert.ok(plan.text.includes(`ACCEPTED by --accept-author: the author line reads "ivy" since commit ${correction}`), plan.text);
+      const digest = plan.text.match(/^digest: (sha256:[0-9a-f]+)$/m)?.[1];
+      assert.ok(digest, "the plan prints its digest");
+      const keyPath = join(tempDir("quest-pos1518-key-"), "unused-key.pem");
+      writeFileSync(keyPath, "not a key: the stubbed mint never reads it\n");
+      const applied = await pass(["--apply", "--key", keyPath, "--expect", digest]);
+      assert.equal(applied.code, 0, applied.text);
+      assert.deepEqual(minted, ["hh:the-lantern-house", "gh:5151"], "exactly the two owed mints, and never kai's house");
+      const receipt = g(["log", "-1", "--format=%B"], "2026-12-06T12:00:00Z");
+      assert.match(receipt, /^mint: the reviewed quest pass \(POS-632\), 2 line\(s\) for quest:hearth-entry/, receipt);
+      assert.ok(receipt.includes(`quest:hearth-entry/gh:5151 → ivy · 10 (hearth:candle, ivy) · author accepted by --accept-author hearth:candle: corrected in ${correction}`),
+        `POS-1265: the landed receipt "names the entry, the correcting sha and that it was accepted by flag": ${receipt}`);
+      assert.match(receipt, /^quest:hearth-entry\/hh:the-lantern-house → wren · 10 \(hearth:the-lantern-house, wren\)$/m, "an unaccepted row's receipt line is as week 52 wrote it");
+    } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

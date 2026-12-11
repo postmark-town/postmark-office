@@ -242,7 +242,7 @@ export function housesFromRoll(households, { keyOf, hasRoom, date }) {
  * paidHouseOf; `paid` is keyed by it): "already paid" and "the household's other
  * entry in this plan" are each a question about the house, not the spelling.
  */
-export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), sameHouse = (k) => k }) {
+export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), sameHouse = (k) => k, accepted = new Set() }) {
   const rows = [];
   const held = new Map(); // household -> the ref that holds it in this plan, across both sources (Q1)
   // An item with no day (a Hearth entry whose merge was not read) sorts first, so the order stays total.
@@ -293,7 +293,7 @@ export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new
     try { line = lineOf({ date, handle, quest, household: house.household }); }
     catch (e) { nothing(`refused: ${String(e?.message ?? e).split(/\r?\n/)[0]}`, at); continue; }
     held.set(one, d.ref);
-    rows.push({ ...base, ...at, n: terms.amount, why: "owed", owed: true, line });
+    rows.push({ ...base, ...at, n: terms.amount, why: "owed", owed: true, line, ...(accept ? { accepted: d.later } : {}) });
   }
   return rows;
 }
@@ -691,7 +691,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
       ? housesFromRoll(got.households, { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date })
       : housesFrom(got.bindings, { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date });
     const items = hearth ? hearthItems(got.entries, { source }) : [...commentItems(got.comments, { discussion }), ...letterItems(got.letters, { source })];
-    const rows = planQuestPays({ items, quest, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date, rejected });
+    const rows = planQuestPays({ items, quest, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date, rejected, accepted });
     const digest = planDigest(rows);
     const text = printed(renderPlan(rows, { date, quest }));
     log(text.trimEnd());
@@ -715,7 +715,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     }
     const verified = spawn(town, verifyArgv(town));
     if (verified.status !== 0) return { error: `quest-pay-plan: the town's stamp-verify is red after the quest lines — ${firstLine(verified)}. The whole apply is put back, nothing written.` };
-    const message = `mint: the reviewed quest pass (POS-632), ${owed.length} line(s) for quest:${quest}\n\n${owed.map((r) => `quest:${quest}/${r.household} → ${r.handle} · ${r.n} (${r.ref}, ${r.author})`).join("\n")}`;
+    const message = receiptMessage(owed, { quest });
     // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
     const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
     if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). Put back, nothing written.` };
