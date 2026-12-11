@@ -236,8 +236,8 @@ test("A6: every everyonePlaced caller that can hold a roll passes one — the do
                      // POS-269: readPresence hands the projection-only read the roll…
                      /return projectedPresence\(\{[^}]*roll[^}]*\}\)/s,
                      // …and that read hands it to positionsAt beside the projection.
-                     // POS-1523 adds `nearby` after the placement (a read that keeps only the rows near a point).
-                     /positionsAt\(null, atMs, w, vesselFromProjection\(departures\),\s*\{ world, where: whereMod, frames, stored: null, roll, projected: departures, placed(, nearby)? \}\)/s])
+                     // POS-1523: `nearby` rides last (a read that keeps only the rows near a point).
+                     /positionsAt\(null, atMs, w, vesselFromProjection\(departures\),\s*\{ world, where: whereMod, frames, stored: null, roll, projected: departures, placed, nearby \}\)/s])
     assert.match(dp, hop, "a roll accepted at one hop and dropped at the next is worse than none");
 
   // The server gives BOTH doors the same reader.

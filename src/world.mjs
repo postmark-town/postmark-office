@@ -932,7 +932,9 @@ async function projectedPresenceRows(atMs) {
     return rows.filter((r) => want.has(r.handle));
   };
   // POS-1523: a recorded walk updates the held grid for who moved; a new fold, a change in who rides and anything else builds it whole
-  const epoch = positionProjection.epoch;
+  // The epoch is the SNAPSHOT's, never a second read of the projection's: a walk recorded while the snapshot is on its way back is in the
+  // second and not in these rows, and a grid stamped with it would be updated from the wrong epoch and keep that walker in their old cell.
+  const epoch = snap.epoch;
   const base = `${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
   const grid = await _grid.at({ base, epoch, changed: (from) => positionProjection.changedSince(from, epoch), rowsFor, frames, atMs });
   return { grid, rowsFor };

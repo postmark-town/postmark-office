@@ -143,7 +143,7 @@ export function createRig({ town, store, clock, state, delta, mods, placementOpt
       const want = new Set(handles);
       return rows.filter((r) => want.has(r.handle));
     };
-    const epoch = projection.epoch;
+    const epoch = snap.epoch;   // the snapshot's own, as world.mjs reads it: never the projection's a second time
     const base = `fold-${idOf(state.world)}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
     return keeper.at({ base, epoch, changed: (from) => projection.changedSince(from, epoch), rowsFor, frames, atMs });
   };

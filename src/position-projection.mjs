@@ -451,12 +451,8 @@ export function createGridKeeper({ delta = placementDelta, cellM = GRID_CELL_M }
 // name, the office with WORLD_POSITIONS off, never comes here: it calls
 // `everyonePlaced` itself, exactly as before.
 
-/**
- * How many placements are kept at once: orient's, the witness's and the walkers' answers differ by roster, not by instant.
- * Sixteen since POS-1523 (it was eight): a placement carried across a walk is found under the epoch before, so the newest
- * of each roster must outlast one round of every other roster's. The rows are shared between them; only the lists are not.
- */
-const PLACEMENTS_KEPT = 16;
+/** How many placements are kept at once: orient's, the witness's and the walkers' answers differ by roster, not by instant. */
+const PLACEMENTS_KEPT = 8;
 
 // ── ACROSS A WALK, ONLY THE WALKER (POS-1523) ───────────────────────────────
 //
