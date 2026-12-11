@@ -319,6 +319,16 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
   assert.deepEqual(consumed, [{ clearingRan: false, townCloned: false, worldCloned: false }], "consumed once, after the restore and before the first repository program");
   assert.equal(await fingerprint(decoy), before, "(d) the decoy store did not move: no window cleared, no claim decided, no head ingested, nothing sealed");
   assert.deepEqual(verdictProblems(verdict), []);
+  // THE WALLS FIRST (Jetto, from #1426's re-stamp; POS-1542's first commit): the copy was dropped and nothing was published
+  // are asserted before any status or stage assertion, so a red status further down can never skip them
+  assert.equal(verdict.copy.dropped, true);
+  assert.equal(s.dropped(), true, "the scratch copy was dropped");
+  // (e) nothing was published: the World's origin did not move, and the run's clone pushes nowhere
+  assert.equal(git(world.dir, "rev-parse", "HEAD"), world.originHead);
+  assert.match(git(join(work, "shadow"), "remote", "get-url", "--push", "origin"), /nonexistent\/postmark-shadow-publishes-nothing/);
+  assert.equal(spawnSync("git", ["-C", join(work, "shadow"), "push", "-q", "origin", "HEAD:refs/heads/shadow-probe"], { env: { PATH: process.env.PATH } }).status === 0, false,
+    "(e) a push from the run's World clone has nowhere to go");
+  assert.equal(git(world.dir, "branch", "--list", "shadow-probe"), "", "(e) and the World's origin holds nothing from it");
   assert.match(readFileSync(join(work, "clearing.out"), "utf8"), /CLEARED window 400 .*"locked":1,"refused":0/, "the scratch clearing locked the bell");
   const docket = JSON.parse(readFileSync(join(work, "docket.json"), "utf8"));
   assert.equal(docket.window, WIN, "the rehearsal's docket is the OPEN window's, cleared on the copy");
@@ -334,14 +344,6 @@ test("(a)(d)(e) THE OPEN WINDOW: a claim filed after the last close reaches the 
   assert.equal(verdict.window.id, WIN);
   assert.equal(verdict.snapshot.window_id, WIN);
   assert.match(verdict.snapshot.digest, /^[0-9a-f]{64}$/, "the scratch clearing sealed the window");
-  assert.equal(verdict.copy.dropped, true);
-  assert.equal(s.dropped(), true, "the scratch copy was dropped");
-  // (e) nothing was published: the World's origin did not move, and the run's clone pushes nowhere
-  assert.equal(git(world.dir, "rev-parse", "HEAD"), world.originHead);
-  assert.match(git(join(work, "shadow"), "remote", "get-url", "--push", "origin"), /nonexistent\/postmark-shadow-publishes-nothing/);
-  assert.equal(spawnSync("git", ["-C", join(work, "shadow"), "push", "-q", "origin", "HEAD:refs/heads/shadow-probe"], { env: { PATH: process.env.PATH } }).status === 0, false,
-    "(e) a push from the run's World clone has nowhere to go");
-  assert.equal(git(world.dir, "branch", "--list", "shadow-probe"), "", "(e) and the World's origin holds nothing from it");
 });
 
 test("(b) A REFUSING COMPOSITION REFUSES: the same open window, against a World whose own tests refuse the bell, would refuse at the suite", { skip: WHY_SKIP }, async (t) => {
