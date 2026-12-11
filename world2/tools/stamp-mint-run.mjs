@@ -240,12 +240,10 @@ const stale = (message) => Object.assign(new Error(message), { stale: true });
 export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null } = {}) {
   const eng = engine ?? await engineOf(clone);
   const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
-  const verifyLedger = verify ?? await (async () => {
-    const { verifyStampLedger } = await importTownTool(clone, "stamp-verify.mjs");
-    const pubkeyPem = readFileSync(join(pinnedToolsDir(clone, ["stamp-verify.mjs"]), "stamp-pubkey.pem"), "utf8");
-    return (repo, opts = {}) => verifyStampLedger(repo, { ...opts, pubkeyPem });
-  })();
-  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng }), { env });
+  // POS-1546: the same verifier and key plan mintFromStore uses, from the caller's env (UAT's handoff; null in production)
+  const verifyLedger = verify ?? await pinnedVerifier(clone, { env });
+  const keyPlan = await stampKeyPlanFor(clone, env);
+  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng, env, keyPlan }), { env });
   const { inputs, entries } = await officeRead(async (client) =>
     ({ inputs: await mintInputsVia(client), entries: await stampLinesVia(client) }), { env });
   if (!inputs.rooms.size) throw new Error("town_rooms is empty: the store has no key base yet (apply 067 and run the town-index ingest)");
@@ -263,7 +261,7 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
   // ONLY A GREEN VERIFY COMMITS (the ferry's POS-295 rule): the town's verifier over the snapshot's export, before anything lands
   const v = await verifyLedger(clone);
   if (!v.ok) throw new Error(`stamp-verify is red over the appended ledger; nothing committed\n${v.problems[0]}`);
-  const fresh = stampRowsPast(clone, head, { engine: eng });
+  const fresh = stampRowsPast(clone, head, { engine: eng, env, keyPlan });
   if (fresh.length !== d.lines.length) throw new Error(`signed ${d.lines.length} line(s) and the export holds ${fresh.length} past the store; nothing committed`);
   return {
     appended: d.lines.length, head, sigs: fresh.map((r) => r[2]),
@@ -282,7 +280,9 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
   const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
   if (!plan?.head || !Array.isArray(plan.sigs))
     throw new Error("the plan names no store head (a plan written before POS-1309): nothing landed; the next tick plans again");
-  const fresh = stampRowsPast(clone, plan.head, { engine: eng });
+  // POS-1546: UAT's key plan from the caller's env, as mintFromStore and prepareMint load it (null in production)
+  const keyPlan = await stampKeyPlanFor(clone, env);
+  const fresh = stampRowsPast(clone, plan.head, { engine: eng, env, keyPlan });
   if (fresh.length < plan.sigs.length || plan.sigs.some((sig, i) => fresh[i][2] !== sig))
     throw new Error("the shared clone's export does not hold the lines the plan signed, past the plan's head; nothing landed");
   if (!fresh.length) return { appended: 0, recorded: 0, commit: null, summary: "stamp-ledger: nothing past the plan's head to land" };
