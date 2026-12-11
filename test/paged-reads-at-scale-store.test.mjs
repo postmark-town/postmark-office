@@ -105,6 +105,31 @@ for (const [label, n] of [["Starforge's scale", 40], ["10×", 400]]) {
   });
 }
 
+// ── town { read: "posts" } and { read: "quest" } · town-posts.mjs § postsAtOffice, on the store, as the agent's doors call it ──────
+// ESTIMATED: 300 bug posts at Starforge's scale (the class that grows most: every report the town's hands advance), 3,000 at 10×; and
+// the quest class's posts, 17 (the registry's offered quests, MEASURED) and 170. Rows in the posts table's shape, as the earpiece
+// test above writes its event; each with a body of a report's length. `read: "quest"` is read_posts with class "quest".
+for (const [cls, scales] of [["bug", [["Starforge's scale", 300], ["10×", 3000]]], ["quest", [["Starforge's scale", 17], ["10×", 170]]]]) {
+  for (const [label, n] of scales) {
+    test(`town { read: "${cls === "quest" ? "quest" : "posts"}" } (class ${cls}) at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its pages ends complete`, { skip }, async (t) => {
+      const { postsAtOffice } = await import("../src/town-posts.mjs");
+      await asOwner("DELETE FROM posts WHERE class = $1", [cls]);
+      await asOwner(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+        SELECT 'a-resident-with-a-long-handle-' || lpad((i % 400)::text, 4, '0') || '/the-' || $1 || '-number-' || lpad(i::text, 5, '0'), $1,
+          'The ' || i || 'th ' || $1 || ': the map forgets the terrace steps when the fog comes in', repeat('it broke when the fog came in over the terrace steps. ', 10),
+          'a-resident-with-a-long-handle-' || lpad((i % 400)::text, 4, '0'), 'hh:house-' || (i % 40), NULL, NULL, NULL, NULL, NULL,
+          CASE WHEN $1 = 'bug' THEN 'confirmed' ELSE 'open' END, CASE WHEN $1 = 'quest' THEN jsonb_build_object('quest', 'the-quest-' || i) ELSE '{}'::jsonb END, 0, i, i
+        FROM generate_series(1, $2::int) AS i`, [cls, n]);
+      const read = (asked) => postsAtOffice({ class: cls, ...asked }, { env: ENV });
+      const first = await read({});
+      t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total}`);
+      assert.equal(first.total, n);
+      const { sizes } = await walk(`town posts (${cls})`, read, (p) => p.posts, (p) => p.id);
+      t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+    });
+  }
+}
+
 // ── household { read: "refusals" } · refusal-log.mjs § readOwnRefusals, on the store ───────────────────────────────────────────
 // ESTIMATED: 150 refused acts kept for one house over the 90 days kept at Starforge's scale, 1,500 at 10×, each with a defect and a
 // hint of the length the doors write. Rows are refused_acts rows in the shape noteRefusal writes (refusal-log.test.mjs records them).

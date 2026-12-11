@@ -285,10 +285,11 @@ const COVERAGE = {
   "household marks": HOUSE, "household refusals": STORE, "household posts": "household-posts.test.mjs",
   // the five that were on Darko's Call, paged in step since his ruling (2026-12-10, POS-1524/a)
   "household quests": HERE, "town quests": HERE, "town calendar": HERE, "town event": HERE, "town ideas": HERE, "world leave-mark": HERE,
+  // older suites that now hold the read at Starforge's scale and at 10×, each beside the read's own tests
+  "household stances": "household-read-page.test.mjs", "household stakes": "pos1100-house-stakes-doors.test.mjs",
+  "town posts": STORE, "town quest": STORE, "town marks": "wld-12-global-marks-read.test.mjs", "town discover": "town-discovery.test.mjs",
 };
 const PENDING = new Set([
-  "household stances", "household stakes",
-  "town discover", "town marks", "town posts", "town quest",
   "world say", "world declare-stance-on",
 ]);
 
