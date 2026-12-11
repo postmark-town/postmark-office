@@ -133,7 +133,7 @@
 #    box-config drift surface at zero.
 #
 # Env (unit): SITE_REFRESH_ROOT, SITE_WEBROOT, SITE_REMOTE, TOWN_REMOTE,
-#             WORLD_REMOTE, POSTMARK_API, SITE_REFRESH_REPORT,
+#             WORLD_REMOTE, WORLD_PACKAGE, POSTMARK_API, SITE_REFRESH_REPORT,
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional).
 # Cwd: irrelevant — every path is absolute.
@@ -256,6 +256,11 @@ WEBROOT="${SITE_WEBROOT:-/var/www/postmark-town-site}"
 SITE_REMOTE="${SITE_REMOTE:-https://github.com/postmark-town/postmark-site.git}"
 TOWN_REMOTE="${TOWN_REMOTE:-https://github.com/postmark-town/postmark.git}"
 WORLD_REMOTE="${WORLD_REMOTE:-https://github.com/postmark-town/postmark-world.git}"
+# Where npm installs the world package from: an npm spec without its #sha. Prod's is GitHub's shorthand, which
+# npm fetches as a codeload tarball, so no git setting redirects it (CORE-165, 2026-11-28). A box whose WORLD_REMOTE
+# is another repo sets this to the same repo (UAT: git+file:///srv/uat-stubs/postmark-world.git), or the pin it
+# resolves there names a commit GitHub doesn't have and the install refuses (CORE-205).
+WORLD_PACKAGE="${WORLD_PACKAGE:-github:postmark-town/postmark-world}"
 # The office's box door, never the public URL (Darko 2026-10-13): through
 # nginx every read of a pass spent the box's own keyless bucket, and a day of
 # refreshes drew 17,531 429s. 127.0.0.1:4390 is the office's second listener,
@@ -748,11 +753,11 @@ build_once() {
     # install runs, as before) unless that record names exactly `want`. The verify below reads the same files.
     if [ -n "$want" ] && { [ "$want" != "$have" ] || [ "$decision" = "advance" ]; }; then
       if [ "$want" = "$have" ] && [ -f "$SELF_DIR/site-refresh-relock.mjs" ] \
-        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want"; then
+        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want" --spec "$WORLD_PACKAGE"; then
         say "world: node_modules already carries $(echo "$want" | cut -c1-8); re-locked without an install"
       else
         say "world: node_modules carries ${have:-nothing}, this build wants $(echo "$want" | cut -c1-8) — installing"
-        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@github:postmark-town/postmark-world#$want" ) \
+        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@$WORLD_PACKAGE#$want" ) \
           || die "the world this build decided on would not install"
       fi
     fi

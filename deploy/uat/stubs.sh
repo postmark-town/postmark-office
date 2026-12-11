@@ -29,12 +29,18 @@ S=/srv/uat-stubs
 
 seed() { # <name> <github url> <ref>
   local name="$1" url="$2" ref="$3" bare="$S/$1.git"
-  if [ -d "$bare" ]; then uat_say "$name: stub exists, left as it is"; return; fi
+  # The stub's HEAD names main, on a new stub and on one that exists. A plain `git init --bare` names master, which
+  # the stub never has, and then `git ls-remote <stub>` lists no HEAD and npm's git fetch crashes ("Cannot read
+  # properties of undefined (reading 'sha')"), so the site refresh's WORLD_PACKAGE install fails (CORE-205, 2026-11-30:
+  # town-rig's stubs, both HEAD -> master). Idempotent, so a re-run repairs a box seeded before this line.
+  head_main() { sudo -u uat git -C "$bare" symbolic-ref HEAD refs/heads/main; }
+  if [ -d "$bare" ]; then head_main; uat_say "$name: stub exists, left as it is (HEAD names main)"; return; fi
   uat_say "$name: seeding a bare stub from $url at $ref"
   sudo -u uat git init -q --bare "$bare"
   sudo -u uat git -C "$bare" fetch -q --tags "$url" "+refs/heads/*:refs/heads/*"
+  head_main
   sudo -u uat git -C "$bare" rev-parse -q --verify "$ref^{commit}" >/dev/null || uat_die "$name: $ref is not in $url"
-  # the stub's default branch stays main; the ref is what the clone below checks out
+  # the ref is what the clone below checks out
 }
 
 seed postmark https://github.com/postmark-town/postmark.git "$TOWN_REF"

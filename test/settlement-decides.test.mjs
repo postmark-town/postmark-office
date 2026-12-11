@@ -48,16 +48,16 @@ let n = 0;
 const uuid = () => `d0000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
 
 /** A standing mark on open ground (it walks `market`: commons), locked at an earlier window. */
-async function mark(c, slug, ownerHandle, household, x, data = {}) {
-  const id = uuid(), at = { x, y: 9000 }, geometry = JSON.stringify({ at, extent: EXT });
+async function mark(c, slug, ownerHandle, household, x, data = {}, { kind = "sited", ext = EXT } = {}) {
+  const id = uuid(), at = { x, y: 9000 }, geometry = JSON.stringify({ at, extent: ext });
   await c.query(
     `INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
-     VALUES ($1, $2, 'sited', $3, $4, 'locked', now(), $5, $6, $7::box, 1, $8, $9)`,
-    [id, WIN - 1, ownerHandle, household, `${slug}, as it stood.`, geometry, box(at, EXT), JSON.stringify({ by: ownerHandle, date: "2026-10-01", ...data }), slug]);
+     VALUES ($1, $2, $10, $3, $4, 'locked', now(), $5, $6, $7::box, 1, $8, $9)`,
+    [id, WIN - 1, ownerHandle, household, `${slug}, as it stood.`, geometry, box(at, ext), JSON.stringify({ by: ownerHandle, date: "2026-10-01", ...data }), slug, kind]);
   await c.query(
     `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
-     VALUES ($1, $2, 'sited', $3, $4, $5, $6, $7::box, 'standing', $8, $9)`,
-    [id, slug, ownerHandle, household, `${slug}, as it stood.`, geometry, box(at, EXT), WIN - 1, JSON.stringify({ by: ownerHandle, date: "2026-10-01", ...data })]);
+     VALUES ($1, $2, $10, $3, $4, $5, $6, $7::box, 'standing', $8, $9)`,
+    [id, slug, ownerHandle, household, `${slug}, as it stood.`, geometry, box(at, ext), WIN - 1, JSON.stringify({ by: ownerHandle, date: "2026-10-01", ...data }), kind]);
   return id;
 }
 
@@ -78,7 +78,8 @@ async function seed({ escrow = true } = {}) {
     await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sable', 'sable', 204, '2026-08-01'), ('rei', 'rei', 205, '2026-08-01')");
     await mark(c, "sable/the-lamp", "sable", "hh:rabbit", 9000);          // commons, nothing behind it: taken
     await mark(c, "sable/the-cup", "sable", "hh:rabbit", 9100);           // commons, one stamp behind it: kept
-    await mark(c, "rei/the-garage", "rei", "hh:rabbit", 9200);            // registered home: never a candidate
+    await mark(c, "rei/rabbit-parcel", "rei", "hh:rabbit", 9200, {}, { kind: "parcel", ext: { w: 25, h: 25 } });   // rabbit's own ground (never registered)
+    await mark(c, "rei/the-garage", "rei", "hh:rabbit", 9200);            // registered home, standing on its own ground: a candidate now, and the walk keeps it
     await mark(c, "sable/the-bench", "sable", "hh:rabbit", 9300);         // a stale row: never swept ("skip")
     await mark(c, "sable/the-cone", "sable", "hh:rabbit", 9400, { held_by: "rei" });   // held: published, unplaced
     await mark(c, "rei/the-shed", "rei", "hh:rabbit", 9500);              // its owner let it go
@@ -271,6 +272,131 @@ test("4 · THE REGISTRY, AS THE SWEEP KEPT ITS FILE: a new publication is admitt
     "the new publications are admitted at the end, at the class their ground walks (open ground: commons)");
   assert.deepEqual(receipt.registry.hand_offs, ["sable/the-cone"], "the cone moved hands only: not a publication");
   assert.equal(after.find(([s]) => s === "sable/the-cone")[1], "commons");
+});
+
+// ── POS-1293: THE DECISION STEP COUNTS HOME ROWS, AS THE WORLD'S VERDICT DOES ─────────────────────────────────────────
+//
+// Wright, 2026-11-30: "the decision step considers home rows as the World's verdict does, so a visitor's take-and-drop of a
+// resident's thing between snapshots is not missed." The World's candidate list is commons AND home (unpublish-verdict.mjs §
+// CANDIDATE_CLASSES, WLD-51 G2) and the walk decides; the caller used to hand the verdict only `commons` rows. And a hand-off
+// between two UNHELD snapshots (the take and the set-down both fell between them) is recognised only through the owner that
+// changed (mark-kind.mjs § holdOnlyChange), so its landing is a drop all the same and takes the class its place walks.
+//
+// The inputs, stated. rabbit's own ground is the parcel `rei/rabbit-parcel` (x 9187.5..9212.5); open ground is anywhere else on
+// y 9000. Every row is registered in the classes below; `owned_by` is printed only when the owner is not the maker (LOGOS
+// classes.md § a thing's owner), so a visitor-borrowed thing has none and an OWNERSHIP TRANSITION prints one.
+//   kite       registered home · unheld · no owned_by · open ground (x 9800) · backing 0      → walks market: TAKEN
+//   drop       registered home · snapshot 1: unheld, off the parcel on open ground (9850: it walks market), no owned_by, backing 1
+//                              · snapshot 2: unheld, owned_by rei, set down at 9900 (open ground, same walked tier), backing 1
+//                              → holdOnlyChange is true on the owner alone (both endpoints unheld), the registry still says home:
+//                                BACKED so kept, and its class follows the verdict: home → commons. (Where the tier moves with
+//                                the place, the rest of the record differs and it is an ordinary republish, which reclasses.)
+//   ground     registered home · snapshot 1 at 9195 · snapshot 2: owned_by rei, at 9203 (still rabbit's ground), backing 1
+//                              → a hand-off whose landing walks home: stays home
+//   borrowed   registered home · snapshot 1 at 9190 · snapshot 2: held_by rei (a take alone), backing 1 → held: stays home
+const HOME = [["sable/the-kite", 9800], ["sable/the-drop", 9850], ["sable/the-ground", 9195], ["sable/the-borrowed", 9190]];
+
+async function seedHomeRows() {
+  await seed();
+  await owner(async (c) => {
+    let { rows: [{ top }] } = await c.query("SELECT coalesce(max(ord), -1) AS top FROM settlement_publications");
+    for (const [slug, x] of HOME) {
+      await mark(c, slug, "sable", "hh:rabbit", x);
+      await c.query("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, 'home', false, $2, 0)", [slug, Number(++top)]);
+      if (slug !== "sable/the-kite")
+        await c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'rei', 'hh:rabbit', 'hh:rabbit', 1, 1)`, [TOWN_SHA, slug]);
+    }
+  });
+}
+
+test("6 · POS-1293 · A HOME ROW NOW WALKING THE COMMONS AT ZERO BACKING IS TAKEN, and one standing on its owner's ground is not", { skip }, async () => {
+  await seedHomeRows();
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  const m = await marksBy();
+  assert.equal(m["sable/the-kite"], "settlement-unpublish", "a home row on open ground at ✦0: the walk decides, and it walks market");
+  for (const kept of ["rei/the-garage", "sable/the-drop", "sable/the-ground", "sable/the-borrowed"]) assert.equal(m[kept], "standing", `${kept}: on its owner's ground, or backed`);
+  assert.deepEqual((await receiptOf()).unpublished, ["sable/the-kite", "sable/the-lamp"], "the home row joins the commons row the rule always took");
+  assert.ok(!(await live()).some(([s]) => s === "sable/the-kite"), "its registry row is closed");
+  assert.ok(!(await sealedSlugs()).includes("sable/the-kite"));
+});
+
+test("7 · POS-1293 · A TAKE-AND-DROP BETWEEN TWO UNHELD SNAPSHOTS: the backed drop off its owner's ground follows the verdict (home → commons, place kept); the drop on owner's ground and the borrowed thing stay home", { skip }, async () => {
+  await seedHomeRows();
+  assert.equal(clear().code, 0);   // window WIN seals snapshot 1: every row unheld, none yet owned by a visitor
+  const before = await live();
+  await owner(async (c) => {
+    await c.query(
+      `INSERT INTO windows (id, opens_at, closes_at, status) SELECT $1, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = $2
+       ON CONFLICT (id) DO NOTHING`, [WIN + 1, WIN]);
+    const refile = async (slug, x, data) => {
+      const at = { x, y: 9000 };
+      const { rows: [prior] } = await c.query("SELECT id FROM marks WHERE slug = $1", [slug]);
+      await c.query(
+        `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
+         VALUES ($1, 'sited', 'sable', 'hh:rabbit', 'pending', $2, $3, $4::box, 1, $5, $6, $7)`,
+        [WIN + 1, `${slug}, as it stood.`, JSON.stringify({ slug, at, extent: EXT }), box(at, EXT), JSON.stringify({ by: "sable", date: "2026-10-01", ...data }), slug, prior.id]);
+    };
+    await refile("sable/the-drop", 9900, { owned_by: "rei" });       // taken, given and set down off the parcel: an ownership transition
+    await refile("sable/the-ground", 9203, { owned_by: "rei" });     // the same, set down on rabbit's own ground
+    await refile("sable/the-borrowed", 9190, { held_by: "rei" });    // a take alone: held, ownership untouched
+  });
+  const r = clear(WIN + 1);
+  assert.equal(r.code, 0, r.out);
+  const receipt = await receiptOf(WIN + 1);
+  assert.deepEqual(receipt.registry.hand_offs, ["sable/the-borrowed", "sable/the-drop", "sable/the-ground"], "all three are hand-offs, not publications");
+  assert.deepEqual(receipt.registry.reclassed, [{ slug: "sable/the-drop", from: "home", to: "commons" }], "only the drop that landed on the commons changes class");
+  assert.deepEqual(receipt.registry.admitted, []);
+  const after = await live();
+  const classOf = (rows, slug) => rows.find(([s]) => s === slug)?.[1];
+  assert.equal(classOf(after, "sable/the-drop"), "commons", "the registry follows the verdict for the landed drop");
+  assert.equal(classOf(after, "sable/the-ground"), "home", "a drop on its owner's ground stays free: home");
+  assert.equal(classOf(after, "sable/the-borrowed"), "home", "a held thing's class is left alone");
+  assert.equal(after.find(([s]) => s === "sable/the-drop")[2], before.find(([s]) => s === "sable/the-drop")[2], "the reclass keeps its place in the order");
+  const m = await marksBy();
+  for (const slug of ["sable/the-drop", "sable/the-ground", "sable/the-borrowed"]) assert.equal(m[slug], "standing", `${slug}: published, backed: nothing is removed by classing`);
+  assert.ok((await sealedSlugs(WIN + 1)).includes("sable/the-drop"), "and the seal still holds it");
+});
+
+// ── POS-1293 (fix): A THING IS JUDGED ON ITS CURRENT OWNER'S GROUND, ACROSS HOUSEHOLDS ───────────────────────────────────
+//
+// The World's fold judges a thing owned apart from its maker on its OWNER's ground (marks-fold.mjs: `_cred = credHh(ownedBy(mk) ??
+// household)`; "the owner, not the maker, is whose ground a thing is judged on", LOGOS classes.md). The store keeps `marks.owner` and
+// `household` as the MAKER's (authorship, the amendment's authority) and the recorded owner in `data.owned_by`. The same-household
+// fixtures above (sable and rei are both rabbit's) cannot tell the two apart: this one gives the owner a different house.
+//   sable (house rabbit) made three things and gave each to ono (house otter); all three are registered `home`, unheld, backing 0:
+//   gift        standing on ONO's parcel (x 10000) → owner's own ground: home, KEPT. (Judged on the maker it walked market: taken.)
+//   loan        standing off any parcel (x 10200)   → the same pinned verdict as any ground that is not the owner's: market, TAKEN.
+//   misplaced   standing on SABLE's parcel (x 9208) → the MAKER's ground is not the owner's: market, TAKEN. (Judged on the maker: home, kept.)
+const CROSS = [["sable/the-gift", 10000], ["sable/the-loan", 10200], ["sable/the-misplaced", 9208]];
+
+async function seedCross() {
+  await seed();
+  await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('otter', 1, 'Otter', ARRAY['ono'], '2026-08-01', 'ono', '[]')`);
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('ono', 'ono', 206, '2026-08-01')");
+    await mark(c, "ono/otter-parcel", "ono", "hh:otter", 10000, {}, { kind: "parcel", ext: { w: 25, h: 25 } });   // otter's own ground
+    let { rows: [{ top }] } = await c.query("SELECT coalesce(max(ord), -1) AS top FROM settlement_publications");
+    for (const [slug, x] of CROSS) {
+      await mark(c, slug, "sable", "hh:rabbit", x, { owned_by: "ono" });
+      await c.query("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, 'home', false, $2, 0)", [slug, Number(++top)]);
+    }
+  });
+}
+
+test("8 · POS-1293 · THE OWNER'S OWN GROUND, ACROSS HOUSEHOLDS: a thing given to another house and standing on that house's parcel at ✦0 is kept; off the owner's ground (the maker's included) the same verdict takes it; the maker stays the maker", { skip }, async () => {
+  await seedCross();
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  const m = await marksBy();
+  assert.equal(m["sable/the-gift"], "standing", "on its owner's own ground at zero backing: home, never taken");
+  assert.equal(m["sable/the-loan"], "settlement-unpublish", "off every parcel: the walk says market for its owner, and the verdict takes it");
+  assert.equal(m["sable/the-misplaced"], "settlement-unpublish", "on the MAKER's parcel, not the owner's: market for its owner");
+  const rows = await read("SELECT slug, owner, household, data->>'tier' AS tier, data->>'owned_by' AS owned_by FROM marks WHERE slug = ANY($1) ORDER BY slug", [CROSS.map(([s]) => s)]);
+  const gift = rows.find((x) => x.slug === "sable/the-gift");
+  assert.deepEqual([gift.owner, gift.household, gift.owned_by, gift.tier], ["sable", "hh:rabbit", "ono", "home"], "authorship and the maker's household are untouched; only the standing reads the owner");
+  assert.deepEqual((await receiptOf()).unpublished.filter((s) => s.startsWith("sable/the-")).sort(), ["sable/the-lamp", "sable/the-loan", "sable/the-misplaced"]);
+  assert.ok((await live()).some(([s]) => s === "sable/the-gift") && !(await live()).some(([s]) => s === "sable/the-loan"));
 });
 
 // ── the cutover's seed (publications-seed.mjs) ──────────────────────────────

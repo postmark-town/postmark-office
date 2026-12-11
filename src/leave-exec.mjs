@@ -31,6 +31,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
+import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
 import { amendmentLossAnswer, lossOf, recordTextOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, on this lane's answers too
 import { ensureDraftCheckout } from "./world-branches.mjs";
 import { importWorldToolAtHead, isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule

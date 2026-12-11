@@ -671,6 +671,35 @@ test("TEXT PIN (weak): every UAT unit's uat.conf points W2_TOWN_URL and W2_WORLD
   }
 });
 
+// CORE-205, 2026-11-30: town-rig's stubs were made by a plain `git init --bare`, so HEAD named master, a branch the stub
+// never has. `git ls-remote <stub>` then lists no HEAD, npm's git fetch crashes ("Cannot read properties of undefined
+// (reading 'sha')"), and the site refresh's WORLD_PACKAGE install failed. EXECUTED: a bare repo made the old way lists no
+// HEAD (the control: the bug, reproduced), and the command stubs.sh runs makes it list main's tip. TEXT PIN: seed runs
+// that command on a new stub AND on an existing one (a box seeded before the fix is repaired by a re-run).
+const HAS_GIT = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
+test("stubs.sh: a stub's HEAD names main, so ls-remote lists HEAD and npm can fetch from it (CORE-205)", { skip: HAS_GIT ? false : "needs git on PATH" }, () => {
+  const sh = read("stubs.sh");
+  const m = /^\s*head_main\(\) \{ sudo -u uat (git -C "\$bare" symbolic-ref HEAD refs\/heads\/main); \}$/m.exec(sh);
+  assert.ok(m, "stubs.sh defines head_main as the symbolic-ref of HEAD to main");
+  const seed = /^seed\(\) \{[\s\S]*?^\}$/m.exec(sh)?.[0] ?? "";
+  assert.match(seed, /if \[ -d "\$bare" \]; then head_main;/, "an existing stub gets HEAD -> main too");
+  assert.match(seed, /fetch -q --tags[^\n]*\n\s*head_main\n/, "a new stub gets HEAD -> main after its fetch");
+  const g = (cwd, ...a) => spawnSync("git", a, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" } });
+  const src = join(SCRATCH, "stub-src"), bare = join(SCRATCH, "stub.git");
+  assert.equal(g(SCRATCH, "-c", "init.defaultBranch=main", "init", "-q", src).status, 0);
+  writeFileSync(join(src, "a.txt"), "a\n");
+  assert.equal(g(src, "add", "a.txt").status, 0);
+  assert.equal(g(src, "commit", "-qm", "a").status, 0);
+  assert.equal(g(SCRATCH, "-c", "init.defaultBranch=master", "init", "-q", "--bare", bare).status, 0);
+  assert.equal(g(bare, "fetch", "-q", src, "+refs/heads/*:refs/heads/*").status, 0);
+  assert.equal(g(SCRATCH, "ls-remote", bare, "HEAD").stdout.trim(), "", "control: the old way, ls-remote lists no HEAD");
+  const cmd = m[1].split(" ");   // git -C "$bare" <the rest>: the rest runs here, in the bare repo
+  assert.deepEqual(cmd.slice(0, 3), ["git", "-C", '"$bare"']);
+  assert.equal(g(SCRATCH, "-C", bare, ...cmd.slice(3)).status, 0, `ran stubs.sh's own: ${m[1]}`);
+  const tip = g(src, "rev-parse", "HEAD").stdout.trim();
+  assert.match(g(SCRATCH, "ls-remote", bare, "HEAD").stdout, new RegExp(`^${tip}\\s+HEAD$`, "m"), "ls-remote lists HEAD at main's tip");
+});
+
 test("TEXT PIN (weak): stubs.sh points all four ingest checkouts at their stubs, guards them, and reads every remote as uat", () => {
   const sh = read("stubs.sh");
   for (const [c, s] of [["town", "postmark"], ["town-index", "postmark"], ["world", "postmark-world"], ["world-blessed", "postmark-world"]]) {
@@ -682,14 +711,23 @@ test("TEXT PIN (weak): stubs.sh points all four ingest checkouts at their stubs,
   assert.match(sh, /r="\$\(sudo -u uat git -C "\$p" remote -v\)" \|\| uat_die/, "an unreadable remote list is a refusal, not a pass");
 });
 
-test("TEXT PIN (weak): the site refresh bakes UAT's town: stubs.sh repoints and guards its town checkout; only its unit gets TOWN_REMOTE", () => {
+test("TEXT PIN (weak): the site refresh bakes UAT's town and world: stubs.sh repoints and guards its town checkout; only its unit gets TOWN_REMOTE, WORLD_REMOTE and WORLD_PACKAGE", () => {
   const sh = read("stubs.sh"), units = read("units.sh");
   assert.ok(sh.includes("\nSITE_TOWN=/srv/postmark-site-refresh/town\n"));
   assert.ok(sh.includes('\nrepoint "$SITE_TOWN" postmark\n'), "the site's town checkout points at the town stub");
   assert.ok(sh.includes('"$INGEST/world-blessed" "$SITE_TOWN"; do'), "the last guard reads the site's town checkout");
-  assert.ok(units.includes('if [ "$u" = postmark-site-refresh.service ]; then echo "Environment=TOWN_REMOTE=/srv/uat-stubs/postmark.git"; fi'),
-    "TOWN_REMOTE goes to the site refresh alone");
-  assert.ok(!/WORLD_REMOTE=/.test(units), "WORLD_REMOTE is not set, quoted or not: the site's npm world install has no override, and a stub pin would not install");
+  // the site refresh's own block, and the only lines in units.sh that name these three (CORE-205: the world pin is
+  // resolved against WORLD_REMOTE and installed from WORLD_PACKAGE, so the two must name the same repo)
+  const block = /\n {8}if \[ "\$u" = postmark-site-refresh\.service \]; then\n([\s\S]*?)\n {8}fi\n/.exec(units);
+  assert.ok(block, "units.sh has the site refresh's own block");
+  assert.deepEqual(block[1].split("\n").map((l) => l.trim()), [
+    'echo "Environment=TOWN_REMOTE=/srv/uat-stubs/postmark.git"',
+    'echo "Environment=WORLD_REMOTE=/srv/uat-stubs/postmark-world.git"',
+    'echo "Environment=WORLD_PACKAGE=git+file:///srv/uat-stubs/postmark-world.git"',
+  ], "the site refresh's town and world both read UAT's stubs, the world pin and its install from the same one");
+  const outside = units.replace(block[0], "\n");
+  assert.ok(!/TOWN_REMOTE|WORLD_REMOTE|WORLD_PACKAGE/.test(outside.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n")),
+    "no other unit gets them, quoted or not");
   // the arm that lets the guard skip a site checkout not cloned yet: without it a fresh box (stubs.sh before the first
   // site refresh) refuses "cannot read its remotes" (Truey on #1271, finding A: dropping it stayed green)
   assert.ok(sh.includes('case "$p" in "$INGEST"/*|"$SITE_TOWN") [ -d "$p/.git" ] || continue ;; esac'), "the guard skips a site checkout not cloned yet");
