@@ -36,6 +36,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DOORSTEP_SEGMENTS, INDEX_SEGMENTS, SEGMENT_META, BUNDLE_LAW, PSA_SLUG } from "../src/queries.mjs";
 import { storeIndexPooled, doorstep as storeDoorstep, __resetRosterForTest } from "../src/town-index-store.mjs";
 import { doorstepBundle } from "../src/doorstep-bundle.mjs";
+import { readAllPages } from "../src/page-rows.mjs"; // POS-732: the outcomes segment, held whole for the site, against its read's every page
 import { LADDER_NOTE } from "../src/paper-fresh.mjs";
 import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs"; // POS-732: the awaiting view's page budget
 import { appendTownJournal } from "../src/town-journal.mjs";
@@ -198,10 +199,23 @@ test("THE BUNDLE: every segment carries the DOMAIN of the read its `serves` name
     const [, readName] = seg.serves.split(".");
     const domain = ACT_SHADOW_READS.includes(readName) && asked && !asked.error
       ? asked[readName] : asked;
+    // HELD WHOLE FOR THE SITE (POS-732, Rivet's corrected Settled, 2026-12-11): `outcomes` is the one segment that is not its read's
+    // page. The read pages at the household door; the segment stays whole, because the site's household dashboard reads it whole
+    // (postmark-site src/lib/household-dashboard/fold.mjs). So it is held equal to its read walked over EVERY page, the pager's own
+    // fields set aside on both sides.
+    if (HELD_WHOLE_FOR_SITE.includes(name)) {
+      const whole = await readAllPages((page) => ask(seg.serves, { ...seg.args, ...page }), "events");
+      const strip = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !PAGER_FIELDS.includes(k)));
+      assert.ok(!("next_offset" in seg) && !("limit" in seg), `segment "${name}" carries a pager, so it is no longer whole`);
+      assert.deepEqual(strip(answerOf(seg)), strip(whole), `segment "${name}" is not its read's every page`);
+      continue;
+    }
     assert.deepEqual(answerOf(seg), domain,
       `segment "${name}" drifted from the DOMAIN of ${seg.serves} — the bundle is restating a read instead of carrying it`);
   }
 });
+const HELD_WHOLE_FOR_SITE = ["outcomes"];
+const PAGER_FIELDS = ["total", "shown", "limit", "offset", "complete", "next_offset", "more_note"];
 
 test("THE FLIP, ON THE RE-STRUNG LAW: DOMAIN drift in a SHADOW read's segment is still caught", async () => {
   // The guard on the 2026-08-31 law change: the assertion moved from the

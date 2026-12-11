@@ -244,10 +244,13 @@ async function doorstepBundleOf(handle, ctx = {}) {
   // put the whole segment on every morning page twice, which is the one tax
   // this page's golden exists to refuse — and it goes when the w41 train ships.
   try {
-    const { doorstepRulings, outcomesPage } = await import("./claim-effects.mjs");
-    // POS-732: the read's own first page (claim-effects.mjs § outcomesPage): a window that fits one page is the segment as it was
+    const { doorstepRulings } = await import("./claim-effects.mjs");
+    // POS-732 (Rivet's corrected Settled, 2026-12-11): this segment stays WHOLE, the one segment not held to its read's page, because
+    // the site's household dashboard reads it whole (postmark-site src/lib/household-dashboard/fold.mjs: the timeline from
+    // `outcomes.events`, no `next_offset` followed). household { read: "outcomes" } pages at the household door (claim-effects.mjs §
+    // outcomesPage); THE BUNDLE's test names this segment as the one held whole for the site.
     d.outcomes = { serves: "household.outcomes", args: { handle },
-      ...(await segSpan("rulings", async () => outcomesPage(await doorstepRulings(handle, { key, nowMs })))) };
+      ...(await segSpan("rulings", () => doorstepRulings(handle, { key, nowMs }))) };
   } catch (e) {
     d.outcomes = { serves: "household.outcomes", args: { handle },
       unavailable: `the crossings' outcomes for your things could not be read (${plainReason(e, "record", "the doorstep's outcomes")})`,
