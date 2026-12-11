@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -35,6 +35,8 @@ import { REGISTRY_PATH, PINS_PATH, serializeRegistry, serializePins } from "../s
 import { FROM_KEY } from "../src/arrival-source.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const testingTemplate = readFileSync(join(ROOT, "deploy", "uat", "env", "office.env.template"), "utf8");
+const testingSiteBase = /^POSTMARK_SITE_BASE=(.*)$/m.exec(testingTemplate)?.[1];
 let tmp, clone, ghServer, GH_PORT, child, BASE, IX;
 let ghIdentity = { id: 999, login: "keeminlee" };
 
@@ -86,6 +88,7 @@ before(async () => {
       TOWN_CLONE: clone, TOWN_PUSH: "", TOWN_LOCK: join(tmp, "town.lock"),
       BOT_NAME: "Postmark Pen", BOT_EMAIL: "pen@test.invalid",
       PUBLIC_BASE: `http://127.0.0.1:${port}`,
+      POSTMARK_SITE_BASE: testingSiteBase,
       POSTMARK_OAUTH_GITHUB_CLIENT_ID: "mock-gh-app",
       POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "mock-gh-secret",
       GITHUB_AUTH_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/authorize`,
@@ -432,6 +435,9 @@ test("POS-1237 · H1 a short temporary berth admits a different 36-character cho
   const text = await done.text();
   assert.equal(done.status, 200, text.slice(0, 500));
   assert.match(text, new RegExp(`<strong class="jf-wrap">${LONG36}</strong> as its first resident`), "the success copy names the admitted resident, in a run that wraps at the phone frame");
+  const link = `https://uat.postmark.town/residents/${LONG36}/`;
+  assert.ok(text.includes(`href="${link}">${link}</a>`), "the done link uses the Testing Site and the chosen handle");
+  assert.match(text, /the public site rebuilds/, "the rebuild note accompanies the link");
   assert.ok(existsSync(join(clone, "WHITE_PAGES", LONG36, "ADDRESS.md")), "the chosen resident's address is written");
   assert.equal(existsSync(join(clone, "WHITE_PAGES", "fh-short")), false, "the berth's slug is not admitted as a resident");
   assert.match(readFileSync(join(clone, "WHITE_PAGES", LONG36, "ADDRESS.md"), "utf8"), new RegExp(`handle: ${LONG36}`));
