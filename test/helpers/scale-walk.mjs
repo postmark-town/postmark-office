@@ -59,6 +59,41 @@ export function atScale(name, starforge, make, rowsOf, idOf, { skip, todo, view 
   }
 }
 
+/**
+ * A CURSOR READ'S WALK (the feed, discover, the room, the stance inboxes): no total by construction, so the walk follows `next(page)`,
+ * the cursor the page hands back (null when it says none), and holds each page within budget, its rows each seen once, the walk
+ * ending `complete`, and every row the fixture holds reached.
+ */
+export async function walkCursor(name, read, rowsOf, idOf, next, { expect }) {
+  const seen = [];
+  const sizes = [];
+  let page = await read(null);
+  for (let n = 0; ; n++) {
+    assert.ok(n < 100_000, `${name}: the walk ended`);
+    const bytes = textBytes(page);
+    sizes.push(bytes);
+    assert.ok(bytes <= PAGE_BYTES, `${name}: page ${n} is ${bytes} bytes, over the page budget of ${PAGE_BYTES}`);
+    seen.push(...rowsOf(page).map(idOf));
+    const cursor = next(page);
+    if (page.complete === true || cursor == null) { assert.equal(page.complete, true, `${name}: the walk's last page says complete`); break; }
+    page = await read(cursor);
+  }
+  assert.equal(new Set(seen).size, seen.length, `${name}: every row once`);
+  assert.equal(seen.length, expect, `${name}: the walk reached every row the fixture holds`);
+  return { seen, sizes };
+}
+
+/** atScale for a cursor read. */
+export function atScaleCursor(name, starforge, make, rowsOf, idOf, next, { skip, scales = [["Starforge's scale", starforge], ["10×", starforge * 10]] } = {}) {
+  for (const [label, n] of scales) {
+    test(`${name} at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its cursor ends complete`, { skip: skip || false }, async (t) => {
+      const read = await make(n);
+      const { sizes } = await walkCursor(name, read, rowsOf, idOf, next, { expect: n });
+      t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+    });
+  }
+}
+
 /** Invented text and handles of a realistic length, for every fixture. */
 export const body = (i, n = 140) => `A gold drawing left on the terrace steps, number ${i}: a plumb line from a scaffold, its bob pointing at a mark on the floor. `.repeat(6).slice(0, n);
 export const handle = (i) => `a-resident-with-a-long-handle-${String(i).padStart(4, "0")}`;

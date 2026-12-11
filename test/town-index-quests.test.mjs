@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged } from "./helpers/twin-golden.mjs";
 import { overlayRegistry, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import * as store from "../src/town-index-store.mjs";
@@ -203,7 +203,16 @@ test("household { read: stamps | quests | fund } answers through the store as it
   try {
     Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }); // the registry (POS-550)
     pen.__setPoolForTest(pool);
-    for (const a of asks) eq(`household ${JSON.stringify(a)}`, norm(await householdApex(a, KEY, CTX)));
+    for (const a of asks) {
+      const label = `household ${JSON.stringify(a)}`;
+      const got = norm(await householdApex(a, KEY, CTX));
+      // POS-732 (2026-12-10): fund's pots page, so its answer is the record's but for the paging envelope (twin-golden.mjs § unpaged)
+      if (a.read === "fund") {
+        const live = unpaged(label, steady(got));
+        assert.ok(live.found, `${label}: the live fund carries no paging envelope, so this strip is stale`);
+        assert.equal(live.out, unpaged(label, expectedFor(label)).out, label);
+      } else eq(label, got);
+    }
     // the store gone: a pool whose every connect fails
     pen.__setPoolForTest({ connect: async () => { throw new Error("ECONNREFUSED"); } });
     for (const a of asks) {

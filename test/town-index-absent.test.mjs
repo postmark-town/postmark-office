@@ -361,12 +361,12 @@ test("every index door answers as the unswitched office did: status, body and as
 
 test("every MCP index read answers as the unswitched office did", async (t) => {
   if (skip) return t.skip(skip);
-  // POS-732 (2026-12-10): the list reads it conformed, by tool and args; the bare bulletin (flat or through the town door) by its entries
+  // POS-732 (2026-12-10): the list reads it conformed, by tool and args; the bare bulletin by its entries. The town door is not
+  // served by this office (its record is `unknown tool "town"`), so no town ask carries a page to strip.
   const FLAT = new Set(["list_residents", "list_mail", "list_letters", "search_town", "list_commits", "list_regions"]);
-  const TOWN_LISTS = new Set(["residents", "letters", "search", "commits", "regions", "stamps"]);
   const pagedOf = (tool, args) => FLAT.has(tool) || (tool === "read_stamps" && !args.handle)
-    || (tool === "household" && (args.read === "fund" || args.read === "mail")) || (tool === "town" && TOWN_LISTS.has(args.read));
-  const bareBulletin = (tool, args) => (tool === "read_bulletin" && !args.slug && args.limit == null) || (tool === "town" && args.read === "bulletin" && !args.args);
+    || (tool === "household" && (args.read === "fund" || args.read === "mail"));
+  const bareBulletin = (tool, args) => tool === "read_bulletin" && !args.slug && args.limit == null;
   for (const [tool, args] of MCP) {
     const b = await mcp("absent", tool, args);
     same(`${tool} ${JSON.stringify(args)}`, `MCP ${tool} ${JSON.stringify(args)}`, b, null, { paged: pagedOf(tool, args), entriesOnly: bareBulletin(tool, args) });
