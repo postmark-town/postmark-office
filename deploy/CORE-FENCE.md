@@ -185,7 +185,7 @@ One caution: `uat.slice` yields to the meeps and its four cores aren't reserved 
 
 ## How this differs from the 23 November choice
 
-On 23 November Jetto gave the settlement shadow `Nice=19`, "deliberately without `CPUWeight` (it would change scheduling for every service)". He was right about the mechanism, and it holds here unchanged: § What else changes is that sentence spelled out. This option differs on purpose.
+On 23 November Jetto gave the settlement shadow `Nice=19`, in the record's words "deliberately without `CPUWeight` (it would change scheduling for every service)". That is right about the mechanism, and it holds here unchanged: § What else changes is that sentence spelled out. This option differs on purpose.
 
 - **There, the change would have been a side effect** of quieting one job. **Here it is the thing asked for:** residents' units and the background class are meant to be weighed against each other as groups.
 - **A weight on one unit speaks for one job.** Five units at 25 each, running at once, weigh 125 together, more than the Office. One slice at 25 weighs 25 however many of its jobs run. That is why it is a slice.
@@ -199,7 +199,7 @@ On 23 November Jetto gave the settlement shadow `Nice=19`, "deliberately without
 
 Everything above about systemd is from its documented behaviour (`systemd.slice`, `systemd.resource-control`, `systemd.unit`) and the kernel's cgroup v2 documentation. None of it was run: there is no systemd where this was written. For Jetto to check on the Testing site, then on the box:
 
-1. **Whether CPU control is already on.** `cat /sys/fs/cgroup/system.slice/cgroup.subtree_control`. If it lists `cpu` today, the units there are already scheduled as groups, § What else changes is already true, and the `Nice` lines haven't been counting between units. Wright found no unit with a CPU setting or a `Slice=` on 10 December, which says it should be off.
+1. **Whether CPU control is already on.** `cat /sys/fs/cgroup/system.slice/cgroup.subtree_control`. If it lists `cpu` today, the units there are already scheduled as groups, § What else changes is already true, and the `Nice` lines haven't been counting between units. Wright found no Postmark unit with a CPU setting or a `Slice=` on 10 December, which says it should be off; a setting on some other service could still have turned it on.
 2. **The placement.** `systemctl show -p ControlGroup` on a fenced unit while it runs reads `/system.slice/system-postmarkfence.slice/<unit>`, and `systemd-cgls` shows the slice beside `postmark-office.service`.
 3. **The siblings' weights.** `cpu.weight` reads 25 in the fence and 100 in `postmark-office.service`, `nginx.service` and Postgres's group. If prod's Postgres is the packaged `postgresql@16-main.service` (the Testing site's is), systemd puts a unit made from a template inside a slice of its own, `system-postgresql.slice`, and the fence's sibling is that slice. Check with `systemctl show -p ControlGroup postgresql@16-main.service`.
 4. **`Nice` still orders the fenced jobs.** `cat /sys/fs/cgroup/system.slice/system-postmarkfence.slice/cgroup.subtree_control` doesn't list `cpu`.
