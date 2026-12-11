@@ -73,7 +73,7 @@ import { roomOpen } from "../../src/hearing-window.mjs"; // CORE-97: the ONE roo
 
 export const VENDOR = Object.freeze({
   voices: { repo: "postmark-town/postmark-office", path: "src/voices.mjs",
-            blob: "db3b0dacae1419b92adfc6f2a050bb8b1ee8fb83", at: "8b8cb42f56d09127e5020e31f1f85b63bd081041" }, // POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1132: voices.mjs carries stood_with and the speaker line; the vendored threadOf is unchanged (the equality tests hold). POS-1152: the start-place mark rides the same functions
+            blob: "3043eaa9066c576a3e7c2c810bf2ba4f3dc05a25", at: "3a07233e0a45b5c159e875de78654a5ad49b4ed9" }, // POS-732: a hear's reply held under the page budget and its people lists capped (reply() and openConversationAt only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1132: voices.mjs carries stood_with and the speaker line; the vendored threadOf is unchanged (the equality tests hold). POS-1152: the start-place mark rides the same functions
   journal: { repo: "postmark-town/postmark-office", path: "src/world-journal.mjs",
              blob: "70c5a1f8ee751062678c696aee40975fcf969cd7", at: "207cdaa52314ffc4ab16109c10dddbead1c92bdd" },
 });
