@@ -140,12 +140,16 @@ test("the core fence as shipped: one weighted slice beside the Office, a slice-o
   assert.deepEqual(deploy.boxOnly.filter((u) => FENCED.includes(u)), ["postmark-office-dev.service"], "the dev office is the one fenced unit whose file is only on the box");
 });
 
-test("each fault, planted alone, is named, and it is the only finding", () => {
+test("each fault, planted alone, is named, and it is the only finding", (t) => {
   const real = readDeploy();
   const slice = "system-postmarkfence.slice";
   const dropinOf = (unit) => `${unit}-dropin-core-fence.conf`;
   const fenceLines = `[Service]\nSlice=${slice}\n`;
   const copy = () => ({ files: { ...real.files }, boxOnly: [...real.boxOnly] });
+
+  // The plantings are read against a clean fence. When deploy/ itself has a finding the first test is
+  // red and names it; this one stands aside, so that red is the only one to read.
+  if (fenceFindings(copy()).length) return t.skip("deploy/ has a finding of its own (the first test names it); the planted faults need a clean fence");
 
   /** Plant one fault in a fresh copy; the planting must change the reading, and the findings must be exactly the one expected. */
   const planted = (what, plant, expected) => {

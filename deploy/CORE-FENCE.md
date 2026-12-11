@@ -28,6 +28,7 @@ What the fence is entitled to when the cores are fully contended (arithmetic on 
 - **It is not a cap.** No `CPUQuota`, no `AllowedCPUs`. It reserves no core.
 - **It doesn't reach Postgres.** Postgres is outside the fence, and so is the work Postgres does for a fenced job: a fenced ingest's queries and a fenced backup's dump run in Postgres's processes at Postgres's weight.
 - **It doesn't reach the Office's work for a fenced job either.** The site refresh reads the Office several hundred times a pass (the campaign's map counts about 364), and the Office answers at its own weight.
+- **It doesn't quiet the jobs it leaves out.** The ferry, the keeping tick and the clearing still run at the Office's own weight.
 - **It doesn't order the fenced jobs against each other** beyond the `Nice` lines they already have. The settlement and the site refresh have none, so inside the fence they share thread for thread, as they do today.
 - **It doesn't touch memory or disk,** and it changes no schedule.
 
@@ -35,7 +36,7 @@ What the fence is entitled to when the cores are fully contended (arithmetic on 
 
 Say this plainly to whoever gives the go. For systemd to honour a weight on one child of `system.slice`, it turns the kernel's CPU control on for **all** of `system.slice`'s children. From the first start of a fenced unit:
 
-1. **Every service in `system.slice` is scheduled as its own group,** at weight 100 unless it says otherwise. If CPU control is off there today (§ Not verified, 1), all their threads are now weighed one against another, whatever unit they belong to.
+1. **Every service in `system.slice` is scheduled as its own group,** at weight 100 unless it says otherwise. Today, if CPU control is off there (§ Not verified, 1), all their threads are weighed one against another, whatever unit they belong to.
 2. **The Office, Postgres and nginx share a contended core by unit, not by thread count.** An Office with four busy threads and a Postgres with ten busy backends split it evenly, where today the ten would get more.
 3. **`Nice=` stops counting between units.** It still orders threads inside one unit. It still orders the fenced jobs against each other, because CPU control isn't turned on inside the fence (the backup at 15 gives way to the town index at 10, which gives way to the settlement at 0). But the earpiece and the clearing, both `Nice=5` and both outside the fence, no longer give way to the Office: each becomes a unit at 100 beside it. Both are short.
 4. **A niced job alone in the fence can take more against a busy Office than its `Nice=10` allows today,** up to the fence's share. The fence quiets the heavy jobs that have no `Nice` at all, and bounds the whole class. It is not stricter than `Nice` on a small job.
@@ -48,7 +49,7 @@ Each gets a drop-in with one setting, `Slice=`. Its own unit file is not edited,
 | Unit | `Nice` today | Its own limit | Note |
 |---|---|---|---|
 | `postmark-settlement.service` | none | none: it can't time out, only be late | twice a day. Its last step publishes the witness record under the town lock (below) |
-| `postmark-settlement-by-hand.service` | none | none | the same script, started by a person |
+| `postmark-settlement-by-hand.service` | none | none | the same script, started by a person, so an operator's rerun yields under load too |
 | `postmark-settlement-shadow.service` | 19, by a drop-in made on the box | none | parked since 8 December. The box's own drop-in stays; this one sits beside it |
 | `postmark-site-refresh.service` | none | 45 minutes | the heaviest regular job |
 | `postmark-town-index.service` | 10 | 600 s | every 15 minutes. Residents read the town through its tables |
@@ -85,7 +86,7 @@ Each gets a drop-in with one setting, `Slice=`. Its own unit file is not edited,
 
 - `postmark-harbor-watch.service`: a small watcher with no lock. A candidate for the fence.
 - **The hourly reports and the daily traffic archive** run from cron, inside `cron.service`. They can't be fenced by themselves without rewriting them. A `Slice=` drop-in on `cron.service` would fence all of cron, it needs a restart of cron, and it can't be tried on the Testing site, where cron is the whole machine's. Once the fence is on, `cron.service` is one unit at 100, like any other.
-- **Three timers on the box that `main` doesn't hold** (Wright's read of 10 December): the loop-lag keeper and the planned restart, which arrive with the week 50 train, and `starstory-sync`, which is another project's.
+- **Three timers on the box that `main` doesn't hold** (Wright's read of 10 December): the loop-lag keeper and the planned restart, which arrive with the week 50 train, and a third that isn't Postmark's.
 
 **Adding a unit later.** Decide in or out when it is written. In: one more drop-in, and its name in the test's list. If it works while holding the town lock or the candle's lock, it stays out.
 
@@ -200,7 +201,7 @@ Everything above about systemd is from its documented behaviour (`systemd.slice`
 
 1. **Whether CPU control is already on.** `cat /sys/fs/cgroup/system.slice/cgroup.subtree_control`. If it lists `cpu` today, the units there are already scheduled as groups, § What else changes is already true, and the `Nice` lines haven't been counting between units. Wright found no unit with a CPU setting or a `Slice=` on 10 December, which says it should be off.
 2. **The placement.** `systemctl show -p ControlGroup` on a fenced unit while it runs reads `/system.slice/system-postmarkfence.slice/<unit>`, and `systemd-cgls` shows the slice beside `postmark-office.service`.
-3. **The siblings' weights.** `cpu.weight` reads 25 in the fence and 100 in `postmark-office.service`, `nginx.service` and Postgres's group. On Ubuntu Postgres is `postgresql@16-main.service` inside `system-postgresql.slice`, so its sibling of the fence is that slice: check the name with `systemctl show -p ControlGroup postgresql@16-main.service`.
+3. **The siblings' weights.** `cpu.weight` reads 25 in the fence and 100 in `postmark-office.service`, `nginx.service` and Postgres's group. If prod's Postgres is the packaged `postgresql@16-main.service` (the Testing site's is), systemd puts a unit made from a template inside a slice of its own, `system-postgresql.slice`, and the fence's sibling is that slice. Check with `systemctl show -p ControlGroup postgresql@16-main.service`.
 4. **`Nice` still orders the fenced jobs.** `cat /sys/fs/cgroup/system.slice/system-postmarkfence.slice/cgroup.subtree_control` doesn't list `cpu`.
 5. **The weight bites.** The three-state trial above.
 6. **The off switch is immediate.** After `set-property`, `cpu.weight` in the fence reads 100.
