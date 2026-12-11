@@ -11,20 +11,18 @@
 //   · a decision saved for another window is not this window's: no digest (by the SQL, and by the helper's own window
 //     check when a reader hands back another window's row);
 //   · a missing or malformed digest is no digest, and statusOf makes such a verdict incomplete, never would-settle.
-// The runner's own wiring is driven whole by test/settlement-shadow-runner.test.mjs § (a), on Linux CI (on Windows its
-// sweep cannot run: the World's paths outgrow MAX_PATH in a git worktree). Here, beside it, one TEXT PIN (the weakest
-// instrument, labelled so): the docket stage takes the digest from savedDecisionDigest and from nowhere else.
+// THE RUNNER DOES NOT USE IT (POS-1518, the money-path review's finding 1, Wright's call): on this joined tree the
+// shadow's fold-input step cannot read the window's settlement (it looks for the seal the shadow never makes), so the
+// saved digest alone would let a run say would-settle without having folded the settlement. Until the runner is
+// pointed at the saved decision's printout, its docket reads the seal and a run here is incomplete; this helper and its
+// cases are kept, unwired, for that retargeting (POS-1542).
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { NO_STORE, startStore } from "./helpers/embedded-store.mjs";
 import { savedDecisionDigest } from "../src/settlement-shadow/runner.mjs";
 import { statusOf } from "../src/settlement-shadow/verdict.mjs";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HEX = (c) => c.repeat(64);
 let store, owner;
 before(async () => {
@@ -81,10 +79,3 @@ test("POS-1518 · a missing or malformed digest is no digest, and the verdict bu
   assert.equal(statusOf(stages, null, resources, copy, { window_id: 7, digest: null }, pins, window), "incomplete", "no digest: incomplete");
 });
 
-test("POS-1518 · TEXT PIN (weakest; the behaviour is § (a) of the runner's test, on CI): the docket stage takes the snapshot's digest from savedDecisionDigest", () => {
-  const src = readFileSync(join(ROOT, "src", "settlement-shadow", "runner.mjs"), "utf8");
-  const docket = src.slice(src.indexOf('await stage("docket"'), src.indexOf('await stage("fold-input"'));
-  assert.ok(docket.length > 0, "the docket stage was found");
-  assert.match(docket, /snapshot = \{ window_id: m\.window\.id, digest: await savedDecisionDigest\(/, "the digest is the saved decision's");
-  assert.doesNotMatch(docket, /world_snapshots/, "and not read from a seal the shadow never makes");
-});

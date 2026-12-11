@@ -19,7 +19,7 @@
 //   policy          the data policy (policy.mjs), then its readback
 //   open-window     exactly one open window, and it is the capture's; the law pin is set
 //   clear           world2/tools/clearing-job.mjs --window N --town-repo <town at its pin> --world-repo <World at its pin>
-//   docket          world2/tools/await-clearing.mjs --rehearse names N; N's SAVED decision's digest is read (savedDecisionDigest)
+//   docket          world2/tools/await-clearing.mjs --rehearse names N; the sealed snapshot of N is read
 //   fold-input      world2/tools/fold-input-cli.mjs, the box's own arguments
 //   writedown       src/store-writedown.mjs into the run's own World clone (it pushes nothing; its push URL is dead)
 //   sweep           the World's tools/settlement-sweep.mjs --stakes --json, local
@@ -99,7 +99,11 @@ export function unitMeter({ procCgroup = "/proc/self/cgroup", cgroupRoot = "/sys
   };
 }
 /**
- * THE DIGEST THIS VERDICT NAMES AS ITS SNAPSHOT: window N's SAVED decision's, from settlement_decisions (POS-1518; Rivet
+ * NOT WIRED IN (POS-1518, the money-path review's finding 1): the docket stage still reads the seal, because on this tree the
+ * fold-input step cannot read a window's settlement without one. Kept for POS-1542's retarget of the runner at the saved
+ * decision (Wright, on POS-1518: the shadow change comes out of the restoration; "incomplete" is true).
+ *
+ * THE DIGEST A VERDICT WOULD NAME AS ITS SNAPSHOT: window N's SAVED decision's, from settlement_decisions (POS-1518; Rivet
  * on POS-1518, 2026-12-11: "the shadow certifies this window's saved decision, with its digest read from
  * settlement_decisions"). Under POS-1025/d (Darko 2026-11-21, "Save first, then pay") the clearing saves its decision
  * and the settlement crossing seals it only after paying the returns, so a shadow, which never pays (POS-1462's brief),
@@ -314,7 +318,8 @@ export async function runShadow({
     try { d = JSON.parse(r.stdout.toString("utf8")); } catch { /* below */ }
     if (Number(d?.window) !== m.window.id) throw new StageStop("docket-wrong-window", { outcome: "refused" });
     await owner(async (c) => {
-      snapshot = { window_id: m.window.id, digest: await savedDecisionDigest((text, args) => c.query(text, args), m.window.id) };
+      const { rows: [s] } = await c.query("SELECT digest FROM world_snapshots WHERE window_id = $1 ORDER BY id DESC LIMIT 1", [m.window.id]);
+      snapshot = { window_id: m.window.id, digest: s?.digest && /^[0-9a-f]{64}$/.test(s.digest) ? s.digest : null };
     });
   });
   await stage("fold-input", async () => {
