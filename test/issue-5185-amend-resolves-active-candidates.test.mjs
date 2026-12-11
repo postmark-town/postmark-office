@@ -36,6 +36,8 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
 import { fixtureKey, fixtureTown, tempClone } from "./fixture.mjs";
+// POS-1165 (train w50): amend re-judges the body through the shared field policy, held to the clone's pin, so the send and amend calls name a fixture clone that carries the reviewed file (as test/letter-amend.test.mjs does)
+const LF_CLONE = tempClone();
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { sendLetterAsRow, hotLetters, hotMailBlock } from "../src/town-mail.mjs";
 import { readTownJournal } from "../src/town-journal.mjs";
@@ -47,9 +49,6 @@ import {
 delete process.env.TOWN_PUSH;
 
 const db = fixtureTown();
-// POS-1165 (week 50, #1182): a letter's fields are judged through the office's pinned letter-fields.mjs, held to the clone's
-// pin, so this fixture clone carries the reviewed file and every send and amend names it (as letter-amend.test does)
-const LF_CLONE = tempClone();
 const IX = await indexStore(db);
 const RESTORE = await IX.useInProcess();
 test.after(async () => { await RESTORE(); await IX.stop(); });
