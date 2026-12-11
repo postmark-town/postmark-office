@@ -679,7 +679,7 @@ function missingResident(res, who) {
   return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
 }
 
-async function residentCard(who, key) {
+async function residentCard(who, key, { registry = null } = {}) {
   const fresh = await freshFor(who, { odb, clone: TOWN_CLONE, asOf: AS_OF });
   const got = await townIndexStore.storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, who, fresh)));
   if (got.refused) return { refused: got.refused };
