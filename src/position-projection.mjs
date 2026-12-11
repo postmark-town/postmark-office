@@ -290,6 +290,7 @@ export function createPositionGrid({ rowsFor, cellM = GRID_CELL_M, frames = null
   const drifting = new Set();    // handles re-placed at every question
   const carried = new Set(frames ? [...frames.keys()] : []);
   let turn = 0;                  // moves when `update` changes the grid, so a question asked before it leaves the grid alone
+  let high = -Infinity;          // the latest instant a row was put in a cell at: `update` keeps rows only for a question no earlier
 
   const unplace = (handle) => {
     const k = cellOfHandle.get(handle);
@@ -314,6 +315,7 @@ export function createPositionGrid({ rowsFor, cellM = GRID_CELL_M, frames = null
         if (row.moving || carried.has(row.handle)) drifting.add(row.handle);
         else place(row);
       }
+      high = atMs;
       return this;
     },
 
@@ -325,15 +327,19 @@ export function createPositionGrid({ rowsFor, cellM = GRID_CELL_M, frames = null
      *
      * Nothing changes until the rows are in hand, and then everything changes in one step, so a
      * question never reads a grid with a walker taken out and not yet put back. False, with the
-     * grid untouched, when another update got there first; the caller builds a grid of its own.
-     * `applied` runs in that same step, for a caller that records what the grid now stands at.
+     * grid untouched, when another update got there first, or when `atMs` is EARLIER than an
+     * instant a row here was put to rest at (a row at rest then may have been on the road at
+     * `atMs`); the caller builds a grid of its own, as before. `applied` runs in that same step,
+     * for a caller that records what the grid now stands at.
      */
     async update(next, handles, atMs, applied = null) {
+      if (!(atMs >= high)) return false;
       const mine = turn;
       const again = [...new Set([...drifting, ...handles])];
       const rows = again.length ? await next(again, atMs) : [];
       if (mine !== turn) return false;
       turn += 1;
+      high = atMs;
       rowsFor = next;
       for (const handle of again) { drifting.delete(handle); unplace(handle); }
       for (const row of rows) {
@@ -364,7 +370,7 @@ export function createPositionGrid({ rowsFor, cellM = GRID_CELL_M, frames = null
         const mine = turn;
         for (const row of await rowsFor([...drifting], atMs)) {
           // a grid updated while this question waited keeps its own, newer rows (POS-1523); the answer is still this question's
-          if (mine === turn && !row.moving && !carried.has(row.handle)) { drifting.delete(row.handle); place(row); }
+          if (mine === turn && !row.moving && !carried.has(row.handle)) { drifting.delete(row.handle); place(row); if (atMs > high) high = atMs; }
           if (dist(row, point) <= radiusM) hits.push(row);
         }
       }

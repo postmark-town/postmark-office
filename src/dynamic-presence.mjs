@@ -154,11 +154,10 @@ export function positionsAt(_db, atMs, walk, vessel = null, { world = null, wher
   // resident wherever the record has them, because the frame overlay below moves those. Each row
   // is the one the whole answer holds, so what near filters, orders and counts is the same. A
   // placement that keeps no cells, or one with the delta off, answers null and everyone is read.
-  const asked = { world, departures, at, where, roll };
   const within = nearby && place !== everyonePlaced && typeof place.near === "function"
-    ? place.near(asked, { x: nearby.x, y: nearby.y }, nearby.radiusM, frames?.size ? new Set(frames.keys()) : null)
+    ? place.near({ world, departures, at, where, roll }, { x: nearby.x, y: nearby.y }, nearby.radiusM, frames?.size ? new Set(frames.keys()) : null)
     : null;
-  return withFrames(within ?? place(asked), frames).map((r) => {
+  return withFrames(within ?? place({ world, departures, at, where, roll }), frames).map((r) => {
     const dep = governing.get(r.handle) ?? null;
     return {
       handle: r.handle,

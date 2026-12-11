@@ -40,12 +40,14 @@
 // POS-247 fact it pins rather than a gap: no walk record can frame a voice, so
 // which record the fold is handed cannot move one.
 //
-// POS-284's flips. (1) In `createPlacement § rows`, return the kept rows without
-// re-placing the drifting (`if (!k.drifting.size) return out;` →
-// `return out;`): PRESENCE, KEPT and DOOR go red, a walker answered where they
-// stood when the town was first placed. (2) In `world.mjs § placedAt`, drop
+// POS-284's flips. (1) In `createPlacement § read` (it was `§ rows` until
+// POS-1523 gave the placement its cells), answer a held placement without
+// re-placing the drifting (`held.drifting.size ? settle(…) : { k: held, … }` →
+// the second arm alone): PRESENCE, KEPT and DOOR go red, a walker answered where
+// they stood when the town was first placed. (2) In `world.mjs § placedAt`, drop
 // `${epoch}|` from the key: DOOR goes red at the recorded walk, a resident who
-// set off answered from their ground.
+// set off answered from their ground. (POS-1523's own flips are in
+// test/placement-delta.test.mjs.)
 //
 // Run: WORLD_CLONE=<world clone> node --test test/position-projection.test.mjs
 
