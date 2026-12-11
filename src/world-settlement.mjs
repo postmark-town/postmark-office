@@ -197,6 +197,8 @@ export async function withTownAtSha(townClone, sha, fn, root = TOWN_ROOT) {
  * law_sha and `fold`'s arguments. Kept in memory per digest (a few), so a new
  * opposition re-folds without re-reading the sources.
  */
+// Shared by the served read (a sealed replay, POS-1186) and settlementTakesAway, which writes git and must never take
+// inputs a sealed replay folded: today they never share a process (the write-down runs in fold-input-cli.mjs). Keep it so.
 const ARGS = new Map();
 export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
   const hit = ARGS.get(header.digest);
