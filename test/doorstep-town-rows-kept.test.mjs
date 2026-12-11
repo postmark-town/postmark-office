@@ -194,7 +194,8 @@ test("COUNT · statements per doorstep: 13 fewer on the kept path (14 not run, t
   assert.deepEqual({
     bulletin: of(/^SELECT slug, json FROM town_bulletin ORDER BY/), psa: of(/^SELECT json FROM town_bulletin WHERE slug = \$1/),
     pulse: of(/FROM town_ledger WHERE date IS NOT NULL/) + of(/COUNT\(\*\) AS n FROM town_ledger WHERE kind = 'bounce'/) + of(/COUNT\(\*\) AS n FROM town_(letters|threads)$/) + of(/^SELECT json FROM town_threads ORDER BY root/),
-    counts: of(/COUNT\(\*\) AS n FROM town_residents$/) + of(/COUNT\(\*\) AS n FROM town_ledger WHERE kind = 'delivery'$/) + of(/^SELECT MAX\(date COLLATE "C"\) AS d FROM town_ledger WHERE kind = 'delivery'/),
+    // (the resident count, with or without week 50's `WHERE handle <> $1`, POS-1240: either text is the town's and the pulse's alike)
+    counts: of(/COUNT\(\*\) AS n FROM town_residents( WHERE handle <> \$1)?$/) + of(/COUNT\(\*\) AS n FROM town_ledger WHERE kind = 'delivery'$/) + of(/^SELECT MAX\(date COLLATE "C"\) AS d FROM town_ledger WHERE kind = 'delivery'/),
     as_of: of(/FROM town_meta WHERE key = 'as_of'/),
   }, { bulletin: 1, psa: 1, pulse: 6, counts: 5, as_of: 1 }, "what is not run: the bulletin, the PSA, the pulse's eight and the town's three (the delivery count and the resident count are one SQL text in both, so they are counted together in `counts`), and the roster's second read of as_of");
   assert.equal(notRun.length, 14);
