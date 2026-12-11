@@ -92,7 +92,7 @@ function declClone({ frozen = false, registry = REGISTRY(), pins = {} } = {}) {
 //
 // THE POOL IS SEEDED FROM THE CLONE, so the record starts out holding exactly
 // what the fixture wrote, and the drain renders it back to the same bytes.
-async function declare(args, key, { clone, db, odb = null, mintKey = null, unrecorded = null } = {}) {
+async function declare(args, key, { clone, db, odb = null, mintKey = null, unrecorded = null, writeProfile = null, now = undefined } = {}) {
   const { penCommit } = await import("../src/write.mjs");
   const { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } = await import("../src/ceremony.mjs");
   const { LANDING_GROUND: LG } = await import("../src/declare.mjs");
