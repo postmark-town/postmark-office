@@ -57,12 +57,14 @@ Today a background job shares thread for thread, so a job with T busy threads am
 
 **First, and before anything is installed: what a site-refresh run costs in CPU on a busy evening.** systemd writes it to the journal today, if accounting is on: `journalctl -u postmark-site-refresh.service --since -2d | grep Consumed`. A run that needs C CPU-minutes needs a share of C / 45 cores to finish at all through a whole-run crowd, and the weight that gives a share of c cores is 100 × c / (4 − c):
 
-| A run's CPU time | Weight that just finishes it in 45 minutes | Weight that finishes it with room, in 30 |
+| A run's CPU time | Weight that just finishes it in 45 minutes | Weight that finishes it with room, in 30 (the builder's own allowance) |
 |---|---|---|
-| 8 minutes | 5 | 7 |
-| 16 minutes | 10 | 15 |
-| 24 minutes | 15 | 25 |
+| 8 minutes | 5 | 8 |
+| 16 minutes | 10 | 16 |
+| 24 minutes | 16 | 25 |
 | 36 minutes | 25 | 43 |
+
+Every cell is rounded up to the next whole weight, so none falls short of its heading. The 30 minutes in the last column is not a measurement: it is the allowance the lane that wrote this chose, 15 minutes of room inside the limit, and whoever installs it may choose another.
 
 This is the worst case: the crowd lasts the whole run and the site refresh has the fence to itself. Whatever weight it gives is the lowest worth installing.
 
