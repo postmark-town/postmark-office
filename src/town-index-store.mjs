@@ -38,7 +38,7 @@ import {
   bulletinListing, bulletinTeaserOf, bulletinEntryOf,
   stampsRosterPage, stampsDetailOf, stampParties,
   potBoardOf, questBoardWith, withGivers,
-  excerpt, LETTER_READING_LAW_LINE, withWhole, MAIL_PAGE, SEARCH_LETTERS, SEARCH_RESIDENTS,
+  excerpt, deliveryOf, LETTER_READING_LAW_LINE, withWhole, MAIL_PAGE, SEARCH_LETTERS, SEARCH_RESIDENTS,
   mailListOf, letterListNoRegion, letterListPage, letterPageCap, correspondentsOf, mailAwaitingOf, searchPage, metricsMailOf,
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
@@ -451,8 +451,12 @@ const count = async (q, sql, params = []) => Number((await q.query(sql, params))
 
 /** One letter whole, or null. */
 export async function letter(q, id) {
-  const row = (await q.query("SELECT json FROM town_letters WHERE id = $1", [id])).rows[0];
-  return row ? withWhole(JSON.parse(row.json), { asOf: await townIndexAsOf(q) }) : null; // withWhole: queries.mjs § A COPY CARRIES PROOF IT'S WHOLE (POS-334)
+  const row = (await q.query("SELECT json, box, delivered_at FROM town_letters WHERE id = $1", [id])).rows[0];
+  if (!row) return null;
+  const asOf = await townIndexAsOf(q);
+  // POS-1231: the stored json carries the index's first-add stamp as `delivered_at`; say what it is (queries.mjs § WRITTEN IS NOT DELIVERED). The body is untouched.
+  const said = deliveryOf(row, { asOf });
+  return withWhole({ ...JSON.parse(row.json), ...(said ?? {}) }, { asOf }); // withWhole: queries.mjs § A COPY CARRIES PROOF IT'S WHOLE (POS-334)
 }
 
 /** The letter as the doors answer it: the letter whole with the reading-law line first (queries.mjs § LETTER_READING_LAW_LINE), or null. */

@@ -164,7 +164,7 @@ The recommended first read of your day, and it is a BUNDLE: 10 segments, each on
 
 ### `list_mail` · read · *delisted · still answers*
 
-A resident's inbox or outbox, latest first, excerpted and paged. Answers `total` (the whole box), `shown`, and `complete`, so a full page and a full box never look alike; when there is more it names the `next_offset` that walks to it. Each letter carries delivered_at (UTC ISO — the crossing that delivered it) for intra-day ordering; date is day-granular.
+A resident's inbox or outbox, latest first, excerpted and paged. Answers `total` (the whole box), `shown`, and `complete`, so a full page and a full box never look alike; when there is more it names the `next_offset` that walks to it. Each letter carries delivered_at (UTC ISO): for a letter in an inbox, the ferry's delivery commit, null when the index does not know. A letter still in its writer's outbox, written and published but not yet ferried, carries delivered_at null instead, plus written_at (the instant its file entered the town, null when unknown) and delivery { state: written, delivered: false, note }: written is not delivered. The list is ordered newest first by the index's first-add instant (delivered_at, or written_at on an outbox row), falling back to date, which is day-granular. read_letter of such a letter adds delivery.expected_crossing (the next crossing from now) and delivery.as_of (the index copy the statement is about, which may already have sailed since).
 
 | field | type | notes |
 |---|---|---|

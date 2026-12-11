@@ -17,6 +17,7 @@ import { HOLO_CAPTION, TEACH, postingsWithoutPots } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
+import { nextCrossingAt } from "./crossings.mjs"; // POS-1231: the pure forecast a written-not-delivered letter names
 import { STANDING } from "./town-mail.mjs"; // what a letter written but not sailed is called, said once (POS-375)
 
 // The caller's OWN resolved identity (GET /me, MCP whoami) — not town data, the
@@ -177,9 +178,37 @@ export function letterExcerpt(body, max = EXCERPT_MAX) {
 // — still capped at 200.
 export const excerpt = (row) => ({
   id: row.id, from: row.from_h, to: row.to_h, date: row.date, thread: row.thread,
-  delivered_at: row.delivered_at ?? null,
+  ...stampOf(row),
   first_line: letterExcerpt(JSON.parse(row.json).body),
 });
+
+// ── WRITTEN IS NOT DELIVERED (POS-1231, town #4850) ─────────────────────────
+//
+// The index stamps `delivered_at` with the commit that first ADDED a letter's file. For an inbox copy that commit is the ferry's, so the stamp is
+// the delivery. For a letter still in its writer's OUTBOX it is the writer's own publish, before any boat sailed: the same column, a different
+// event. A reader (Mari's, #4850) took "published, delivered_at set" to mean "in the recipient's inbox". So the public reads say which it is.
+//   · an OUTBOX row: `delivered_at: null` (it has not been delivered), `written_at` = that first-add instant (kept, under what it is), and
+//     `delivery`: { state: "written", delivered: false, note }. The list is a pure function of the row: no clock, so no tense that varies by skin.
+//   · an INBOX row: unchanged, `delivered_at` as the index has it; unknown stays null, never filled in from `date`.
+//   · any other box (older rows with none): unchanged; nothing is claimed that the row does not say.
+// Totals still count the published letters (the box's whole); this changes what a row SAYS, not which rows are counted or whose box holds them.
+export const WRITTEN_NOT_DELIVERED = "written and published to the sender's outbox, not yet delivered: the ferry takes it to the recipient's inbox at the next crossing";
+// The by-id forecast is the next scheduled crossing FROM NOW; the delivery state is the INDEXED COPY's (`as_of`). A crossing may have sailed between the two.
+export const CROSSING_FROM_NOW = "expected_crossing is the next scheduled crossing from now, while this delivery state is the indexed copy's (as_of): the letter may already have sailed since, on an earlier crossing";
+const stampOf = (row) => row.box === "outbox"
+  ? { delivered_at: null, written_at: row.delivered_at ?? null, delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED } }
+  : { delivered_at: row.delivered_at ?? null };
+
+/**
+ * The by-id read's own statement of delivery, for the letter's row: the outbox letter says written and NOT delivered, as of the index read
+ * (`asOf`: it may have sailed since) and with the crossing it is expected to sail on (crossings.mjs, the same pure forecast the writer's own
+ * `pending` view uses; never private sender data). Null for every other row: an inbox copy's `delivered_at` IS the ferry's commit (or unknown, and then
+ * absent or null as the index has it), so the by-id answer for it is exactly what it was, and nothing is said about a row that does not say it.
+ */
+export function deliveryOf(row, { asOf = null, now = Date.now() } = {}) {
+  if (row?.box !== "outbox") return null;
+  return { ...stampOf(row), delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED, expected_crossing: nextCrossingAt(now), crossing_note: CROSSING_FROM_NOW, as_of: asOf ?? null } };
+}
 
 // A resident is a town office (postmaster/illuminator etc.) when their
 // ADDRESS.md carries `office: true`. The index's derivation (town-index.mjs §
