@@ -7,6 +7,10 @@
 // directories); those are the unit's lines, pinned in
 // test/town-tool-sandbox.test.mjs and proved on the box (POS-994).
 //
+// POS-1320 (#1363 F1): startSnapshotSocket stands in for
+// postmark-town-verify-snapshot.socket the same way, running the real
+// `serve --snapshot <tree>`, the snapshot profile, with no clone named at all.
+//
 // The chain under test runs through spawnSync, which blocks this process's event
 // loop, so the socket lives in its own process (as test/helpers/seal-socket.mjs).
 // POSIX only: serve reads its socket by file descriptor.
@@ -32,7 +36,19 @@ const servers = [];
  * run; `pinsDir` names a fixture's own (TOWN_PINS_DIR in serve's env, never the tool's).
  */
 export function startToolSocket(path, clone, { pinsDir = "" } = {}) {
-  const child = spawn(process.execPath, [HERE, path, clone, pinsDir], { stdio: ["ignore", "ignore", "inherit"], env: { PATH: process.env.PATH } });
+  return listen(path, "--clone", clone, pinsDir);
+}
+
+/**
+ * Start a stand-in for the snapshot profile's socket at `path`, serving the crossing's snapshot at `tree` (which need not exist
+ * yet: serve reads it at each request, as the unit's does); returns `path` once it is listening.
+ */
+export function startSnapshotSocket(path, tree, { pinsDir = "" } = {}) {
+  return listen(path, "--snapshot", tree, pinsDir);
+}
+
+function listen(path, profile, target, pinsDir) {
+  const child = spawn(process.execPath, [HERE, path, profile, target, pinsDir], { stdio: ["ignore", "ignore", "inherit"], env: { PATH: process.env.PATH } });
   servers.push(child);
   const until = Date.now() + 10000;
   while (!existsSync(path)) {
@@ -48,12 +64,12 @@ export function stopToolSockets() {
 }
 
 if (process.argv[1] === HERE) {
-  const [path, clone, pinsDir] = process.argv.slice(2);
+  const [path, profile, target, pinsDir] = process.argv.slice(2);
   const env = pinsDir ? { ...DECOY_ENV, TOWN_PINS_DIR: pinsDir } : DECOY_ENV;
   createServer({ allowHalfOpen: true, pauseOnConnect: true }, (conn) => {
     // DECOY: serve itself is started with what a careless unit could hand it, so
     // the tests see serve's own scrub (its tools get PATH, HOME and TOWN_TZ only).
-    const child = spawn(process.execPath, [TOOL, "serve", "--clone", clone], { stdio: [conn, conn, "inherit"], env });
+    const child = spawn(process.execPath, [TOOL, "serve", profile, target], { stdio: [conn, conn, "inherit"], env });
     child.on("spawn", () => conn.destroy());
   }).listen(path);
 }

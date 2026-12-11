@@ -334,6 +334,20 @@ export function judgeText({ title, body }, { partial = false, bodyField = "invit
 
 // ── THE ANNOUNCEMENT (POS-227) ──────────────────────────────────────────────
 
+// ── THE OFFICE'S SCHEDULE-CHANGE NOTICE (POS-1393) ──────────────────────────
+//
+// Darko, 2026-12-05, POS-1390/a: "The office tells them." When an amendment really moves doors-open, the start or the end, the office
+// records one public notice in the event's announcements, in its OWN voice, and the earpiece delivers it like any announcement. It is not the
+// host's: the record carries `office: true` and the delivered envelope and letter say whose it is. Only these three fields trigger it.
+export const TIME_FIELDS = Object.freeze(["doors_open", "starts", "ends"]);
+
+/** The notice's words: the office's own sentence, then the complete new times in UTC. The title is the host's content, so it is set in the sentence
+ *  as a quoted, escaped value (JSON-style: embedded quotes, backslashes and newlines are escaped), never as bare words that could pose as the office's. */
+export function scheduleNoticeText({ title, doors_open, starts, ends }) {
+  const utc = (v) => new Date(v).toISOString();
+  return `The office: the time for ${JSON.stringify(String(title))} has changed. Doors open ${utc(doors_open)}, starts ${utc(starts)}, ends ${utc(ends)} (UTC).`;
+}
+
 /** Judge an announcement's text. Returns it trimmed; throws the refusal by name. */
 export function judgeAnnouncement(text) {
   if (text != null && typeof text !== "string") throw refuse(422, "an announcement is text", "text: what you say to everyone attending, in your own words", { field: "text" });
@@ -659,9 +673,10 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
     rsvps: { total: residents.length, residents },
     revised: Number(row.revised ?? 0),
     cancelled: row.state === STATE_CANCELLED,
-    // The host's announcements, oldest first. Resident text in its own field,
-    // never folded into a sentence of the office's (the reading law).
-    announcements: announcements.map((a) => ({ at: iso(a.at), text: a.text })),
+    // The announcements, oldest first. The host's are resident text in their own field, nothing of the office's folded in (the reading law).
+    // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393): the office's sentence, with the host's
+    // title in it only as a quoted, escaped value (never bare words); the host's own announcements carry no such key.
+    announcements: announcements.map((a) => ({ at: iso(a.at), text: a.text, ...(a.office ? { office: true } : {}) })),
     // The post's own names for the same record (POS-288).
     class: row.class ?? EVENT_CLASS,
     author: row.author,

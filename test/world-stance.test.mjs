@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { openDynamic } from "../src/dynamic-store.mjs";
 import { CAP_BYTES, pageStances, textBytes } from "../src/household-read-page.mjs";   // the consumer's own unit and page, read-only here (CORE-95)
@@ -124,6 +125,7 @@ git("config", "user.email", "t@postmark.invalid");
 git("config", "user.name", "stance falsifier");
 git("add", "-A");
 git("commit", "-qm", "canon");
+pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
 const houseA = { household: "alpha", handles: new Set(["alpha"]) };
 const houseB = { household: "beta", handles: new Set(["beta"]) };
@@ -602,6 +604,7 @@ test("an unreadable engine DISCLOSES rather than guessing at overlap", async () 
   bg("config", "user.name", "t");
   bg("add", "-A");
   bg("commit", "-qm", "a world with no engine");
+  pinFixtureWorld(blind);   // POS-1078: the engine-less World is the one the office has pinned for this case
   resetStanceGeometry();
 
   const inbox = await stanceInbox(blind, houseA, { dbPath });
@@ -611,6 +614,7 @@ test("an unreadable engine DISCLOSES rather than guessing at overlap", async () 
   const block = await stancesBlock(blind, houseA, { spine: [{ id: "alpha/alphas-parcel" }], dbPath });
   assert.equal(block.stances_awaiting, 0);
   assert.ok(block.unavailable, "the integer says zero and the block says why — never a silent zero");
+  pinFixtureWorld(repo);   // POS-1078: back to the canon World for the tests below
   resetStanceGeometry();
 });
 

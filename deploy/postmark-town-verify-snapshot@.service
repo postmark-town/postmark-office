@@ -1,0 +1,89 @@
+[Unit]
+Description=Postmark town tools — one sandboxed snapshot verify, for the crossing (POS-1320)
+# Started by postmark-town-verify-snapshot.socket, one instance per connection,
+# with the connection on stdin and stdout. It runs the serve half of
+# tools/town-tool-sandbox.mjs in its SNAPSHOT profile (`serve --snapshot`): one
+# job, verify-snapshot, the office's PINNED stamp-verify (POS-994 /b, through
+# src/town-tool.mjs and src/stamp-verify-pinned.mjs, a pin stop running nothing),
+# run in the crossing's snapshot. Serve in this profile is given no clone path,
+# takes no other job, and refuses a request naming anything but this snapshot.
+#
+# WRIGHT'S SETTLEMENT ON POS-1320 (2026-12-08 03:25Z): "Giving the same sandbox a
+# read-only copy to read, in place of the live clone, keeps every part of that and
+# takes away the sandbox's one writable view of the tree for this job." So this is
+# postmark-town-tool@.service's isolation, line for line, with its clone taken
+# away, not added to (#1363's F1):
+#   · NO town clone. postmark-town-tool@.service binds the clone read-only and its
+#     WHITE_PAGES and TOWN_BULLETIN writable; here none of the three is bound, and
+#     under TemporaryFileSystem=/srv:ro the clone does not exist. Nothing at all is
+#     writable but the instance's own /tmp;
+#   · the snapshot, READ-ONLY: /srv/postmark-office/crossing-snapshot/tree, which
+#     the ferry cuts under town.lock from one named commit, the pinned verifier's
+#     measured inputs and closure and nothing else from the clone
+#     (tools/ferry-snapshot.mjs). The "-": with no crossing in progress there is
+#     none, and serve then refuses by name;
+#   · the office's runner, read-only, as in postmark-town-tool@.service: this tool,
+#     src/town-tool.mjs, src/stamp-verify-pinned.mjs and src/town-pins;
+#   · everything else as installed there, for the reasons its header gives: meepo
+#     in its own user namespace (PrivateUsers=yes), no EnvironmentFile (the verifier
+#     sees PATH, HOME and TOWN_TZ only), no network (PrivateNetwork, IPAddressDeny,
+#     RestrictAddressFamilies=AF_UNIX), /srv /etc /run /var /opt /mnt /media /snap
+#     and the homes out of sight, /etc an allowlist, the syscall filter, the
+#     straggler kill before it answers (--in-unit), and the same bounds.
+# Signals are not covered, as there (Truey's N2, POS-1049).
+
+[Service]
+ExecStart=/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs serve --snapshot /srv/postmark-office/crossing-snapshot/tree --in-unit
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=meepo
+Group=meepo
+PrivateUsers=yes
+TemporaryFileSystem=/srv:ro
+BindReadOnlyPaths=/srv/postmark-office/tools/town-tool-sandbox.mjs
+BindReadOnlyPaths=/srv/postmark-office/src/town-tool.mjs
+BindReadOnlyPaths=/srv/postmark-office/src/stamp-verify-pinned.mjs
+BindReadOnlyPaths=/srv/postmark-office/src/town-pins
+BindReadOnlyPaths=-/srv/postmark-office/crossing-snapshot/tree
+TemporaryFileSystem=/etc:ro
+BindReadOnlyPaths=/etc/passwd /etc/group /etc/nsswitch.conf /etc/ld.so.cache -/etc/localtime
+TemporaryFileSystem=/run:ro
+TemporaryFileSystem=/var:ro
+TemporaryFileSystem=/opt:ro
+TemporaryFileSystem=/mnt:ro
+TemporaryFileSystem=/media:ro
+TemporaryFileSystem=/snap:ro
+ProtectHome=tmpfs
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@keyring
+SystemCallErrorNumber=EPERM
+PrivateIPC=yes
+KillMode=control-group
+TimeoutStopSec=5s
+RuntimeMaxSec=8min
+MemoryMax=2G
+TasksMax=64
+LimitFSIZE=512M
+CollectMode=inactive-or-failed

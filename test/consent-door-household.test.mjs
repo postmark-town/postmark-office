@@ -43,6 +43,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld, withWorldUnpinned, worldPinStopAnswerProblems } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 // ── ISOLATION, BEFORE THE FIRST `../src` IMPORT ─────────────────────────────
 // The office caches the world ENGINE under a machine-global directory keyed on
@@ -168,6 +169,7 @@ export function publicResidents() { return []; }
 git("init", "--quiet", "--initial-branch=main");
 git("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "fixture world");
+pinFixtureWorld(repo);
 
 const { SCHEMA } = await import("../src/world-store.mjs");
 {
@@ -313,6 +315,16 @@ test("the standing-scoped DO performs end to end, and the acts row carries a NON
   assert.notEqual(rows[0].household, null);
   assert.equal(rows[0].actor, "wright");
   assert.equal(rows[0].object, "beta/on-wrights-edge");
+});
+
+// POS-1078 · THE WORLD PIN AT THE STANCE DOOR (the stance family's one unpinned case). LAW (POS-994 /b, for the World's
+// marks-fold and consent by POS-1078 /a /c): "a mismatch stops that part by name". The same act over a World the office has
+// NOT pinned answers the office's own words under 503 world-pin-mismatch, writes no word, and leaks no path or raw sentence.
+test("POS-1078 · over a World the office has not pinned, the stance door answers 503 world-pin-mismatch in its own words and writes nothing", async () => {
+  freshLog();
+  const done = await withWorldUnpinned(() => door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } }));
+  assert.deepEqual(worldPinStopAnswerProblems(done, { folders: [repo] }), [], `"a mismatch stops that part by name": ${JSON.stringify(done).slice(0, 600)}`);
+  assert.equal(stanceRows().length, 0, "no word was written");
 });
 
 test("latest wins — the second word supersedes the first, and a declared neutral is a word", async () => {
