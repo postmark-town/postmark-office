@@ -43,10 +43,12 @@
 // --ref <the train's town head>`), reviewed as office code. Until the pin moves,
 // a clone at the new town code stops each pinned step by name.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const PIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "town-pins");
@@ -187,6 +189,105 @@ export async function importTownTool(clone, name, opts) {
 // place at all (exit 128: the repo lacks the pin commit or the sha), goes through
 // the pins as usual: equal loads the pinned copy, different stops by name. An
 // unknown answer is never "allowed".
+//
+// ── A SEALED SETTLEMENT BESIDE THE PIN (POS-1186) ─────────────────────────────
+// A settlement is sealed on town MAIN, and the pin is the town TRAIN's tip. Once
+// the train branches, residents' commits on main are neither the pin's ancestors
+// nor its descendants: they stand BESIDE it. Their tools are still the code main
+// had at the commit both share (their merge-base), which IS inside the review,
+// but the ancestry test above says exit 1, so the pins answered, and a settlement
+// sealed there before its train shipped (S185, S186: town e7bd9a13, world-stake
+// 4283db25 against the pin's 72a1c9a6) was refused on every read, for good.
+// So, for the replay of a SEALED settlement only (`sealedReplay`, which the
+// served read runs in), a checkout beside the pin loads the merge-base's engine
+// when every file the closure walk finds is byte-equal to its copy at the
+// merge-base with the pin: the same bytes a checkout AT that merge-base loads by
+// the rule above. A file that differs from the merge-base goes through the pins
+// as usual. A commit past the pin (the merge-base is the pin itself) is
+// unchanged, and nothing outside a sealed replay (the ingests, the sweep, the
+// clearing) is widened: they keep the rule above, word for word.
+//
+// WHAT LOADS IS A COPY, NEVER THE CHECKOUT (the review of #1420, F1). The walk is
+// a text regex (`relativeImports`), and node loads more than it sees: a template
+// literal or computed `import()`, `import/**/(...)`, `from/**/"..."`, a
+// `createRequire`, a sibling read and evaluated. Run from the checkout, any of
+// them would reach the commit's OWN unwalked file, unreviewed. So the walked
+// files are written from the merge-base's blobs into a folder of their own
+// (`reviewedCopy`), the way the pins are a copy, and the module is imported from
+// there: a load the walk did not see finds no file and fails, closed. The ledger
+// and the households are still read at the sealed commit, because every function
+// the office calls is handed the checkout as its repo.
+const SEALED_REPLAY = new AsyncLocalStorage();
+/** Run `fn` as the replay of a sealed settlement (POS-1186): the loader may take a checkout beside the pin, as above. */
+export const sealedReplay = (fn) => SEALED_REPLAY.run(true, fn);
+/** Is the caller inside `sealedReplay`? */
+export const inSealedReplay = () => SEALED_REPLAY.getStore() === true;
+
+/** The commit `sha` and the pin's commit both descend from (`git merge-base`), or null when git cannot say. */
+function mergeBaseWithPin(gitRepo, sha, { root = pinRoot() } = {}) {
+  const pin = readPins(root).town_commit;
+  const r = spawnSync("git", ["-C", gitRepo, "merge-base", String(sha), pin], { encoding: "utf8", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+  const base = r.status === 0 ? r.stdout.trim() : "";
+  if (!/^[0-9a-f]{40}$/.test(base)) return null;
+  // inside the review is checked, not assumed from git's definition (the review of #1420, F2)
+  const inReview = spawnSync("git", ["-C", gitRepo, "merge-base", "--is-ancestor", base, pin], { stdio: "ignore", env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" } });
+  return inReview.status === 0 ? { base, pin } : null;
+}
+
+const REGULAR = new Set(["100644", "100755"]);
+// Beside the office's leased town clones (world-settlement.mjs § TOWN_ROOT), never inside a checkout: no
+// relative specifier from a copy reaches a checkout's files without naming that checkout's own path.
+const REVIEWED_ROOT = join(tmpdir(), "postmark-town-reviewed");
+/**
+ * The walked files, exactly, as git holds them at `commit` (each one's blob is
+ * `blobs.get(path)`), in a folder of their own named by its contents (POS-1186;
+ * the review of #1420, F1). Written once through a temporary folder and a
+ * rename, and read back on every load: a file that differs, a file beyond the
+ * walked set, or a link refuses by name, so nothing but those bytes can ever be
+ * imported from it.
+ */
+function reviewedCopy(gitRepo, commit, blobs, copyRoot = REVIEWED_ROOT) {
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+  const paths = [...blobs.keys()].sort();
+  const key = createHash("sha256").update(paths.map((p) => `${p}\0${blobs.get(p)}\n`).join("")).digest("hex").slice(0, 32);
+  const dir = join(copyRoot, key);
+  mkdirSync(copyRoot, { recursive: true });
+  const refuse = (file, found) => new TownPinMismatch({ file, pinned: blobs.get(file) ?? "(not in the walked closure)", found, townCommit: commit, clone: dir });
+  if (!existsSync(dir)) {
+    // each file as a regular file of `commit`'s own tree (a link's blob is its target's NAME, never code to run)
+    const listed = spawnSync("git", ["-C", gitRepo, "ls-tree", "-z", commit, "--", ...paths], { encoding: "utf8", env });
+    const entries = new Map((listed.status === 0 ? listed.stdout.split("\0").filter(Boolean) : [])
+      .map((l) => { const [meta, p] = l.split("\t"); const [mode, , blob] = meta.split(" "); return [p, { mode, blob }]; }));
+    for (const p of paths) {
+      const e = entries.get(p);
+      if (!e || !REGULAR.has(e.mode) || e.blob !== blobs.get(p)) throw refuse(p, e ? `${e.mode} ${e.blob}` : null);
+    }
+    const tmp = `${dir}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      for (const p of paths) {
+        const bytes = execFileSync("git", ["-C", gitRepo, "cat-file", "blob", blobs.get(p)], { env, maxBuffer: 64 * 1024 * 1024 });
+        mkdirSync(dirname(join(tmp, p)), { recursive: true });
+        writeFileSync(join(tmp, p), bytes);
+      }
+      try { renameSync(tmp, dir); } catch (e) { if (!existsSync(dir)) throw e; }   // another worker got there first: its copy is read back below
+    } finally {
+      if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  // read back, every time: exactly the walked files, regular, each its blob
+  const there = new Set();
+  for (const d of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (d.isDirectory()) continue;
+    const p = relative(dir, join(d.parentPath ?? d.path, d.name)).split(sep).join("/");
+    if (!d.isFile()) throw refuse(p, "not a regular file");
+    if (!blobs.has(p)) throw refuse(p, gitBlobSha(readFileSync(join(dir, p))));
+    const found = gitBlobSha(readFileSync(join(dir, p)));
+    if (found !== blobs.get(p)) throw refuse(p, found);
+    there.add(p);
+  }
+  for (const p of paths) if (!there.has(p)) throw refuse(p, null);
+  return dir;
+}
 
 /** The `git merge-base --is-ancestor` exit for sha → the pin's commit: 0 inside the review, 1 after it, 128 git could not tell. */
 export function ancestorOfPin(gitRepo, sha, { root = pinRoot() } = {}) {
@@ -210,9 +311,17 @@ function blobAt(gitRepo, sha, path) {
  * byte-equal to git at <sha>: the checkout's own module. Otherwise: the pins,
  * checked against `repoAtSha` as importTownTool checks a clone.
  */
-export async function importTownToolAt(repoAtSha, sha, name, { gitRepo = repoAtSha, root = pinRoot() } = {}) {
+export async function importTownToolAt(repoAtSha, sha, name, { gitRepo = repoAtSha, root = pinRoot(), copyRoot = REVIEWED_ROOT } = {}) {
   if (!sha) throw new Error(`importTownToolAt(${name}): no sha was named for the checkout at ${repoAtSha}`);
-  if (ancestorOfPin(gitRepo, sha, { root }) !== 0) return importTownTool(repoAtSha, name, { root });
+  const inside = ancestorOfPin(gitRepo, sha, { root });
+  // Inside the review: the commit itself (exit 0), or, for a sealed replay beside the pin, its merge-base with the pin (POS-1186).
+  let reviewedAt = inside === 0 ? sha : null;
+  if (reviewedAt == null && inside === 1 && inSealedReplay()) {
+    const mb = mergeBaseWithPin(gitRepo, sha, { root });
+    if (mb && mb.base !== mb.pin) reviewedAt = mb.base;   // the pin itself as merge-base: past the pin, unchanged
+  }
+  if (reviewedAt == null) return importTownTool(repoAtSha, name, { root });
+  let besideTheReview = false;
   const rel = name.includes("/") ? name : `tools/${name}`;
   const seen = new Set();
   const walk = (p) => {
@@ -229,9 +338,17 @@ export async function importTownToolAt(repoAtSha, sha, name, { gitRepo = repoAtS
     if (!want || found !== want) {
       throw new TownPinMismatch({ file: p, pinned: want ?? "(absent at that commit)", found, townCommit: sha, clone: repoAtSha });
     }
+    if (reviewedAt !== sha && blobAt(gitRepo, reviewedAt, p) !== want) besideTheReview = true;
     for (const d of relativeImports(p, readFileSync(at, "utf8"))) walk(d);
   };
   walk(rel);
+  // A file changed since the merge-base is not inside the review: the pins answer, as for any commit past them.
+  if (besideTheReview) return importTownTool(repoAtSha, name, { root });
+  // Beside the pin, the merge-base's own bytes load, from a copy holding exactly the walked files, never the checkout (F1).
+  if (reviewedAt !== sha) {
+    const blobs = new Map([...seen].map((p) => [p, blobAt(gitRepo, reviewedAt, p)]));
+    return import(pathToFileURL(join(reviewedCopy(gitRepo, reviewedAt, blobs, copyRoot), rel)).href);
+  }
   return import(pathToFileURL(join(repoAtSha, rel)).href);
 }
 

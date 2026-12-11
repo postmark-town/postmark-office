@@ -23,7 +23,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PIN_ROOT, REPO_DEFAULTING, TownPinMismatch, holderArgs, TownToolUnpinned, ancestorOfPin, gitBlobSha, importTownTool, importTownToolAt, readPins, townTool, townToolArgv } from "../src/town-tool.mjs";
+import { PIN_ROOT, REPO_DEFAULTING, TownPinMismatch, holderArgs, TownToolUnpinned, ancestorOfPin, gitBlobSha, importTownTool, importTownToolAt, inSealedReplay, readPins, sealedReplay, townTool, townToolArgv } from "../src/town-tool.mjs";
 import { stampKeyRefusal } from "../tools/stamp-sandbox.mjs";
 import { MODULES, checkPins, collect, manifest } from "../tools/town-pins.mjs";
 
@@ -306,6 +306,196 @@ test("AT: past the pin but equal to it, the PINNED copy loads (as importTownTool
     const mod = await importTownToolAt(t.repo, c3, "mint.mjs", { root });
     assert.equal(mod.who, "v2");
     assert.ok(!fileURLToPath(import.meta.url).startsWith(t.repo));
+  } finally { t.done(); }
+});
+
+// ── A SEALED SETTLEMENT BESIDE THE PIN (POS-1186) ───────────────────────────
+// LAW (POS-1186, the issue's ask): "a named read of an older settlement answers
+// again ... keeping the guard's point: no unreviewed town code runs beside the key."
+// The pin is the town TRAIN's tip; a settlement is sealed on town MAIN. In the
+// fixture: c1 is where the train branched, c2 (the pin) is the train's change, and
+// a resident's letter on main after c1 is BESIDE the pin: neither its ancestor
+// nor its descendant (S186's town e7bd9a13 against the pin, measured 10 December).
+
+/** A resident's commit on main after c1 (optionally changing one file), beside the pin c2. */
+function besideThePin(t, change = null) {
+  t.git("checkout", "-q", "-b", "resident", t.c1);
+  if (change) writeFileSync(join(t.repo, change.path), change.text);
+  t.git("add", "-A");
+  t.git("commit", "-q", "--allow-empty", "-m", "a resident's letter on main");
+  return t.git("rev-parse", "HEAD");
+}
+
+test("SEALED (POS-1186): a settlement sealed on main BESIDE the pin, its tools the merge-base's, replays with its own engine", async () => {
+  const t = gitTown();
+  try {
+    const root = t.pinsAt(t.c2);
+    const s = besideThePin(t);
+    assert.equal(ancestorOfPin(t.repo, s, { root }), 1, "beside the pin: not its ancestor (the case the rule above sends to the pins)");
+    assert.equal(t.git("merge-base", s, t.c2), t.c1, "the commit both share, an ancestor of the pin");
+    const mod = await sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root, copyRoot: join(t.base, "reviewed") }));
+    assert.equal(mod.who, "v1", "LAW (POS-1186): \"a named read of an older settlement answers again\": its own engine, the merge-base's bytes, not a TownPinMismatch");
+    assert.equal(mod.r, "v1-rule", "and its own closure");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186), the control: the same commit OUTSIDE a sealed replay still stops by name (the ingests, the sweep, the clearing keep the rule)", async () => {
+  const t = gitTown();
+  try {
+    const root = t.pinsAt(t.c2);
+    const s = besideThePin(t);
+    assert.equal(inSealedReplay(), false);
+    await assert.rejects(importTownToolAt(t.repo, s, "mint.mjs", { root }), (e) => e instanceof TownPinMismatch && e.file === "tools/mint.mjs");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186): beside the pin with a file CHANGED since the merge-base, the pins answer, and the change never runs", async () => {
+  const t = gitTown();
+  const marker = join(t.base, "the-change-ran");
+  try {
+    const root = t.pinsAt(t.c2);
+    // A clean checkout of the commit: git's own bytes, so only the merge-base comparison can refuse it.
+    const s = besideThePin(t, { path: "tools/rule.mjs", text: `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport const rule = "changed on main";\n` });
+    await assert.rejects(sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root })),
+      (e) => e instanceof TownPinMismatch && e.file === "tools/mint.mjs",
+      "LAW (POS-1186): \"no unreviewed town code runs beside the key\": through the pins, which stop on the module");
+    assert.equal(existsSync(marker), false, "the changed closure file ran");
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186): a commit PAST the pin is unchanged: the PINNED copy loads, not the checkout's", async () => {
+  const t = gitTown();
+  try {
+    writeFileSync(join(t.repo, "tools", "mint.mjs"), 'import { rule } from "./rule.mjs";\nexport const who = "v3";\nexport const r = rule;\nexport const at = import.meta.url;\n');
+    t.git("add", "-A");
+    t.git("commit", "-qm", "v3 says where it loads from");
+    const c3 = t.git("rev-parse", "HEAD");
+    const root = t.pinsAt(c3);
+    t.git("commit", "-q", "--allow-empty", "-m", "a letter past the pin");
+    const c4 = t.git("rev-parse", "HEAD");
+    assert.equal(ancestorOfPin(t.repo, c4, { root }), 1);
+    assert.equal(t.git("merge-base", c4, c3), c3, "past the pin: the merge-base is the pin itself");
+    const mod = await sealedReplay(() => importTownToolAt(t.repo, c4, "mint.mjs", { root }));
+    assert.equal(mod.who, "v3");
+    assert.ok(resolve(fileURLToPath(mod.at)).startsWith(resolve(root)), `the pinned copy loads, as before POS-1186 (loaded from ${fileURLToPath(mod.at)})`);
+  } finally { t.done(); }
+});
+
+// ── WHAT LOADS BESIDE THE PIN IS A COPY (the review of #1420, F1) ───────────
+// The closure walk is a text regex, and node loads more than it sees. Each shape
+// below reaches helper.*, a file the walk cannot find, from a mint.mjs that is
+// byte-equal to the merge-base; the commit beside the pin changes ONLY that
+// helper, and the changed helper writes a marker if it runs. Run from the
+// checkout (the PR's first head), every one of these ran it.
+const UNWALKED = {
+  "static import, a comment before the specifier": ["helper.mjs", `import { h } from/**/"./helper.mjs";\n`],
+  "dynamic import, a template literal": ["helper.mjs", "const { h } = await import(`./helper.mjs`);\n"],
+  "dynamic import, a comment before the paren": ["helper.mjs", `const { h } = await import/**/("./helper.mjs");\n`],
+  "dynamic import, a computed specifier": ["helper.mjs", `const name = "helper"; const { h } = await import("./" + name + ".mjs");\n`],
+  "createRequire of a sibling": ["helper.cjs", `import { createRequire } from "node:module"; const { h } = createRequire(import.meta.url)("./helper.cjs");\n`],
+  "a sibling read as text and evaluated": ["helper.txt", `import { readFileSync } from "node:fs"; const h = new Function(readFileSync(new URL("./helper.txt", import.meta.url), "utf8"))();\n`],
+};
+const HELPER_TEXT = {
+  "helper.mjs": (marker) => marker ? `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport const h = "UNREVIEWED";\n` : `export const h = "reviewed";\n`,
+  "helper.cjs": (marker) => marker ? `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\nmodule.exports = { h: "UNREVIEWED" };\n` : `module.exports = { h: "reviewed" };\n`,
+  "helper.txt": (marker) => marker ? `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\nreturn "UNREVIEWED";\n` : `return "reviewed";\n`,
+};
+
+/** c1 (the branch point), c2 (the pin: the train changes mint.mjs), s (main, beside the pin: only the helper changes). */
+function unwalkedTown(line, helper) {
+  const base = tempDir("town-tool-unwalked-");
+  const repo = join(base, "town");
+  const marker = join(base, "UNREVIEWED-CODE-RAN");
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" } }).trim();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  git("init", "-q", "-b", "main");
+  git("config", "core.autocrlf", "false");
+  const mint = (who) => `${line}export const who = "${who}";\nexport const r = h;\nexport const at = import.meta.url;\n`;
+  writeFileSync(join(repo, "tools", "mint.mjs"), mint("v1"));
+  writeFileSync(join(repo, "tools", helper), HELPER_TEXT[helper](null));
+  git("add", "-A"); git("commit", "-qm", "c1");
+  const c1 = git("rev-parse", "HEAD");
+  git("checkout", "-q", "-b", "train");
+  writeFileSync(join(repo, "tools", "mint.mjs"), mint("v2"));
+  git("add", "-A"); git("commit", "-qm", "c2: the train changes mint (the pin)");
+  const c2 = git("rev-parse", "HEAD");
+  const root = join(base, "pins");
+  const files = collect((p) => execFileSync("git", ["-C", repo, "show", `${c2}:${p}`]), ["mint.mjs"]);
+  for (const [p, { bytes }] of files) { mkdirSync(dirname(join(root, p)), { recursive: true }); writeFileSync(join(root, p), bytes); }
+  writeFileSync(join(root, "PINS.json"), JSON.stringify(manifest(files, { townCommit: c2, readAt: "2026-12-11T00:00:00Z" })));
+  git("checkout", "-q", "main");
+  writeFileSync(join(repo, "tools", helper), HELPER_TEXT[helper](marker));
+  git("add", "-A"); git("commit", "-qm", "s: main, beside the pin, changes only the helper");
+  const s = git("rev-parse", "HEAD");
+  return { base, repo, root, marker, c1, c2, s, git, copyRoot: join(base, "reviewed"), done: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+for (const [shape, [helper, line]] of Object.entries(UNWALKED)) {
+  test(`SEALED (POS-1186, F1): ${shape}: a changed file the walk cannot see never runs beside the pin`, async () => {
+    const t = unwalkedTown(line, helper);
+    try {
+      assert.equal(ancestorOfPin(t.repo, t.s, { root: t.root }), 1, "beside the pin");
+      assert.equal(t.git("merge-base", t.s, t.c2), t.c1);
+      assert.equal(t.git("rev-parse", `${t.s}:tools/mint.mjs`), t.git("rev-parse", `${t.c1}:tools/mint.mjs`), "the module is the merge-base's: only the unwalked helper changed");
+      const answer = await sealedReplay(() => importTownToolAt(t.repo, t.s, "mint.mjs", { root: t.root, copyRoot: t.copyRoot }))
+        .then((m) => ({ loaded: m }), (e) => ({ refused: e }));
+      assert.equal(existsSync(t.marker), false,
+        `LAW (POS-1186): "no unreviewed town code runs beside the key": the changed ${helper} ran (${answer.loaded ? `loaded, r=${JSON.stringify(answer.loaded.r)}` : answer.refused?.code})`);
+      assert.ok(answer.refused, `a load the walk did not see fails closed (it loaded r=${JSON.stringify(answer.loaded?.r)})`);
+    } finally { t.done(); }
+  });
+}
+
+test("SEALED (POS-1186, F1): beside the pin the engine loads from a copy of exactly the walked files at the merge-base, never from the checkout", async () => {
+  const t = unwalkedTown(`import { h } from "./helper.mjs";\n`, "helper.mjs");
+  try {
+    // the walked helper is reached by a plain import, so a CHANGED helper sends this through the pins; put it back as c1 had it
+    writeFileSync(join(t.repo, "tools", "helper.mjs"), HELPER_TEXT["helper.mjs"](null));
+    t.git("add", "-A"); t.git("commit", "-qm", "the helper as the merge-base has it");
+    const s = t.git("rev-parse", "HEAD");
+    const mod = await sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root: t.root, copyRoot: t.copyRoot }));
+    const from = resolve(fileURLToPath(mod.at));
+    assert.equal(mod.who, "v1");
+    assert.ok(from.startsWith(resolve(t.copyRoot)) && !from.startsWith(resolve(t.repo)), `loaded from ${from}`);
+    const copy = dirname(dirname(from));
+    const held = readdirSync(copy, { recursive: true, withFileTypes: true }).filter((d) => !d.isDirectory()).map((d) => relative(copy, join(d.parentPath ?? d.path, d.name)).split(sep).join("/")).sort();
+    assert.deepEqual(held, ["tools/helper.mjs", "tools/mint.mjs"], "the copy holds the walked files and nothing else");
+    for (const p of held) assert.equal(gitBlobSha(readFileSync(join(copy, p))), t.git("rev-parse", `${t.c1}:${p}`), `${p} is the merge-base's blob`);
+
+    // read back on every load: a planted file, or an edited one, refuses by name and never runs
+    const planted = join(t.base, "PLANTED-RAN");
+    writeFileSync(join(copy, "tools", "extra.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(planted)}, "ran");\n`);
+    await assert.rejects(sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root: t.root, copyRoot: t.copyRoot })), (e) => e instanceof TownPinMismatch && e.file === "tools/extra.mjs");
+    rmSync(join(copy, "tools", "extra.mjs"));
+    writeFileSync(join(copy, "tools", "helper.mjs"), `export const h = "edited in the copy";\n`);
+    await assert.rejects(sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root: t.root, copyRoot: t.copyRoot })), (e) => e instanceof TownPinMismatch && e.file === "tools/helper.mjs");
+    assert.equal(existsSync(planted), false);
+  } finally { t.done(); }
+});
+
+test("SEALED (POS-1186, F1): a closure file the merge-base holds as a link, not a regular file, is refused; its text is never run as code", async () => {
+  const t = gitTown();
+  try {
+    // c1' : rule.mjs as a LINK entry whose blob is c1's rule.mjs text (a link's blob is its target's name); the pin c2 descends from it
+    const ruleBlob = t.git("rev-parse", `${t.c1}:tools/rule.mjs`);
+    t.git("checkout", "-q", "-b", "linked", t.c1);
+    t.git("update-index", "--cacheinfo", `120000,${ruleBlob},tools/rule.mjs`);
+    t.git("commit", "-q", "-m", "rule.mjs as a link entry");
+    const linked = t.git("rev-parse", "HEAD");
+    t.git("checkout", "-q", "-f", t.c2);
+    t.git("checkout", "-q", "-b", "train2");
+    t.git("merge", "-q", "--no-edit", "-s", "ours", linked);
+    const pin = t.git("rev-parse", "HEAD");
+    const root = t.pinsAt(pin);
+    // beside: main from the link commit, rule.mjs a regular file with the same blob
+    t.git("checkout", "-q", "-f", "-b", "main2", linked);
+    t.git("update-index", "--cacheinfo", `100644,${ruleBlob},tools/rule.mjs`);
+    t.git("commit", "-q", "-m", "rule.mjs regular again, same bytes");
+    t.git("checkout", "-q", "-f", "HEAD");
+    const s = t.git("rev-parse", "HEAD");
+    assert.equal(t.git("merge-base", s, pin), linked);
+    await assert.rejects(sealedReplay(() => importTownToolAt(t.repo, s, "mint.mjs", { root, copyRoot: join(t.base, "reviewed") })),
+      (e) => e instanceof TownPinMismatch && e.file === "tools/rule.mjs");
   } finally { t.done(); }
 });
 
