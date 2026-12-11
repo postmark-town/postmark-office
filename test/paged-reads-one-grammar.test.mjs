@@ -205,9 +205,10 @@ test("the probe can fail: a list read missing `limit` is found, and the pagers' 
   // CONTROLS. A table that could not name a bad read would pass by being unable to fail.
   assert.ok(!FIELDS_OF.household("closer").includes("nonesuch") && FIELDS_OF.household("closer").includes("limit"),
     "closer's field list is read from the door's own table");
-  // until 2026-12-10 this control read household quests, which now pages; town ideas is still in debt (a STOP stands)
-  assert.ok(!FIELDS_OF.town("ideas").includes("limit"),
-    "a debt read really lacks `limit` today: the classification is measured, not copied");
+  // until 2026-12-10 this control read household quests, then town ideas; both page now (Darko, POS-1524/a), and no household or town
+  // read is left in debt, so it reads a bounded one: the five plaques take no `limit`
+  assert.ok(!FIELDS_OF.town("asks").includes("limit"),
+    "a read with no page really lacks `limit` today: the classification is measured, not copied");
   assert.ok(FIELDS_OF.world("give").includes("offset") && FIELDS_OF.world("who").includes("limit") && FIELDS_OF.world(FIND_READ).includes("offset"),
     "the world door's fields are read from its own tables (WORLD_READ_FIELDS, BLOCK_READS, FIND_READ_FIELDS)");
   assert.ok(WORLD_READS.includes("since:") && WORLD_READS.includes("say") && WORLD_READS.includes("who") && WORLD_READS.includes("watch"),

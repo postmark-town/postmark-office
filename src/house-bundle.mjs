@@ -510,27 +510,29 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
     as_of: asOf, next_crossing: nextCrossingForDoorstep(nowMs),
     ashore,
     ...(notAshore.length ? { not_ashore: notAshore, not_ashore_note: "declared members of this house the office index holds no resident for — at the harbor, or not yet hydrated. They have no page to bundle." } : {}),
-    shape: `the house's members, one typed row each, paged; each row names its resident's whole read. The house's stances, outcomes and stakes are counts with their reads named. The whole house, every resident's segments and the town-wide blocks: ${whole}`,
+    // POS-732 (Darko, POS-1524/a: "a field that only repeats another part of the same answer is left out"): the three blocks' scope is
+    // every member ashore, which `ashore` already lists, so it is said here once and not carried on each block
+    shape: `the house's members, one typed row each, paged; each row names its resident's whole read. The house's stances, outcomes and stakes are counts with their reads named, each over every member in \`ashore\`. The whole house, every resident's segments and the town-wide blocks: ${whole}`,
     total: ashore.length, shown: rows.length, limit: bounds.limit, offset: bounds.offset, complete,
     ...(bounds.limit_note ? { limit_note: bounds.limit_note } : {}),
     ...(ashore.length && bounds.offset >= ashore.length ? { offset_note: `offset ${bounds.offset} is past the last member (${ashore.length} in all): offset 0 starts the house again` } : {}),
     ...(complete ? {} : { next_offset: next, more_note: `${ashore.length - next} further member${ashore.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
     stances: {
-      serves: "household.stances", scope: ashore,
+      serves: "household.stances",
       awaiting: stances.stances_awaiting ?? (stances.awaiting ?? []).length,
       set_downs_awaiting: (stances.set_downs_awaiting ?? []).length,
       ...(stances.unavailable ? { unavailable: stances.unavailable } : {}),
       read: 'household { read: "stances" } for your own house; handle: narrows to one resident',
     },
     outcomes: {
-      serves: "household.outcomes", scope: ashore,
+      serves: "household.outcomes",
       count: outcomes.count, since_crossing: outcomes.since_crossing, through_crossing: outcomes.through_crossing,
       ...(outcomes.unavailable ? { unavailable: outcomes.unavailable } : {}),
       ...(outcomes.note ? { note: outcomes.note } : {}),
       read: 'household { read: "outcomes" } for your own house; handle: narrows to one resident',
     },
     stakes: {
-      serves: "household.stakes", scope: ashore,
+      serves: "household.stakes",
       published: stakes.count ?? (stakes.rows ?? []).length,
       at_risk: stakes.at_risk ?? null, // the stakes read's own: null while escrow is unmeasured or the world unread
       // POS-1100: everything the house has stamps behind (marks, ideas, bounties, pots, votes), as the aggregate; the list is the read below

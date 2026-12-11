@@ -604,7 +604,8 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            offset: { type: "number", description: "with view: went, walk past the first rows" },
            since: { type: "string", description: "with view: went, the cursor your last answer handed you: only what went after it" },
            before: { type: "string", description: "with view: went, the `next_before` a cut answer handed you: the ledger lines below it" } },
-  quests: {},
+  quests: { limit: { type: "number", description: "how many quests and how many pots a page carries, the two in step (default 20, at most 200)" },
+            offset: { type: "number", description: "walk past the first quests and pots together: the `next_offset` a cut page handed you" } },
   fund: { limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
           offset: { type: "number", description: "walk past the first pots: the `next_offset` a cut page handed you" } },
   media: { limit: { type: "number", description: "how many uploads a page carries (default 20, at most 200)" },
@@ -1926,7 +1927,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       return householdDeep(what, { view: f.view, days: f.days, limit: f.limit, offset: f.offset, since: f.since, before: f.before, household: f.household, hand: f.hand }, args, key, ctx);
     // any other view answers the books exactly as before (old spellings stay working)
     if (what === "stamps" || what === "quests" || what === "fund") {
-      const { estateRead, questsRead, fundReadOf } = await import("./household-stamps.mjs");
+      const { estateRead, questsRead, questsPage, fundReadOf } = await import("./household-stamps.mjs");
       // The three reads answer from the store's town index (POS-268); a store
       // that cannot be reached is a 503.
       const { storeIndexPooled, TownIndexUnreachable } = await import("./town-index-store.mjs");
@@ -1956,7 +1957,8 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         if (!handle) return bounce(422, "whose quest board? this key holds several residents",
           `name one with handle: — this key acts for ${held.join(", ")}. The pots on the board are the town's, not any one resident's: town { read: "quests" } and household { read: "fund" } answer those with no resident named`,
           { your_residents: held });
-        return fromIndex((ix) => questsRead(handle, { ix }));
+        // POS-732 (Darko, POS-1524/a): the quests and the pots page in step, one limit and one offset (page-rows.mjs § pageInStep)
+        return fromIndex(async (ix) => { const r = await questsRead(handle, { ix }); return r?.error ? r : questsPage(r, { limit: f.limit, offset: f.offset }); });
       }
       return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset } }); }); // POS-732: the pots page, 20 a page
     }

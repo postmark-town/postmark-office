@@ -92,6 +92,27 @@ export function unpaged(label, text) {
   return { out, found };
 }
 
+// A POT'S STAKERS, CAPPED WITH A COUNT (POS-732; Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"). The
+// board's escrow (queries.mjs § potBoardOf), and the fund read's pot rows, now carry `stakers_total` (and `stakers_shown`, and
+// `stakers_note` when cut) beside `stakers`, and the escrow's teach sentence says the list is the biggest 20. The record's pots have
+// fewer than 20 stakers, so the list itself is unchanged; this takes the count keys out of every object with a `stakers` list on the
+// LIVE side, and words the teach sentence back to the record's. Every other key and word stays to be compared. A strip that finds
+// no staker list is stale.
+export const ESCROW_TEACH_RECORDED = "(biggest first; the sum of the list IS `staked`, and a resident";
+export const ESCROW_TEACH_NOW = "(biggest first, the biggest 20, with `stakers_total` counting every one; `staked` is the sum of every staker, listed or not, and a resident";
+export function withoutStakerCount(label, text) {
+  let found = 0;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v === "string") return v.split(ESCROW_TEACH_NOW).join(ESCROW_TEACH_RECORDED);
+    if (!v || typeof v !== "object") return v;
+    const listed = Array.isArray(v.stakers);
+    if (listed) found++;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !(listed && ["stakers_total", "stakers_shown", "stakers_note"].includes(k))).map(([k, x]) => [k, walk(x)]));
+  };
+  return { out: JSON.stringify(walk(JSON.parse(text))), found };
+}
+
 // THE BULLETIN TEASER'S TWO NEW KEYS (POS-732, 2026-12-10). The teaser (queries.mjs § bulletinTeaserOf), and so the doorstep's
 // bulletin segment, which IS that read at limit 3, now carries `limit` always and `offset` always; the record carried no `limit`, and
 // `offset` only past the first page. This takes exactly those out of every teaser on the LIVE side (an object with `entries` and

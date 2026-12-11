@@ -2160,11 +2160,17 @@ export function potBoardOf(rows, extraInvalid = []) {
           funded_fraction: target > 0 ? Math.min(1, open / target) : null,
         };
       })(),
-      // `staked` is unchanged and is the sum of `stakers` — not asserted here
+      // `staked` is unchanged and is the sum of EVERY staker — not asserted here
       // but true by construction, one map written twice in foldFunding's
       // `escrow()`. An empty list on a pot nobody has staked, never absent:
       // "nobody" is an answer.
-      escrow: { staked, stakers, teach: TEACH.escrow },
+      // POS-732 (Darko, POS-1524/a: "a nested list is capped at 20 with a count"): the biggest POT_ROWS are listed, as patrons and
+      // receipts are; `stakers_total` counts every one, and a cut list says so
+      escrow: { staked, stakers_total: stakers.length, stakers_shown: Math.min(stakers.length, POT_ROWS),
+        ...(stakers.length > POT_ROWS
+          ? { stakers_note: `${stakers.length - POT_ROWS} smaller staker${stakers.length - POT_ROWS === 1 ? " is" : "s are"} not listed here; staked above is the sum of ALL of them, not of the rows shown` }
+          : {}),
+        stakers: stakers.slice(0, POT_ROWS), teach: TEACH.escrow },
     };
   });
   const invalid = rows.invalid.map((x) => ({ row_kind: x.row_kind, line: x.line, reason: x.reason }))

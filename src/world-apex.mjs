@@ -3971,7 +3971,8 @@ export const WORLD_READ_FIELDS = Object.freeze({
   walk: { who: { type: "string", description: "one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle" } },
   "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>" },
                   depth: { type: "number", description: "how far down to descend into that mark" },
-                  offset: { type: "number", description: "walk past the first of your own marks" } },
+                  offset: { type: "number", description: "walk past the first of your own marks, every shelf together: the `next_offset` a cut page handed you" },
+                  limit: { type: "number", description: "how many of your marks each shelf carries on a page, the five in step (default 20, at most 200)" } },
   stake: { mark: { type: "string", description: "the mark whose escrow to read — <by>/<slug>" } },
   unstake: { mark: { type: "string", description: "the mark whose escrow to read — <by>/<slug>" } },
   // POS-732: the holdings these three answer say "call again with offset", so the door takes it (it refused `offset` by name until now)
@@ -4113,7 +4114,7 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
     case "leave-mark":
       return fields?.mark
         ? { mark: await call("world_investigate", { mark: fields.mark, ...(fields.depth != null ? { depth: fields.depth } : {}) }) }
-        : { marks: await call("world_my_marks", { ...(fields?.offset != null ? { offset: fields.offset } : {}) }) };
+        : { marks: await call("world_my_marks", { ...(fields?.offset != null ? { offset: fields.offset } : {}), ...(fields?.limit != null ? { limit: fields.limit } : {}) }) };   // POS-732: the five shelves in step
     case "stake":
     case "unstake":
       return fields?.mark

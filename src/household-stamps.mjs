@@ -42,7 +42,7 @@ import { intakeDisclosure } from "./fund.mjs";
 import { readIntakeMap } from "./intake-map.mjs";
 import { heldFor, stampsBlock, toConfirm, NOTHING_MOVED } from "./stamps-preview.mjs"; // POS-83: one grammar for every act that moves stamps
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
-import { pageRows, keepOrder } from "./page-rows.mjs";
+import { pageRows, keepOrder, pageInStep } from "./page-rows.mjs";
 
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
 
@@ -227,6 +227,13 @@ export async function questsRead(handle, { ix }) {
   };
 }
 
+/**
+ * The quest board's page, at both doors (town { read: "quests" } and household { read: "quests" }; POS-732, Darko, 2026-12-10,
+ * POS-1524/a): the quests and pots.list page in step, one limit and one offset (page-rows.mjs § pageInStep). GET /quests/{h} reads
+ * the board whole and never comes here.
+ */
+export const questsPage = (board, asked = {}) => pageInStep(board, ["quests", "pots.list"], asked, { noun: "row" });
+
 // ── tenant 3 · the pot-mode stake ────────────────────────────────────────────
 // stakeViaOffice's twin, and deliberately so: same flock, same subprocess
 // contract, same bounce shape. One pen, one law, never a second writer.
@@ -408,7 +415,10 @@ export function fundReadOf(list, { stripeUrl = process.env.FUND_STRIPE_URL ?? nu
       // description that promises a field this read flattens away would be a
       // door lying about itself. Empty list, never absent: "nobody yet" is an
       // answer a resident can act on.
+      // POS-732 (Darko, 2026-12-10, POS-1524/a): the biggest 20, as the board carries them, and the count of every one
       stakers: p.escrow?.stakers ?? [],
+      ...(p.escrow?.stakers_total != null ? { stakers_total: p.escrow.stakers_total } : {}),
+      ...(p.escrow?.stakers_note ? { stakers_note: p.escrow.stakers_note } : {}),
       // WHO GAVE (POS-550). The foyer has always promised "the patrons who gave
       // them", and this read carried none: these are the board's own receipts
       // (the newest it lists, after corrections), each naming its household. A

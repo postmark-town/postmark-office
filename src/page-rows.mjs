@@ -120,6 +120,68 @@ export async function holdByLimitAsync(build, limit) {
 }
 
 /**
+ * EVERY PAGE OF A READ PAGED IN STEP (POS-732): readAllPages for pageInStep's reads. Follows `next_offset` to `complete` through the
+ * same read and answers the first page with each list (by its path) holding every row. A refusal on any page is the answer; an answer
+ * with no pager fields is returned as it came; a page that does not move forward ends the walk.
+ */
+export async function readAllInStep(read, lists, { keepTotal = false } = {}) {
+  const get = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
+  const set = (o, [k, ...rest], v) => (rest.length ? { ...o, [k]: set(o[k], rest, v) } : { ...o, [k]: v });
+  const first = await read({ offset: 0 });
+  if (!first || first.error || !("complete" in first)) return first;
+  const rows = Object.fromEntries(lists.map((p) => [p, [...(get(first, p) ?? [])]]));
+  let page = first;
+  while (page.complete === false && Number.isInteger(page.next_offset) && page.next_offset > page.offset) {
+    page = await read({ offset: page.next_offset, limit: page.limit });
+    if (!page || page.error) return page;
+    for (const p of lists) rows[p].push(...(get(page, p) ?? []));
+  }
+  let out = first;
+  for (const p of lists) if (Array.isArray(get(first, p))) out = set(out, p.split("."), rows[p]);
+  // the pager's own fields go; a read whose answer carried its own `total` (the calendar's is the same sum) is handed `keepTotal`
+  const { total, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, per_list: _p, ...rest } = out;
+  return keepTotal ? { ...rest, total } : rest;
+}
+
+/**
+ * A READ OF SEVERAL LISTS, PAGED IN STEP (POS-732; Darko, POS-1524/a, read-grammar.mjs § PAGE_RULE): "one limit and one offset move every
+ * list together", the way the stakes read pages its two parts (doorstep-stakes.mjs § withOneContract). `lists` names each list by its
+ * path in `answer` ("now", "pots.list"); every list is cut at the same window, [offset, offset + limit). The top level is the one
+ * contract: `total` and `shown` count every list's rows, `limit` and `offset` are the page's, `complete` is true only when every list is
+ * done, and while any list has more, `next_offset` and `more_note` say where all of them go on. `per_list` gives each list's own total
+ * and shown. The whole answer is held under the cap (holdByLimit): over it, every list takes fewer rows, all saying the smaller `limit`.
+ * An answer that fits one page whole and asked for no page is returned as it came, with no pager fields (POS-1102's rule). A list that
+ * is not an array (unread, or absent) is left as it is and counts nothing.
+ */
+export function pageInStep(answer, lists, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
+  const get = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
+  const set = (o, [k, ...rest], v) => (rest.length ? { ...o, [k]: set(o[k], rest, v) } : { ...o, [k]: v });
+  const all = lists.map((path) => [path, get(answer, path)]).filter(([, rows]) => Array.isArray(rows));
+  const { limit: asked_n, offset } = pageAsked(asked, { dflt, max });
+  const named = asked?.limit != null || asked?.offset != null;
+  const total = all.reduce((t, [, rows]) => t + rows.length, 0);
+  if (!named && all.every(([, rows]) => rows.length <= asked_n) && textBytes(answer) <= PAGE_BYTES) return answer;
+  return holdByLimit((n) => {
+    let out = answer;
+    const per_list = {};
+    let shown = 0;
+    const left = [];
+    for (const [path, rows] of all) {
+      const page = rows.slice(offset, offset + n);
+      out = set(out, path.split("."), page);
+      per_list[path] = { total: rows.length, shown: page.length };
+      shown += page.length;
+      const more = rows.length - (offset + page.length);
+      if (more > 0) left.push(`${more} ${path}`);
+    }
+    const next = offset + n;
+    const complete = left.length === 0;
+    return { ...out, total, shown, limit: n, offset, complete, per_list,
+      ...(complete ? {} : { next_offset: next, more_note: `further ${noun}s (${left.join(", ")}) — call again with offset: ${next}` }) };
+  }, asked_n);
+}
+
+/**
  * EVERY PAGE, FOR A READER THAT COUNTS THE WHOLE LIST (POS-732). The town's glance and the doorstep count open ballots and open notices
  * through the door's own read; once that read pages, a count off page one is a silent denominator. This follows `next_offset` until the
  * read says `complete`, through the same read, and answers the first page with `key` holding every row. A refusal on any page is the

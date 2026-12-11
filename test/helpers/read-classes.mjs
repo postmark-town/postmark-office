@@ -30,9 +30,9 @@ export const HOUSEHOLD_CLASSES = {
   stakes: ["list"],   // until 2026-11-17 (POS-1102, Darko: "Page it at 20") a debt: bare was every row (POS-902); now limit/offset page both parts at 20
   address: ["bounded", "one card"], home: ["bounded", "one page"], standing: ["bounded", "one fixed block of numbers"],
   stamps: ["list"],
-  // A STOP STANDS (POS-732, on Darko's Call 2026-12-10): the registry's rows alone pass the page budget (10,557 bytes measured), so the
-  // quests and the pots page in step or not at all; until the call this read answers as it always has (Rivet's Settled, 2026-12-10)
-  quests: ["debt", "the registry and every pot, whole: paging both in step is on Darko's Call (POS-732)"],
+  // until 2026-12-10 a debt on Darko's Call: the registry's rows alone pass the page budget (10,557 bytes measured); ruled POS-1524/a,
+  // the quests and pots.list page in step (page-rows.mjs § pageInStep)
+  quests: ["list"],
   fund: ["list"],     // until 2026-12-10 a debt (audit item 4); now the pots page, each pot's stakers whole
   media: ["list"],
   letter: ["bounded", "one letter"],
@@ -59,15 +59,17 @@ export const TOWN_CLASSES = {
   // until 2026-12-10 a debt ("takes `limit` but no `offset`"): its walk is work-bounded and filters as it goes, so no row has a stable index to
   // offset by; it takes `limit` and walks by `cursor`, which is the ruled cursor kind (POS-497 slice one, "Bounded pages: pass back cursor")
   discover: ["cursor", "a work-bounded walk by cursor, filtering as it goes (POS-497)"],
+  // the published marks page; `drafts_mine` and `docket` beside them stay whole (Rivet's Settled, 2026-12-10): a resident's own drafts and
+  // its standing on the docket, each bounded by what one resident has put forward
   marks: ["list"],
-  // A STOP STANDS (POS-732, on Darko's Call 2026-12-10): the registry's rows alone pass the page budget (10,557 bytes measured), so the
-  // quests and the pots page in step or not at all; until the call this read answers as it always has (Rivet's Settled, 2026-12-10)
-  quests: ["debt", "the registry and every pot, whole: paging both in step is on Darko's Call (POS-732)"],
+  // until 2026-12-10 a debt on Darko's Call; ruled POS-1524/a: the quests and pots.list page in step (page-rows.mjs § pageInStep)
+  quests: ["list"],
   bounties: ["list"], // until 2026-12-10 a debt: every notice on the board, no page
-  // A STOP STANDS on each of these three (POS-732, on Darko's Call 2026-12-10): several lists in one answer, and what a page of them is waits on his word.
-  ideas: ["debt", "two lists, idea marks and idea posts: the page's shape is on Darko's Call (POS-732)"],
-  calendar: ["debt", "three lists, now, coming and ended: the page's shape is on Darko's Call (POS-732)"],
-  event: ["debt", "the calendar under the post machine's name: on Darko's Call with it (POS-732)"],
+  // until 2026-12-10 each a debt on Darko's Call (several lists in one answer); ruled POS-1524/a: the lists page in step, one limit and one
+  // offset (page-rows.mjs § pageInStep). An event row's RSVPs and announcements stay as they are: the call left them open (Jetto's to file).
+  ideas: ["list"],
+  calendar: ["list"],
+  event: ["list"],
   posts: ["list"], quest: ["list"],
   asks: ["bounded", "the five buildings' plaques"],
   feed: ["cursor", "the feed pages by cursor, ruled (POS-844)"],
@@ -92,9 +94,9 @@ const verbCard = ["bounded", "one verb's card and terms, read before the act"];
 export const WORLD_CLASSES = {
   say: ["cursor", "the newest hear_max voices within earshot; `before: <older>` walks back to hearable_since (POS-226)", ["before"]],
   walk: ["bounded", "the walkers near your standpoint, cut at the visible cap; `who` finds one resident"],
-  // A STOP STANDS (POS-732): five lists (drafts, docket, locked, published, backed) walked in step by one `offset` at a fixed 20, with no
-  // `limit`, and `rest` names every withheld id. What a page of them is waits on a ruling.
-  "leave-mark": ["debt", "your marks in five lists, one offset in step, fixed at 20, no limit, and `rest` names every withheld id: the page's shape is a STOP (POS-732)"],
+  // until 2026-12-10 a debt (five lists at a fixed 20, no `limit`, every withheld id named); ruled POS-1524/a: the five shelves page in
+  // step under one `limit` and `offset`, and `withheld` is a count (world.mjs § portfolioTail)
+  "leave-mark": ["list"],
   stake: ["bounded", "one mark's escrow"], unstake: ["bounded", "one mark's escrow"],
   take: ["list"], give: ["list"], drop: ["list"],   // until 2026-12-10 dead-end paging: the holdings said "call again with offset" and the door refused it
   "note-to-self": ["bounded", "your one note"],
@@ -129,10 +131,7 @@ export const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ
 
 // THE DEBT HOLDS ONLY WHAT A STOP STANDS ON (POS-732's acceptance). Every read still in debt is named here with the STOP that holds it; a read
 // joins this list only by somebody editing it, and a read that leaves the debt leaves it here too.
+// The five reads that were on Darko's Call left on 2026-12-10, when he ruled POS-1524/a (read-grammar.mjs § PAGE_RULE).
 export const STOPS = {
-  "town calendar": "Darko's Call, POS-732 (three lists)", "town event": "Darko's Call, POS-732 (the calendar's other name)",
-  "town ideas": "Darko's Call, POS-732 (two lists)",
-  "household quests": "Darko's Call, POS-732 (quests and pots in step)", "town quests": "Darko's Call, POS-732 (quests and pots in step)",
-  "world leave-mark": "Darko's Call, POS-732 (five lists in step)",
   "world since:": "POS-687, unbounded by design", "world since_crossing:": "POS-687, unbounded by design",
 };

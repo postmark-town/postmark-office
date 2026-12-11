@@ -38,7 +38,7 @@ import { judgeActFields, withRenamed, withRefused } from "./one-contract.mjs"; /
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
 import { doorSchemaAt, doorShape, shapeTownRead, townLeanShape } from "./door-read-shape.mjs"; // POS-486: the bare read's shape, one env var; t0 untouched
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
 
@@ -341,7 +341,7 @@ async function townGlance(args, key, ctx) {
   const [bug, event, quest, ballot, idea, bounties, calendar, votes, bulletin, feed, town, registry, canon] = await Promise.all([
     ...v2.ROW_CLASSES.map(postsOf),
     soft("bounties", () => readAllPages((page) => call("read_bounties", page), "notices")),   // POS-732: the open count is over every notice, not page one
-    soft("calendar", () => call("read_calendar", {})),
+    soft("calendar", () => readAllInStep((page) => call("read_calendar", page), ["now", "coming", "ended"])),   // POS-732: the coming count is over every page
     soft("votes", () => readAllPages((page) => call("read_votes", page), "topics")),           // POS-732: the open ballots are counted over every topic
     soft("bulletin", () => call("read_bulletin", { limit: 1 })),
     soft("feed", () => call("read_feed", since ? { limit: v2.HAPPENED_SHOWN, since: new Date(since.ms).toISOString() } : { limit: v2.HAPPENED_SHOWN })),

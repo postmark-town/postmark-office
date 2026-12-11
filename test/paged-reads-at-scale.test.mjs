@@ -48,9 +48,108 @@ const boardOf = async (pots, perPot) => (await withGivers(potBoardOf(potRows(pot
 atScale('household { read: "fund" }', 6, async (n) => { const list = await boardOf(n); return async (asked) => fundReadOf(list, { page: asked }); },
   (p) => p.pots, (r) => r.pot);
 
-// household and town { read: "quests" } are in debt, on Darko's Call (POS-732): MEASURED, the town's own board rows for its 17 offered
-// quests (tools/quest-progress.mjs § boardForHandle over the pinned registry, e9cb5e87e) are 10,557 bytes before a single pot, so the
-// quests and the pots page in step or not at all. Until the call they answer whole, and a debt read has no size test here.
+// ── household and town { read: "quests" } · page-rows.mjs § pageInStep over the board, the quests and pots.list in step ──────
+// MEASURED: the town's own board rows for its 17 offered quests (tools/quest-progress.mjs § boardForHandle over the pinned registry,
+// e9cb5e87e) are 10,557 bytes before a single pot, so the quests and the pots page in step (Darko, 2026-12-10, POS-1524/a). ESTIMATED:
+// 3 pots at Starforge's scale; 170 quests and 30 pots at 10×. A quest row in boardForHandle's shape (the twin golden's), its source
+// sentence lengthened to the measured average (~620 bytes a row). Both doors answer it through the same page (household-stamps.mjs §
+// questsPage, called by mcp.mjs § read_quests and household-apex.mjs § quests), so one walk holds both.
+import { questsPage } from "../src/household-stamps.mjs";
+const questRow = (i) => ({ id: `the-quest-number-${String(i).padStart(4, "0")}`, title: `The ${i}th quest of the town`, cadence: i % 3 ? "daily" : "milestone",
+  validation: "automatic", target: 5, reward: "1 stamp per unit, the household cap shared", source: body(i, 260), door: { apex: "town", act: "post", tool: "town_post" },
+  progress: i % 5, complete: false, counted: [], household: { size: 10, total: i % 5, cap_shared: true }, measured: true });
+const questBoard = async (quests, pots) => ({ handle: handle(0), today: { day: "2026-12-10", clock: "Europe/London", clock_source: "the registry", note: "the town's day" },
+  quests: Array.from({ length: quests }, (_, i) => questRow(i)), pots: await withGivers(potBoardOf(potRows(pots, 3))) });
+for (const [label, q, p] of [["Starforge's scale", 17, 3], ["10×", 170, 30]]) {
+  test(`town and household { read: "quests" } at ${label} (${q} quests, ${p} pots): the default page fits ${PAGE_BYTES} bytes, and walking it in step ends complete`, async (t) => {
+    const board = await questBoard(q, p);
+    const read = async (asked) => questsPage(board, asked);
+    const first = await read({});
+    t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total} (${JSON.stringify(first.per_list)})`);
+    assert.equal(first.total, q + p);
+    const { sizes } = await walk('quests', read, (pg) => [...pg.quests, ...pg.pots.list], (r) => r.id);
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+  });
+}
+
+// ── town { read: "calendar" } and { read: "event" } · events.mjs § calendarFrom, then § calendarPage (mcp.mjs § read_calendar) ───
+// ESTIMATED: 40 events in the calendar's window at Starforge's scale (2 on now, 30 coming, 8 ended this week), each with six RSVPs
+// and an announcement; 400 at 10×. Rows in the store's POST_COLUMNS shape, as household-posts.test.mjs § event writes them.
+import { calendarFrom, calendarPage } from "../src/events.mjs";
+const NOW_MS = Date.parse("2026-12-10T12:00:00Z");
+const HOUR = 3_600_000;
+const calendarOf = (n) => {
+  const rows = Array.from({ length: n }, (_, i) => {
+    const phase = i % 20;   // of every 20: one underway, fifteen coming, four ended
+    const starts = phase === 0 ? NOW_MS - HOUR : phase <= 15 ? NOW_MS + (i + 1) * HOUR : NOW_MS - 3 * HOUR - i * 60_000;   // ended within the week the calendar keeps
+    return { id: `${handle(i % 400)}/a-long-evening-on-the-terrace-steps-${i}`, class: "event", title: `A long evening on the terrace steps, number ${i}`,
+      body: body(i, 300), author: handle(i % 400), household: `hh:house-${i % 40}`, place_mark: `${handle(i % 400)}/the-terrace`, place_x: 100 + i, place_y: 200 - i,
+      starts: new Date(starts).toISOString(), ends: new Date(starts + 2 * HOUR).toISOString(), state: "announced",
+      fields: { doors_open: new Date(starts - HOUR / 2).toISOString() }, revised: i % 3, posted_act: i + 1, last_act: i + 1 };
+  });
+  const rsvps = new Map(rows.map((r, i) => [r.id, Array.from({ length: 6 }, (_, k) => handle((i + k) % 400))]));
+  return calendarFrom(rows, rsvps, NOW_MS);
+};
+for (const [label, n] of [["Starforge's scale", 40], ["10×", 400]]) {
+  test(`town { read: "calendar" } (and "event") at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking it in step ends complete`, async (t) => {
+    const cal = calendarOf(n);
+    assert.equal(cal.total, n, "the fixture is the scale it says");
+    const read = async (asked) => calendarPage(cal, asked);
+    const first = await read({});
+    t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total} (${JSON.stringify(first.per_list)})`);
+    const { sizes } = await walk("calendar", read, (pg) => [...pg.now, ...pg.coming, ...pg.ended], (e) => e.id);
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+  });
+}
+
+// ── town { read: "ideas" } · ideas.mjs § ideasPage (mcp.mjs § read_ideas) over the tank's idea marks and the idea posts ──────────
+// ESTIMATED: 20 idea marks not yet carried across and 60 idea posts at Starforge's scale, 200 and 600 at 10×. Marks in ideasTank's row
+// shape, posts in the post read's (town-posts.mjs: stage, body, stake, backing, sign-ups, a short history).
+import { ideasPage } from "../src/ideas.mjs";
+const tankOf = (marks, posts) => ({
+  source: "store", law: "an idea is a resident's ask of the town",
+  ideas: Array.from({ length: marks }, (_, i) => ({ id: `${handle(i)}/an-idea-mark-${i}`, by: handle(i), body: body(i, 150), date: "2026-11-30", standing_at: "the-town/the-think-tank", stamps: i % 4, weight: i % 4 })),
+  posts: Array.from({ length: posts }, (_, i) => ({ id: `${handle(i)}/an-idea-post-${i}`, class: "idea", title: `The ${i}th idea for the town`, author: handle(i), household: `hh:house-${i % 40}`,
+    state: "posted", stage: "posted", body: body(i, 150), links: [], awards: [], stake: i % 6, backing: { for: i % 6, against: 0, net: i % 6 }, sign_ups: [],
+    latest: { act: "post", at: "2026-12-01T10:00:00.000Z" }, responses: 0, history: [{ act: "post", at: "2026-12-01T10:00:00.000Z", by: handle(i) }] })),
+  stage_2: "Drawn whole, an idea becomes a BLUEPRINT.", chest: "https://github.com/postmark-town/postmark-blueprints",
+});
+for (const [label, m, p] of [["Starforge's scale", 20, 60], ["10×", 200, 600]]) {
+  test(`town { read: "ideas" } at ${label} (${m} marks, ${p} posts): the default page fits ${PAGE_BYTES} bytes, and walking it in step ends complete`, async (t) => {
+    const tank = tankOf(m, p);
+    const read = async (asked) => ideasPage(tank, asked);
+    const first = await read({});
+    t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total} (${JSON.stringify(first.per_list)})`);
+    assert.equal(first.total, m + p);
+    const { sizes } = await walk("ideas", read, (pg) => [...pg.ideas, ...pg.posts], (r) => r.id);
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+  });
+}
+
+// ── world { read: "leave-mark" } · world.mjs § portfolioTail, through world2/tools/portfolio-reads.mjs § portfolioAnswerFrom ──────
+// The five shelves in step (Darko, 2026-12-10, POS-1524/a). 1.0's worldMyMarks and 2.0's twin both compose their tail with
+// portfolioTail; this walks the 2.0 composer (pure, labels and all) handed 1.0's pager. ESTIMATED for one household at Starforge's
+// scale: 30 drafts, 20 on the docket, 5 locked, 300 published, 50 backed; ten times each at 10×. Rows in worldMyMarks' published shape.
+import { portfolioTail } from "../src/world.mjs";
+import { portfolioAnswerFrom } from "../world2/tools/portfolio-reads.mjs";
+const markRow = (shelf, i) => ({ id: `${handle(i % 10)}/a-${shelf}-mark-on-the-long-terrace-${i}`, by: handle(i % 10), kind: "sited", tier: "market", body: body(i, 150),
+  at: { x: -1234.5 + i, y: 678.9 }, stamps: i % 5, weight: i % 5, weight_parts: null, ...(shelf === "draft" ? { claim_status: "draft" } : shelf === "docket" ? { claim_status: "pending" } : {}) });
+for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
+  const n = { drafts: 30 * k, docket: 20 * k, locked: 5 * k, published: 300 * k, backed: 50 * k };
+  test(`world { read: "leave-mark" } at ${label} (${JSON.stringify(n)}): the default page fits ${PAGE_BYTES} bytes, and walking the five shelves in step ends complete`, async (t) => {
+    const live = [...Array.from({ length: n.drafts }, (_, i) => markRow("draft", i)), ...Array.from({ length: n.docket }, (_, i) => markRow("docket", i))];
+    const lists = { live, locked: Array.from({ length: n.locked }, (_, i) => markRow("locked", i)), published: Array.from({ length: n.published }, (_, i) => markRow("published", i)),
+      backed: Array.from({ length: n.backed }, (_, i) => ({ ...markRow("backed", i), holder_weight: 1, yours: false })) };
+    const read = async (asked) => portfolioAnswerFrom({ household: "hh:starforge", residents: [handle(0)], ...lists, offset: asked.offset, limit: asked.limit, pager: portfolioTail });
+    const view = (pg) => ({ ...pg, shown: Object.values(pg.shown).reduce((a, b) => a + b, 0) });
+    const first = await read({});
+    t.diagnostic(`first page: ${textBytes(first)} bytes, ${view(first).shown} of ${first.total}`);
+    assert.equal(first.total, Object.values(n).reduce((a, b) => a + b, 0));
+    assert.equal(typeof first.withheld, "number", "what the page holds back is a count");
+    const { sizes } = await walk("leave-mark", read, (pg) => ["drafts", "docket", "locked", "published", "backed"].flatMap((s) => pg[s]), (r) => r.id, { view });
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+  });
+}
 
 // ── household { read: "outcomes" } · claim-effects.mjs § outcomesPage over § claimEffectsFrom's own events ─────────────────────
 // ESTIMATED: 40 events in the morning window at Starforge's scale (POS-720's house-read fixture), 400 at 10×. The events are
@@ -142,25 +241,24 @@ for (const [label, n] of [["Starforge's scale", 50], ["10×", 500]]) {
   });
 }
 
-// ── A POT'S STAKERS AT 10× (a measurement, not a page) ─────────────────────────────────────────────────────────────────────
-// Rivet's Settled keeps each pot's stakers whole ("with stakers left alone"), and pageRows always carries one row at least. So
-// one pot whose stakers grow tenfold is a page the pager cannot cut. This measures where that line is, so the number is on
-// the record rather than assumed: the stakers a single pot may carry before its one-pot page passes the budget.
-// THE LIMIT, NAMED (Rivet, 2026-12-10, until Darko's Call on POS-732 answers "stakers cap at 20 with a count"): with this fixture's
-// ~34-character handles, one pot's fund page holds 80 stakers and passes the budget by 90 (MEASURED in steps of 10: 80 fits,
-// 90 → 9,282 bytes, 100 → 10,123). Until the call, a pot past that line is a page the pager cannot cut, and this test says where
-// the line is. (Told to Rivet first as "about 90", from a coarser measurement.)
-const STAKERS_THAT_FIT = 80;
-test(`MEASURED: one pot's fund page holds about ${STAKERS_THAT_FIT} stakers before it passes the budget (stakers whole, on Darko's Call)`, async (t) => {
-  let fits = 0;
-  for (let n = 10; n <= 400; n += 10) {
-    const bytes = textBytes(fundReadOf(await boardOf(1, n), { page: {} }));
-    if (n % 50 === 0 || bytes > PAGE_BYTES && fits === n - 10) t.diagnostic(`one pot, ${n} stakers: ${bytes} bytes`);
-    if (bytes <= PAGE_BYTES) fits = n;
+// ── A POT'S STAKERS AT 10× ──────────────────────────────────────────────────────────────────────────────────────────────────
+// MEASURED before the ruling: one pot's fund page held 80 stakers and passed the budget by 90 (90 → 9,282 bytes, 100 → 10,123), and
+// pageRows always carries one pot at least, so a pot whose stakers grew was a page the pager could not cut. Darko ruled it
+// (2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the board lists a pot's biggest 20 stakers, as it does its
+// patrons and receipts, with `stakers_total` counting every one and `staked` still the sum of all (queries.mjs § potBoardOf).
+test("a pot's stakers are capped at 20 with a count: one pot with 400 stakers is one fund page within the budget, and staked is every stake", async (t) => {
+  for (const n of [40, 400]) {
+    const [pot] = await boardOf(1, n);
+    const page = fundReadOf([pot], { page: {} });
+    t.diagnostic(`one pot, ${n} stakers: ${textBytes(page)} bytes`);
+    assert.ok(textBytes(page) <= PAGE_BYTES, `${n} stakers: ${textBytes(page)} bytes, over the page budget of ${PAGE_BYTES}`);
+    const p = page.pots[0];
+    assert.equal(p.stakers.length, 20, "the biggest 20 listed");
+    assert.equal(p.stakers_total, n, "and every one counted");
+    assert.match(p.stakers_note, new RegExp(`^${n - 20} smaller stakers are not listed here`));
+    assert.equal(p.escrow, pot.escrow.staked, "staked is the sum of every stake, not of the rows shown");
+    assert.ok(p.stakers.every((s, i, a) => i === 0 || a[i - 1].staked >= s.staked), "biggest first");
   }
-  t.diagnostic(`the largest that fit: ${fits} stakers`);
-  assert.ok(fits >= 40, `a pot with Starforge's 40 stakers fits one page (the largest that fit here: ${fits})`);
-  assert.ok(Math.abs(fits - STAKERS_THAT_FIT) <= 10, `the named line is about ${STAKERS_THAT_FIT}; measured ${fits}: rename the line if the row grew or shrank`);
 });
 
 // ── COVERAGE: every paged read names its size test ──────────────────────────────────────────────────────────────────────
@@ -185,6 +283,8 @@ const COVERAGE = {
   "household media": CURSOR,
   "household closer": HOUSE, "household correspondents": HOUSE, "household happened": HOUSE, "household stamps": HOUSE,   // stamps: its paged view, went
   "household marks": HOUSE, "household refusals": STORE, "household posts": "household-posts.test.mjs",
+  // the five that were on Darko's Call, paged in step since his ruling (2026-12-10, POS-1524/a)
+  "household quests": HERE, "town quests": HERE, "town calendar": HERE, "town event": HERE, "town ideas": HERE, "world leave-mark": HERE,
 };
 const PENDING = new Set([
   "household stances", "household stakes",

@@ -46,9 +46,9 @@ atScaleCursor('town { read: "feed" }', 6000, async (n) => {
 // That test holds Starforge's scale (ten busy members) to its own 8K and pages nothing; this walks the page at ten and at a hundred.
 import { atScale } from "./helpers/scale-walk.mjs";
 import { housePage } from "../src/house-bundle.mjs";
-// ⚠ ON DARKO'S CALL (POS-732, Rivet 2026-12-10): MEASURED, the page's frame lists the members ashore four times (`ashore` and each block's
-// `scope`): 3,725 bytes at 10 members, 15,517 at 100, so at 10× no member page can fit. The 10× case runs and reports todo until the call.
-const HOUSE_FRAME = "the frame carries the members ashore four times (15,517 bytes at 100): the house frame's shape is on Darko's Call (POS-732)";
+// MEASURED (POS-732): the page's frame listed the members ashore four times (`ashore` and each block's `scope`), 3,725 bytes at 10 members
+// and 15,517 at 100, so at 10× no member page could fit. Darko ruled it (2026-12-10, POS-1524/a): a field that only repeats another part
+// of the same answer is left out, so `scope` is said once in the shape line, and the 10× page fits (8 members, 8,773 bytes).
 const houseAt = (n, opts) => atScale('household { read: "house" }', 10, houseRead, (p) => p.members, (m) => m.handle, opts);
 async function houseRead(n) {
   const members = Array.from({ length: n }, (_, i) => `a-busy-resident-handle-${String(i).padStart(3, "0")}`);
@@ -68,7 +68,7 @@ async function houseRead(n) {
   return async (asked) => housePage({ household: "starforge", ...asked }, { key: null, clone: null, odb: null, nowMs: Date.UTC(2026, 11, 10), ix, readers });
 }
 houseAt(10, { scales: [["Starforge's scale", 10]] });
-houseAt(100, { scales: [["10×", 100]], todo: HOUSE_FRAME });
+houseAt(100, { scales: [["10×", 100]] });
 
 // ── household { read: "media" } · household-media.mjs § mediaRead over an in-memory ledger (media.mjs § ensureMediaTable), the embedded-
 // image scan stubbed as household-media.test.mjs stubs it, then the door's holdPage with `total` beside `count` ────────────────────────
