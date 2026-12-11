@@ -26,9 +26,11 @@
 //
 // ── THE FLIPS (run after the commit; the red lines go in the report) ────────
 //
-//   1. the proof stops comparing the count: "a late commit beside a new row" and
-//      "a row gone" go red BY THE REASON ONLY. The ids' sum is a second tell
-//      for the same rows, so the answer stays right and names the sum. With
+//   1. the proof stops comparing the count: "a late commit beside a new row",
+//      "a row gone" and "a commit landing BETWEEN a look's statements" go red
+//      BY THE REASON ONLY. The ids' sum (or, for a row landing after the
+//      fetch, the head) is a second tell for the same rows, so the answer
+//      stays right and names the other check. With
 //      the count AND the sum gone, "a late commit beside a new row" and the
 //      differential go red on the rows: the late commit is missing for ever.
 //   2. the new rows are appended without asking whether they sort after the
