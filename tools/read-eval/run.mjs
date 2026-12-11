@@ -77,8 +77,11 @@ const log = (s) => console.log(`[${stamp().slice(11, 19)}Z] ${s}`);
  * handed this tree's town and world clones as its sources (office.mjs §
  * prepareRound); the office itself writes only to the stand-in's scratch
  * clones, named in its env. That holds only while the ref and this tree agree
- * on those, so it refuses otherwise: the lockfile, the clone pins
- * (test/clone-pins.json) and the town's pinned code (src/town-pins). No link
+ * on those two, so it refuses otherwise: the lockfile and the clone pins
+ * (test/clone-pins.json). The town's pinned code is the served ref's own
+ * (its src/town-pins, and the stand-in writes its pins from the town clone with
+ * the ref's tools/town-pins.mjs), so this tree's is not compared: it parted from
+ * release/2026-w48.35's when week 52 took week 50's restoration (#1426). No link
  * means no junction for a remover to follow on Windows (CRAFT/WINDOWS-AND-BASH),
  * so the worktree goes with a plain `git worktree remove <dir>` when the round
  * is done; the harness leaves it.
@@ -86,7 +89,7 @@ const log = (s) => console.log(`[${stamp().slice(11, 19)}Z] ${s}`);
 function officeAt(ref) {
   const g = (...a) => execFileSync("git", ["-C", OFFICE, ...a], { encoding: "utf8" }).trim();
   const sha = g("rev-parse", "--verify", `${ref}^{commit}`);
-  for (const p of ["package-lock.json", "test/clone-pins.json", "src/town-pins"]) {
+  for (const p of ["package-lock.json", "test/clone-pins.json"]) {
     try { g("diff", "--quiet", sha, "HEAD", "--", p); }
     catch { throw new Error(`${ref} (${sha.slice(0, 9)}) and this tree differ in ${p}: its office cannot use this tree's node_modules and clones; serve it from a pool tree of its own`); }
   }
