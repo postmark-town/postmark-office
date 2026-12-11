@@ -35,6 +35,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld, withWorldUnpinned, worldPinStopAnswerProblems } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const EXEC = join(ROOT, "src", "leave-exec.mjs");
@@ -110,6 +111,7 @@ export function loadMarks(dir) {
 git("init", "-q", "-b", "main");
 git("add", "-A");
 git("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "published main: three parcels held");
+pinFixtureWorld(repo);   // POS-1078: this fixture World is one the office has pinned (the executor inherits the env)
 
 /** Spawn the executor the way world.mjs does: one JSON argv, the clone by env. */
 function leave(payload) {
@@ -149,4 +151,17 @@ test("ONE PARCEL PER RESIDENT is the settlement's on this door too: a resident's
   // CONTROL: amending the one they hold is a relocation, never a second claim
   const moved = leave(act("the-one-plot", { by: "single", household: "single", at: { x: 600, y: 100 }, amend: true }));
   assert.equal(moved.error, undefined, JSON.stringify(moved.error));
+});
+
+// POS-1078 · THE WORLD PIN AT THE LEAVE EXECUTOR (the git road's one unpinned case). LAW (POS-994 /b, for the World's
+// marks-fold and consent by POS-1078 /a /c): "a mismatch stops that part by name". Over a World the office has NOT pinned, the
+// executor answers the office's own words under 503 world-pin-mismatch before any checkout or write, and leaks no path or
+// raw sentence (the leak test); the World's sentence goes to its stderr, the office's log.
+test("POS-1078 · over a World the office has not pinned, the leave executor answers 503 world-pin-mismatch and writes nothing", async () => {
+  const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const branches = execFileSync("git", ["-C", repo, "branch", "--list"], { encoding: "utf8" });
+  const out = await withWorldUnpinned(() => leave(act("plot-unpinned", { amend: true })));
+  assert.deepEqual(worldPinStopAnswerProblems(out, { folders: [repo] }), [], JSON.stringify(out).slice(0, 600));
+  assert.equal(execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), head, "no commit");
+  assert.equal(execFileSync("git", ["-C", repo, "branch", "--list"], { encoding: "utf8" }), branches, "no draft branch made");
 });

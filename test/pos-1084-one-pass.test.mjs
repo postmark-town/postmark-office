@@ -15,6 +15,7 @@
 //   3. UNAVAILABLE: with the stance store unreachable, every resident says `unavailable` with NO count (never 0), the same words the old way said.
 
 import test, { after, beforeEach } from "node:test";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -75,6 +76,7 @@ const selects = (text, column) => {
 };
 // the office reads WORLD_CLONE once, as a module constant: set before any office module that reads it is imported (every office import below is dynamic for that reason)
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_SINGLE_LOG = "1";
 const keepStance = process.env.WORLD2_STANCE_URL;
 let passes = 0;   // one per `stanceInbox` pass: only the world read selects `claimant`

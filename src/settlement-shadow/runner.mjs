@@ -98,6 +98,27 @@ export function unitMeter({ procCgroup = "/proc/self/cgroup", cgroupRoot = "/sys
     },
   };
 }
+/**
+ * NOT WIRED IN (POS-1518, the money-path review's finding 1): the docket stage still reads the seal, because on this tree the
+ * fold-input step cannot read a window's settlement without one. Kept for POS-1542's retarget of the runner at the saved
+ * decision (Wright, on POS-1518: the shadow change comes out of the restoration; "incomplete" is true).
+ *
+ * THE DIGEST A VERDICT WOULD NAME AS ITS SNAPSHOT: window N's SAVED decision's, from settlement_decisions (POS-1518; Rivet
+ * on POS-1518, 2026-12-11: "the shadow certifies this window's saved decision, with its digest read from
+ * settlement_decisions"). Under POS-1025/d (Darko 2026-11-21, "Save first, then pay") the clearing saves its decision
+ * and the settlement crossing seals it only after paying the returns, so a shadow, which never pays (POS-1462's brief),
+ * never sees a seal. The seal adds nothing decided: world-snapshot-seal.mjs § sealDecision copies the saved header into
+ * world_snapshots, nothing read live, and refuses (seal-disagrees) a seal whose digest is not the saved one. So this is
+ * the digest the crossing will seal. What it does NOT certify: the crossing's payment of returns, and POS-1138's gate
+ * after it, where a held return blocks the seal. A decision for another window, or a digest that is not 64 lowercase
+ * hex, is no digest (null), and statusOf makes the verdict incomplete. `q(text, args)` answers `{ rows }`.
+ */
+export async function savedDecisionDigest(q, windowId) {
+  const { rows: [d] } = await q("SELECT window_id, header->>'digest' AS digest FROM settlement_decisions WHERE window_id = $1", [windowId]);
+  if (!d || Number(d.window_id) !== Number(windowId)) return null;
+  return typeof d.digest === "string" && /^[0-9a-f]{64}$/.test(d.digest) ? d.digest : null;
+}
+
 /** A log file's first 8 and last 12 lines, read from at most 16 KiB at each end, as one line; "" when it is empty. */
 export function headTail(path, edge = 16 * 1024) {
   let fd;
