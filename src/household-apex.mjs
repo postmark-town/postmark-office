@@ -2375,12 +2375,12 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   }
   // ── POS-1133: THE BARE-ORIGIN PREVIEW ─────────────────────────────────────
   // `host` declares no `preview` and takes no dry run: `preview: true` in args is refused below as an unknown field, and
-  // at the top level it is dropped by hostAtOffice's input translation. Neither is changed here, and no flag is ADMITTED (a
+  // at the top level by the same words since POS-1135 (below). Neither is changed here, and no flag is ADMITTED (a
   // preview must never become a write). What the ruling asks (Wright, CORE-105: refuse new hosting at no mark and (0, 0),
   // "the same answer under `preview: true`") is that this ONE request, asked as a preview, hears the same refusal the real
   // host gives. So when `preview` is sent with a NEW event (no `event:`) whose place is the bare Origin, the refusal is
   // answered here, in the creation rule's own words, before the field check and before anything could be written. Every
-  // other preview keeps what it did: refused by name when it rides args, ignored when it rides the top level.
+  // other preview is refused by name, from args or (POS-1135) the top level.
   if (act === "host") {
     const asked = { ...Object.fromEntries(Object.entries(args).filter(([k]) => k !== "do" && k !== "read" && k !== "args")),
       ...(envelope && typeof envelope === "object" && !Array.isArray(envelope) ? envelope : {}) };
@@ -2400,6 +2400,17 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // ones most likely to be called with a guessed field name.
   const declared = act === "declare" || act === "begin" ? DECLARE_SCHEMA.properties
     : APEX_ONLY_FIELDS[act]?.properties ?? spec.fields?.properties ?? schemas?.[spec.tool] ?? null;
+  // ── POS-1135: HOST TAKES NO PREVIEW AT THE TOP LEVEL EITHER ───────────────
+  // Only `args` is judged below, so a top-level `preview` rode `rest` into the fields and hostAtOffice dropped it: the request
+  // posted the event and staked the resident's stamps (POS-1035). It is refused here, before the writer, by the same judgement
+  // and in the same words `preview` in args gets. No dry run is admitted. The bare-Origin preview above keeps its own refusal.
+  if (act === "host" && args.preview !== undefined) {
+    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: { preview: args.preview }, exempt: ["handle"] });
+    if (judged.bounce) {
+      const { code, defect, hint, ...extra } = judged.bounce;
+      return bounce(code, defect, hint, extra);
+    }
+  }
   // THE JUDGEMENT IS THE CONTRACT'S NOW (POS-70, src/one-contract.mjs) — the
   // same function POST /letters and every other plain-API route call, so the
   // two doors cannot come to refuse differently. Its sentence is the one this

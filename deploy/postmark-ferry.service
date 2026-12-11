@@ -28,8 +28,9 @@ Type=oneshot
 User=meepo
 EnvironmentFile=/etc/postmark-office.env
 WorkingDirectory=/srv/postmark-office
-# Everything under one flock: ferry, rehydrate, and the office pen serialize
-# on the same lock — one writer at a time on the town clone.
+# Every write to the town clone is under one flock: ferry, rehydrate, and the office pen serialize
+# on the same lock — one writer at a time on the town clone. Since POS-1320 the ferry holds it only
+# while it writes or lands (deploy/ferry-crossing.sh), never across a whole-ledger verify.
 #
 # The reset/clean pair is crash recovery for a persistent clone (the Actions
 # twin assumed an ephemeral checkout): a crashed prior run leaves
@@ -202,80 +203,16 @@ WorkingDirectory=/srv/postmark-office
 # publish stopped by the pin leaves the record owed for the first publish after
 # the re-pin. The crossing's exit is unchanged.
 # tools/ferry.mjs is not pinned here: it runs in its own keyless sandbox (#1048).
-ExecStart=/usr/bin/flock -w 300 /srv/postmark-office/town.lock /bin/sh -c ' \
-  wstage=start; wreport=/tmp/witness-ferry-report.json; : > "$wreport"; wattempt="ferry-$INVOCATION_ID"; \
-  [ -n "$INVOCATION_ID" ] || wattempt="ferry-$(date -u -Iseconds)"; \
-  witness_ready() { \
-      if [ -z "$WITNESS_KEY" ] || [ -z "$WITNESS_OWED" ]; then \
-        echo "[witness] not configured (WITNESS_KEY, WITNESS_OWED): this crossing owes no record" >&2; return 1; fi; \
-      if [ ! -f "$TOWN_CLONE/tools/witness-chain.mjs" ]; then \
-        echo "[witness] the town clone has no tools/witness-chain.mjs yet: no record" >&2; return 1; fi; }; \
-  witness() { \
-      witness_ready 2>/dev/null || return 0; \
-      wstop=/tmp/witness-pin-stop; : > "$wstop"; \
-      /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" --stop-file "$wstop" -- owe-mail --repo "$TOWN_CLONE" --owed "$WITNESS_OWED" \
-          --attempt "$wattempt" --exit "$1" --stage "$wstage" --ferry-report "$wreport" \
-        || { if [ -s "$wstop" ]; then wwhy="town-pin-mismatch: $(cat "$wstop")"; else wwhy="owe-mail failed after stage $wstage, exit $1"; fi; \
-             echo "[witness] the outcome of this crossing could not be composed ($wwhy): it is owed as incomplete" >&2; \
-             /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" -- owe-incomplete --owed "$WITNESS_OWED" --kind mail-crossing \
-                 --attempt "$wattempt" --why "$wwhy" \
-               || echo "[witness] not even that: the open entry stands, and the next publisher records it" >&2; }; \
-      : > "$wstop"; \
-      /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" --stop-file "$wstop" -- publish --repo "$TOWN_CLONE" --owed "$WITNESS_OWED" --key "$WITNESS_KEY" \
-        || { if [ -s "$wstop" ]; then echo "[witness] the record is owed, not published (town-pin-mismatch: $(cat "$wstop")): the first publish after the re-pin pays it" >&2; \
-             else echo "[witness] the record is owed, not published: the next crossing or settlement pays it" >&2; fi; }; }; \
-  undo() { rc=$?; [ "$rc" -eq 0 ] || { \
-      git -C "$TOWN_CLONE" reset --hard -q HEAD; \
-      git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN; \
-      echo "[ferry] a gate refused (exit $rc): the town clone is back at its last commit, and the refused step re-runs at the next crossing" >&2; }; \
-    witness "$rc"; }; \
-  trap undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP; \
-  if witness_ready; then \
-    /usr/bin/node /srv/postmark-office/src/town-tool.mjs run witness-chain.mjs --clone "$TOWN_CLONE" -- owe-open --owed "$WITNESS_OWED" --kind mail-crossing --attempt "$wattempt" \
-      || echo "[witness] this crossing could not be opened: its outcome is still owed when it decides" >&2; fi; \
-  owed_ok=0; \
-  verify() { if [ "$owed_ok" = 1 ]; then /usr/bin/node /srv/postmark-office/tools/stamp-verify-owed.mjs; else /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs verify --clone "$TOWN_CLONE"; fi; }; \
-  landstore() { [ "$STAMP_LINES" != store ] || git -C "$TOWN_CLONE" diff --quiet -- WHITE_PAGES/stamp-ledger.md || /usr/bin/node /srv/postmark-office/tools/stamp-land.mjs --clone "$TOWN_CLONE" --message "$1"; }; \
-  git -C "$TOWN_CLONE" reset --hard -q HEAD && \
-  git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN && \
-  wstage=drain && /usr/bin/node /srv/postmark-office/tools/town-drain-run.mjs && \
-  git -C "$TOWN_CLONE" push -q && \
-  landstore "drain: ledger lines left uncommitted, landed through the store" && \
-  wstage=ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" && \
-  wstage=mint && if [ "$STAMP_LINES" = store ]; then \
-    if /bin/bash /srv/postmark-office/deploy/town-index-ingest.sh; then \
-      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --append --key /srv/postmark-office/stamp-key.pem --clone "$TOWN_CLONE"; \
-    else \
-      owed_ok=1; \
-      echo "[ferry] the town-index ingest failed: the store mint is skipped this crossing, and the keep tick pays what is owed" >&2; \
-    fi; \
-  else \
-    /usr/bin/node /srv/postmark-office/src/town-tool.mjs run stamp-mint.mjs --clone "$TOWN_CLONE" -- --append --key /srv/postmark-office/stamp-key.pem; \
-  fi && \
-  wstage=verify && verify && \
-  landstore "mint: crossing pass" && \
-  { git diff --quiet -- WHITE_PAGES/stamp-ledger.md || { \
-      git add WHITE_PAGES/stamp-ledger.md && \
-      git commit -qm "mint: crossing pass" && git push -q; }; } && \
-  wstage=ballot && /usr/bin/node /srv/postmark-office/tools/ballot-pass-run.mjs --key /srv/postmark-office/stamp-key.pem && \
-  verify && \
-  landstore "ballot: crossing pass (ledger)" && \
-  { git add -A -- WHITE_PAGES && { git diff --quiet --cached || { \
-      git commit -qm "ballot: crossing pass" && git push -q; }; }; } && \
-  { [ "$STAMP_LINES" != store ] || node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE"; } && \
-  wstage=quests && if [ "$STAMP_LINES" = store ]; then \
-    node /srv/postmark-office/world2/tools/quest-snapshot-run.mjs --clone "$TOWN_CLONE"; \
-  else \
-    /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs quests --clone "$TOWN_CLONE"; \
-  fi && \
-  { git diff --quiet -- TOWN_BULLETIN/quests.md || { \
-      git add TOWN_BULLETIN/quests.md && \
-      git commit -qm "quests: crossing leaderboard" && git push -q; }; } && \
-  wstage=seal && /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" && \
-  { git diff --quiet -- PROJECTS/the-town-seal || { \
-      git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html && \
-      git commit -qm "seal: re-seal at the crossing" && git push -q; }; } && \
-  wstage=done'
+# THE CHAIN ABOVE IS deploy/ferry-crossing.sh (POS-1320), AND IT TAKES THE TOWN LOCK ITSELF, IN SHORT HOLDS. It ran here as
+# `flock -w 300 town.lock /bin/sh -c '<chain>'`, the whole crossing under one hold (231–354 s measured, 75–86% of it the two
+# whole-ledger verifies), while every resident write waits 30 s for that lock. Wright, on Darko's word of 2026-12-07: "at the two
+# daily crossings the ferry checks the whole stamp record on a snapshot with the town's lock released, and lands only on a record
+# that has not moved, the shape POS-1166 used for the keeping tick." So the script holds the lock to deliver (the reset/clean
+# pair, the drain, the ferry), lets it go while the mint, the verifies and the ballot plan run on a snapshot clone, and takes it
+# again to land only onto the unchanged view; then the quests and the seal, and the witness, each under a short hold. Every step
+# described above keeps its order, its words and its failure: only where the whole-ledger checks run has moved. The script's
+# header has the whole of it.
+ExecStart=/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/srv/postmark-office

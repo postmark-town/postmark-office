@@ -61,7 +61,7 @@ import {
   BUDGET_DEFAULT, BUDGET_MAX, FELL_BACK_NO_ECHO, SECRET_BYTES, SECRET_NOTE, HARNESS_REUSED_NOTE,
   refuse, mintEventId, judgeInterval, judgePlaceShape, refuseBareOrigin, placeFromMarkRow, anchorForPlace,
   judgeText, judgeRsvp, judgeRsvpWithdraw, withdrawReceipt, challengeWebhook, harnessPlan, applyPostAct, responseKey, eventView, calendarFrom, slugFromTitle,
-  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV,
+  judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,7 +207,7 @@ export async function announcementsOf(client, ids) {
     [EVENT_CLASS, ACT_ANNOUNCE, ids]);
   return rows.map((r) => {
     const p = typeof r.payload === "string" ? JSON.parse(r.payload) : (r.payload ?? {});
-    return { act: Number(r.id), event: r.object, at: new Date(r.at).toISOString(), text: String(p.text ?? "") };
+    return { act: Number(r.id), event: r.object, at: new Date(r.at).toISOString(), text: String(p.text ?? ""), ...(p.office === true ? { office: true } : {}) };
   });
 }
 const announcementsByEvent = (list) => {
@@ -417,7 +417,9 @@ async function amendEvent(handle, id, input, { now, env, door }) {
   const text = judgeText({ title: input.title, body: input.body }, { partial: true, bodyField });
   const shape = input.place !== undefined ? judgePlaceShape(input.place) : null;
   return write(async (client) => {
-    const prev = await eventRow(client, id);
+    // THE ROW IS LOCKED BEFORE IT IS COMPARED (POS-1393): two concurrent identical moves must not both compare against the old times and each
+    // record a notice. The second waits, reads the committed row, finds no real change, and records nothing.
+    const prev = await eventRow(client, id, { forUpdate: true });
     if (!prev) throw refuse(404, `no event "${id}"`, "ids are <host>/<slug>, as the calendar names them — leave event: off to host a new one");
     await mayChange(client, prev, handle);
     if (prev.state === STATE_CANCELLED) throw refuse(409, `"${id}" was cancelled`, "a cancelled event is not amended — host a new one");
@@ -461,6 +463,18 @@ async function amendEvent(handle, id, input, { now, env, door }) {
     const row = applyPostAct({ posts: new Map([[id, prev]]), responses: new Map() },
       { id: actId, action: ACT_AMEND_POST, actor: handle, object: id, payload, household: prev.household });
     await updatePost(client, row);
+    // THE OFFICE TELLS THEM (POS-1393; Darko, 2026-12-05, POS-1390/a: "The office tells them"). A real change to doors-open, start or end records
+    // ONE notice in this same transaction, so a rolled-back or refused amendment leaves none: the amendment's own committed, normalized values
+    // decide it (`changed` is the fields that really differ, never the keys sent), so an equivalent instant, a title, an invitation or a place edit
+    // records nothing, and two genuine moves, away and back, record two. It is an announce-compatible act, so the existing earpiece wakes the
+    // RSVPed residents from it with no new service or send here; `office: true` labels it the office's, not the host's words. Its actor is the real
+    // amender, and it is written here, not through announceAtOffice, so no one's manual announce permission or cap is borrowed or widened. It is never
+    // written by a projector or a rebuild: this is the amendment's own pen.
+    if (changed.some((k) => TIME_FIELDS.includes(k))) {
+      const notice = scheduleNoticeText({ title: now_.title, doors_open: now_.doors_open, starts: now_.starts, ends: now_.ends });
+      await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id,
+        payload: { event: id, text: notice, office: true, amendment: actId, changed: changed.filter((k) => TIME_FIELDS.includes(k)) }, place, now }));
+    }
     const view = eventView(row, await rsvpHandles(client, id), now, await announcementsOf(client, [id]));
     const amended = namesFor(door, changed);
     return door === "household"
@@ -1221,8 +1235,10 @@ export async function announceAtOffice(fields, key, { now = Date.now(), env = pr
     if (prev.state === STATE_CANCELLED) throw refuse(409, `"${id}" was cancelled`, "a cancelled event takes no announcements");
     if (Date.parse(prev.ends) <= now) throw refuse(409, `"${id}" has ended`, "an ended event takes no announcements");
     const before = await announcementsOf(client, [id]);
-    if (before.length >= max)
-      throw refuse(409, `"${id}" already carries ${before.length} announcement${before.length === 1 ? "" : "s"}, the most this office allows`, `the office's ${ANNOUNCE_MAX_ENV} dial is ${max}`);
+    // THE CAP IS THE HOST'S: the office's own schedule-change notices (POS-1393) are not counted against it, and are never blocked by it
+    const spoken = before.filter((a) => !a.office).length;
+    if (spoken >= max)
+      throw refuse(409, `"${id}" already carries ${spoken} announcement${spoken === 1 ? "" : "s"}, the most this office allows`, `the office's ${ANNOUNCE_MAX_ENV} dial is ${max}`);
     const payload = { event: id, text };
     const actId = await insertAct(client, actRow({ action: ACT_ANNOUNCE, actor: handle, event: id, payload, place: placeOfRow(prev), now }));
     const attending = (await rsvpHandles(client, id)).filter((h) => h !== handle);

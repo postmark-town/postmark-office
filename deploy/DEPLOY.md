@@ -2232,6 +2232,129 @@ three tools run in the ferry again, as before. The socket can stay. To take it
 away, run `sudo systemctl disable --now postmark-town-tool.socket` and remove
 its two unit files.
 
+### The crossing verifies off the town lock, in the snapshot profile (POS-1320)
+
+**Nothing here is installed without Darko's plain go.** Shipping the release
+that carries it is not an instruction to install or start any unit below.
+
+**What changes on the box.**
+- **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
+  `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
+  same steps, but it takes `town.lock` only in short holds:
+  - delivery;
+  - the landing onto an unmoved record;
+  - quests and the seal.
+
+  The mint, the ballot plan and every whole-ledger verify run off the lock, on
+  a snapshot it cuts under the lock. Each hold logs
+  `[ferry] town lock held <ms> ms (<hold>)`.
+- **Two new units.** `postmark-town-verify-snapshot.socket` and
+  `postmark-town-verify-snapshot@.service` are the sandbox's **snapshot
+  profile**. Each connection runs the office's pinned `stamp-verify` in
+  `/srv/postmark-office/crossing-snapshot/tree`, bound read-only. It runs
+  **without the town clone**: that unit binds no clone path, and nothing in it
+  is writable. Every other line is `postmark-town-tool@.service`'s:
+  - no env file;
+  - no network;
+  - `PrivateUsers`;
+  - the `/etc` allowlist;
+  - the syscall filter;
+  - the straggler kill.
+
+  This is Wright's settlement on POS-1320 (2026-12-08 03:25Z), "a read-only copy
+  to read, in place of the live clone".
+- **What stays.** `postmark-town-tool.socket` and its template are unchanged,
+  and keep the ferry and the quests.
+
+**Install** by hand, away from a crossing (not 23:50–00:40 or 11:50–12:40 UTC),
+once the release carrying this change is live. The order is:
+1. the probes;
+2. the socket;
+3. a real snapshot verify through it;
+4. only then the ferry unit.
+
+A ferry unit that runs the new script without the snapshot socket stops every
+crossing at its first verify. The message is "the town-tool sandbox did not
+answer … is postmark-town-verify-snapshot.socket installed". The delivery has
+landed by then; the mint and the ballots have not, and the keep tick pays the
+mints.
+
+**1. The probes, BEFORE the template is installed,** as POS-994's (b) and (d)
+above. They are transient units with this template's settings:
+```sh
+args=(); while IFS= read -r l; do args+=(-p "$l"); done < <(grep -E '^[A-Za-z]+=' /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service \
+  | grep -vE '^(ExecStart|StandardInput|StandardOutput|StandardError|CollectMode|BindReadOnlyPaths=/srv/postmark-office/tools/)')
+```
+- **(b) Reach**, with the same probe file as POS-994's. Every secret must read
+  `ENOENT`. So must **the town clone itself, its `.git`, `WHITE_PAGES` and
+  `TOWN_BULLETIN`**, which are not there at all. Writing must read `EROFS`
+  everywhere but `/tmp`, and TCP must read `EAFNOSUPPORT`.
+- **(d) The straggler kill,** with
+  `--unit=postmark-town-verify-snapshot@proof-d.service`, so its cgroup matches
+  the guard.
+
+If anything reaches the clone or a secret, stop here: nothing is installed.
+
+**2. The socket.**
+```sh
+sudo cp /srv/postmark-office/deploy/postmark-town-verify-snapshot.socket \
+        /srv/postmark-office/deploy/postmark-town-verify-snapshot@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now postmark-town-verify-snapshot.socket
+systemctl show postmark-town-verify-snapshot.socket -p ActiveState -p Listen   # active, /run/postmark-town-verify-snapshot.sock (Stream)
+stat -c '%U %a' /run/postmark-town-verify-snapshot.sock                         # meepo 600
+```
+
+**3. A real snapshot verify through it.** Cut a snapshot of the clean head
+under the lock, as the crossing does, then verify it off the lock. Neither step
+writes in the town clone.
+```sh
+sudo -u meepo flock -w 300 /srv/postmark-office/town.lock sh -c '
+  c=/srv/postmark-office/town-clone
+  [ -z "$(git -C "$c" status --porcelain --untracked-files=no)" ] || { echo "the clone is not clean: stop"; exit 1; }
+  node /srv/postmark-office/tools/ferry-snapshot.mjs --clone "$c" --commit "$(git -C "$c" rev-parse HEAD)" --dest /srv/postmark-office/crossing-snapshot/tree'
+sudo -u meepo node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot /srv/postmark-office/crossing-snapshot/tree; echo "exit $?"
+# "✓ stamp-ledger verifies", exit 0
+journalctl -u 'postmark-town-verify-snapshot@*' --since -5min --no-pager | tail -3   # [town-tool] verify-snapshot: exit 0
+```
+Then remove the snapshot and its name by name:
+```sh
+sudo -u meepo rm -r /srv/postmark-office/crossing-snapshot/tree
+sudo -u meepo rm /srv/postmark-office/crossing-snapshot/commit
+```
+If the verify is not green, stop. The socket can stay or go (see rollback), and
+the ferry is still the installed one.
+
+**4. The ferry unit.**
+```sh
+sudo cp -n /etc/systemd/system/postmark-ferry.service /var/backups/postmark-ferry.service.pre-pos1320   # the rollback copy; -n keeps the first one
+sudo cp /srv/postmark-office/deploy/postmark-ferry.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+Nothing is started by hand: the next crossing is the first one under the new
+unit. After it:
+- `journalctl -u postmark-ferry` shows one `[ferry] town lock held … ms` line
+  per hold.
+- `journalctl -u 'postmark-town-verify-snapshot@*'` shows
+  `verify-snapshot: exit 0` for the crossing's verifies and each planned stake's.
+- The witness record names `--stage done`. It names `--stage overtaken` for a
+  crossing whose record kept moving: its delivery stands, but its mint and
+  ballots did not land.
+
+The week of crossings this is judged on is POS-1320's falsifier: no 30 s
+`[town-lock] … exit=1` refusal in the crossing minutes.
+
+**Rollback:**
+```sh
+sudo cp /var/backups/postmark-ferry.service.pre-pos1320 /etc/systemd/system/postmark-ferry.service
+sudo systemctl daemon-reload
+```
+The ferry runs its whole chain under one lock again, verifying in
+`postmark-town-tool@.service` as before. The snapshot socket can stay. To take
+it away, run
+`sudo systemctl disable --now postmark-town-verify-snapshot.socket` and remove
+its two unit files.
+
 ### The store mint at the crossing: the ferry's sandbox, then the switch (POS-341, prod)
 
 This is the prod order for `STAMP_LINES=store`. The dev rehearsal's steps 6–8
