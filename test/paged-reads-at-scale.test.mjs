@@ -171,6 +171,7 @@ test(`MEASURED: one pot's fund page holds about ${STAKERS_THAT_FIT} stakers befo
 const HERE = "paged-reads-at-scale.test.mjs";
 const STORE = "paged-reads-at-scale-store.test.mjs";
 const OLDER = "paged-reads-at-scale-older.test.mjs";
+const CURSOR = "paged-reads-at-scale-cursor.test.mjs";
 const COVERAGE = {
   "household fund": HERE, "household outcomes": HERE,
   "town votes": HERE, "town bounties": HERE,
@@ -179,11 +180,13 @@ const COVERAGE = {
   // the reads that paged before POS-732, conformed by it (Rivet's Settled, 2026-12-10)
   "town residents": OLDER, "town letters": OLDER, "town commits": OLDER, "town regions": OLDER, "town stamps": OLDER,
   "town bulletin": OLDER, "town search": OLDER, "household mail": OLDER, "world who": OLDER, "world find": OLDER,
+  "town feed": CURSOR, "household house": CURSOR,   // the house at Starforge's scale; its 10× is todo, the frame on Darko's Call
+  "household media": CURSOR,
 };
 const PENDING = new Set([
-  "household stances", "household stakes", "household stamps", "household media", "household house", "household posts",
+  "household stances", "household stakes", "household stamps", "household posts",
   "household closer", "household correspondents", "household happened", "household marks", "household refusals",
-  "town discover", "town marks", "town posts", "town quest", "town feed",
+  "town discover", "town marks", "town posts", "town quest",
   "world say", "world declare-stance-on",
 ]);
 

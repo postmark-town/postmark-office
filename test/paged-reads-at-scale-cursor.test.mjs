@@ -70,6 +70,23 @@ async function houseRead(n) {
 houseAt(10, { scales: [["Starforge's scale", 10]] });
 houseAt(100, { scales: [["10×", 100]], todo: HOUSE_FRAME });
 
+// ── household { read: "media" } · household-media.mjs § mediaRead over an in-memory ledger (media.mjs § ensureMediaTable), the embedded-
+// image scan stubbed as household-media.test.mjs stubs it, then the door's holdPage with `total` beside `count` ────────────────────────
+// ESTIMATED: 200 uploads in a busy household's ledger, 2,000 at 10×.
+import { DatabaseSync } from "node:sqlite";
+import { ensureMediaTable } from "../src/media.mjs";
+import { mediaRead, mediaMoreNote } from "../src/household-media.mjs";
+import { holdPage } from "../src/page-rows.mjs";
+atScale('household { read: "media" }', 200, async (n) => {
+  const odb = new DatabaseSync(":memory:");
+  ensureMediaTable(odb);
+  const put = odb.prepare("INSERT INTO media (household, sha, ext, bytes, by_handle, created) VALUES (?, ?, ?, ?, ?, ?)");
+  for (let i = 0; i < n; i++) put.run("testers", i.toString(16).padStart(64, "0"), "png", 20000 + i, "tester", Date.UTC(2026, 11, 1) + i * 60_000);
+  const key = { household: "testers", handles: new Set(["tester"]) };
+  const embedded = async () => ({ hits: new Set(), unreadable: [] });
+  return async (asked) => { const r = await mediaRead(key, { odb, clone: null, embedded, limit: asked.limit, offset: asked.offset }); return holdPage(r, "uploads", { total: r?.count, moreNote: mediaMoreNote }); };
+}, (p) => p.uploads, (u) => u.url ?? u.sha ?? JSON.stringify(u));
+
 // the hold, which the default page never reaches: at the largest asked page (100) the page is cut to fit, says the rows it carried,
 // and its cursor goes on below the last row it served, so the walk at limit 100 still reaches every row once
 import test from "node:test";
