@@ -4150,7 +4150,8 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
       // POS-732 (Rivet told, under Darko's POS-1524/a): the household door's stances read is this same derivation, and its answer over
       // the connector's cap comes in pages (household-read-page.mjs § pageStances, CORE-88); the world's shadow carried `standing` and
       // `ground` whole with no hold, so it is paged by the same function. An answer that fits comes back untouched.
-      return stanceShadowPage(await stanceShadow(WORLD_CLONE, key, { cursor: fields?.cursor ?? null, limit: fields?.limit }), fields?.cursor ?? null);
+      // ctx.stanceShadow: a test's inbox, as ctx.callWorldTool is a test's flat tool (POS-732: the door-level paging assertion); the door passes none
+      return stanceShadowPage(await (ctx.stanceShadow ?? stanceShadow)(WORLD_CLONE, key, { cursor: fields?.cursor ?? null, limit: fields?.limit }), fields?.cursor ?? null);
     }
     // THE RIDER'S SHADOW (POS-169). The one read whose domain is a TIMER: the
     // ride you declared, whether it has come due, and where an exit would set
