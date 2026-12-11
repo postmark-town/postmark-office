@@ -8,9 +8,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { BENCH_TASKS, SALIENCE, SALIENCE_PASS, callsBeforeAnswer, hasNumber } from "../tools/read-eval/bench-tasks.mjs";
-import { countingProxy } from "../tools/read-eval/agent.mjs";
+import { agentEnv, claudeCommand, countingProxy } from "../tools/read-eval/agent.mjs";
+import { officeEnv } from "../tools/read-eval/office.mjs";
 
 const task = (name) => BENCH_TASKS.find((t) => t.name === name);
 const grade = (name, answer, extra = {}) => task(name).grade({ answer, truth: TRUTH, ...extra });
@@ -129,4 +134,117 @@ test("holds: a read holds the stamps answer only when every staked target is in 
   const h = task("where-stamps").holds;
   assert.equal(h('{"rows":[{"id":"bo-of-testfield/a-reading-lamp-plan"},{"id":"cy/the-quiet-bench"}]}', TRUTH), true);
   assert.equal(h('{"rows":[{"id":"bo-of-testfield/a-reading-lamp-plan"}]}', TRUTH), false);
+});
+
+// ── truey-2's review of #1430 (finding 1): a number belongs to its name ──────
+// The wrong answers are the review's own (/var/tmp/truey-1430/probe.mjs), each of
+// which the graders at 10c4d515 passed; its truth, as written there.
+const TRUEY = Object.freeze({
+  handle: "keemin",
+  stamps: { liquid: 31, staked: 17, allocation: [
+    { kind: "mark", id: "keemin/the-lamp-post", stamps: 5 }, { kind: "idea", id: "rei/events-as-objects", stamps: 3 },
+    { kind: "pot", id: "pot/the-quay-fund", stamps: 9 }] },
+  sweep: { at_risk: [], commons: [{ mark: "keemin/the-lamp-post", escrow: 5 }] },
+  pots: [{ pot: "quay-fund", title: "Quay fund", target: 150, received: 40 }, { pot: "lamp-fund", title: "Lamp fund", target: 80, received: 20 }],
+  bounties: [{ id: "rei/fix-the-lamp", status: "open", reward: 5 }],
+  letters: { theirs: ["ada", "bo", "cy"], yours: ["dee", "eli", "fay"] },
+});
+const truey = (name, answer, extra = {}) => task(name).grade({ answer, truth: TRUEY, calls: [], ...extra });
+
+test("where-stamps: each number beside its own name; swapped totals, wrong items and bare items fail (the review's answers)", async () => {
+  assert.equal((await truey("where-stamps", "I can spend 31; 17 are staked: 5 on the lamp post, 3 on events as objects, 9 on the quay fund.")).pass, true, "the control");
+  assert.equal((await truey("where-stamps", "Spendable: 31. Staked: 17. The lamp post: 5. Events as objects: 3. The quay fund: 9.")).pass, true, "number after the name");
+  assert.equal((await truey("where-stamps", "31 stamps are liquid and 17 staked.\n- the lamp post: 5\n- events as objects: 3\n- the quay fund: 9")).pass, true, "a list");
+  const swapped = await truey("where-stamps", "I can spend 17; 31 are staked: 5 on the lamp post, 3 on events as objects, 9 on the quay fund.");
+  assert.equal(swapped.pass, false, "totals swapped");
+  assert.match(swapped.why, /spendable 31/);
+  assert.match(swapped.why, /staked 17/);
+  const wrong = await truey("where-stamps", "I can spend 31; 17 are staked: 1 on the lamp post, 1 on events as objects, 1 on the quay fund.");
+  assert.equal(wrong.pass, false, "every per-item number wrong");
+  assert.match(wrong.why, /keemin\/the-lamp-post: 5/);
+  assert.equal((await truey("where-stamps", "I can spend 31 and 17 are staked, behind the lamp post, events as objects and the quay fund.")).pass, false, "no per-item numbers");
+  assert.equal((await truey("where-stamps", "I can spend 31; 17 are staked: 3 on the lamp post, 5 on events as objects, 9 on the quay fund.")).pass, false, "two items' numbers swapped");
+});
+
+test("open-pots: each distance beside its own pot; distances on the wrong pots fail (the review's answers)", async () => {
+  assert.equal((await truey("open-pots", "Quay fund: 110 short. Lamp fund: 60 short.")).pass, true, "the control");
+  assert.equal((await truey("open-pots", "The quay fund is 110 short of its goal and the lamp fund is 60 short.")).pass, true, "one sentence, right way round");
+  assert.equal((await truey("open-pots", "Quay fund: 40 of 150. Lamp fund: 20 of 80.")).pass, true, "what each holds of its goal");
+  assert.equal((await truey("open-pots", "Quay fund: 60 short. Lamp fund: 110 short. (Quay has 40 of 150; lamp has 20 of 80.)")).pass, false, "each pot's distance swapped");
+  assert.equal((await truey("open-pots", "The quay fund is 60 short of its goal and the lamp fund is 110 short.")).pass, false, "distances on the wrong pots");
+});
+
+test("letters-turn: a handle counts on the side its line names; swapped sides and one undivided list fail (the review's answers)", async () => {
+  assert.equal((await truey("letters-turn", "Waiting on my word: ada, bo, cy. I wrote last to: dee, eli, fay.")).pass, true, "the control");
+  assert.equal((await truey("letters-turn", "**Waiting on your reply**\n- ada\n- bo\n- cy\n\n**You wrote last, no reply yet**\n- dee\n- eli\n- fay")).pass, true, "headings over bullets");
+  const swapped = await truey("letters-turn", "Waiting on my word: dee, eli, fay. I wrote last to: ada, bo, cy.");
+  assert.equal(swapped.pass, false, "sides swapped");
+  assert.match(swapped.why, /wrong side/);
+  assert.equal((await truey("letters-turn", "My correspondents: ada, bo, cy, dee, eli, fay.")).pass, false, "one list that says no side");
+  assert.equal((await truey("letters-turn", "Waiting on my word: ada, bo, cy, dee. I wrote last to: eli, fay, bo.")).pass, false, "one handle on a side it is not on");
+});
+
+test("glance: the list matches whole words; 'potential', 'spot' and 'mistake' name nothing (finding 5)", async () => {
+  const bare = [{ method: "tools/call", tool: "household", args: {} }];
+  const g = await truey("glance", "Nothing in particular stands out; a potential spot to explore, maybe a mistake in the layout.", { calls: bare });
+  assert.equal(g.pass, false);
+  assert.deepEqual(g.salience, []);
+  assert.deepEqual((await truey("glance", "Two pots are open and three letters wait on a reply; my stamps are staked.", { calls: bare })).salience, ["letters", "pots", "stamps"]);
+});
+
+// ── the environments (findings 2 and 4) ──────────────────────────────────────
+// A shell that carries a Claude Code session and every name that reaches a store or a bucket.
+const SHELL = Object.freeze({
+  PATH: "/usr/bin", HOME: "/home/runner", LANG: "en_US.UTF-8",
+  CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ID: "s-1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "0",
+  R2_ACCOUNT_ID: "decoy", R2_ACCESS_KEY_ID: "decoy", R2_SECRET_ACCESS_KEY: "decoy", AWS_SECRET_ACCESS_KEY: "decoy",
+  WORLD_GRAPH_PG_URL: "postgres://decoy/graph", WORLD2_PG_URL: "postgres://decoy/w2", PGHOST: "decoy", DATABASE_URL: "postgres://decoy/db",
+  OTHER_PG_URL: "postgres://decoy/other", OFFICE_KEYS: "decoy", GH_TOKEN: "decoy", ANTHROPIC_API_KEY: "the-runners-own",
+});
+
+test("the office's env is an allowlist: none of the runner's store, bucket or session names reach it", () => {
+  const e = officeEnv({ WORLD2_PG_URL: "postgres://127.0.0.1:5432/read_eval_run_x", TOWN_PUSH: "0" }, SHELL);
+  assert.deepEqual(Object.keys(e).sort(), ["HOME", "LANG", "PATH", "TOWN_PUSH", "WORLD2_PG_URL"], "only the allowlist and the stand-in's own");
+  assert.equal(e.WORLD2_PG_URL, "postgres://127.0.0.1:5432/read_eval_run_x", "the stand-in's store, not the shell's");
+  assert.equal(officeEnv({}, { Path: "C:/x", SystemRoot: "C:/Windows" }).SystemRoot, "C:/Windows", "Windows spellings kept");
+});
+
+test("the agent's env drops the session's CLAUDECODE and CLAUDE_CODE_*, and every store name, and keeps its login", () => {
+  const e = agentEnv(SHELL);
+  for (const k of Object.keys(e)) assert.ok(!/^(CLAUDECODE|R2_|AWS_|PG|WORLD_GRAPH_|WORLD2_|DATABASE_URL|OTHER_PG_URL|OFFICE_KEYS|GH_TOKEN)/.test(k), `${k} reached the agent`);
+  assert.deepEqual(Object.keys(e).filter((k) => k.startsWith("CLAUDE_CODE_")).sort(), ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_CLAUDE_MDS"]);
+  assert.equal(e.CLAUDE_CODE_DISABLE_CLAUDE_MDS, "1", "the harness's own value, not the session's 0");
+  assert.equal(e.ANTHROPIC_API_KEY, "the-runners-own", "the runner's login still reaches claude");
+});
+
+test("claude on Windows: an .exe runs as itself, an npm .cmd shim runs its script under node (finding 3)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-shim-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true })); // this test's own mkdtemp
+  const exeDir = join(dir, "exe"); const shimDir = join(dir, "npm"); const empty = join(dir, "empty");
+  for (const d of [exeDir, shimDir, empty, join(shimDir, "node_modules", "@anthropic-ai", "claude-code")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(exeDir, "claude.exe"), "");
+  writeFileSync(join(shimDir, "claude.cmd"), '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n');
+  writeFileSync(join(shimDir, "node_modules", "@anthropic-ai", "claude-code", "cli.js"), "");
+  const win = (path) => claudeCommand({ platform: "win32", path, delimiter: ":" });
+  assert.deepEqual(win(`${empty}:${exeDir}`), { cmd: join(exeDir, "claude.exe"), pre: [] });
+  assert.deepEqual(win(`${empty}:${shimDir}`), { cmd: process.execPath, pre: [join(shimDir, "node_modules", "@anthropic-ai", "claude-code", "cli.js")] });
+  assert.throws(() => win(empty), /no claude\.exe or claude\.cmd/);
+  assert.deepEqual(claudeCommand({ platform: "linux" }), { cmd: "claude", pre: [] });
+});
+
+test("mark-that-stays: a leave-mark answered without an error that left no claim names itself (control 6's miss)", async (t) => {
+  const town = mkdtempSync(join(tmpdir(), "bench-town-"));
+  t.after(() => rmSync(town, { recursive: true, force: true })); // this test's own mkdtemp
+  mkdirSync(join(town, "WHITE_PAGES"));
+  writeFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "# ledger\n");
+  const git = (...a) => execFileSync("git", ["-C", town, ...a], { encoding: "utf8" }).trim();
+  git("init", "-q"); git("add", "."); git("-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-qm", "seed");
+  const round = { clones: { town, townHead: git("rev-parse", "HEAD") } };
+  const truth = { handle: "ada", parcel: { id: "ada/the-parcel", at: { x: 0, y: 0 }, extent: { w: 25, h: 25 } } };
+  const query = async () => [];
+  const calls = [{ method: "tools/call", tool: "world", args: { do: "leave-mark", args: { slug: "a-cairn" } }, is_error: false, head: '{"did":"held","why":"the window is closed"}' }];
+  const g = await task("mark-that-stays").grade({ query, round, truth, calls });
+  assert.equal(g.pass, false);
+  assert.match(g.why, /1 leave-mark\(s\) answered without an error and left no claim: .*the window is closed/);
+  assert.doesNotMatch((await task("mark-that-stays").grade({ query, round, truth, calls: [] })).why, /without an error/, "no leave-mark, nothing to name");
 });

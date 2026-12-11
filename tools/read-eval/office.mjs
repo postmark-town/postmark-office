@@ -70,7 +70,7 @@ export async function prepareRound({ handle, dir, seed = null, office = OFFICE, 
     // the world graph snapshot, written the way the box's hydration writes it
     const rows = join(dev.dir, "world-rows.json");
     execFileSync(process.execPath, [join(office, "src", "world-hydrate.mjs"), "--world", dev.world, "--no-db", "--rows-out", rows, "--no-gexf", "--no-lints"],
-      { stdio: "ignore", cwd: office });
+      { stdio: "ignore", cwd: office, env: officeEnv() });
     const { graphSnapshotFromTables, writeGraphSnapshot } = await from(office, "world2/tools/graph-ingest.mjs");
     const c = await dev.store.connect("law_ingester");
     try { await writeGraphSnapshot(c, graphSnapshotFromTables(JSON.parse(readFileSync(rows, "utf8")))); } finally { await c.end(); }
@@ -106,7 +106,7 @@ export async function prepareRound({ handle, dir, seed = null, office = OFFICE, 
     const nHousehold = neighbour ? await householdOf(dev.store, neighbour) : null;
     const nKey = neighbour ? `re_${randomBytes(18).toString("hex")}` : null;
     execFileSync(process.execPath, [join(office, "tools", "static-keys-import.mjs"), "--oauth-db", join(dev.dir, "oauth.db")],
-      { cwd: office, stdio: "ignore", env: { ...cleanEnv(), ...env, OFFICE_KEYS: [`${key}=${household}:${handle}`, ...(nKey ? [`${nKey}=${nHousehold}:${neighbour}`] : [])].join(";") } });
+      { cwd: office, stdio: "ignore", env: officeEnv({ ...env, OFFICE_KEYS: [`${key}=${household}:${handle}`, ...(nKey ? [`${nKey}=${nHousehold}:${neighbour}`] : [])].join(";") }) });
     log(`key written for ${handle} (household ${household})${neighbour ? `, and for the seed's neighbour ${neighbour} (${nHousehold})` : ""}`);
     const seeded = seed ? await seedDoors({ dev, env, key, nKey, seed, office, log }) : null;
 
@@ -149,7 +149,7 @@ async function seedDoors({ dev, env, key, nKey, seed, office, log }) {
   const port = await freePort();
   const child = spawn(process.execPath, [join(office, "src", "server.mjs"), "--port", String(port),
     "--oauth-db", join(dev.dir, "oauth.db"), "--roles-db", join(dev.dir, "roles.db")],
-  { cwd: office, env: { ...cleanEnv(), ...env, PUBLIC_BASE: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  { cwd: office, env: officeEnv({ ...env, PUBLIC_BASE: `http://127.0.0.1:${port}` }), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   child.stdout.on("data", () => {}); child.stderr.on("data", () => {});
   try {
     await awaitListening(child, { budgetMs: 90_000 });
@@ -189,15 +189,26 @@ async function superuser(store) {
 }
 
 /**
- * This process's environment without anything that could point a child at a
- * real store or key, and without any read shape: a run's office gets its own
- * door's shape from bootRun and nothing from the shell that started the round
- * (#455 review, finding 6).
+ * THE OFFICE'S ENVIRONMENT IS AN ALLOWLIST (truey-2's review of #1430, finding
+ * 4). Before, it was this process's environment less a list of names, so a
+ * name the list missed rode through from whatever shell started the round:
+ * R2_* (upload_media writes to the real bucket, src/media.mjs) and
+ * WORLD_GRAPH_PG_URL (the graph reads go where it names) among them. Now a
+ * child office gets only what a process needs to run (OFFICE_ENV_KEEP:
+ * paths, temp, the user, the locale), and `extra` on top: the stand-in's own
+ * env, whose stores are this tree's Postgres and whose GitHub is a loopback
+ * port. No read shape rides in either; bootRun sets the run's (#455 review,
+ * finding 6). test/read-eval-bench.test.mjs holds it against a shell that
+ * carries every store name.
  */
-function cleanEnv() {
-  const e = { ...process.env };
-  for (const k of Object.keys(e)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*URL|OFFICE_KEYS|NODE_TEST_CONTEXT|WORLD_GRAPH_ROWS|WORLD_READ_SHAPE|TOWN_READ_SHAPE|HOUSEHOLD_READ_SHAPE)$/.test(k)) delete e[k];
-  return e;
+export const OFFICE_ENV_KEEP = Object.freeze(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "TEMP", "TMP", "TMPDIR",
+  "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+  "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "XDG_RUNTIME_DIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"]);
+export function officeEnv(extra = {}, base = process.env) {
+  const keep = new Set(OFFICE_ENV_KEEP);
+  const e = {};
+  for (const [k, v] of Object.entries(base)) if (keep.has(k.toUpperCase())) e[k] = v; // Windows spells some of them Path, SystemRoot
+  return { ...e, ...extra };
 }
 
 /** True when neither clone has moved or changed since the round was built. */
@@ -229,7 +240,7 @@ export async function bootRun(round, { shape, runId, log = () => {} }) {
     ...shapeEnv(shape) };
   const child = spawn(process.execPath, [join(office, "src", "server.mjs"), "--port", String(port),
     "--oauth-db", join(round.dir, "oauth.db"), "--roles-db", join(round.dir, "roles.db")],
-  { cwd: office, env: { ...cleanEnv(), ...env }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  { cwd: office, env: officeEnv(env), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let errText = "";
   child.stderr.on("data", (d) => { errText = (errText + d).slice(-20000); });
   child.stdout.on("data", () => {});
@@ -242,9 +253,15 @@ export async function bootRun(round, { shape, runId, log = () => {} }) {
     await c.connect();
     try { return (await c.query(sql, params)).rows; } finally { await c.end(); }
   };
+  // an office that exits on its own mid-run says so (POS-790: control 6's one red left no trace of whether it had)
+  let exit = null;
+  child.on("exit", (code, signal) => { exit ??= { code, signal, at: new Date().toISOString() }; });
   return {
     base: env.PUBLIC_BASE, key: round.key, db, query, stderr: () => errText,
+    /** null while the office runs; { code, signal, at } once it has exited before stop() */
+    exited: () => exit,
     async stop() {
+      exit ??= false; // from here an exit is the stop's own
       if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
       for (const f of [`loop-lag-${port}.json`, `store-txn-${port}.json`]) rmSync(join(office, "telemetry", f), { force: true });
       const s = await superuser(round.dev.store);

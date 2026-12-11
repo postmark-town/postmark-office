@@ -39,7 +39,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { PROD_SHAPE, bootRun, callTool, clonesClean, prepareRound } from "./office.mjs";
-import { codexHome, runAgent, runCodexAgent } from "./agent.mjs";
+import { STORE_KEYS, claudeCommand, codexHome, runAgent, runCodexAgent } from "./agent.mjs";
 import { FEEDBACK_PROMPT, TASKS, onParcel, systemPrompt, truthFor } from "./tasks.mjs";
 import { DOOR_TASKS, SEED, doorTruthFor } from "./door-tasks.mjs";
 import { BENCH_TASKS, benchTruthFor, callsBeforeAnswer } from "./bench-tasks.mjs";
@@ -140,7 +140,10 @@ async function controls({ round, truth, taskIds, out, door = "world", SUITE = TA
         const held = task.holds ? (done.log ?? []).some((c) => !c.is_error && c.text && task.holds(c.text, truth)) : null;
         const ok = kind === "solved" ? graded.pass && held !== false : !graded.pass;
         rows.push({ task: id, kind, pass: graded.pass, ok, why: graded.why, ...(held != null && kind === "solved" ? { read_holds_answer: held } : {}),
-          refusals: [...(done.calls ?? []).filter((c) => c.isError).map((c) => c.body?.defect ?? c.body), ...(done.log ?? []).filter((c) => c.is_error).map((c) => String(c.text).slice(0, 300))] });
+          refusals: [...(done.calls ?? []).filter((c) => c.isError).map((c) => c.body?.defect ?? c.body), ...(done.log ?? []).filter((c) => c.is_error).map((c) => String(c.text).slice(0, 300))],
+          // a wrong control keeps what it needs to name itself: each call's answer, whether the office had exited, its stderr's tail
+          ...(ok ? {} : { calls: (done.log ?? []).map((c) => ({ tool: c.tool, args: c.args, is_error: c.is_error, answer: String(c.text ?? "").slice(0, 300) })),
+            office_exited: office.exited() || null, office_stderr: office.stderr().slice(-2000) }) });
         log(`control ${id} ${task.name} ${kind}: ${ok ? "OK" : "WRONG"} (pass=${graded.pass}${held != null && kind === "solved" ? `, its read holds the answer: ${held}` : ""}) · ${graded.why}`);
       } finally { await office.stop(); restoreClones(round); }
     }
@@ -207,6 +210,14 @@ async function main() {
   if (a.report) { const p = writeReport(resolve(a.report)); log(`results page: ${p}`); return; }
   if (!a.out) throw new Error("--out <dir> is required (the round's results folder)");
   const out = resolve(a.out);
+  // NOTHING THAT REACHES A REAL STORE, from the shell that started the round
+  // (truey-2's review of #1430, finding 4): every such name leaves this process
+  // before anything runs, so the stand-in's own in-process steps and the children
+  // they start see none either. The office's children are an allowlist besides
+  // (office.mjs § officeEnv); the agents' strip the same names (agent.mjs § agentEnv).
+  const scrubbed = Object.keys(process.env).filter((k) => STORE_KEYS.test(k)).sort();
+  for (const k of scrubbed) delete process.env[k];
+  if (scrubbed.length) log(`left out of the round's environment: ${scrubbed.join(", ")}`);
   // the door: world (the first suite), town or household (Darko's comment on POS-486, 10-09),
   // or bench, the benchmark's tasks across the doors (POS-790)
   const door = a.door ?? "world";
@@ -261,6 +272,8 @@ async function main() {
       office: round.officeHead, office_ref: a["office-ref"] ?? null,
       harness: execFileSync("git", ["-C", OFFICE, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
       read_shape: variants.map((v) => (v === "prod" ? `prod: ${Object.entries(PROD_SHAPE).map(([k, x]) => `${k}=${x}`).join(" ")}, TOWN_READ_SHAPE unset` : v)).join("; "),
+      env_left_out: scrubbed, // names only
+      claude: runtime === "claude" && !a.controls && !a.serve ? claudeCommand() : null, // how `claude` was found (agent.mjs § claudeCommand); the controls run no agent
       truth: { ...truth, householdOf: undefined, atOf: undefined }, seeded: round.seeded ?? null,
       system_prompt: systemPrompt(handle), feedback_prompt: FEEDBACK_PROMPT,
       prompts: Object.fromEntries(SUITE.map((t) => [t.id, t.prompt(truth)])),
@@ -319,6 +332,9 @@ async function main() {
             calls_during_feedback: agent.calls_during_feedback,
             transcript: agent.calls,
             model_usage: agent.result?.modelUsage ?? null,
+            // an office that exited on its own during the run, and on a failed run the tail of what it wrote to stderr
+            office_exited: office.exited() || null,
+            ...(!graded.pass || office.exited() ? { office_stderr: office.stderr().slice(-2000) } : {}),
           };
         } catch (e) {
           if (String(e?.message ?? e).startsWith("AUTH_MOVED")) throw e; // the round stops (the finally still stops the office); no record for a run that never ran honestly

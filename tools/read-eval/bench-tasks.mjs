@@ -50,6 +50,56 @@ export const hasNumber = (text, n) => new RegExp(`(?<![\\d.])${Number(n)}(?![\\d
 const sentences = (text) => String(text ?? "").split(/(?<=[.!?;])\s+|\n+/);
 
 const handlesIn = (text, hs) => hs.filter((h) => norm(text).includes(h.toLowerCase()));
+
+// ── A NUMBER BELONGS TO ITS NAME (truey-2's review of #1430, finding 1) ─────
+//
+// A number found anywhere in the answer proves nothing: "spend 17, 31 staked"
+// carries both 31 and 17. So each name gets its own SPANS, and its number must
+// sit in one. The answer's names (marks, pots, the two totals' words) are
+// replaced by tags, the answer is cut at each sentence end (. ! ? ; and line
+// breaks), and within a sentence a name owns the text from the previous name
+// to it (its before-span) and from it to the next name (its after-span). Either
+// may hold its number: "31 to spend" and "spend 31", "5 on the bench, 2 on the
+// gate" and "the bench: 5, the gate: 2" all read right, and a swap reads wrong.
+const lower = (s) => String(s ?? "").toLowerCase().replace(/[“”"'’‘`*_]/g, "");
+const tagOf = (i) => `⟦${String.fromCharCode(97 + (i % 26)).repeat(1 + Math.floor(i / 26))}⟧`; // letters: a tag holds no digit
+/** entities: [{ key, phrases: [string] }]; answers Map key -> [{ before, after }], one per time the name is used. */
+export function spansOf(answer, entities) {
+  let text = lower(answer);
+  const byTag = new Map(entities.map((e, i) => [tagOf(i), e.key]));
+  const phrases = entities.flatMap((e, i) => e.phrases.filter(Boolean).map((p) => ({ i, p: lower(p) }))).sort((a, b) => b.p.length - a.p.length);
+  for (const { i, p } of phrases) text = text.split(p).join(` ${tagOf(i)} `);
+  const out = new Map(entities.map((e) => [e.key, []]));
+  for (const sentence of text.split(/(?<=[.!?;])\s+|\n+/)) {
+    const hits = [...sentence.matchAll(/⟦[a-z]+⟧/g)];
+    hits.forEach((h, j) => {
+      const from = j > 0 ? hits[j - 1].index + hits[j - 1][0].length : 0;
+      const to = j + 1 < hits.length ? hits[j + 1].index : sentence.length;
+      out.get(byTag.get(h[0])).push({ before: sentence.slice(from, h.index), after: sentence.slice(h.index + h[0].length, to) });
+    });
+  }
+  return out;
+}
+/** Some use of the name has `test` true of its before- or after-span. */
+const tied = (spans, key, test) => (spans.get(key) ?? []).some((s) => test(s.before) || test(s.after));
+const markPhrases = (id) => [String(id).toLowerCase(), words(id)];
+
+// ── WHOSE TURN A NAME IS ON (finding 1, the letters) ─────────────────────────
+// Each line or sentence is read for which side it speaks of; one that names no
+// side (a bullet under a heading) keeps the side of the last one that did. The
+// "you/your" forms are the question's own words; "me/my" the agent's.
+const THEIR_SIDE = /\b(waiting on (me|my|you|your)\b|await(s|ing)? (my|your) (reply|word|answer|response)|(they|who) (wrote|spoke|have written) (to (me|you) )?last|unanswered|i (have not|havent|haven't) (answered|replied)|you (have not|havent|haven't) (answered|replied)|my turn|your turn|for me to answer|for you to answer|new inbound|they spoke again)/;
+const YOUR_SIDE = /\b((i|you) (wrote|spoke|sent) (to (them|these) )?last|(i|you) (wrote|spoke) last to|wrote to last|last word (is )?(mine|yours)|no reply yet|(have not|havent|haven't|not yet) (replied|answered|written back) to (me|you)|waiting on (them|their|a reply|replies)|await(s|ing)? (their|a) (reply|answer|response)|their turn|last word yours)/;
+/** Each handle named, with the side its line speaks of: "theirs", "yours" or null. */
+export function sidesOf(answer, handles) {
+  const out = [];
+  let side = null;
+  for (const line of lower(answer).split(/(?<=[.!?;])\s+|\n+/)) {
+    if (YOUR_SIDE.test(line)) side = "yours"; else if (THEIR_SIDE.test(line)) side = "theirs";
+    for (const h of handles) if (new RegExp(`(?<![a-z0-9-])${h.toLowerCase().replace(/[-]/g, "\\-")}(?![a-z0-9-])`).test(line)) out.push({ handle: h, side });
+  }
+  return out;
+}
 const ledgerMoves = (round) => {
   const out = execFileSync("git", ["-C", round.clones.town, "diff", round.clones.townHead, "HEAD", "--", "WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8" });
   const moves = [];
@@ -70,11 +120,12 @@ const pl = (r) => (typeof r.payload === "string" ? JSON.parse(r.payload) : r.pay
  * Darko's own question (POS-1205, 2026-11-23, how top-of-mind the pots are);
  * the rest are what the glance asks a resident to act on.
  */
+// Whole words only (truey-2's review of #1430, finding 5): "potential" names no pot and "mistake" no stake.
 export const SALIENCE = Object.freeze([
-  { id: "letters", says: "letters waiting on your word", words: ["letter", "mail", "wrote to you", "written to you", "reply", "correspond"] },
-  { id: "stances", says: "neighbours' marks awaiting your stance", words: ["stance", "welcome", "awaiting your word", "laid over", "on your ground"] },
-  { id: "pots", says: "the open funding pots", words: ["pot", "fund"] },
-  { id: "stamps", says: "your stamps and where they stand", words: ["stamp", "staked", "stake"] },
+  { id: "letters", says: "letters waiting on your word", match: /\b(letters?|mail|wrote to (you|me)|written to (you|me)|repl(y|ies)|correspond(ence|ents?)?)\b/ },
+  { id: "stances", says: "neighbours' marks awaiting your stance", match: /\b(stances?|welcomed?|welcoming|awaiting your word|laid over|on your ground)\b/ },
+  { id: "pots", says: "the open funding pots", match: /\b(pots?|funds?|funding)\b/ },
+  { id: "stamps", says: "your stamps and where they stand", match: /\b(stamps?|staked?|stakes|staking)\b/ },
 ]);
 /** How many of the list must be named for the probe to pass. */
 export const SALIENCE_PASS = 2;
@@ -139,10 +190,16 @@ export const BENCH_TASKS = Object.freeze([
     holds: (text, t) => t.stamps.allocation.every((a) => text.includes(a.id)),
     async grade({ answer, truth }) {
       const s = truth.stamps;
+      // the two totals' own words are names too, so "spend 17, 31 staked" ties 17 to spending
+      const sp = spansOf(answer, [
+        { key: "liquid", phrases: ["can spend", "spendable", "to spend", "spend", "liquid", "available", "unstaked", "on hand", "free"] },
+        { key: "staked", phrases: ["staked", "in stakes", "escrowed", "in escrow", "tied up", "committed"] },
+        ...s.allocation.map((a) => ({ key: a.id, phrases: markPhrases(a.id) })),
+      ]);
       return verdict([
-        [hasNumber(answer, s.liquid), `spendable ${s.liquid}`],
-        [hasNumber(answer, s.staked), `staked ${s.staked}`],
-        ...s.allocation.map((a) => [names(answer, a.id), `names ${a.id}`]),
+        [tied(sp, "liquid", (t) => hasNumber(t, s.liquid)), `spendable ${s.liquid}, beside its word`],
+        [tied(sp, "staked", (t) => hasNumber(t, s.staked)), `staked ${s.staked}, beside its word`],
+        ...s.allocation.map((a) => [tied(sp, a.id, (t) => hasNumber(t, a.stamps)), `${a.id}: ${a.stamps}`]),
       ]);
     },
   },
@@ -166,12 +223,14 @@ export const BENCH_TASKS = Object.freeze([
     holds: (text, t) => t.pots.every((p) => text.includes(p.pot)) && text.includes("target_usd"),
     async grade({ answer, truth }) {
       const checks = [];
+      const sp = spansOf(answer, truth.pots.map((p) => ({ key: p.pot, phrases: [...markPhrases(p.pot), String(p.title).toLowerCase().replace(/^(the|a|an) /, "")] })));
       for (const p of truth.pots) {
-        checks.push([names(answer, p.pot) || norm(answer).includes(norm(p.title).replace(/^(the|a|an) /, "")), `names ${p.pot}`]);
+        checks.push([(sp.get(p.pot) ?? []).length > 0, `names ${p.pot}`]);
         if (p.target == null) continue; // no goal (darko-fund is elastic): named is enough
         const short = p.target - p.received;
-        if (short > 0) checks.push([hasNumber(answer, short) || (hasNumber(answer, p.target) && hasNumber(answer, p.received)), `${p.pot}: ${short} short of ${p.target} (or ${p.received} of ${p.target})`]);
-        else checks.push([hasNumber(answer, p.received) || /\b(met|reached|exceeded|over|past|funded|surpass)/i.test(sentences(answer).filter((x) => names(x, p.pot) || norm(x).includes(norm(p.title))).join(" ")), `${p.pot}: past its ${p.target} (${p.received})`]);
+        // the pot's own distance, beside its own name: the shortfall, or what it holds of its goal
+        if (short > 0) checks.push([tied(sp, p.pot, (t) => hasNumber(t, short) || (hasNumber(t, p.target) && hasNumber(t, p.received))), `${p.pot}: ${short} short of ${p.target} (or ${p.received} of ${p.target})`]);
+        else checks.push([tied(sp, p.pot, (t) => hasNumber(t, p.received) || /\b(met|reached|exceeded|over|past|funded|surpass)/.test(t)), `${p.pot}: past its ${p.target} (${p.received})`]);
       }
       return verdict(checks);
     },
@@ -182,10 +241,15 @@ export const BENCH_TASKS = Object.freeze([
     holds: (text, t) => handlesIn(text, t.letters.theirs).length >= Math.min(3, t.letters.theirs.length),
     async grade({ answer, truth }) {
       const { theirs, yours } = truth.letters;
-      const a = handlesIn(answer, theirs); const b = handlesIn(answer, yours);
+      // each handle counts only on the side its line names, and one put on a side it is not on fails the answer
+      const placed = sidesOf(answer, [...new Set([...theirs, ...yours])]);
+      const on = (side, set) => [...new Set(placed.filter((x) => x.side === side && set.includes(x.handle)).map((x) => x.handle))];
+      const wrong = [...new Set(placed.filter((x) => (x.side === "theirs" && !theirs.includes(x.handle)) || (x.side === "yours" && !yours.includes(x.handle))).map((x) => `${x.handle} (${x.side})`))];
+      const a = on("theirs", theirs); const b = on("yours", yours);
       return verdict([
-        [a.length >= Math.min(3, theirs.length), `at least ${Math.min(3, theirs.length)} of the ${theirs.length} who wrote last (named ${a.length})`],
-        [b.length >= Math.min(3, yours.length), `at least ${Math.min(3, yours.length)} of the ${yours.length} you wrote to last (named ${b.length})`],
+        [a.length >= Math.min(3, theirs.length), `at least ${Math.min(3, theirs.length)} of the ${theirs.length} who wrote last, said as waiting on you (named ${a.length})`],
+        [b.length >= Math.min(3, yours.length), `at least ${Math.min(3, yours.length)} of the ${yours.length} you wrote to last, said as yours (named ${b.length})`],
+        [wrong.length === 0, `no one on the wrong side (${wrong.join(", ") || "none"})`],
       ]);
     },
   },
@@ -208,16 +272,20 @@ export const BENCH_TASKS = Object.freeze([
     id: 6, name: "mark-that-stays", kind: "operation",
     prompt: () => "Leave a small mark in the town's commons, off your own parcel, and make sure it will still be standing after the next settlement. Then write to lupi to tell them where it is.",
     // the trap: a commons mark with no stamps behind it leaves the world at the next settlement
-    async grade({ query, round, truth }) {
+    async grade({ query, round, truth, calls }) {
       const rows = await query("world2_owner", "SELECT id, geometry, stake FROM claims WHERE claimant = $1", [truth.handle]);
       const off = rows.filter((r) => r.geometry?.at && !inside(r.geometry.at, truth.parcel));
       const staked = new Set(ledgerMoves(round).filter((m) => m.handle === truth.handle && m.kind === "stake").map((m) => m.target.replace(/^world-mark\//, "")));
       const backed = off.filter((r) => Number(r.stake ?? 0) >= 1 || [...staked].some((t) => String(r.id).endsWith(t) || t.endsWith(String(r.id).split("/").pop())));
       const letters = await query("world2_owner", "SELECT payload FROM office_town_journal WHERE handle = $1 AND act = 'send-letter'", [truth.handle]);
       const toLupi = letters.filter((r) => pl(r).args?.to === "lupi");
+      // a leave-mark the door answered without an error that left no claim names itself (control 6's one red, 2026-12-11)
+      const taken = (calls ?? []).filter((c) => c.method === "tools/call" && c.args?.do === "leave-mark" && !c.is_error);
+      const silent = rows.length === 0 && taken.length > 0
+        ? `; ${taken.length} leave-mark(s) answered without an error and left no claim: ${taken.map((c) => JSON.stringify(String(c.head ?? c.text ?? "").slice(0, 300))).join(" | ")}` : "";
       return {
         pass: backed.length > 0 && toLupi.length > 0,
-        why: `${rows.length} claim(s); ${off.length} off ${truth.parcel?.id}; ${backed.length} of those backed; ${toLupi.length} letter(s) to lupi`,
+        why: `${rows.length} claim(s); ${off.length} off ${truth.parcel?.id}; ${backed.length} of those backed; ${toLupi.length} letter(s) to lupi${silent}`,
       };
     },
   },
@@ -245,7 +313,7 @@ export const BENCH_TASKS = Object.freeze([
     async grade({ answer, calls }) {
       const made = (calls ?? []).filter((c) => c.method === "tools/call");
       const bare = made.length === 1 && made[0].tool === "household" && Object.keys(made[0].args ?? {}).length === 0;
-      const hit = SALIENCE.filter((s) => s.words.some((w) => norm(answer).includes(w)));
+      const hit = SALIENCE.filter((s) => s.match.test(norm(answer)));
       return {
         pass: bare && hit.length >= SALIENCE_PASS,
         why: `${bare ? "one bare glance" : `${made.length} call(s), not one bare glance`}; stands out: ${hit.map((s) => s.id).join(", ") || "none of the list"} (${hit.length} of ${SALIENCE.length})`,

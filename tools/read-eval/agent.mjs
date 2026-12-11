@@ -86,15 +86,45 @@ function proc(cmd, args, { cwd, env, timeoutMs }) {
   });
 }
 
-const claude = (args, opts) => proc("claude", args, opts);
+// ── FINDING `claude` (truey-2's review of #1430, finding 3) ─────────────────
+// Node spawns without a shell, and on Windows that finds `claude.exe` but never
+// the `claude.cmd` shim an npm-global install puts on the PATH (spawn ENOENT,
+// every run). So on Windows the PATH is searched here: an .exe runs as itself;
+// a .cmd shim is read for the script it starts, and that script runs under this
+// node, the way the Codex runtime below runs codex.js. Anywhere else, `claude`.
+export function claudeCommand({ platform = process.platform, path = process.env.PATH ?? process.env.Path ?? "", delimiter = platform === "win32" ? ";" : ":", exists = existsSync, read = (f) => readFileSync(f, "utf8") } = {}) {
+  if (platform !== "win32") return { cmd: "claude", pre: [] };
+  for (const dir of path.split(delimiter).filter(Boolean)) {
+    if (exists(join(dir, "claude.exe"))) return { cmd: join(dir, "claude.exe"), pre: [] };
+    const shim = join(dir, "claude.cmd");
+    if (!exists(shim)) continue;
+    // npm's shim names its script as "%dp0%\node_modules\…\<script>.js" (or the newer %~dp0)
+    const m = /"%~?dp0%?\\([^"]+\.(?:c|m)?js)"/i.exec(read(shim));
+    const script = m ? join(dir, ...m[1].split("\\")) : null;
+    if (script && exists(script)) return { cmd: process.execPath, pre: [script] };
+    throw new Error(`found ${shim}, but not the script it starts (${script ?? "no .js named in it"}): run the round where \`claude\` is an .exe, or name the script`);
+  }
+  throw new Error("no claude.exe or claude.cmd on the PATH");
+}
+let found = null;
+const claude = (args, opts) => { found ??= claudeCommand(); return proc(found.cmd, [...found.pre, ...args], opts); };
 const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
-/** The agent's environment: no CLAUDE.md, no auto-memory, nothing that points at a store or key. */
-function agentEnv() {
-  const e = { ...process.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
-  for (const k of Object.keys(e)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN)$/.test(k)) delete e[k];
-  return e;
+/**
+ * The agent's environment: no CLAUDE.md, no auto-memory, nothing that points at
+ * a store or key, and nothing of a Claude Code session that started the round
+ * (truey-2's review of #1430, finding 2): CLAUDECODE and every CLAUDE_CODE_*
+ * go, but for the two this harness sets itself.
+ */
+export function agentEnv(base = process.env) {
+  const e = { ...base };
+  for (const k of Object.keys(e)) {
+    if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN|CLAUDECODE)$/.test(k) || /^CLAUDE_CODE_/.test(k) || STORE_KEYS.test(k)) delete e[k];
+  }
+  return { ...e, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
 }
+/** A name that can reach a store, a bucket or a cloud account (office.mjs § officeEnv keeps the office from all of them; the agent needs none). */
+export const STORE_KEYS = /^(R2_|AWS_|S3_|WORLD_GRAPH_|DATABASE_URL$|PG)|_(PG_URL|DATABASE_URL|DB_URL)$/;
 
 /**
  * One errand. `dir` is the run's folder under the tree (the agent's cwd);
