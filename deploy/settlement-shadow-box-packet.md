@@ -85,8 +85,8 @@ delivery. The receiver keeps its own key and transport log. Nothing of either en
 |---|---|---|
 | `would-settle` | **ok** | valid, its digest matches the receipt, it is the high water, the capture is under 14 h old, the copy was dropped, **and it carries no warning** |
 | `would-settle` with warnings | warn | the same, carrying one or more `warnings`: **never plain green** (Jetto). The reader names each warning first (`WARNINGS: harm-named at harm, …`); the sentinel's § 22 is WARN, its finding `would-settle-with-warnings`, the warnings in its detail; the ops card's value says `would-settle · N warnings` and lists them beside it |
-| `would-refuse` | warn | a finding: the next crossing would refuse at the named stage |
-| `incomplete` | warn | the run could not answer (input, machinery or budget) |
+| `would-refuse` | warn | a finding: the next crossing would refuse at the named stage; any step the chain went on past is named after it |
+| `incomplete` | warn | the run could not answer (input, machinery or budget: "stopped at …"), or a step went unmeasured and the chain went on past it ("not measured, and the chain went on past it: preflight-warned at seal-dry, …", every such step named) |
 | `expired` | warn | the capture is older than 14 h, however recently it arrived |
 | `missing`, `unreadable`, `invalid`, `replayed` | warn | not evidence |
 
@@ -97,7 +97,8 @@ it: "sealed on the copy, unpaid; not certified: the household registry's re-deri
 POS-1138's gate after them (paying moves stamps); the archive's photograph of the window's acts (STATE/log); world main's
 push, the settlement tag, the store's record of the printout and the witness (publication)". A would-settle says the
 crossing would clear, seal and print this window's saved settlement as the copy holds it. It does **not** say the
-returns will pay, that POS-1138's gate will pass, or that anything publishes.
+returns will pay, that POS-1138's gate will pass, or that anything publishes. The ops card carries that sentence **whole**,
+escaped and never cut (POS-1542 review F3; Jetto: "The ops card must show the not-certified list whole"), as does the sentinel.
 
 The readers move with the cutover and not before (§ 4.3). The site sentinel's § 22 judges the slot only once the roll-call
 manifest row `postmark-settlement-shadow.timer` is `retired`. The World report's shadow card then reads the same slot, or
@@ -116,17 +117,26 @@ STAGES`). **Every stage the verdict names was run, and every step the crossing r
 |---|---|---|
 | re-derive the household registry | `registry` | **not rehearsed** (`not-run`): the printout reads `WORLD/households.json` as the World pin holds it |
 | the candle clears the window (await-clearing) | `clear`, `docket` | the real clearing for the open window, committed only on the copy; `--rehearse` names it; its digest is the **saved decision's** |
-| `settlement-seal.mjs --through W`, with its preflight (POS-1292) | `seal-dry` | `--dry-run`, never `--town-returns`, the preflight bound to the run's town and World clones as the crossing binds them. **would-refuse** when an earlier saved decision is still unsealed (`seal-held`), when the preflight disagrees on a removal whose kept marks carry stamps by the town's own stake ledger (`seal-blocked`, the town-return exec's own check), or when the tool refuses (`seal-refused`). A disagreement on an unfunded removal, or a preflight that could not measure, is a crossing warning with no v2 code: `preflight-warned`, incomplete |
+| `settlement-seal.mjs --through W`, with its preflight (POS-1292) | `seal-dry` | `--dry-run`, never `--town-returns`, the preflight bound to the run's town and World clones as the crossing binds them. **would-refuse** when an earlier saved decision is still unsealed (`seal-held`), when the preflight disagrees on a removal whose kept marks carry stamps by the town's own stake ledger (`seal-blocked`, the town-return exec's own check), or when the tool refuses (`seal-refused`). A disagreement on an unfunded removal, or a preflight that could not measure, is a crossing warning the crossing goes on past: `preflight-warned`, an **unmeasured step** (the stage is `failed`), and the chain **goes on** (F2, Jetto) |
 | pay each saved removal's town returns, then POS-1138's gate | `pay-returns` | **not rehearsed** (`not-run`): paying moves stamps |
 | seal the saved decisions in number order | `seal-copy` | `sealDecision` for each saved decision through W, **on the copy only**: before it writes, the store must be the run's own copy (`current_database()` is the copy's `shadow_…` name), else `not-the-copy`, nothing sealed. Unpaid. The seal the crossing would make, so the printout reads a seal as the crossing's does |
 | the archive's photograph (STATE/log) | `photograph` | **not rehearsed** (`not-run`) |
 | `settlement-printout.mjs print --window W` | `printout` | `--dry-run` into the run's World clone at main, as week 50's prod shadow runs it. Its refusal is **would-refuse** (`printout-refused`). It must have printed W's own saved settlement, number and digest, else `printout-mismatch` (incomplete) |
-| the harm gate over the printed tree | `harm` | run as the crossing runs it, the printout's delta as the acts: a finding is a **warning** (`harm-named`) |
+| the harm gate over the printed tree | `harm` | run as the crossing runs it, the printout's delta as the acts: a finding is a **warning** (`harm-named`). A gate that could not gate (no gate, or an exit other than 0, or 1 with its checks) is `harm-could-not-gate`, an **unmeasured step**, and the suite still runs (F2) |
 | push main, tag `settlement/S<n>`, record the printout, the witness | `publish` | **not rehearsed** (`not-run`): publication |
 | the grammar suite (`npm run test:candle`) | `suite` | run as the crossing runs it: a red is a **warning** (`suite-red`) |
 
 **would-refuse stays only for what holds the town** (Jetto): the clearing refusing, the seal's dry run holding, the printout
 refusing. Every child is also told `SETTLEMENT_DRY=1` (`bind.mjs`), so the town's writer would pay nobody even if asked.
+
+**The unmeasured steps, and the order** (F2, settled by Jetto on POS-1542, 11 December): "The shadow runs the rest of the chain
+after a preflight warning or a harm "could not gate", and ends `incomplete`, naming the warning, unless a later stage reaches
+`would-refuse`. Then `would-refuse` wins, at the stage that refused. No new warning codes." They are checks that did not happen,
+not findings, so a would-settle is never given over one. The order is **would-refuse at any stage, then incomplete naming every
+unmeasured step, then would-settle with its v2 warnings**. The verdict carries this in its existing keys, nothing added: each
+unmeasured step's stage is `failed` (`verdict.mjs § UNMEASURED` names the two, each with its one code), and the refusal is the
+stage that refused if one did, else whatever stopped the run, else the first unmeasured step. The receiver refuses a verdict
+whose refused stage is not its refusal's, so no producer can file a would-refuse as incomplete.
 
 ## 2. The data and access policy (Wright's condition 3)
 

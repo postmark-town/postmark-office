@@ -108,9 +108,8 @@ export const REFUSAL_CODES_V1 = Object.freeze({
  * `seal-refused`: the seal tool refuses), and the printout refusing. `harm-named` and `suite-red` are WARNINGS (WARNING_CODES),
  * not refusals. Incomplete, never a finding: `not-the-copy` (the seal on the copy was pointed at a store that is not the run's
  * own copy, and refused before writing), `preflight-warned` (the preflight disagreed on an unfunded removal or could not
- * measure: the crossing warns there, and no v2 warning code names it, so the shadow certifies nothing past it), and
- * `printout-mismatch` (the printout did not print this window's own saved settlement, number and digest: the evidence is
- * about something else).
+ * measure: an UNMEASURED step, below), and `printout-mismatch` (the printout did not print this window's own saved settlement,
+ * number and digest: the evidence is about something else).
  */
 export const REFUSAL_CODES = Object.freeze({
   ...INPUT_AND_MACHINERY,
@@ -119,6 +118,14 @@ export const REFUSAL_CODES = Object.freeze({
   "seal-held": "finding", "seal-blocked": "finding", "seal-refused": "finding", "printout-refused": "finding",
 });
 export const CODES_OF = Object.freeze({ [VERDICT_SCHEMA_V1]: REFUSAL_CODES_V1, [VERDICT_SCHEMA_V2]: REFUSAL_CODES });
+/**
+ * THE UNMEASURED STEPS, v2 (F2, settled by Jetto 12-11 14:06Z): "The shadow runs the rest of the chain after a preflight warning
+ * or a harm "could not gate", and ends `incomplete`, naming the warning, unless a later stage reaches `would-refuse`." Each is the
+ * one stage that may go unmeasured and the code it carries. Such a stage is `failed` while the chain goes on past it; it is not a
+ * finding and not a warning (a check that did not happen, not one that found something), so the verdict is never would-settle
+ * over it. THE ORDER: would-refuse at any stage, then incomplete naming every unmeasured step, then would-settle with its warnings.
+ */
+export const UNMEASURED = Object.freeze({ "seal-dry": "preflight-warned", "harm": "harm-could-not-gate" });
 /** verdict/2's warnings, a closed set: each code and the one stage that may raise it (POS-1025/c, "Report only"). */
 export const WARNING_CODES = Object.freeze({ "harm-named": "harm", "suite-red": "suite" });
 /** The warnings list's bound: each code at most once, so it can never be longer than the set. */
@@ -225,6 +232,12 @@ export function verdictProblems(v) {
     if (!nullOr(v.refusal.count, (n) => isInt(n))) p.push("refusal.count is not a count");
   }
   if (schema === VERDICT_SCHEMA_V2) p.push(...warningsProblems(v.warnings, v.stages));
+  // NO REFUSAL HIDES BEHIND AN UNMEASURED STEP (F2's order, v2): once the chain goes on past an unmeasured step, a later stage can
+  // refuse, and that stage must be the refusal's, so a would-refuse is never read as incomplete. (A stage that merely failed can
+  // only ever read as incomplete, so it needs no such rule.)
+  if (schema === VERDICT_SCHEMA_V2 && Array.isArray(v.stages)) v.stages.forEach((s, i) => {
+    if (s?.outcome === "refused" && s.name !== v.refusal?.stage) p.push(`stages[${i}] (${s.name}) refused, and the refusal names ${v.refusal ? v.refusal.stage : "no stage"}`);
+  });
   if (exactKeys(v.resources, ["cpu_s", "max_rss_bytes", "disk_peak_bytes", "wall_s", "budget", "exhausted"], "resources", p)) {
     const r = v.resources;
     if (!isNum(r.cpu_s) || !isNum(r.wall_s)) p.push("resources' cpu_s and wall_s are not measurements");
@@ -438,8 +451,13 @@ export function readDelivered(delivered, { now = Date.now(), maxAgeMs = MAX_AGE_
   // the sentence short (the ops card) still shows it, and a would-settle that carries one is never `ok`
   const warnings = v.schema === VERDICT_SCHEMA_V2 ? v.warnings : [];
   const warned = warnings.length ? `WARNINGS: ${warnings.map((w) => `${w.code} at ${w.stage}`).join(", ")} (POS-1025/c: reported, never a hold); ` : "";
-  if (v.status === "incomplete") return { health: "warn", state: "incomplete", verdict: v, warnings, age_h, why: `${warned}${v.refusal ? `stopped at ${v.refusal.stage}: ${v.refusal.code}` : "the run did not finish every stage"}` };
-  if (v.status === "would-refuse") return { health: "warn", state: "would-refuse", verdict: v, warnings, age_h, why: `${warned}the next crossing would refuse at ${v.refusal.stage}: ${v.refusal.code}` };
+  // EVERY UNMEASURED STEP, NAMED (F2): each step the chain went on past, by its stage and the one code that stage goes on with
+  const skipped = v.schema === VERDICT_SCHEMA_V2
+    ? v.stages.filter((s) => s.outcome === "failed" && Object.hasOwn(UNMEASURED, s.name)).map((s) => `${UNMEASURED[s.name]} at ${s.name}`) : [];
+  const notMeasured = skipped.length ? `not measured, and the chain went on past it: ${skipped.join(", ")}` : "";
+  const stopped = v.refusal && !(UNMEASURED[v.refusal.stage] === v.refusal.code && v.schema === VERDICT_SCHEMA_V2) ? `stopped at ${v.refusal.stage}: ${v.refusal.code}` : "";
+  if (v.status === "incomplete") return { health: "warn", state: "incomplete", verdict: v, warnings, age_h, why: `${warned}${[stopped, notMeasured].filter(Boolean).join("; ") || "the run did not finish every stage"}` };
+  if (v.status === "would-refuse") return { health: "warn", state: "would-refuse", verdict: v, warnings, age_h, why: `${warned}the next crossing would refuse at ${v.refusal.stage}: ${v.refusal.code}${notMeasured ? `; ${notMeasured}` : ""}` };
   const unseen = `${v.unseen.minutes} min of it not seen by the copy`;
   if (v.schema !== VERDICT_SCHEMA_V2) return { health: "ok", state: "would-settle", verdict: v, warnings, age_h, why: `window ${v.window.id} would settle; ${unseen}` };
   // WHAT A v2 WOULD-SETTLE DOES AND DOES NOT CERTIFY, where a reader of the verdict sees it, not only in the box packet (Jetto)

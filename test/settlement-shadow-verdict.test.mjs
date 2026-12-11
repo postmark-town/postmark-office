@@ -19,7 +19,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import {
   acceptVerdict, canonical, composeVerdict, DELIVERED_FILE, MAX_AGE_MS, MAX_VERDICT_BYTES, readDelivered, readSlot,
   REFUSAL_CODES, STAGES, verdictDigest, verdictProblems,
-  MAX_WARNINGS, NOT_REHEARSED, STAGES_V1, VERDICT_SCHEMA_V1, VERDICT_SCHEMA_V2, WARNING_CODES,
+  MAX_WARNINGS, NOT_REHEARSED, STAGES_V1, UNMEASURED, VERDICT_SCHEMA_V1, VERDICT_SCHEMA_V2, WARNING_CODES,
 } from "../src/settlement-shadow/verdict.mjs";
 
 const scratch = tempDir("postmark-shadow-verdict-");
@@ -111,6 +111,40 @@ test("POS-1542 · verdict/2's warnings: a closed set, each at its own stage, onc
   assert.equal(MAX_WARNINGS, 2, "the bound is the set's size: each code at most once");
   // a warning from a stage that did not run to its end is not one
   assert.throws(() => composeVerdict(parts({ stages: withStage("suite", "budget"), warnings: [{ stage: "suite", code: "suite-red" }], resources: { ...parts().resources, exhausted: true } })), /did not run to its end/);
+});
+
+test("POS-1542 F2 · THE ORDER (Jetto, 12-11 14:06Z): would-refuse at any stage, then incomplete naming every unmeasured step, then would-settle with its warnings; and no refused stage hides behind an unmeasured one", () => {
+  assert.deepEqual(UNMEASURED, { "seal-dry": "preflight-warned", "harm": "harm-could-not-gate" }, "the two steps the crossing only warns on and goes past");
+  const stagesWith = (outcomes) => STAGES.map((s) => (Object.hasOwn(outcomes, s) ? { name: s, outcome: outcomes[s], ms: 10 } : ok(s)));
+  const read = (v) => { const dir = slot(); assert.equal(deliver(dir, v).accepted, true); return readSlot(dir, { now: NOW }); };
+  // a preflight warning, then a printout that refuses: would-refuse AT THE PRINTOUT, never incomplete at seal-dry
+  const refused = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", printout: "refused" }), refusal: { stage: "printout", code: "printout-refused", count: null } }));
+  assert.equal(refused.status, "would-refuse");
+  const r = read(refused);
+  assert.equal(r.state, "would-refuse");
+  assert.match(r.why, /^the next crossing would refuse at printout: printout-refused; not measured, and the chain went on past it: preflight-warned at seal-dry$/);
+  // a preflight warning, then a clean chain (every later stage ran): incomplete, naming it, and never "stopped"
+  const clean = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed" }), refusal: { stage: "seal-dry", code: "preflight-warned", count: 1 } }));
+  assert.equal(clean.status, "incomplete");
+  assert.deepEqual(clean.stages.filter((s) => s.outcome === "ok").map((s) => s.name).slice(-5), ["seal-copy", "printout", "harm", "suite", "drop"], "every later stage ran");
+  const c = read(clean);
+  assert.equal(c.state, "incomplete");
+  assert.equal(c.why, "not measured, and the chain went on past it: preflight-warned at seal-dry");
+  // both unmeasured steps, and the suite's warning: incomplete, every step named, the warning first
+  const both = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", harm: "failed" }), refusal: { stage: "seal-dry", code: "preflight-warned", count: 1 }, warnings: [{ stage: "suite", code: "suite-red" }] }));
+  assert.equal(both.status, "incomplete", "a warning never lifts an unmeasured step");
+  assert.match(read(both).why, /^WARNINGS: suite-red at suite .*; not measured, and the chain went on past it: preflight-warned at seal-dry, harm-could-not-gate at harm$/);
+  // a stopping fault after an unmeasured step: it is still said where the run stopped, and the step before it is still named
+  const stoppedAfter = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", printout: "failed", harm: "not-run", suite: "not-run" }), refusal: { stage: "printout", code: "printout-mismatch", count: null }, snapshot: { window_id: 401, digest: H("5") } }));
+  assert.equal(read(stoppedAfter).why, "stopped at printout: printout-mismatch; not measured, and the chain went on past it: preflight-warned at seal-dry");
+  // THE RECEIVER'S HALF: a refused stage the refusal does not name is invalid, so no producer can file a would-refuse as incomplete
+  for (const [what, refusal] of [["behind the unmeasured step", { stage: "seal-dry", code: "preflight-warned", count: 1 }], ["behind no refusal", null]]) {
+    const forged = { ...refused, refusal };
+    forged.status = "incomplete";
+    assert.match(verdictProblems(forged).join("; "), /stages\[11\] \(printout\) refused, and the refusal names/, what);
+    assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(forged)), { now: NOW }), { accepted: false, reason: "invalid" }, `the receiver refuses a refusal hidden ${what}`);
+    assert.throws(() => composeVerdict(parts({ stages: refused.stages, refusal })), /composed no verdict/, `the producer cannot compose one ${what}`);
+  }
 });
 
 test("the contract is closed: an unknown key, a free-text field, a wrong stage order or an unsafe code is invalid", () => {

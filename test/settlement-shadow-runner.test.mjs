@@ -3,7 +3,8 @@
 //   node --test --test-timeout=600000 test/settlement-shadow-runner.test.mjs
 //
 // suite-file-timeout: 600000
-// (three whole runs of the real chain, each a clearing, a fold and a World sweep: ~170 s on a pool tree)
+// (ten runs through the real chain, each a clearing, a seal's dry run and most a printout; five before POS-1542's FIX round,
+// when CI measured the file at 115 s. ~8 min on a busy pool tree under run-heavy; re-measure in CI before raising this)
 //
 // THE COPY'S DATA POLICY (src/settlement-shadow/policy.mjs; Wright's fit on POS-1446, condition 3: "named in the box
 // packet, against CORE-165's own scrub. It keeps every fold input and nothing that can sign in.") is held here first:
@@ -17,8 +18,11 @@
 //   (a) an open claim absent from the last closed docket reaches the rehearsal: the old `--rehearse` on the same copy
 //       names the closed window, whose docket does not hold it; the runner clears the open window, seals its saved
 //       decision on the copy and PRINTS it (POS-1542: week 50's crossing), the printout's settlement being the saved one;
-//   (b) what holds the town refuses (an earlier unsealed decision, a printout that refuses), and what the crossing only
-//       alarms on after the seal (a harm finding, a red suite) is a would-settle WITH its warning (POS-1025/c);
+//   (b) what holds the town refuses (an earlier unsealed decision, a funded wrong removal at the preflight, a printout that
+//       refuses), and what the crossing only alarms on after the seal (a harm finding, a red suite) is a would-settle WITH its
+//       warning (POS-1025/c); a step the crossing warns on and goes past (an unfunded preflight disagreement, a harm gate that
+//       could not gate) is gone past here too, and the run is incomplete naming it unless a later stage refuses (F2, Jetto);
+//       a printout of something other than the saved decision is never would-settle (F4);
 //   (c) a stale copy, a wrong copy and an absent pin fail closed (incomplete, never would-settle);
 //   (d) environment leakage cannot connect to prod or Testing: the runner's process carries decoy store settings that
 //       name a second database, and nothing in that database moves;
@@ -31,15 +35,18 @@
 // copy holds window WIN-1 sealed and printed as S1 by the store's own seal (the printout's base). WHAT DOES NOT: the dump
 // and its restore (pg_dump and pg_restore are the box's; the copy is seeded here instead), the World's full suite, which
 // a fixture commit replaces with one quick script (its outcome is what the run reads), and, where a case says so, the
-// World's harm gate, replaced by one that names harm. A funded preflight block (`seal-blocked`) is held at its rule
-// (`fundedKeeps`), not driven through a saved decision with town returns.
+// World's harm gate, replaced by one that names harm or cannot gate. THE PREFLIGHT (POS-1542 review F1) runs for real: a
+// fixture trigger on the copy gives the open window's saved decision town returns on a mark the World keeps, the real seal
+// --dry-run asks the real preflight (the copy's law seeded as the law ingester projects it), and the runner reads the stamps
+// through the town's own stake view, by the office's loader. THE PRINTOUT'S MISMATCH (F4) is a fixture office whose printout
+// is the real one with its digest misreported.
 //
 // Run with the World pins helper, as package.json and CI do: --import ./test/helpers/world-pins-env.mjs
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,8 +54,9 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { NO_STORE, startStore } from "./helpers/embedded-store.mjs";
 import { cpuSeconds, runShadow, UNIT, unitMeter } from "../src/settlement-shadow/runner.mjs";
 import { buildManifest, DUMP_FILE, MANIFEST_FILE } from "../src/settlement-shadow/manifest.mjs";
-import { verdictProblems } from "../src/settlement-shadow/verdict.mjs";
+import { NOT_REHEARSED, verdictProblems } from "../src/settlement-shadow/verdict.mjs";
 import { CORE165, policyPin, policySql, READBACK_SQL, readbackProblems } from "../src/settlement-shadow/policy.mjs";
+import { townToolArgv } from "../src/town-tool.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -158,6 +166,8 @@ function fixtureWorld({ suite = "green", harm = null } = {}) {
   pkg.scripts = { test: SUITES[suite], "test:candle": SUITES[suite] };
   writeFileSync(join(dir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   if (harm === "names") writeFileSync(join(dir, "tools", "harm-gate.mjs"), "console.log(JSON.stringify({ checks: [{ name: 'a resident harmed (fixture)', ok: false, rows: ['wright/the-bell'] }] }));\nprocess.exit(1);\n");
+  // a gate that cannot gate: an exit that is neither pass nor a finding, and no checks (POS-1542 F2)
+  if (harm === "cannot") writeFileSync(join(dir, "tools", "harm-gate.mjs"), "console.error('the gate could not read its inputs (fixture)');\nprocess.exit(2);\n");
   git(dir, "commit", "-qam", "fixture: the World's suite, quick");
   return { dir, sha: git(dir, "rev-parse", "HEAD"), originHead: git(dir, "rev-parse", "HEAD") };
 }
@@ -192,9 +202,25 @@ const HH = "hh:starforge"; // wright's household, as WORLD/households.json names
  * whose decision was saved and never sealed (a held seal: the crossing would seal it first, or hold); `printed: "none"` is a
  * copy with no printout at all, which the printout refuses (`no-base`).
  */
-async function seedCopy(store, { secondOpen = false, noLaw = false, law = "1".repeat(40), printed = "sealed", printedAt = law } = {}) {
+async function seedCopy(store, { secondOpen = false, noLaw = false, law = "1".repeat(40), printed = "sealed", printedAt = law, savedReturns = null } = {}) {
   const c = await store.connect("world2_owner");
   try {
+    // A SAVED DECISION THE WORLD DISAGREES WITH (POS-1542 review F1): the clearing saves WIN's decision on the copy, and this
+    // fixture trigger names `savedReturns` as its town returns, marks the World's verdict (rebuilt by the real preflight from the
+    // same frozen header) does not take away. Nothing in the runner is stood in for: the real seal --dry-run asks the real
+    // preflight, and the runner reads the stamps on the kept marks through the town's own stake view.
+    if (savedReturns) {
+      const returns = JSON.stringify(savedReturns.map((mark) => ({ mark, leaving: [mark] })));
+      await c.query(`CREATE FUNCTION fixture_saved_returns() RETURNS trigger LANGUAGE plpgsql AS $f$
+        BEGIN IF NEW.window_id = ${WIN} THEN NEW.town_returns := '${returns.replaceAll("'", "''")}'::jsonb; END IF; RETURN NEW; END $f$`);
+      await c.query("CREATE TRIGGER fixture_saved_returns BEFORE INSERT ON settlement_decisions FOR EACH ROW EXECUTE FUNCTION fixture_saved_returns()");
+      // the law the verdict is rebuilt under, as the law ingester would have projected it (test/settlement-limits.test.mjs's seed)
+      const skeleton = JSON.parse(git(WORLD, "show", "HEAD:WORLD/skeleton.json")); // the fixture World's commit changes only its suite
+      for (const [key, data] of Object.entries(skeleton))
+        await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, 'skeleton', 'WORLD/skeleton.json', $2, $3)", [law, key, JSON.stringify(data)]);
+      await c.query(`INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, 'class', 'LOGOS/classes/hall/mark.md', 'hall', '{"id":"the-town/hall","kind":"class","class":"hall"}')`, [law]);
+      await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, 'roster', 'WORLD/households.json', 'wright', $2)", [law, JSON.stringify({ household: HH })]);
+    }
     for (const id of [WIN - 1, WIN]) {
       const opens = OPENS(id).toISOString();
       await c.query(`INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', $3, $4)`,
@@ -438,6 +464,158 @@ test("(b) WHAT HOLDS THE TOWN STILL REFUSES: an earlier saved decision left unse
     assert.equal(s.dropped(), true, what);
     if (code === "printout-refused") assert.equal(JSON.parse(readFileSync(join(work, "printout.json"), "utf8")).refused, "no-base", "the printout's own refusal");
   }
+});
+
+/**
+ * A mark the suite's town holds stamps on, read through the office's own loader (src/town-tool.mjs § townToolArgv) from the town's
+ * own stake view, the read the runner makes at seal-dry: so "funded" is the town's answer, never this file's.
+ */
+function fundedTownMark() {
+  const rows = JSON.parse(execFileSync(process.execPath, townToolArgv(TOWN, "world-stake.mjs", ["--escrow", "--json"]), { cwd: TOWN, encoding: "utf8", maxBuffer: 64 * 1024 ** 2 }));
+  return rows.find((r) => Number(r.n) > 0)?.mark ?? null;
+}
+
+/** THE WALLS FIRST (Jetto, from #1426's re-stamp): the copy was dropped and nothing was published, before any status assertion. */
+function wallsHeld(verdict, s, world, what) {
+  assert.equal(verdict.copy.dropped, true, `${what}: the verdict says the copy was dropped`);
+  assert.equal(s.dropped(), true, `${what}: the scratch copy was dropped`);
+  assert.equal(git(world.dir, "rev-parse", "HEAD"), world.originHead, `${what}: nothing published`);
+  assert.equal(verdict.stages.at(-1).outcome, "ok", `${what}: the drop ran`);
+}
+/** The real preflight disagreed: WIN's saved returns take away `mark`, which the World's own verdict, rebuilt by it, keeps. */
+function preflightDisagreed(work, mark, what) {
+  const sealDry = JSON.parse(readFileSync(join(work, "seal-dry.json"), "utf8"));
+  assert.deepEqual(sealDry.preflight?.map((p) => [p.window, p.status, p.keeps]), [[WIN, "disagrees", [mark]]], `${what}: ${JSON.stringify(sealDry.preflight)}`);
+  assert.ok(existsSync(join(work, "escrow.json")), `${what}: the runner read the stamps through the town's stake view`);
+}
+const outcomes = (verdict) => Object.fromEntries(verdict.stages.map((x) => [x.name, x.outcome]));
+const UNFUNDED = "wright/the-lamp"; // a mark the copy holds and the town holds no stamps on
+
+// CAN-FAIL FLIP: in runner.mjs § seal-dry, delete the `seal-blocked` throw (or stop consulting fundedKeeps): the funded case
+// goes on to seal and print, and is no longer would-refuse at seal-dry, so this goes red.
+test("(b) THE PREFLIGHT'S BLOCK, THROUGH THE RUNNER (POS-1542 review F1): a saved decision taking away a kept mark that carries stamps is would-refuse, seal-blocked at seal-dry; nothing after it runs and the copy is dropped", { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld();
+  const funded = fundedTownMark();
+  assert.ok(funded, "the suite's town holds stamps on at least one mark");
+  const what = `a funded kept mark (${funded})`;
+  const s = await storeScratch({ law: world.sha, savedReturns: [funded] }).catch((e) => ({ failed: e }));
+  if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+  const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
+  wallsHeld(verdict, s, world, what);
+  preflightDisagreed(work, funded, what);
+  assert.deepEqual(verdictProblems(verdict), [], what);
+  assert.equal(verdict.status, "would-refuse", `${what}: ${JSON.stringify({ ...verdict, stages: undefined })}`);
+  assert.deepEqual(verdict.refusal, { stage: "seal-dry", code: "seal-blocked", count: 1 }, what);
+  assert.equal(outcomes(verdict)["seal-dry"], "refused", what);
+  assert.ok(verdict.stages.slice(verdict.stages.findIndex((x) => x.name === "seal-dry") + 1, -1).every((x) => x.outcome === "not-run"), `${what}: nothing after it ran`);
+  assert.equal(existsSync(join(work, "printout.json")), false, `${what}: no printout was asked for`);
+});
+
+// F2, SETTLED BY JETTO (12-11 14:06Z): "The shadow runs the rest of the chain after a preflight warning or a harm "could not gate",
+// and ends `incomplete`, naming the warning, unless a later stage reaches `would-refuse`. Then `would-refuse` wins, at the stage that
+// refused." His two cases, on the unfunded twin of F1's. CAN-FAIL FLIPS: in runner.mjs drop `goOn: true` from the preflight-warned
+// throw (the run stops at seal-dry again: the clean case finds the later stages not-run, the refusing case is incomplete at seal-dry,
+// never would-refuse at printout); or compose the verdict's refusal as `unmeasured[0] ?? refusal` (the refusing case is filed as
+// incomplete, which the receiver refuses: verdict.mjs § no refusal hides behind an unmeasured step).
+for (const [what, printed, status, refusal] of [
+  ["followed by a clean chain it is incomplete, naming the warning, with every later stage run", "sealed", "incomplete", { stage: "seal-dry", code: "preflight-warned", count: 1 }],
+  ["followed by a printout with no base, which refuses, it is would-refuse AT THE PRINTOUT, not incomplete at seal-dry", "none", "would-refuse", { stage: "printout", code: "printout-refused", count: null }],
+]) test(`(b) F2 · A PREFLIGHT WARNING, AND THE CHAIN GOES ON (Jetto): ${what}`, { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld();
+  const { readDelivered, verdictDigest, DELIVERED_SCHEMA } = await import("../src/settlement-shadow/verdict.mjs");
+  const reading = (v) => readDelivered({ schema: DELIVERED_SCHEMA, verdict_sha256: verdictDigest(v), high_water_capture_at: v.capture.at, verdict: v });
+  {
+    const s = await storeScratch({ law: world.sha, savedReturns: [UNFUNDED], printed }).catch((e) => ({ failed: e }));
+    if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+    const { verdict, work } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
+    wallsHeld(verdict, s, world, what);
+    preflightDisagreed(work, UNFUNDED, what);
+    assert.deepEqual(verdictProblems(verdict), [], what);
+    assert.equal(verdict.status, status, `${what}: ${JSON.stringify({ ...verdict, stages: undefined })}`);
+    assert.deepEqual(verdict.refusal, refusal, what);
+    const o = outcomes(verdict);
+    assert.equal(o["seal-dry"], "failed", `${what}: the preflight is an unmeasured step`);
+    assert.equal(o["seal-copy"], "ok", `${what}: the chain went on past it, and sealed on the copy`);
+    assert.ok(existsSync(join(work, "printout.json")), `${what}: the printout was rehearsed`);
+    const read = reading(verdict);
+    assert.match(read.why, /not measured, and the chain went on past it: preflight-warned at seal-dry/, `${what}: the warning is named`);
+    if (status === "incomplete") {
+      assert.deepEqual(["printout", "harm", "suite"].map((n) => o[n]), ["ok", "ok", "ok"], `${what}: every later stage ran`);
+      assert.deepEqual(Object.keys(NOT_REHEARSED).map((n) => o[n]), ["not-run", "not-run", "not-run", "not-run"], what);
+      assert.equal(JSON.parse(readFileSync(join(work, "printout.json"), "utf8")).snapshot?.digest, verdict.snapshot.digest, `${what}: it printed the saved decision`);
+      assert.equal(read.health, "warn");
+      assert.doesNotMatch(read.why, /stopped at/, `${what}: nothing stopped it`);
+    } else {
+      assert.equal(o.printout, "refused", what);
+      assert.deepEqual(["harm", "suite"].map((n) => o[n]), ["not-run", "not-run"], `${what}: a finding still stops the chain`);
+      assert.equal(JSON.parse(readFileSync(join(work, "printout.json"), "utf8")).refused, "no-base", "the printout's own refusal");
+      assert.match(read.why, /^the next crossing would refuse at printout: printout-refused/);
+    }
+  }
+});
+
+// CAN-FAIL FLIP: drop `goOn: true` from the harm stage's could-not-gate throws (the suite is not run again, so it is not-run and
+// carries no warning).
+test("(b) F2 · A HARM GATE THAT COULD NOT GATE, AND THE CHAIN GOES ON: the suite still runs and still warns, and the verdict is incomplete naming the gate, never green", { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld({ harm: "cannot", suite: "refuses-the-bell" });
+  const s = await storeScratch({ law: world.sha }).catch((e) => ({ failed: e }));
+  if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+  const { verdict } = await run({ world, scratch: s.provider, capture: await captureFor({ town: townSha(), world: world.sha }), t });
+  wallsHeld(verdict, s, world, "harm could not gate");
+  assert.deepEqual(verdictProblems(verdict), []);
+  assert.equal(verdict.status, "incomplete", JSON.stringify({ ...verdict, stages: undefined }));
+  assert.deepEqual(verdict.refusal, { stage: "harm", code: "harm-could-not-gate", count: null });
+  assert.deepEqual(["printout", "harm", "suite"].map((n) => outcomes(verdict)[n]), ["ok", "failed", "ok"], "the suite ran after it");
+  assert.deepEqual(verdict.warnings, [{ stage: "suite", code: "suite-red" }], "and its red is still reported");
+});
+
+/**
+ * AN OFFICE WHOSE PRINTOUT MISREPORTS ITS DIGEST (F4): every top-level entry of the Office tree, and of world2/ and world2/tools/,
+ * linked in place, except world2/tools/settlement-printout.mjs, which runs the real printout with the same argv and then reports
+ * another digest. The linked programs run from their real paths (Node resolves a linked entry point to its target), so only the
+ * printout's answer differs; the runner's loader, identity and copy boundaries are its own. (Another window or number is held at
+ * the predicate, below: printedIsSaved; this case holds the runner's call of it.)
+ */
+function officeWhosePrintoutMisreportsItsDigest() {
+  const dir = fresh("office");
+  const mirror = (from, to, except) => {
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) if (name !== except) symlinkSync(join(from, name), join(to, name));
+  };
+  mirror(ROOT, dir, "world2");
+  mirror(join(ROOT, "world2"), join(dir, "world2"), "tools");
+  mirror(join(ROOT, "world2", "tools"), join(dir, "world2", "tools"), "settlement-printout.mjs");
+  const real = JSON.stringify(join(ROOT, "world2", "tools", "settlement-printout.mjs"));
+  writeFileSync(join(dir, "world2", "tools", "settlement-printout.mjs"), `import { spawnSync } from "node:child_process";
+const r = spawnSync(process.execPath, [${real}, ...process.argv.slice(2)], { encoding: "utf8", maxBuffer: 64 * 1024 ** 2 });
+process.stderr.write(r.stderr ?? "");
+const p = JSON.parse(r.stdout);
+p.snapshot = { ...p.snapshot, digest: "${"0".repeat(64)}" };
+process.stdout.write(JSON.stringify(p));
+process.exit(r.status ?? 1);
+`);
+  return dir;
+}
+
+// CAN-FAIL FLIP: in runner.mjs § printout, delete the `printedIsSaved` check: the misreported printout is would-settle, red here.
+test("(b) F4 · A PRINTOUT THAT IS NOT THE SAVED DECISION'S, THROUGH THE RUNNER: another digest is printout-mismatch, incomplete, never would-settle", { skip: WHY_SKIP }, async (t) => {
+  const world = fixtureWorld();
+  const s = await storeScratch({ law: world.sha }).catch((e) => ({ failed: e }));
+  if (s.failed) assert.fail(`${NO_STORE}: ${s.failed.message}`);
+  const work = fresh("work");
+  const log = [];
+  const { verdict } = await runShadow({ captureDir: await captureFor({ town: townSha(), world: world.sha }), workDir: work, office: officeWhosePrintoutMisreportsItsDigest(),
+    officeSha: git(ROOT, "rev-parse", "HEAD"), townRepo: TOWN, worldRepo: world.dir, scratch: s.provider, log: (l) => log.push(l), meter: TEST_METER });
+  t.diagnostic(log.join("\n").slice(0, 2000));
+  wallsHeld(verdict, s, world, "a misreported printout");
+  const printed = JSON.parse(readFileSync(join(work, "printout.json"), "utf8"));
+  assert.equal(printed.window, WIN, "the window and number are the saved ones");
+  assert.equal(printed.snapshot.digest, "0".repeat(64), "only the digest differs from the saved decision's");
+  assert.deepEqual(verdictProblems(verdict), []);
+  assert.equal(verdict.status, "incomplete", JSON.stringify({ ...verdict, stages: undefined }));
+  assert.deepEqual(verdict.refusal, { stage: "printout", code: "printout-mismatch", count: null });
+  assert.deepEqual(["harm", "suite"].map((n) => outcomes(verdict)[n]), ["not-run", "not-run"], "nothing is rehearsed over a printout of something else");
+  assert.ok(log.some((l) => /printout: printed .*saved/.test(l)), "the mismatch is logged, both sides");
 });
 
 /** A scratch provider that must never be opened: a capture refused at verify-capture never reaches a database. */

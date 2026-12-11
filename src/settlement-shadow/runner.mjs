@@ -34,7 +34,8 @@
 //   seal-dry        world2/tools/settlement-seal.mjs --through N --town-clone --world-repo --dry-run, the preflight bound
 //                   to the World and town clones as the crossing binds them. An earlier unsealed decision (`seal-held`), a
 //                   funded wrong removal (`seal-blocked`, the town's own stake ledger read as the town-return exec reads
-//                   it) or a refusal (`seal-refused`) is would-refuse, because the crossing would hold there too
+//                   it) or a refusal (`seal-refused`) is would-refuse, because the crossing would hold there too; any other
+//                   preflight warning is `preflight-warned`, unmeasured, and the chain goes on
 //   pay-returns     NOT REHEARSED: paying moves stamps, and POS-1138's gate reads what paying left
 //   seal-copy       world-snapshot-seal.mjs § sealDecision for each saved decision through N, in number order, ON THE
 //                   COPY ONLY (§ sealOnTheCopy refuses any other store, by name) and unpaid: the seal the crossing would
@@ -43,14 +44,19 @@
 //   printout        world2/tools/settlement-printout.mjs print --world <the run's World clone at main> --window N --dry-run,
 //                   as week 50's prod shadow runs it. Its refusal is would-refuse; what it printed must be N's own saved
 //                   settlement, number and digest (`printout-mismatch` otherwise: never would-settle)
-//   harm            the World's tools/harm-gate.mjs over the printed tree, the printout's delta as the acts: a WARNING
+//   harm            the World's tools/harm-gate.mjs over the printed tree, the printout's delta as the acts: a WARNING; a
+//                   gate that could not gate is `harm-could-not-gate`, unmeasured, and the suite still runs
 //   publish         NOT REHEARSED: world main's push, the tag, the store's record, the witness
 //   suite           the World's `npm run test:candle`, its scratch inside the run: a WARNING
 //   drop            the scratch database and the cluster, ALWAYS, whatever happened above
 //
 // A FINDING (a stage the next crossing would refuse at) stops the chain and is `would-refuse`. Anything else that stops
-// it (an input fault, the machinery, the budget) is `incomplete`. A budget that runs out never skips a check to fit:
-// the stage it ran out in is cut off, and the verdict says the evidence is incomplete (Rivet's plan, § 5). A WARNING
+// it (an input fault, the machinery, the budget) is `incomplete`. AN UNMEASURED STEP (verdict.mjs § UNMEASURED: a preflight
+// that disagreed on an unfunded removal or could not measure, a harm gate that could not gate) does NOT stop it, because the
+// crossing only warns there and goes on (F2, settled by Jetto 12-11): the step is `failed`, the rest of the chain runs, and the
+// verdict is `incomplete` naming it, unless a later stage refuses, when `would-refuse` wins at that stage. A budget that runs
+// out never skips a check to fit: the stage it ran out in is cut off, and the verdict says the evidence is incomplete (Rivet's
+// plan, § 5). A WARNING
 // (verdict/2's `warnings`: the harm gate naming harm, the suite going red) never stops the chain and never refuses,
 // because after the seal the crossing only raises alarms there (POS-1025/c, "Report only").
 //
@@ -74,7 +80,7 @@ import { composeVerdict, newRunId, STAGES } from "./verdict.mjs";
 export const DEFAULT_BUDGET = Object.freeze({ cpu_s: 3 * 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3 * 3600 });
 
 class StageStop extends Error {
-  constructor(code, { outcome = "failed", count = null } = {}) { super(code); this.code = code; this.outcome = outcome; this.count = count; }
+  constructor(code, { outcome = "failed", count = null, goOn = false } = {}) { super(code); this.code = code; this.outcome = outcome; this.count = count; this.goOn = goOn; }
 }
 
 /** The batch's own unit (deploy/settlement-shadow-uat.service): its cgroup holds this runner, every child AND the private PostgreSQL. */
@@ -283,6 +289,7 @@ export async function runShadow({
   const stages = STAGES.map((name) => ({ name, outcome: "not-run", ms: 0 }));
   const at = (name) => stages.find((s) => s.name === name);
   let refusal = null, exhausted = false, diskPeak = 0;
+  const unmeasured = []; // the steps the chain went on past (§ stage): the first is the verdict's refusal when nothing stops it
   const sample = () => { diskPeak = Math.max(diskPeak, dirBytes(workDir) + (scratchCtx?.diskBytes?.() ?? 0)); };
   const wallLeftMs = () => budget.wall_s * 1000 - (now() - startMs);
 
@@ -327,7 +334,11 @@ export async function runShadow({
       const stop = e instanceof StageStop ? e : new StageStop("internal");
       if (!(e instanceof StageStop)) log(`[settlement-shadow] ${name}: ${String(e?.message ?? e).split("\n")[0]}`);
       at(name).outcome = stop.outcome;
-      refusal = { stage: name, code: stop.code, count: stop.count };
+      // AN UNMEASURED STEP GOES ON (POS-1542 F2, Jetto 12-11 14:06Z): where the crossing only warns and carries on (verdict.mjs §
+      // UNMEASURED), the shadow carries on too, so a later refusal is still rehearsed; the step stays `failed`, so the run can end
+      // no better than incomplete, and a later stage that refuses still wins as would-refuse
+      if (stop.goOn) unmeasured.push({ stage: name, code: stop.code, count: stop.count });
+      else refusal = { stage: name, code: stop.code, count: stop.count };
       if (stop.code === "budget-exhausted") exhausted = true;
     } finally {
       at(name).ms = Math.max(0, now() - t0);
@@ -439,7 +450,7 @@ export async function runShadow({
     if (!s.would.some((d) => Number(d.window) === m.window.id)) throw new StageStop("internal");
     // THE PREFLIGHT (POS-1292): a disagreement on a removal whose kept marks carry stamps BLOCKS the crossing, read here from the
     // town's own stake ledger exactly as the town-return exec counts it; any other disagreement, or a preflight that could not
-    // measure, is a crossing warning that verdict/2 has no code for, so the shadow certifies nothing past it
+    // measure, is a crossing warning the crossing goes on past: so does the shadow (F2, Jetto), and the step stays unmeasured
     const pre = Array.isArray(s.preflight) ? s.preflight : [];
     if (!pre.length) return;
     const keeps = pre.filter((p) => p.status === "disagrees").flatMap((p) => p.keeps ?? []);
@@ -456,7 +467,7 @@ export async function runShadow({
       const funded = fundedKeeps(rows, keeps);
       if (Object.keys(funded).length) throw new StageStop("seal-blocked", { outcome: "refused", count: Object.keys(funded).length });
     }
-    throw new StageStop("preflight-warned", { outcome: "failed", count: pre.length });
+    throw new StageStop("preflight-warned", { outcome: "failed", count: pre.length, goOn: true });
   });
   // the town's returns and POS-1138's gate are NOT REHEARSED: the pay-returns stage stays `not-run`
   await stage("seal-copy", async () => {
@@ -482,7 +493,8 @@ export async function runShadow({
   });
   const warnings = [];
   await stage("harm", async () => {
-    if (!existsSync(join(work.shadow, "tools/harm-gate.mjs"))) throw new StageStop("harm-could-not-gate");
+    // A GATE THAT COULD NOT GATE is unmeasured, and the crossing reports it and goes on to publish (F2): so the suite still runs
+    if (!existsSync(join(work.shadow, "tools/harm-gate.mjs"))) throw new StageStop("harm-could-not-gate", { goOn: true });
     // the printout's delta as the declared acts, as settlement-auto.sh and week 50's prod shadow write it
     const ids = (xs) => (xs ?? []).map((x) => x && (x.id ?? x.slug)).filter(Boolean).map((id) => ({ id }));
     writeFileSync(file("acts.json"), `${JSON.stringify({ published: ids(printed.written), unpublished: ids(printed.removed), withdrawn: [], reframed: ids(printed.reframed) })}\n`);
@@ -493,7 +505,7 @@ export async function runShadow({
     try { named = JSON.parse(r.stdout.toString("utf8")); } catch { /* could not gate */ }
     // A HARM FINDING IS A WARNING, never a refusal: after the seal the crossing reports it and publishes (POS-1025/c)
     if (r.code === 1 && Array.isArray(named?.checks)) { warnings.push({ stage: "harm", code: "harm-named" }); return; }
-    throw new StageStop("harm-could-not-gate");
+    throw new StageStop("harm-could-not-gate", { goOn: true });
   });
   // world main's push, the tag, the record and the witness are NOT REHEARSED: the publish stage stays `not-run`
   await stage("suite", async () => {
@@ -514,6 +526,10 @@ export async function runShadow({
   at("drop").outcome = dropped ? "ok" : "failed";
   at("drop").ms = Math.max(0, now() - tDrop);
   if (!dropped && !refusal) refusal = { stage: "drop", code: "drop-failed", count: null };
+  // THE PRECEDENCE (F2, Jetto): a stage that refused (a finding) is the refusal, whatever went unmeasured before it; else whatever
+  // stopped the run; else the first step the chain went on past, so the verdict is incomplete and names it. verdict.mjs derives
+  // the status from this and the stages, and the receiver checks no refused stage hides behind it
+  if (!refusal && unmeasured.length) refusal = unmeasured[0];
 
   const end = now();
   const verdict = composeVerdict({
