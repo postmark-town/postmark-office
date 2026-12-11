@@ -523,8 +523,8 @@ export async function roster(q) {
 }
 
 /** The SQL half of roster: the kept entries when the store's head has not moved, else the cards' rows (POS-1064: parsed after the connection is back). */
-async function rosterRows(q) {
-  const asOf = await townIndexAsOf(q);
+async function rosterRows(q, known) {   // `known`: the head a caller has already read in this transaction (the doorstep's kept path); omitted, it is read here
+  const asOf = known !== undefined ? known : await townIndexAsOf(q);
   if (_roster.entries && _roster.asOf === asOf) return { asOf, entries: _roster.entries };
   return { asOf, rows: (await q.query(`SELECT handle, json FROM town_residents ORDER BY handle COLLATE "C"`)).rows };
 }
@@ -997,6 +997,55 @@ export async function doorstep(q, handle, _asOf, opts = {}) {
   return rows ? doorstepFromRows(rows, handle, opts) : null;
 }
 
+// ── THE TOWN-WIDE ROWS OF A DOORSTEP, READ ONCE PER INDEX WRITE (POS-1523, the Scale campaign) ──────────────────────────
+//
+// Four of a doorstep's reads name no resident: the bulletin's rows, the mail pulse's (the ledger's day series, five counts, every thread's
+// json), the PSA posting and three town counts. 13 statements, the same answer for every resident, and a pass of the bulk door ran them once
+// per resident. (POS-1086 already folds two of them once per input, § COMPOSED ONCE PER INPUT below; it still read the rows every time.) Darko,
+// 27 September 2026 (POS-277): "let's aim to have essentially everything snapshotted per settlement/clearing, and only live compute the delta
+// between settlement snapshots."
+//
+// THE STAMP IS THE INGEST'S HEAD ROW (`projection_heads['town-index']`: the sha and the instant of the transaction that wrote it), read in
+// the doorstep's own transaction. Why it is sound for these rows, and `town_meta.as_of` alone is not:
+//   · they come from five tables (town_bulletin, town_ledger, town_letters, town_threads, town_residents). By grant only `law_ingester` may
+//     INSERT or DELETE there, and nobody may UPDATE (world2/schema/033_town_index.sql; the office's own role, `office_api`, reads only);
+//   · the one code path that writes them is world2/tools/town-index-ingest.mjs § ingest: ONE transaction, which either returns before writing
+//     anything (the head is already the sha, and no audit was asked) or ends by writing the head row with `now()` (§ setHead, in the seed and
+//     in the delta). So every commit that changed a row also changed the head row, to a value it never held before;
+//   · `as_of` is the sha only. A seal's audit run again at the head's own sha (`--snapshot`) and a reseed at the same sha (`--seed --reseed`:
+//     deploy/dev-seed-advance.sh, deploy/sandbox-reset.sh) write rows and leave `as_of` where it was. The head row's instant moves for both.
+// What it cannot see: a write that goes around the ingest (SQL by hand as the pen's role or the owner's, a restore into the live database).
+// Those move no stamp, and the kept rows stand until the next ingest or restart. The roster's memo above (keyed on `as_of`) has always had that
+// limit and the same-sha one; this adds neither to it nor takes either away.
+//
+// NO HEAD ROW, NOTHING KEPT. A store whose rows were written around the ingest (a test's fixture town) has no stamp, and every doorstep reads
+// everything, as before.
+//
+// ONE TRANSACTION IS NOT ONE SNAPSHOT. The pen's `BEGIN READ ONLY` is READ COMMITTED: each statement sees what was committed when it ran, so
+// an ingest can commit between two statements of one doorstep (it always could). So the rows are kept only when the stamp read AFTER them
+// equals the stamp read BEFORE them: a kept set is then exactly its stamp's rows, never part of one index and part of the next. A doorstep
+// that takes kept rows gets the town as of the stamp it read itself; its own rows are read after, as they always were.
+//
+// ONE ENTRY, PER MODULE INSTANCE (each read worker keeps its own): a moved stamp reads afresh and replaces it. The rows are handed out frozen,
+// to the doorstep that read them and to every doorstep after.
+/** projection_heads.repo for the town index: world2/tools/town-index-ingest.mjs § HEAD_KEY (the test holds the two equal). */
+export const TOWN_INDEX_HEAD = "town-index";
+const TOWN_INDEX_STAMP_SQL = `SELECT sha, to_char(ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at FROM projection_heads WHERE repo = $1`;
+/** The index's write stamp (the head row's sha and instant, to the microsecond), or null when the store has no head row. */
+async function townIndexStamp(q) {
+  const r = (await q.query(TOWN_INDEX_STAMP_SQL, [TOWN_INDEX_HEAD])).rows[0];
+  return r ? `${r.sha} ${r.at}` : null;
+}
+let townWideKeep = true;   // false only through the test seam: every doorstep reads everything, as before POS-1523
+let townWideKept = null;   // { stamp, asOf, rows: { bulletin, pulse, psa, town } }
+const townWideCounts = { read: 0, kept: 0 };
+/** Tests and the campaign's bench only: switch the kept rows off (every doorstep reads the town-wide rows, as before) or back on. What is kept stays. */
+export function __setDoorstepTownWideKeepForTest(on) { townWideKeep = on !== false; }
+/** Tests only: forget the kept town-wide rows, and the counts. */
+export function __forgetDoorstepTownWideForTest() { townWideKept = null; townWideCounts.read = 0; townWideCounts.kept = 0; }
+/** Tests only: how many doorsteps read the town-wide rows afresh and how many took the kept ones (counted while keeping is on), and the stamp kept. */
+export const __doorstepTownWideForTest = () => ({ ...townWideCounts, stamp: townWideKept?.stamp ?? null });
+
 /**
  * THE DOORSTEP, LOADED (POS-1064). The SQL half of `doorstep`: every row the page needs, read in the one READ ONLY snapshot the caller holds, in the order
  * the page was always read, and NOTHING composed: no card parsed, no law folded, no page built. `storeIndexPooled` hands the connection back after this
@@ -1010,7 +1059,29 @@ export async function doorstepRows(q, handle, opts = {}) {
   const asOf = await townIndexAsOf(q);
   const offset = Math.max(wholeNumber(conversationsOffset) || 0, 0);
   const one = (sql, params = []) => count(q, sql, params);
-  return {
+  // THE TOWN-WIDE ROWS, KEPT (POS-1523; § THE TOWN-WIDE ROWS OF A DOORSTEP above): the index's write stamp, read in this doorstep's own transaction.
+  // The same stamp as the kept rows': this resident's own rows are read and the kept town-wide rows are taken. Any other stamp, or none: the
+  // literal below reads everything, as it always did.
+  const stamp = townWideKeep ? await townIndexStamp(q) : null;
+  const held = stamp !== null && townWideKept?.stamp === stamp && townWideKept.asOf === asOf ? townWideKept.rows : null;
+  if (held) {
+    townWideCounts.kept += 1;
+    return {
+      asOf,
+      arrivals: await rosterRows(q, asOf),
+      awaiting: await mailAwaitingRows(q, handle, { offset, standing }),
+      mail: await mailPageRows(q, handle, "inbox", { limit: slim ? DOORSTEP_SIZES.inboxSlim : DOORSTEP_SIZES.inbox }),
+      stamps: await stampsDetailRows(q, handle),
+      window: await cardRow(q, handle),
+      pendingOutbox: await outboxSettled(q, handle),
+      counts: {
+        received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
+        sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
+      },
+      ...held,   // bulletin, pulse, psa, town
+    };
+  }
+  const rows = {
     asOf,
     arrivals: await rosterRows(q),
     awaiting: await mailAwaitingRows(q, handle, { offset, standing }),
@@ -1031,6 +1102,13 @@ export async function doorstepRows(q, handle, opts = {}) {
       lastDelivery: (await q.query(`SELECT MAX(date COLLATE "C") AS d FROM town_ledger WHERE kind = 'delivery'`)).rows[0]?.d ?? null,
     },
   };
+  // kept only when the stamp read again AFTER the rows is the stamp read before them: the rows are then that stamp's, whole (a failed read threw above)
+  if (stamp !== null && (await townIndexStamp(q)) === stamp) {
+    const { bulletin, pulse, psa, town } = rows;
+    townWideKept = { stamp, asOf, rows: deepFreeze({ bulletin, pulse, psa, town }) };
+  }
+  if (townWideKeep) townWideCounts.read += 1;
+  return rows;
 }
 
 // ── THE WHOLE PAGE'S TOWN-INDEX ROWS, ONE LEASE (POS-1129) ───────────────────────────────────────────────────────────────
@@ -1159,7 +1237,7 @@ let bulletinKept = null; // { rows: [[slug, json]…], listings }
 let pulseKept = null;    // { newest, totals, days: [[date, kind, n]…], threads: [json…], span, value }
 const builds = { bulletin: 0, pulse: 0 };
 /** Tests only: forget what the doorstep kept, and the build counts. */
-export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; }
+export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; townWideKept = null; } // and the kept rows (POS-1523): a cold office holds neither
 /** Tests only: how many times each half was folded (not served from the kept one). */
 export const __doorstepHoistBuildsForTest = () => ({ ...builds });
 
