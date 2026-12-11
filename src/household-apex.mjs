@@ -2672,6 +2672,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // THE RENAME POINTER rides the act's own receipt (POS-70) — the same place
     // POST /letters and the PATCH doors put it, so REST body ≡ apex `result`.
     result = withRenamed(result, renamed);
+    if (act === "send" && result?.ballot_advisory) done.warning = result.ballot_advisory.message;
     if (slim && act === "send" && result && !result.error && result.letter_id)
       return { ...done, verify: `household { read: "mail", view: "pending", handle: "${fields.from ?? ""}" } — your letter is ${result.letter_id}, and it stands there until the crossing takes it`, result };
     return result?.error ? { ...result, ...done } : { ...done, result };

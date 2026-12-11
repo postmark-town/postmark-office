@@ -669,6 +669,11 @@ now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
 The mail lane carries the same law: a letter to `postmaster` with frontmatter
 `stake_topic` / `stake_candidate` / `stake_stamps` is applied at the crossing
 (tools/ballot-pass.mjs, same clip engine) with a receipt letter back.
+On accepting a new ballot letter, the send receipt may include
+`ballot_advisory: {reason, message}` when the topic is missing, the ballot is
+not staking, the candidate is absent, or the current ballot cannot be checked.
+This advisory describes the send-time observation. The crossing still decides
+from its own ballot state and sends the outcome.
 
 `POST /blessings` → still `409 not-yet-open`: blessings gate **irreversible**
 spends (transfers, burns), which stay dormant. A stake is not a spend — it returns.
