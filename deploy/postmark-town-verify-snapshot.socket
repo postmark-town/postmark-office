@@ -1,0 +1,30 @@
+[Unit]
+Description=Postmark town tools — the socket the crossing's snapshot verifies call (POS-1320)
+# The ferry's crossing (deploy/ferry-crossing.sh, run by postmark-ferry.service)
+# verifies the whole stamp record with the town's lock released, on a read-only
+# snapshot it cut under the lock (tools/ferry-snapshot.mjs), through
+# `tools/town-tool-sandbox.mjs verify-snapshot`, which connects here. So does the
+# ballot plan's per-stake verify (tools/ballot-pass-run.mjs --plan --snapshot).
+# Each connection starts one postmark-town-verify-snapshot@.service: the office's
+# pinned stamp-verify, run in the snapshot, with no environment, no network and
+# NO VIEW OF THE TOWN CLONE (Wright's settlement on POS-1320, 2026-12-08 03:25Z:
+# "a read-only copy to read, in place of the live clone").
+#
+# Only meepo (the ferry's user) and root can connect: the socket is meepo's,
+# 0600, as postmark-town-tool.socket. One connection at a time: the crossing's
+# verifies run one after another.
+#
+# Installed BEFORE the ferry unit that runs deploy/ferry-crossing.sh, or every
+# crossing stops at its first verify ("the town-tool sandbox did not answer")
+# with nothing of its plan landed. DEPLOY.md § POS-1320.
+
+[Socket]
+ListenStream=/run/postmark-town-verify-snapshot.sock
+Accept=yes
+SocketUser=meepo
+SocketGroup=meepo
+SocketMode=0600
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

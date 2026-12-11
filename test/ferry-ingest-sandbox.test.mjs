@@ -75,9 +75,14 @@ const STATE_DIR = libDefault("WORLD2_STATE_DIR").replace("$WORLD2_LAB", LAB);
 const dirMatch = SCRIPT.match(/^DIR="\$WORLD2_LAB\/([^"]+)"$/m);
 assert.ok(dirMatch, "town-index-ingest.sh no longer names its clone the way this test reads it");
 const CLONE_DIR = `${LAB}/${dirMatch[1]}`;
+// POS-1320: the unit runs deploy/ferry-crossing.sh, and the crossing runs the ingest, under this unit's lines
+const ferryRuns = () => {
+  assert.deepEqual(all("ExecStart"), ["/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh"]);
+  return read("deploy/ferry-crossing.sh");
+};
 
 test("the unit: the ferry runs the shipped ingest script, so these sandbox lines are the ones it runs under", () => {
-  assert.match(all("ExecStart").join("\n"), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/);
+  assert.match(ferryRuns(), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/);
   assert.deepEqual(all("User"), ["meepo"]);
   assert.deepEqual(all("ProtectSystem"), ["strict"], "the sandbox stays strict: the fix grants paths, it does not loosen the system");
   assert.deepEqual(all("NoNewPrivileges"), ["yes"]);
@@ -110,7 +115,7 @@ test("one copy: the timer's unit runs the release's script, the file the ferry r
     "the deployed release's copy, never /srv/world2-lab/ops/ (two copies drift, and the lock only holds when both take it)");
   assert.deepEqual(get("EnvironmentFile"), ["/etc/postmark-world2-dev.env"], "the timer keeps its own credential path");
   assert.deepEqual(get("User"), ["meepo"]);
-  assert.match(all("ExecStart").join("\n"), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/, "and the ferry runs the same file");
+  assert.match(ferryRuns(), /\/bin\/bash \/srv\/postmark-office\/deploy\/town-index-ingest\.sh/, "and the ferry runs the same file");
 });
 
 test("one copy: the roll-call's ops-scripts row no longer compares the retired ops copy, and still compares every other script", () => {
@@ -254,4 +259,24 @@ test("the script: a state directory it cannot write is exit 2 before any git ste
     assert.deepEqual(seen(l), []);
     assert.equal(execFileSync("git", ["-C", l.clone, "rev-parse", "HEAD"], { encoding: "utf8" }), before);
   } finally { chmodSync(l.state, 0o755); }
+});
+
+// CORE-165 (2026-11-28): a box that is not prod clones the town from W2_TOWN_URL. GitHub's URL is pointed at a
+// path that does not exist, so the first clone succeeds only through the override; the control without it fails.
+test("the script: a first clone takes W2_TOWN_URL, never GitHub's URL, when it is set", { skip }, () => {
+  const l = lab("town-url");
+  rmSync(l.clone, { recursive: true, force: true });
+  const blockGithub = {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.${fwd(join(l.root, "no-such-github"))}/.insteadOf`,
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+  };
+  const control = runSync(envFor(l, { ...blockGithub, PG_LAW_INGESTER_PASSWORD: "pw" }));
+  assert.equal(control.status, 2, "the control: unset, the first clone reads GitHub's URL, which this test makes unreadable");
+  assert.match(state(l).detail, /first clone failed/);
+  const r = runSync(envFor(l, { ...blockGithub, PG_LAW_INGESTER_PASSWORD: "pw", W2_TOWN_URL: fwd(join(l.root, "origin")) }));
+  assert.equal(r.status, 0, r.stderr);
+  const url = execFileSync("git", ["-C", l.clone, "remote", "get-url", "origin"], { encoding: "utf8" }).trim();
+  assert.equal(url, fwd(join(l.root, "origin")), "the checkout's origin is the override");
+  assert.equal(state(l).status, "ok");
 });

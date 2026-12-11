@@ -517,7 +517,9 @@ test("the flag-off (git) writer warns too: preview and written answers name what
   const payload = { ...LANTERN };
   const seen = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, { ...payload, preview: true }, houseA));
   assert.equal(seen.preview, true);
-  assert.deepEqual(seen.fields_dropped, ["entry", "image", "legacy_note", "lit", "value"], "the file's authored lines (a false and a 0 among them), not the walk's tier");
+  // POS-1289 (week 49 takes main): on this train an amend KEEPS the prior record's `entry` (POS-1238, door-class.mjs § keptDoorFields), so the file the git writer
+  // writes still carries it and the warning, which is computed over that very record, rightly does not name it. Main's list had `entry` first because main has no such keep.
+  assert.deepEqual(seen.fields_dropped, ["image", "legacy_note", "lit", "value"], "the file's authored lines (a false and a 0 among them), not the walk's tier; the kept entry is not lost");
   assert.match(seen.fields_dropped_note, /an amendment replaces the whole mark/);
   const out = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, payload, houseA));
   assert.equal(out.amended, true);

@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 import { CLASS_STANCE, STANCE_LIST_MAX, STANCE_TOOLS, declareStanceViaOffice, resetStanceGeometry } from "../src/world-stance.mjs";
@@ -68,6 +69,7 @@ git("config", "user.email", "t@postmark.invalid");
 git("config", "user.name", "stance list falsifier");
 git("add", "-A");
 git("commit", "-qm", "canon");
+pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
 const alpha = { household: "alpha", handles: new Set(["alpha"]) };
 

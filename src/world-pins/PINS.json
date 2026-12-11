@@ -1,0 +1,71 @@
+{
+  "world_repo": "postmark-town/postmark-world",
+  "world_commit": "a09e710770b9ffa32213a4bd2d4731ecb2602b3c",
+  "read_at": "2026-11-30T13:56:42.759Z",
+  "files": {
+    "tools/claim-instant.mjs": {
+      "blob": "5c6ab12d54acf1ece94128279ad12fd9b6a8ec72",
+      "closure": []
+    },
+    "tools/class-properties.mjs": {
+      "blob": "293b80a1bd0c9a412215a1e5de38915c3173f99b",
+      "closure": []
+    },
+    "tools/consent.mjs": {
+      "blob": "450a06c9f2c3e307cfc31e703876805d8111f738",
+      "closure": [
+        "tools/claim-instant.mjs",
+        "tools/class-properties.mjs",
+        "tools/geometry.mjs",
+        "tools/mark-kind.mjs"
+      ]
+    },
+    "tools/determination.mjs": {
+      "blob": "3b983bda482b9b342c02401988649d5fd97df4b1",
+      "closure": []
+    },
+    "tools/geometry.mjs": {
+      "blob": "7a22adbf5f51302ab572324355fdb4c0fc099d4c",
+      "closure": []
+    },
+    "tools/mark-kind.mjs": {
+      "blob": "a78347ec6e3d57667dc88670b60a583d2d0b41aa",
+      "closure": [
+        "tools/claim-instant.mjs",
+        "tools/class-properties.mjs"
+      ]
+    },
+    "tools/mark-standing.mjs": {
+      "blob": "48158346f9de1495f414d5e9556c8fbc188577c6",
+      "closure": [
+        "tools/claim-instant.mjs",
+        "tools/class-properties.mjs",
+        "tools/consent.mjs",
+        "tools/geometry.mjs",
+        "tools/mark-kind.mjs"
+      ]
+    },
+    "tools/marks-fold.mjs": {
+      "blob": "aeff64b8d27d1eddda10ab75f64117bfb87224f9",
+      "closure": [
+        "tools/claim-instant.mjs",
+        "tools/class-properties.mjs",
+        "tools/consent.mjs",
+        "tools/determination.mjs",
+        "tools/geometry.mjs",
+        "tools/mark-kind.mjs",
+        "tools/mark-standing.mjs",
+        "tools/marks-fold.mjs",
+        "tools/region-outsiders.mjs"
+      ]
+    },
+    "tools/region-outsiders.mjs": {
+      "blob": "ece3d53c8e97a6b668b5648c82adf159a7961aec",
+      "closure": [
+        "tools/claim-instant.mjs",
+        "tools/class-properties.mjs",
+        "tools/mark-kind.mjs"
+      ]
+    }
+  }
+}

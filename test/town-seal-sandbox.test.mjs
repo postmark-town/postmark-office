@@ -37,11 +37,11 @@ const unit = (name) => readFileSync(join(OFFICE, "deploy", name), "utf8");
 const settings = (text) => text.split("\n").filter((l) => /^[A-Za-z]+=/.test(l));
 const b64 = (s) => Buffer.from(s).toString("base64");
 
+// POS-1320: the ferry's ExecStart runs deploy/ferry-crossing.sh, and that script is the crossing
 function ferryPayload() {
   const line = unit("postmark-ferry.service").replace(/\\\n/g, " ").split("\n").find((l) => l.startsWith("ExecStart="));
-  const m = /\/bin\/sh -c '([^']*)'\s*$/.exec(line ?? "");
-  assert.ok(m, "the ferry's ExecStart is no longer `flock … /bin/sh -c '<script>'`");
-  return m[1];
+  assert.equal(line, "ExecStart=/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh", "the ferry's ExecStart is no longer the crossing script");
+  return unit("ferry-crossing.sh");
 }
 
 test("the sandbox unit: no environment, a DynamicUser, no network, and /srv hidden but for the one tool", () => {
@@ -85,7 +85,7 @@ test("the socket: the box's path, one unit per connection, meepo's alone", () =>
 
 test("the ferry's seal stage calls the sandbox, and no longer runs the town's seal code itself", () => {
   const p = ferryPayload();
-  assert.match(p, /wstage=seal && \/usr\/bin\/node \/srv\/postmark-office\/tools\/town-seal-sandbox\.mjs --clone "\$TOWN_CLONE" && /,
+  assert.match(p, /stage seal && \/usr\/bin\/node \/srv\/postmark-office\/tools\/town-seal-sandbox\.mjs --clone "\$TOWN_CLONE" &&\s/,
     "the stage is still named seal, so the witness records it, and its refusal still stops the chain");
   assert.doesNotMatch(p, /node[^&|;]*PROJECTS\/the-town-seal\/[a-z-]+\.mjs/, "no PROJECTS/the-town-seal script runs inside the ferry");
   assert.match(p, /git add PROJECTS\/the-town-seal\/seal\.json PROJECTS\/the-town-seal\/the-town-seal\.html/, "the ferry's own shell still commits the outputs");

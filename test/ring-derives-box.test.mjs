@@ -33,6 +33,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import { pathToFileURL } from "node:url";
 
 import { KINOFIRE_12129 } from "./helpers/kinofire-12129.mjs";
@@ -120,6 +121,7 @@ git("add", "-A");
 git("commit", "-qm", "canon: the gloaming before kinofire's amend, and one ringed garden");
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_DYNAMIC_DB = join(scratch, "dynamic.db");
 process.env.W2_GUARDS = "";

@@ -9,8 +9,9 @@
 // act's lines would reach the store only when a later writer's sync catches them up. THE SUPPORTED RECIPE is the act WITHOUT
 // --commit (its default leaves the lines in the working tree), then tools/stamp-land.mjs (deploy/STAMP-STORE-CUTOVER.md).
 // The landing is always the office's, and this is it, for every caller that has lines on disk and no landing of its own: an
-// operator after a hand-run town verb (tools/stamp-land.mjs), a standalone bug-stage pass (tools/bug-stage-plan.mjs --land),
-// the ferry's guard before its catch-all commits (deploy/postmark-ferry.service).
+// operator after a hand-run town verb (tools/stamp-land.mjs), a standalone bug-stage pass (tools/bug-stage-plan.mjs --land).
+// The crossing never runs it: its whole-ledger verify belongs off the town lock, so the crossing lands through its own planned
+// landings and REFUSES a ledger line none of them carried (deploy/ferry-crossing.sh § ledger_landed; Rivet on POS-1309, 2026-12-10).
 //
 //   1. THE CHANGE IS AN APPEND. The ledger's committed bytes (HEAD) are a prefix of what is on disk, and nothing past them is
 //      blank: a ledger whose past moved is refused before anything else is asked (town law: append-only).

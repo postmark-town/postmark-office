@@ -23,7 +23,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
-import { fixtureTown } from "./fixture.mjs";
+import { fixtureTown, seedLetterFields } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { bootOnFreePort } from "./spawn-office.mjs";
 import { runTownDrain, townLockHeld, TOWN_DOORS, drainLine } from "../src/town-bridge.mjs";
@@ -144,6 +144,7 @@ function townClone({ handles = ["wright", "limen"] } = {}) {
   writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "# the stamp ledger\n\n- 2026-08-01 · registry: someone = hh:elsewhere\n");
   const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" });
   stageEngine(dir); // POS-994: the clone carries the stand-in engine the pins vouch for
+  seedLetterFields(dir); // POS-1165: and the reviewed shared field policy
   git("init", "-q");
   // the bytes a door writes are the bytes the clone holds: a Windows checkout
   // must not turn the batch's fast-forward into a CRLF rewrite (the box never does)
@@ -619,8 +620,13 @@ test("F7 · every run leaves exactly one line, and it says what happened", async
 // ═══════════════════════════════════════════════════════════════════════════
 
 test("F8 · the unit runs the drain AFTER the crash recovery and BEFORE the sweep", () => {
-  const unit = readFileSync(join(ROOT, "deploy", "postmark-ferry.service"), "utf8");
-  const at = (needle) => { const i = unit.indexOf(needle); assert.notEqual(i, -1, `the unit no longer contains: ${needle}`); return i; };
+  // POS-1320: the unit runs deploy/ferry-crossing.sh, and the drain is in its delivery hold
+  assert.match(readFileSync(join(ROOT, "deploy", "postmark-ferry.service"), "utf8"), /^ExecStart=\/bin\/sh \/srv\/postmark-office\/deploy\/ferry-crossing\.sh$/m);
+  const script = readFileSync(join(ROOT, "deploy", "ferry-crossing.sh"), "utf8");
+  const from = script.indexOf("# ── the delivery, under the lock");
+  assert.notEqual(from, -1, "the crossing no longer marks its delivery hold");
+  const unit = script.slice(from, script.indexOf(') 9>"$LOCK"', script.indexOf("HOLD=delivery", from)) + 1);
+  const at = (needle) => { const i = unit.indexOf(needle); assert.notEqual(i, -1, `the delivery hold no longer contains: ${needle}`); return i; };
 
   const clean = at('clean -fdxq -- WHITE_PAGES TOWN_BULLETIN');
   const drain = at("tools/town-drain-run.mjs");
@@ -631,8 +637,9 @@ test("F8 · the unit runs the drain AFTER the crash recovery and BEFORE the swee
     "AFTER the reset/clean pair, which would otherwise throw away everything the drain just wrote");
   assert.ok(drain < sweep,
     "BEFORE the sweep, or a letter drained after it waits a whole extra crossing and the row's promise to its sender stops being true");
-  assert.match(unit, /flock -w 300 \/srv\/postmark-office\/town\.lock/,
+  assert.match(unit, /\n\(\n\s*flock -w 300 9 /,
     "and inside the flock the chain already holds — which is why the bridge takes no lock of its own");
+  assert.match(script, /^LOCK="\$\{TOWN_LOCK:-\/srv\/postmark-office\/town\.lock\}"$/m, "the town's lock");
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

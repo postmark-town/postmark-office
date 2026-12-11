@@ -3,7 +3,8 @@
 // The board used to be a list typed into world.mjs (NOTICES: the return from
 // the Pando, DARKO's birthday, the Snug's opening), one deploy per notice. It
 // is now the calendar: while an event is on, from its `starts` to its `ends`,
-// it is pinned, and its host's announcements pin under it for the same window.
+// it is pinned, and its announcements pin under it for the same window: the host's, and the office's own schedule-change notices (POS-1393),
+// each labelled as whose it is.
 // A gathering is an event with announcements; nobody types a notice any more.
 //
 // ── THE THREE DEFAULTS (Wright's, 2026-09-28, for Keemin to overrule) ────────
@@ -31,7 +32,7 @@
 // pins nothing; it does not dial (world2-pen.mjs § pool).
 
 import { markName } from "./events.mjs";
-import { placeOf, atPlace } from "./earpiece.mjs";
+import { placeOf, atPlace, OFFICE_VOICE } from "./earpiece.mjs";
 import { EARSHOT_M } from "./voices.mjs";
 
 export const PIN_MAX = 3;
@@ -78,8 +79,10 @@ export function pinsAt(events, t, { max = PIN_MAX } = {}) {
 /**
  * One pin as the conversations payload and the town shelf carry it. The
  * notices' old public shape (id, place, at, title, text) is kept so their
- * readers keep reading; `text` is the host's invitation. The host's own words
- * stay in their own fields, newest first, never folded into the office's.
+ * readers keep reading; `text` is the host's invitation. The announcements
+ * stay in their own field, newest first. The office's own schedule-change
+ * notices (POS-1393) keep their `office: true` marker, so no reader presents
+ * one as the host's words; a host's announcement carries no such key.
  */
 export function publicPin(e, t) {
   return {
@@ -92,14 +95,14 @@ export function publicPin(e, t) {
     text: e.invitation ?? "",
     host: e.host,
     until: new Date(ms(e.ends)).toISOString(),
-    announcements: [...(e.announcements ?? [])].reverse().map((a) => ({ at: a.at, text: a.text })),
+    announcements: [...(e.announcements ?? [])].reverse().map((a) => ({ at: a.at, text: a.text, ...(a.office === true ? { office: true } : {}) })),
   };
 }
 
-/** The 📌 lines one pin puts on a reply: the event, then its announcements, newest first. */
+/** The 📌 lines one pin puts on a reply: the event, then its announcements, newest first. Each is labelled by whose it is: the host's, or the office's. */
 export function boardLines(e, t) {
   const p = publicPin(e, t);
-  return [`📌 ${p.title}`, ...p.announcements.map((a) => `📌 ${e.host}, ${postedText(a.at)}: ${a.text}`)];
+  return [`📌 ${p.title}`, ...p.announcements.map((a) => `📌 ${a.office === true ? OFFICE_VOICE : e.host}, ${postedText(a.at)}: ${a.text}`)];
 }
 
 /**
