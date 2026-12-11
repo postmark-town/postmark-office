@@ -753,11 +753,11 @@ build_once() {
     # install runs, as before) unless that record names exactly `want`. The verify below reads the same files.
     if [ -n "$want" ] && { [ "$want" != "$have" ] || [ "$decision" = "advance" ]; }; then
       if [ "$want" = "$have" ] && [ -f "$SELF_DIR/site-refresh-relock.mjs" ] \
-        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want"; then
+        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want" --spec "$WORLD_PACKAGE"; then
         say "world: node_modules already carries $(echo "$want" | cut -c1-8); re-locked without an install"
       else
         say "world: node_modules carries ${have:-nothing}, this build wants $(echo "$want" | cut -c1-8) — installing"
-        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@github:postmark-town/postmark-world#$want" ) \
+        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@$WORLD_PACKAGE#$want" ) \
           || die "the world this build decided on would not install"
       fi
     fi
