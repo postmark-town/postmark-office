@@ -92,6 +92,7 @@ const ALLOWED = {
   "walk-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "snapshot-loads.mjs": [1, `${OWN}: plainRefreshError hands back an ownWordsError's sentence (the office's own words); a store's own text goes to the log only (POS-680, /release is keyless)`],
   "set-down.mjs": [3, `${OPERATOR} (POS-740: a set-down's why, logged by the co-sign and printed by tools/set-down-ashore.mjs; the co-sign's page says only that the place did not record)`],
+  "settlement-preflight.mjs": [1, "an operator diagnostic, PUBLISHED (POS-1292): the settlement preflight's could-not-measure reason, the error's first line bounded to 240 characters, on the seal's answer and the crossing's receipt, and filed in the public postmark-town/postmark issue `settlement warning: preflight-warning`; no other error text"],
   "world-apex.mjs": [1, `${OWN}: HouseholdsUnreadable's message (its code is foreign, so it is classified)`],
   "world-branches.mjs": [2, `${OWN}: plumbing; a thrown Error with no code, which the last-resort catch logs`],
   "world-drain.mjs": [1, `${OPERATOR} (the drain's archive report)`],

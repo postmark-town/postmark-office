@@ -16,6 +16,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { escalate, isPreflightWarning } from "../deploy/settlement-escalate.mjs";
+import { preflightWords } from "../src/settlement-preflight.mjs";
+import { SealRefusal, refusedAnswer } from "../world2/tools/settlement-seal.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RECEIPT = join(ROOT, "deploy", "settlement-receipt.mjs");
@@ -24,7 +27,7 @@ const unstake = (date, mark, who, n = 1) => `- ${date} · stake:world-mark/${mar
 const pathOf = (slug) => `WORLD/marks/${slug}/mark.md`;
 
 /** Compose a receipt the way settlement-auto.sh's `report` function does, with a town snapshot holding `ledgerLines` (or none). */
-function compose({ written = [], removed = [], printout = undefined, ledgerLines = null, snapshot = true } = {}) {
+function compose({ written = [], removed = [], printout = undefined, ledgerLines = null, snapshot = true, seal = undefined } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "receipt-reason-"));
   try {
     const env = { ...process.env, SETTLEMENT_STATUS: "published", SETTLEMENT_AT: "2026-11-07T17:45:00Z" };
@@ -36,6 +39,8 @@ function compose({ written = [], removed = [], printout = undefined, ledgerLines
       removed: removed.map((r) => (typeof r === "string" ? { slug: r, path: pathOf(r) } : r)),
       reframed: [], summary: { written: written.length, removed: removed.length, reframed: 0 },
     });
+    if (seal !== undefined) env.SETTLEMENT_SEAL_JSON = put("seal.json", seal);
+    else delete env.SETTLEMENT_SEAL_JSON;
     if (snapshot) {
       const town = join(dir, "town");
       mkdirSync(join(town, "WHITE_PAGES"), { recursive: true });
@@ -137,4 +142,81 @@ test("a refused printout names no one and counts nothing: a refusal never reads 
 test("a ledger with CRLF endings still matches, on the same physical line", () => {
   const r = compose({ removed: ["ana-one/the-lamp"], ledgerLines: [...HEADER, unstake("2026-10-30", "ana-one/the-lamp", "ana-one") + "\r"] });
   assert.deepEqual([entryOf(r, "ana-one/the-lamp").found, entryOf(r, "ana-one/the-lamp").line], [true, 5]);
+});
+
+// ── THE PREFLIGHT'S RECORDS, THROUGH THIS WRITER TO THE ESCALATION GATE (POS-1292) ──
+//
+// The seal answers its preflight warnings as `preflight`; the receipt keeps them, unchanged, as `seal.preflight`, and
+// `preflight-warning` files over the receipt and nothing else. Lose that projection and the warnings reach nobody, so the real
+// writer is driven here and its receipt handed to the real escalator.
+
+const UNFUNDED = { settlement: 12, window: 502, status: "disagrees", keeps: ["ann/stool"] };
+const UNMEASURED = { settlement: 13, window: 503, status: "unmeasured", why: "the World's verdict could not be rebuilt from S13's frozen header: snapshot S13 names no law sha" };
+const record = (p) => ({ ...p, words: preflightWords(p) });
+const SEALED = (preflight) => ({ status: "sealed", sealed: [{ settlement: 12, window: 502 }, { settlement: 13, window: 503 }], ...(preflight === undefined ? {} : { preflight }) });
+
+/** The escalator over a receipt, against a stub GitHub that records every request. */
+async function escalateOver(receipt) {
+  const calls = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null });
+    if ((opts.method || "GET") === "GET") return new Response("[]", { status: 200 });
+    return new Response(JSON.stringify({ number: 1, html_url: "https://github.com/x/1" }), { status: 201 });
+  };
+  try {
+    const r = await escalate({ klass: "preflight-warning", receipt, token: "t", repo: "postmark-town/postmark", log: () => {}, receiptPath: "/srv/postmark-harbor/settlement-auto.json" });
+    return { ...r, calls };
+  } finally { globalThis.fetch = real; }
+}
+
+test("POS-1292 · the receipt keeps the seal's preflight records unchanged, and preflight-warning files over THIS writer's receipt", async () => {
+  const preflight = [record(UNFUNDED), record(UNMEASURED)];
+  const r = compose({ written: ["ana-one/x"], snapshot: false, seal: SEALED(preflight) });
+  assert.deepEqual(r.seal.preflight, preflight, "the records, as the seal answered them");
+  assert.deepEqual(r.seal.sealed, SEALED().sealed, "and the rest of the seal block as before");
+  const filed = await escalateOver(r);
+  assert.equal(filed.filed, true, "the warnings reach an issue");
+  const created = filed.calls.find((c) => c.method === "POST").body;
+  assert.equal(created.title, "settlement warning: preflight-warning");
+  assert.ok(created.body.includes(`- S12 (window 502), disagrees, marks: \`ann/stool\`: ${preflight[0].words}`), created.body);
+  assert.ok(created.body.includes(`- S13 (window 503), unmeasured: ${preflight[1].words}`), created.body);
+  // a blocked crossing keeps the warnings of the decisions before the block
+  const blocked = compose({ snapshot: false, seal: { status: "blocked", sealed: [], blocked: { settlement: 14, window: 504, reason: "…" }, waiting: [], preflight: [record(UNMEASURED)] } });
+  assert.deepEqual(blocked.seal.preflight, [record(UNMEASURED)]);
+  assert.equal((await escalateOver(blocked)).filed, true);
+});
+
+test("POS-1292 · an empty preflight, records with no warning, or none at all: the receipt files no preflight-warning", async () => {
+  for (const [seal, what] of [
+    [SEALED([]), "an empty preflight"],
+    [SEALED([{ settlement: 12, window: 502, status: "agrees", keeps: [], missing: [] }]), "a record with no warning"],
+    [SEALED([{ ...record(UNFUNDED), words: "" }]), "a record whose words are empty"],
+    [SEALED(undefined), "a seal with no preflight"],
+    [undefined, "no seal at all"],
+  ]) {
+    const r = compose({ written: ["ana-one/x"], snapshot: false, seal });
+    assert.equal(isPreflightWarning(r), false, what);
+    const no = await escalateOver(r);
+    assert.equal(no.filed, false, `${what} filed an issue`);
+    assert.equal(no.reason, "not-a-preflight-warning");
+    assert.deepEqual(no.calls, [], "the gate comes before any request");
+  }
+});
+
+// POS-1292 review (FIX): the seal CLI's refused answer (settlement-seal.mjs § refusedAnswer, which the seal tests drive from a real
+// later refusal) keeps the earlier decisions' warnings, and this writer's receipt of that refusal files them; one with none files nothing.
+test("POS-1292 · a REFUSED seal's earlier warnings reach the receipt and file preflight-warning; a refusal with none files nothing", async () => {
+  const preflight = [record(UNFUNDED)];
+  const refusal = Object.assign(new SealRefusal("seal-failed", "S13 (window 503) could not be sealed: the store went away mid-seal"), { preflight });
+  const r = compose({ snapshot: false, printout: { status: "refused", refused: "not-reached", detail: "…" }, seal: refusedAnswer(refusal) });
+  assert.equal(r.seal.status, "refused");
+  assert.equal(r.seal.refused, "seal-failed", "still the refusal");
+  assert.deepEqual(r.seal.preflight, preflight, "with S12's warning, unchanged");
+  const filed = await escalateOver(r);
+  assert.equal(filed.filed, true);
+  assert.ok(filed.calls.find((c) => c.method === "POST").body.body.includes(preflight[0].words));
+  const quiet = compose({ snapshot: false, printout: { status: "refused", refused: "not-reached", detail: "…" }, seal: refusedAnswer(new SealRefusal("seal-failed", "S12 (window 502) could not be sealed")) });
+  assert.equal("preflight" in quiet.seal, false);
+  assert.equal((await escalateOver(quiet)).filed, false, "a refusal with no warning files no preflight-warning");
 });

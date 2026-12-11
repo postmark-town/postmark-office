@@ -134,7 +134,11 @@ export async function printoutPair(q, { window, sinceWindow = null, dryRun = fal
 /** A window's saved decision (095 § 4) in a header's shape, `saved: true` and no id: what its seal will say, for a dry rehearsal. */
 async function savedHeaderOf(q, window) {
   const { rows: [d] } = await q("SELECT window_id, settlement, header, decided_at FROM settlement_decisions WHERE window_id = $1", [window]);
-  if (!d) return null;
+  return d ? savedHeader(d) : null;
+}
+
+/** A saved decision row (window_id, settlement, header, decided_at) as the header the dry printout rehearses and its seal will copy. PURE. Also the settlement preflight's frozen header (POS-1292). */
+export function savedHeader(d) {
   const h = typeof d.header === "string" ? JSON.parse(d.header) : d.header;
   return { ...h, id: null, window_id: Number(d.window_id), sealed_settlement: Number(d.settlement), taken_at: d.decided_at,
     stance_through: h.stance_through == null ? null : String(h.stance_through), printout_sha: null, saved: true };

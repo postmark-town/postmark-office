@@ -101,7 +101,7 @@ test("THE BOX'S CALLERS: settlement-auto.sh passes the flag only with SETTLEMENT
   const guard = auto.split("\n").find((l) => l.includes('TOWN_RETURNS="--town-returns"'));
   assert.equal(guard?.trim(), 'if [ -z "${SETTLEMENT_DRY+set}" ]; then TOWN_RETURNS="--town-returns"; fi');
   // POS-1025/d: the writer's call is the seal step's, which pays each saved decision's returns before it seals it
-  assert.match(auto, /settlement-seal\.mjs" \\\n[^\n]*--town-clone "\$TOWN" \$SEAL_DRY_FLAG \$TOWN_RETURNS\)/, "the real call carries it");
+  assert.match(auto, /settlement-seal\.mjs" \\\n[^\n]*--town-clone "\$TOWN" --world-repo "\$CLONE" \$SEAL_DRY_FLAG \$TOWN_RETURNS\)/, "the real call carries it (and the World clone its preflight rebuilds the verdict in, POS-1292)");
   assert.ok(auto.indexOf("settlement-seal.mjs") < auto.indexOf("settlement-printout.mjs\" print"), "paid and sealed before anything prints");
   const seal = readFileSync(join(ROOT, "world2", "tools", "settlement-seal.mjs"), "utf8");
   assert.match(seal, /townReturnWrite\(\{ flag: process\.argv\.includes\("--town-returns"\), env: process\.env \}\)/, "and the tool asks the flag and the environment again");

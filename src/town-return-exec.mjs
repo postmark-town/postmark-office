@@ -59,10 +59,24 @@ async function main() {
     return;
   }
 
+  // THE MARKS THE WORLD KEEPS (POS-1292; Darko 2026-11-30, POS-1292/a: "a settlement about to pay stamps back on a mark it
+  // shouldn't be removing. That blocks, before the seal"). The caller names them from the World's own verdict rebuilt from the
+  // saved decision's frozen header (settlement-preflight.mjs). Stamps are counted HERE, under the flock and every mark's lock,
+  // at the call, the same read the engine would pay from: one standing on a kept mark refuses the whole return, before any line.
+  const keep = [...new Set((Array.isArray(payload.keep) ? payload.keep : []).map(String))].filter((m) => marks.includes(m)).sort();
+
   let result;
   try {
     result = await withMarksHeld(marks, () => penTransaction(CLONE, async () => {
       freshenExec(CLONE);   // POS-382: a dirty copy is answered by name (503) and exits, before anything is written
+      if (keep.length) {
+        const positions = worldStakeState(CLONE).positions;
+        const funded = Object.fromEntries(keep.map((m) => [m, [...positions].filter(([k]) => k.slice(0, k.lastIndexOf("|")) === m).reduce((a, [, n]) => a + n, 0)])
+          .filter(([, n]) => n > 0));
+        if (Object.keys(funded).length)
+          return { error: { code: 409, defect: "funded-wrong-removal",
+            hint: `stamps stand on ${Object.entries(funded).map(([m, n]) => `${m} (${n}✦)`).join(", ")}, which the World's own verdict keeps: ${refusal}`, funded } };
+      }
       let receipt;
       try { receipt = worldTownReturnApply(CLONE, { marks, removal: payload.removal, date: payload.date }, keyPem); }
       catch (e) {

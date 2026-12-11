@@ -318,6 +318,8 @@ const receipt = {
         ...(seal.would ? { would: seal.would } : {}),
         ...(seal.blocked ? { blocked: seal.blocked, waiting: seal.waiting ?? [] } : {}),
         ...(seal.status === "refused" ? { refused: seal.refused ?? null, detail: seal.detail ?? null } : {}),
+        // the preflight's records (POS-1292), as the seal answered them: the evidence `preflight-warning` files over
+        ...(seal.preflight ? { preflight: seal.preflight } : {}),
       }
     : null,
 

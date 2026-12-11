@@ -25,7 +25,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -33,10 +33,11 @@ import { pinnedTown } from "./helpers/pinned-town.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, git } from "./helpers/settlement-seed.mjs";
 import { runTownReturn, townDate, removalOf } from "../src/town-return.mjs";
-import { settlementTakesAway } from "../src/world-settlement.mjs";
+import { settlementTakesAway, stancesAtSeal } from "../src/world-settlement.mjs";
+import { preflightDecision } from "../src/settlement-preflight.mjs";
 import { sealPrepare, saveDecision, NEXT_SETTLEMENT_SQL } from "../world2/tools/world-snapshot-seal.mjs";
 import { takeawaysBeforeSeal, PREVIOUS_LIST_SQL } from "../world2/tools/settlement-decides.mjs";
-import { sealSaved, SealRefusal } from "../world2/tools/settlement-seal.mjs";
+import { sealSaved, SealRefusal, refusedAnswer } from "../world2/tools/settlement-seal.mjs";
 import { pendingRemovalOf } from "../src/mark-stake-lock.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -83,6 +84,8 @@ STAKE.worldStakeApply(TOWN, { handle: "ann", mark: SHED, n: 3, via: "api", date:
 STAKE.worldStakeApply(TOWN, { handle: "cy", mark: SHED, n: 5, via: "api", date: "2026-10-02" }, PEM);
 STAKE.worldStakeApply(TOWN, { handle: "cy", mark: NAME, n: 2, via: "api", date: "2026-10-02" }, PEM);
 STAKE.worldStakeApply(TOWN, { handle: "dot", mark: BENCH, n: 4, via: "api", date: "2026-10-02" }, PEM);
+// the town's own dials (POS-1292): the settlement's fold reads the town at a header's position, weight dial included, as a crossing's does
+copyFileSync(join(ROOT, "town-clone", "ECONOMY-DIALS.json"), join(TOWN, "ECONOMY-DIALS.json"));
 commitTown("fixture town");
 const FIXTURE = git(TOWN, "rev-parse", "HEAD");
 const freshTown = () => { git(TOWN, "reset", "-q", "--hard", FIXTURE); git(TOWN, "clean", "-qfd"); };
@@ -126,7 +129,7 @@ async function setUp() {
  * CLOSE A WINDOW AS THE CLEARING'S STEP 8 DOES: in one clearing_job transaction, the versions and lists (§ sealPrepare), the
  * number (§ NEXT_SETTLEMENT_SQL, counting the saved decisions), and the decision saved with its removal's day and town returns.
  */
-async function closeWindow(win, { townReturns = null, at }) {
+async function closeWindow(win, { townReturns = null, at, countStances = false }) {
   // the candle tiles time: each window opens where the one before it closed
   await owner((c) => c.query(
     `INSERT INTO windows (id, opens_at, closes_at, status, cleared_at)
@@ -139,7 +142,10 @@ async function closeWindow(win, { townReturns = null, at }) {
       const prepared = await sealPrepare(q);
       const { rows: [{ next }] } = await q(NEXT_SETTLEMENT_SQL);
       const held = townReturns ? townReturns.flatMap((r) => r.leaving.map((slug) => ({ slug, held: "town-return", mark: r.mark }))) : null;
-      const d = await saveDecision(q, { windowId: win, stances: null, settlement: Number(next), held, day: townDate(new Date(at)), townReturns, at, prepared });
+      // `countStances` (POS-1292): the stance decision recorded as the clearing records it (clearing-job.mjs § takeAway), so the
+      // World's verdict rebuilt from the saved header counts the town's words, as a real decision's does
+      const stances = countStances ? await stancesAtSeal({ query: q }, { env: { TOWN_STANCE_CUTOVER: "S10" }, number: Number(next) }) : null;
+      const d = await saveDecision(q, { windowId: win, stances, settlement: Number(next), held, day: townDate(new Date(at)), townReturns, at, prepared });
       await q("COMMIT");
       return d;
     } catch (e) { await q("ROLLBACK"); throw e; }
@@ -348,4 +354,166 @@ test("SEALS LAND ONLY IN NUMBER ORDER: the store refuses a later decision's seal
     await c.query("BEGIN");
     try { return await sealDecision((t, a) => c.query(t, a), { windowId: 503 }); } finally { await c.query("ROLLBACK"); }
   }), (e) => e.reason === "out-of-order" && /S13 \(window 503\) waits for S12 \(window 502\)/.test(e.message));
+});
+
+// ─────────────────────────── POS-1292: a funded wrong removal blocks before the seal ───────────────────────────────────────
+//
+// Darko 2026-11-30, POS-1292/a: "Serious means it can't be undone: a settlement about to pay stamps back on a mark it shouldn't be
+// removing. That blocks, before the seal." "Everything else warns, and we fix it." Wright, settled: the saved decision is checked
+// against "the World's own keep-or-return verdict, rebuilt from the same frozen header and the pinned law"; "Where that verdict
+// cannot be rebuilt or measured, it warns and escalates and does not refuse." The town opposes the shed (its word before S11);
+// the bench carries dot's 4 stamps and nobody opposes it, so the World keeps it. A saved decision that also returns the bench is
+// the wrong one this preflight is for: the declaration-based gate (all its marks closed after its own return) passes it.
+
+// the store's heads, as the box's ingest names them, so a saved header records the law it was decided under (the clearing test's own)
+const heads = () => owner((c) => c.query(`INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('town', $2, now()), ('world-marks', $1, now())
+                   ON CONFLICT (repo) DO UPDATE SET sha = EXCLUDED.sha`, [LAW, FIXTURE]));
+const setUpChecked = async () => { await setUp(); await heads(); };
+const WRONG = [{ mark: BENCH, leaving: [BENCH] }, ...RETURNS];
+const STOOL = "ann/stool"; // a mark no stamps stand on, which the World keeps too
+const checked = ({ worldRepo = ENGINE } = {}) => (q, d) => preflightDecision(q, d, { worldRepo, townRepo: TOWN });
+const crossingChecked = ({ write = writer(), preflight = checked() } = {}) =>
+  asClearing((c) => sealSaved({ query: (t, a) => c.query(t, a) }, { through: 999, townClone: TOWN, write, preflight }));
+
+test("POS-1292 · THE LEGITIMATE FUNDED RETURN STILL PAYS AND SEALS: the frozen verdict agrees, one return, no warning, and a retry pays nobody", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T06:00:00Z", countStances: true });
+  const out = await crossingChecked();
+  assert.equal(out.status, "sealed", JSON.stringify(out));
+  assert.equal(out.preflight, undefined, "the verdict agrees: nothing to warn");
+  assert.equal(out.sealed[0].town_return.total, 16, "ann 3, bo 6, cy 5 and cy 2 on the name");
+  assert.equal(returnLines(12), 4);
+  assert.equal((await crossingChecked()).status, "nothing-to-seal", "a sealed decision is not paid or checked twice");
+  assert.equal(returnLines(12), 4, "once only");
+});
+
+test("POS-1292 · A FUNDED SAVED REMOVAL THE FROZEN VERDICT KEEPS BLOCKS BEFORE ANY RETURN OR SEAL; the declaration-based check alone pays it", { skip }, async () => {
+  // THE OLD CHECK: no preflight, the gate alone. It pays dot's 4 back on the bench, reads every declared mark closed, and seals.
+  await setUpChecked();
+  await closeWindow(502, { townReturns: WRONG, at: "2026-10-03T06:00:00Z", countStances: true });
+  const old = await crossing();
+  assert.equal(old.status, "sealed", "the declaration-based gate passes the wrong removal");
+  assert.equal(old.sealed[0].town_return.total, 20, "and pays dot's 4 back on the bench with the shed's 16");
+  // THE NEW CHECK, over the same saved decision: blocked before any return line or seal
+  await setUpChecked();
+  await closeWindow(502, { townReturns: WRONG, at: "2026-10-03T06:00:00Z", countStances: true });
+  const before = ledger();
+  const out = await crossingChecked();
+  assert.equal(out.status, "blocked", JSON.stringify(out));
+  assert.equal(ledger(), before, "no return line: not the shed's, not the bench's");
+  assert.equal(open().get(BENCH), 4, "dot's stamps still stand on the bench");
+  assert.equal(await sealOf(502), undefined, "nothing sealed");
+  assert.deepEqual(out.blocked.funded_wrong_removal, { keeps: [BENCH], funded: { [BENCH]: 4 } });
+  assert.equal(out.blocked.reason, "BLOCKED, a funded wrong removal: S12 (window 502) would pay stamps back on cy/bench (4✦), which the World's own verdict, rebuilt from its frozen header and pinned law, keeps. Nothing was paid back and nothing is sealed for it or after it; the decision stands as saved, and a person reads it (POS-1292/a)");
+  assert.deepEqual((await decisionOf(502)).town_returns, WRONG, "the decision is never changed");
+  // the next crossing asks the same decision again, and blocks again: never re-decided on new inputs
+  assert.equal((await crossingChecked()).status, "blocked");
+  assert.equal(ledger(), before);
+});
+
+test("POS-1292 · AN UNFUNDED DISAGREEMENT WARNS: nothing pays back on the kept mark, the settlement pays its real return and seals, and the warning says why", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: [{ mark: STOOL, leaving: [STOOL] }, ...RETURNS], at: "2026-10-03T06:00:00Z", countStances: true });
+  const out = await crossingChecked();
+  assert.equal(out.status, "sealed", JSON.stringify(out));
+  assert.equal(out.sealed[0].town_return.total, 16, "the shed's return, and nothing on the stool");
+  assert.deepEqual(out.preflight.map((w) => [w.settlement, w.status, w.keeps]), [[12, "disagrees", [STOOL]]]);
+  assert.equal(out.preflight[0].words, "warning: S12 (window 502) takes away ann/stool, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; no stamps stand on it, so nothing pays back, and the settlement goes on (POS-1292/a: we fix it)");
+});
+
+test("POS-1292 · A VERDICT THAT CANNOT BE REBUILT WARNS AND ESCALATES, AND REFUSES NOTHING: the saved returns pay as decided, exactly as before", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T06:00:00Z", countStances: true });
+  const broken = tempDir("settlement-seal-no-engine-"); // a World repository with no engine at the header's law
+  execFileSync("git", ["init", "-q", broken]);
+  const out = await crossingChecked({ preflight: checked({ worldRepo: broken }) });
+  assert.equal(out.status, "sealed", JSON.stringify(out));
+  assert.equal(out.sealed[0].town_return.total, 16, "the existing payment and gate, unchanged");
+  assert.equal(out.preflight[0].status, "unmeasured");
+  assert.match(out.preflight[0].words, /^could not measure: S12 \(window 502\)'s town returns were not checked against the World's own verdict, so they pay as decided — the World's verdict could not be rebuilt from S12's frozen header: .+\. A person reads it \(POS-1292\/a: a warning, not a refusal\)$/);
+  // and with no World repository at all, the same warning (never silence)
+  await setUpChecked();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T06:00:00Z", countStances: true });
+  const none = await crossingChecked({ preflight: checked({ worldRepo: null }) });
+  assert.equal(none.status, "sealed");
+  assert.match(none.preflight[0].words, /no World repository to rebuild the verdict in \(no --world-repo\)/);
+});
+
+test("POS-1292 · THE COMPARISON IS FROZEN: a town word said today on the bench changes nothing; the verdict is the saved header's", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: WRONG, at: "2026-10-03T06:00:00Z", countStances: true });
+  const d = await decisionOf(502).then((x) => ({ ...x, window_id: 502 }));
+  const ask = () => asClearing((c) => preflightDecision((t, a) => c.query(t, a), d, { worldRepo: ENGINE, townRepo: TOWN }));
+  const first = await ask();
+  assert.deepEqual([first.status, first.keeps], ["disagrees", [BENCH]]);
+  // today the town opposes the bench too: today's World would return it, the frozen header's does not
+  await owner(async (c) => c.query("INSERT INTO acts (at, actor, action, object, class, payload, household) VALUES (now(), $1, 'declare-stance-on', $2, 'stance', $3, $1)",
+    [(await import("../src/town-stance.mjs")).TOWN_SPEAKER, BENCH, JSON.stringify({ stance: "opposed", as: "town" })]));
+  const again = await ask();
+  assert.deepEqual([again.status, again.keeps], ["disagrees", [BENCH]], "the same answer: the words at the saved header's seal, never today's");
+});
+
+test("POS-1292 · THE FUNDING IS READ WHERE THE MONEY MOVES: a stake that lands on a kept mark after the preview is caught by the exec under its locks", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: [{ mark: STOOL, leaving: [STOOL] }, ...RETURNS], at: "2026-10-03T06:00:00Z", countStances: true });
+  // the preview finds the stool unfunded (a warning); then, before the write, a stake lands on it
+  const racing = (q, d) => checked()(q, d).then((p) => {
+    STAKE.worldStakeApply(TOWN, { handle: "ann", mark: STOOL, n: 2, via: "api", date: "2026-10-02" }, PEM);
+    commitTown("a stake after the preview");
+    return p;
+  });
+  const out = await crossingChecked({ preflight: racing });
+  assert.equal(out.status, "blocked", JSON.stringify(out));
+  assert.deepEqual(out.blocked.funded_wrong_removal.funded, { [STOOL]: 2 }, "counted at the call, not at the preview");
+  assert.equal(returnLines(12), 0, "nothing returned: no town-return line at all");
+  assert.equal(open().get(STOOL), 2, "the late stake stands");
+  assert.equal(await sealOf(502), undefined);
+});
+
+test("POS-1292 · A DRY PREFLIGHT CHANGES NOTHING: it names the disagreement, and pays, seals and writes nothing", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: WRONG, at: "2026-10-03T06:00:00Z", countStances: true });
+  const before = ledger();
+  const out = await asClearing((c) => sealSaved({ query: (t, a) => c.query(t, a) }, { through: 999, townClone: TOWN, write: writer(), dryRun: true, preflight: checked() }));
+  assert.equal(out.status, "dry");
+  assert.equal(out.preflight[0].words, "dry: S12 (window 502) takes away cy/bench, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; a real crossing reads the stamps on it when it pays, and blocks before the seal if any stand (POS-1292/a)");
+  assert.equal(ledger(), before);
+  assert.equal(await sealOf(502), undefined);
+});
+
+// POS-1292 review (FIX, 2026-11-30): a decision that warned has paid and sealed, so no later crossing asks it again. A later seal in
+// the same pass that refuses must still carry that warning into the CLI's refused answer (§ refusedAnswer), which the receipt and the
+// preflight-warning escalation read; it stays a refusal.
+/** The checked crossing whose `n`th header write fails (the store going away mid-seal), after everything before it. */
+const crossingFailingSeal = (n) => asClearing((c) => {
+  let writes = 0;
+  const client = { query: (t, a) => (/INSERT INTO world_snapshots/.test(t) && ++writes === n ? Promise.reject(new Error("the store went away mid-seal")) : c.query(t, a)) };
+  return sealSaved(client, { through: 999, townClone: TOWN, write: writer(), preflight: checked() });
+});
+
+test("POS-1292 · AN EARLIER WARNING SURVIVES A LATER SEAL'S REFUSAL into the refused answer: still refused, the warned decision sealed, its words kept", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: [{ mark: STOOL, leaving: [STOOL] }, ...RETURNS], at: "2026-10-03T06:00:00Z", countStances: true });
+  await closeWindow(503, { at: "2026-10-03T18:00:00Z" });
+  let thrown;
+  await assert.rejects(crossingFailingSeal(2), (e) => { thrown = e; return e instanceof SealRefusal; });
+  assert.ok(await sealOf(502), "S12 warned, paid and sealed before the refusal: no later crossing asks it again");
+  assert.equal(await sealOf(503), undefined, "S13 refused");
+  const out = refusedAnswer(thrown);
+  assert.equal(out.status, "refused", "still a refusal, never a seal");
+  assert.equal(out.refused, "seal-failed");
+  assert.match(out.detail, /^S13 \(window 503\) could not be sealed: the store went away mid-seal/);
+  assert.deepEqual(out.preflight.map((w) => [w.settlement, w.status, w.keeps]), [[12, "disagrees", [STOOL]]]);
+  assert.equal(out.preflight[0].words, "warning: S12 (window 502) takes away ann/stool, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; no stamps stand on it, so nothing pays back, and the settlement goes on (POS-1292/a: we fix it)");
+});
+
+test("POS-1292 · A REFUSAL WITH NO EARLIER WARNING carries none: the refused answer is as it always was", { skip }, async () => {
+  await setUpChecked();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T06:00:00Z", countStances: true });
+  let thrown;
+  await assert.rejects(crossingFailingSeal(1), (e) => { thrown = e; return e instanceof SealRefusal; });
+  assert.deepEqual(refusedAnswer(thrown), { status: "refused", refused: "seal-failed", detail: thrown.detail }, "no preflight key at all");
+  // and an error that is not a SealRefusal keeps its own refused shape, a warning carried or not
+  const tripped = Object.assign(new Error("a socket closed"), { preflight: [] });
+  assert.deepEqual(refusedAnswer(tripped), { status: "refused", refused: "seal-tripped", detail: "a socket closed" });
 });

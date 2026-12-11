@@ -23,8 +23,12 @@ import assert from "node:assert/strict";
 
 import {
   escalate, titleFor, bodyFor, tokenFrom, DEFAULT_REPO, isSuiteRedRefusal, notOkLines,
-  isPrintoutRefusal, isHarmWarning, isTagWarning, isSealBlocked,
+  isPrintoutRefusal, isHarmWarning, isTagWarning, isSealBlocked, isPreflightWarning,
 } from "../deploy/settlement-escalate.mjs";
+import { preflightWords } from "../src/settlement-preflight.mjs";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const REPO = "postmark-town/postmark";
 
@@ -457,4 +461,100 @@ test("POS-1025 · the two warnings are titled as warnings, and every class has i
   assert.equal(titleFor("printout"), "settlement refusal: printout");
   const titles = ["printout", "harm-warning", "tag", "harm", "suite-warning", "canon-bad", "recurring-refusal", "race"].map(titleFor);
   assert.equal(new Set(titles).size, titles.length);
+});
+
+// ── THE SETTLEMENT PREFLIGHT (POS-1292) ─────────────────────────────────────
+//
+// Darko, POS-1292/a: "Everything else warns, and we fix it." A measured disagreement with nothing funded and a verdict that could
+// not be rebuilt are WARNINGS, filed as `preflight-warning` only when the receipt carries them; a funded wrong removal is the
+// `seal-blocked` veto, never this class. The words are the seal's own (settlement-preflight.mjs § preflightWords).
+
+const UNFUNDED = { settlement: 12, window: 502, status: "disagrees", keeps: ["ann/stool"] };
+const UNMEASURED = { settlement: 13, window: 503, status: "unmeasured", why: "the World's verdict could not be rebuilt from S13's frozen header: snapshot S13 names no law sha" };
+const warned = (p) => ({ ...p, words: preflightWords(p) });
+const PREFLIGHTED = (preflight, over = {}) => PRINTED({
+  seal: { status: "sealed", sealed: [{ settlement: 12 }, { settlement: 13 }], ...(preflight === undefined ? {} : { preflight }) }, ...over,
+});
+const RECEIPT_PATH = "/srv/postmark-harbor/settlement-auto.json";
+
+test("POS-1292 · a preflight warning is titled a warning and files short: each decision, its marks and its reason, and where the receipt is; no clock, no publication claim", async () => {
+  assert.equal(titleFor("preflight-warning"), "settlement warning: preflight-warning");
+  const receipt = PREFLIGHTED([warned(UNFUNDED), warned(UNMEASURED)]);
+  const { calls, fetchStub } = stubGithub({ issues: [] });
+  const r = await withFetch(fetchStub, () => escalate({ klass: "preflight-warning", receipt, token: "t", repo: REPO, log: quiet, receiptPath: RECEIPT_PATH }));
+  assert.equal(r.filed, true);
+  const created = calls.find((c) => c.method === "POST");
+  assert.equal(created.body.title, "settlement warning: preflight-warning");
+  const body = created.body.body;
+  assert.match(body, /^\*\*preflight-warning\*\* — the settlement preflight warned on S12, S13 \(POS-1292\)\./);
+  assert.match(body, /REFUSED NOTHING/);
+  // the measured disagreement names its mark; the unmeasured one names why, and the two are told apart by status
+  assert.ok(body.includes("- S12 (window 502), disagrees, marks: `ann/stool`: warning: S12 (window 502) takes away ann/stool, which the World's own verdict, rebuilt from its frozen header and pinned law, keeps; no stamps stand on it, so nothing pays back, and the settlement goes on (POS-1292/a: we fix it)"), body);
+  assert.ok(body.includes("- S13 (window 503), unmeasured: could not measure: S13 (window 503)'s town returns were not checked against the World's own verdict, so they pay as decided — the World's verdict could not be rebuilt from S13's frozen header: snapshot S13 names no law sha. A person reads it (POS-1292/a: a warning, not a refusal)"), body);
+  assert.ok(body.includes(`The receipt: \`${RECEIPT_PATH}\``));
+  assert.doesNotMatch(body, /PUBLISHED|published/, "no publication claim");
+  assert.doesNotMatch(body, /\d\d:\d\d/, "no clock time");
+  assert.doesNotMatch(body, /The refusal, verbatim/, "it refused nothing, so it quotes no refusal");
+  const titles = ["preflight-warning", "seal-blocked", "harm-warning", "tag", "suite-warning", "printout"].map(titleFor);
+  assert.equal(new Set(titles).size, titles.length, "its own standing issue");
+});
+
+test("POS-1292 · preflight-warning FILES NOTHING over a receipt with an empty or absent preflight; the gate passes its own, a blocked crossing's earlier warnings included", async () => {
+  for (const [receipt, what] of [
+    [PREFLIGHTED([]), "an empty preflight"],
+    [PREFLIGHTED([{ settlement: 12, window: 502, status: "agrees", keeps: [], missing: [] }]), "a record with no warning"],
+    [PREFLIGHTED(undefined), "a seal with no preflight"],
+    [PRINTED(), "a publication with no seal"],
+    [SEAL_BLOCKED, "a blocked settlement with no warning"],
+    [null, "no receipt"],
+  ]) {
+    const { calls, fetchStub } = stubGithub({ issues: [] });
+    const r = await withFetch(fetchStub, () => escalate({ klass: "preflight-warning", receipt, token: "t", repo: REPO, log: quiet, receiptPath: RECEIPT_PATH }));
+    assert.equal(r.filed, false, `preflight-warning over ${what} filed an issue`);
+    assert.equal(r.reason, "not-a-preflight-warning");
+    assert.deepEqual(calls, [], "the gate comes before any request");
+  }
+  // the controls: the gate passes a warned receipt, and one whose crossing then blocked on a later decision
+  assert.equal(isPreflightWarning(PREFLIGHTED([warned(UNFUNDED)])), true);
+  const blockedAfter = { ...SEAL_BLOCKED, seal: { ...SEAL_BLOCKED.seal, preflight: [warned(UNMEASURED)] } };
+  assert.equal(isPreflightWarning(blockedAfter), true);
+  const { fetchStub } = stubGithub({ issues: [] });
+  assert.equal((await withFetch(fetchStub, () => escalate({ klass: "preflight-warning", receipt: blockedAfter, token: "t", repo: REPO, log: quiet }))).filed, true);
+  // and the other gates are unchanged by it: a warned publication is not a blocked settlement, a harm warning or a tag warning
+  for (const gate of [isSealBlocked, isHarmWarning, isTagWarning]) assert.equal(gate(PREFLIGHTED([warned(UNFUNDED)])), false, gate.name);
+});
+
+test("POS-1292 · a FUNDED wrong removal is the seal-blocked veto, in its own words: nothing was paid back, never 'the crossing paid the town's return'", async () => {
+  const BENCH = { settlement: 214, window: 213, status: "disagrees", keeps: ["cy/bench"] };
+  const reason = preflightWords(BENCH, { funded: { "cy/bench": 4 } });
+  const FUNDED_BLOCK = { ...SEAL_BLOCKED, seal: { ...SEAL_BLOCKED.seal,
+    blocked: { ...SEAL_BLOCKED.seal.blocked, held: [], reason, funded_wrong_removal: { keeps: ["cy/bench"], funded: { "cy/bench": 4 } } } } };
+  const { calls, fetchStub } = stubGithub({ issues: [] });
+  const r = await withFetch(fetchStub, () => escalate({ klass: "seal-blocked", receipt: FUNDED_BLOCK, token: "t", repo: REPO, log: quiet }));
+  assert.equal(r.filed, true);
+  const created = calls.find((c) => c.method === "POST");
+  assert.equal(created.body.title, "settlement refusal: seal-blocked");
+  const body = created.body.body;
+  assert.match(body, /A BLOCKED SETTLEMENT, TOP PRIORITY \(POS-1292\/a/);
+  assert.match(body, /Nothing was paid back and nothing is sealed for it or after it/);
+  assert.ok(body.includes(`- reason: ${reason}`), body);
+  assert.doesNotMatch(body, /the crossing paid the town's return/);
+  // the control: an ordinary held return keeps seal-blocked's own words
+  const s = stubGithub({ issues: [] });
+  await withFetch(s.fetchStub, () => escalate({ klass: "seal-blocked", receipt: SEAL_BLOCKED, token: "t", repo: REPO, log: quiet }));
+  assert.match(s.calls.find((c) => c.method === "POST").body.body, /the crossing paid the town's return/);
+  // and a funded block is not a preflight warning
+  assert.equal(isPreflightWarning(FUNDED_BLOCK), false);
+});
+
+// POS-1292 review (FIX): the two late exits after the seal step file the warnings their receipt carries. A SOURCE PIN, not a run: it
+// reads deploy/settlement-auto.sh and holds the call after that exit's receipt is written and before it leaves; the shell path itself
+// is not exercised end to end here (the bottle's seal stub is not this lane's).
+test("POS-1292 · settlement-auto.sh files the preflight warnings on the seal-refused exit and on publish_main's race exit, after each receipt and before each exit (source pin)", () => {
+  const sh = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "deploy", "settlement-auto.sh"), "utf8");
+  const between = (from, to) => { const i = sh.indexOf(from); assert.ok(i >= 0, `no ${from}`); const j = sh.indexOf(to, i); assert.ok(j > i, `no ${to} after ${from}`); return sh.slice(i, j); };
+  assert.match(between('report refused "the saved decisions could not be sealed', "recurring_check; exit 1"), /\n\s*preflight_escalate\n/, "the seal-refused exit");
+  assert.match(between('report race "world main moved underneath the printout', "exit 2"), /\n\s*preflight_escalate\n/, "the race exit");
+  // the escalation reads the receipt only, and files only when a record carries warning words
+  assert.match(sh, /preflight_escalate\(\) \{\n[^}]*r\.seal&&r\.seal\.preflight[^}]*w&&w\.words[^}]*escalate --class preflight-warning --receipt "\$OUT"/);
 });

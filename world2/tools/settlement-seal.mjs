@@ -45,6 +45,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { removalOf, settleTownReturns, liveLedgerOpen, townReturnWrite, runTownReturn } from "../../src/town-return.mjs";
 import { sealDecision, UNSEALED_DECISIONS_SQL } from "./world-snapshot-seal.mjs";
+import { preflightDecision, preflightWords } from "../../src/settlement-preflight.mjs";
 
 export class SealRefusal extends Error {
   constructor(reason, detail, fields = {}) { super(`${reason}: ${detail}`); this.reason = reason; this.detail = detail; Object.assign(this, fields); }
@@ -52,9 +53,10 @@ export class SealRefusal extends Error {
 
 const parse = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 
-/** Why a held return blocks its seal, in one sentence, from the gate's own answer. PURE. */
-export function blockedReason(settled) {
+/** Why a held return blocks its seal, in one sentence, from the gate's own answer (and the preflight's, POS-1292). PURE. */
+export function blockedReason(settled, pre = null) {
   const err = settled?.receipt?.error;
+  if (err?.defect === "funded-wrong-removal" && pre) return preflightWords(pre, { funded: err.funded ?? {} });
   if (err) return `the town's return did not land (${err.code ?? "?"}: ${err.defect ?? "no defect named"}), so its stamps are not home`;
   const marks = (settled?.held ?? []).flatMap((h) => Object.entries(h.open ?? {}).map(([m, n]) => `${m} (${n}✦)`));
   const standing = `stamps still stand on ${marks.join(", ") || "its marks"}, so the mark cannot leave yet (POS-1138)`;
@@ -68,34 +70,68 @@ export function blockedReason(settled) {
  * (`query`); each seal is its own transaction. `write` is the town's writer (null: this run pays nothing); `read` the gate's
  * ledger read. → `{ status: "sealed"|"nothing-to-seal"|"dry"|"blocked", sealed: [...], blocked?, waiting? }`.
  */
-export async function sealSaved(client, { through, townClone = null, write = null, why = null, read = liveLedgerOpen, dryRun = false } = {}) {
+export async function sealSaved(client, { through, townClone = null, write = null, why = null, read = liveLedgerOpen, dryRun = false, preflight = null } = {}) {
   const q = (t, a) => client.query(t, a);
   const { rows } = await q(UNSEALED_DECISIONS_SQL);
   const due = rows.filter((d) => through == null || Number(d.window_id) <= Number(through));
+  // THE PREFLIGHT (POS-1292): each decision with town returns, against the World's own verdict rebuilt from its frozen header,
+  // before any stamps go back. `preflight(q, d)` (settlement-preflight.mjs § preflightDecision, bound to the World repository by
+  // the CLI); null asks nothing, as before. Its warnings ride the answer (`preflight`) for the crossing to escalate.
+  const warnings = [];
+  const ask = async (d) => (preflight && (parse(d.town_returns) ?? []).length ? preflight(q, d) : null);
+  const warn = (pre, extra = {}) => {
+    const words = pre ? preflightWords(pre, extra) : null;
+    if (words) warnings.push({ settlement: pre.settlement, window: pre.window, status: pre.status, ...(pre.keeps?.length ? { keeps: pre.keeps } : {}),
+      ...(pre.missing?.length ? { missing: pre.missing } : {}), ...(pre.why ? { why: pre.why } : {}), words });
+  };
+  const withWarnings = (out) => (warnings.length ? { ...out, preflight: warnings } : out);
   if (dryRun) {
-    return { status: "dry", sealed: [], would: due.map((d) => {
+    // a dry preflight reads and decides nothing: it names what each decision would be checked against, and pays and seals nothing
+    const would = [];
+    for (const d of due) {
       const returns = parse(d.town_returns) ?? [];
-      return { window: Number(d.window_id), settlement: Number(d.settlement), day: d.day, digest: parse(d.header).digest,
-        ...(returns.length ? { would_pay: { removal: removalOf(d.settlement), date: d.day, marks: [...new Set(returns.flatMap((r) => r.leaving))].sort() } } : {}) };
-    }) };
+      warn(await ask(d), { dry: true });
+      would.push({ window: Number(d.window_id), settlement: Number(d.settlement), day: d.day, digest: parse(d.header).digest,
+        ...(returns.length ? { would_pay: { removal: removalOf(d.settlement), date: d.day, marks: [...new Set(returns.flatMap((r) => r.leaving))].sort() } } : {}) });
+    }
+    return withWarnings({ status: "dry", sealed: [], would });
   }
   const sealed = [];
-  for (const d of due) {
-    const returns = parse(d.town_returns) ?? [];
-    let paid = null;
-    if (returns.length) {
-      // Without a writer (SETTLEMENT_DRY set to anything, or no --town-returns) nothing is paid and the gate alone decides, as on
-      // w48: a mark with stamps still on it holds the return, and its seal waits. Refund before removal (POS-1138).
-      const settled = await settleTownReturns({ targets: returns, removal: removalOf(d.settlement), date: d.day, townClone, write, read });
-      if (settled.held.length) {
-        return { status: "blocked", sealed, blocked: blockedOf(d, { ...settled, ...(write ? {} : { not_written: why ?? "this run writes no town return" }) }),
-          waiting: due.filter((x) => Number(x.settlement) > Number(d.settlement)).map((x) => ({ window: Number(x.window_id), settlement: Number(x.settlement) })) };
+  // A LATER REFUSAL KEEPS THE EARLIER WARNINGS (POS-1292 review): a decision that warned has paid and sealed, so no later crossing asks
+  // it again; a seal refused after it carries its warnings on the error, for the refused answer (§ refusedAnswer) and the receipt
+  try {
+    for (const d of due) {
+      const returns = parse(d.town_returns) ?? [];
+      let paid = null;
+      if (returns.length) {
+        const pre = await ask(d);
+        const keep = pre?.status === "disagrees" ? pre.keeps : [];
+        // Without a writer (SETTLEMENT_DRY set to anything, or no --town-returns) nothing is paid and the gate alone decides, as on
+        // w48: a mark with stamps still on it holds the return, and its seal waits. Refund before removal (POS-1138).
+        const settled = await settleTownReturns({ targets: returns, removal: removalOf(d.settlement), date: d.day, townClone, write, read, keep });
+        if (settled.held.length) {
+          return withWarnings({ status: "blocked", sealed, blocked: blockedOf(d, { ...settled, ...(write ? {} : { not_written: why ?? "this run writes no town return" }) }, pre),
+            waiting: due.filter((x) => Number(x.settlement) > Number(d.settlement)).map((x) => ({ window: Number(x.window_id), settlement: Number(x.settlement) })) });
+        }
+        // past the gate: a disagreement here paid nothing back on the marks the World keeps (none carried stamps), so it warns
+        warn(pre);
+        paid = paidOf(settled);
       }
-      paid = paidOf(settled);
+      sealed.push({ ...(await sealOne(q, d)), ...(paid ? { town_return: paid } : {}) });
     }
-    sealed.push({ ...(await sealOne(q, d)), ...(paid ? { town_return: paid } : {}) });
+  } catch (e) {
+    if (warnings.length && e && typeof e === "object") e.preflight = warnings;
+    throw e;
   }
-  return { status: sealed.length ? "sealed" : "nothing-to-seal", sealed };
+  return withWarnings({ status: sealed.length ? "sealed" : "nothing-to-seal", sealed });
+}
+
+/** The CLI's refused answer for an error `sealSaved` threw: still a refusal, with the warnings it had already given (POS-1292). PURE. */
+export function refusedAnswer(e) {
+  const out = e instanceof SealRefusal
+    ? { status: "refused", refused: e.reason, detail: e.detail }
+    : { status: "refused", refused: "seal-tripped", detail: String(e?.message ?? e).slice(0, 600) };
+  return Array.isArray(e?.preflight) && e.preflight.length ? { ...out, preflight: e.preflight } : out;
 }
 
 /** One seal, in its own transaction. */
@@ -125,11 +161,14 @@ function paidOf(settled) {
 }
 
 /** The blocked settlement, as the receipt and the alarm name it: its removal, each held mark with its stakers, and the reason. */
-function blockedOf(d, settled) {
+function blockedOf(d, settled, pre = null) {
+  const funded = settled?.receipt?.error?.defect === "funded-wrong-removal";
   return {
     settlement: Number(d.settlement), window: Number(d.window_id), removal: removalOf(d.settlement), day: d.day,
     held: (settled.held ?? []).map((h) => ({ mark: h.mark, leaving: h.leaving, open: h.open ?? null, ...(h.stakers ? { stakers: h.stakers } : {}) })),
-    reason: blockedReason(settled),
+    reason: blockedReason(settled, pre),
+    // POS-1292: the block is the preflight's, the marks the World keeps that carry stamps, and how many
+    ...(funded ? { funded_wrong_removal: { keeps: pre?.keeps ?? [], funded: settled.receipt.error.funded ?? {} } } : {}),
     source: settled.source ?? null,
     ...(settled.unread ? { unread: settled.unread } : {}),
     ...(settled.receipt ? { receipt: settled.receipt } : {}),
@@ -144,10 +183,13 @@ async function main() {
   const throughArg = argOf("--through");
   const through = throughArg == null ? null : Number(throughArg);
   const townClone = argOf("--town-clone");
+  const worldRepo = argOf("--world-repo");
   const dryRun = process.argv.includes("--dry-run");
   if (throughArg == null || !Number.isInteger(through)) {
-    console.error("usage: settlement-seal.mjs --through <window> --town-clone <clone> [--town-returns] [--dry-run]"); process.exit(2);
+    console.error("usage: settlement-seal.mjs --through <window> --town-clone <clone> --world-repo <world clone> [--town-returns] [--dry-run]"); process.exit(2);
   }
+  // THE PREFLIGHT, ALWAYS ASKED (POS-1292): with no --world-repo it answers "could not measure", a warning, never silence
+  const preflight = (q, d) => preflightDecision(q, d, { worldRepo, townRepo: townClone });
   if (!process.env.WORLD2_CLEARING_URL) { console.error("WORLD2_CLEARING_URL missing (role clearing_job)"); process.exit(2); }
   // THE WRITER, ONLY ON A REAL CROSSING (POS-1138; Wright 2026-11-19 00:35Z, A): the flag, and no SETTLEMENT_DRY at all.
   const asked = townReturnWrite({ flag: process.argv.includes("--town-returns"), env: process.env });
@@ -157,11 +199,9 @@ async function main() {
   await client.connect();
   let out;
   try {
-    out = await sealSaved(client, { through, townClone, write, why: asked.why, dryRun });
+    out = await sealSaved(client, { through, townClone, write, why: asked.why, dryRun, preflight });
   } catch (e) {
-    out = e instanceof SealRefusal
-      ? { status: "refused", refused: e.reason, detail: e.detail }
-      : { status: "refused", refused: "seal-tripped", detail: String(e?.message ?? e).slice(0, 600) };
+    out = refusedAnswer(e);
   } finally {
     await client.end().catch(() => {});
   }

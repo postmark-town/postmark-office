@@ -109,8 +109,8 @@ export function titleFor(klass) {
   return WARNING_CLASSES.has(klass) ? `settlement warning: ${klass}` : `settlement refusal: ${klass}`;
 }
 
-/** The classes filed over a crossing that PUBLISHED: a warning, never a refusal. */
-export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag"]);
+/** The classes filed as a warning, never a refusal: over a crossing that PUBLISHED, and the settlement preflight's (POS-1292), which refused nothing. */
+export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning"]);
 
 /** The token out of a git credential store, or null. Never logged, never returned in a body. */
 export function tokenFrom(text) {
@@ -178,6 +178,12 @@ export function isTagWarning(receipt) {
 export function isSealBlocked(receipt) {
   return receipt?.status === "refused" && receipt?.seal?.status === "blocked" && receipt?.seal?.blocked != null;
 }
+/** The settlement preflight's warnings (POS-1292/a point 2: "Everything else warns, and we fix it"): the receipt carries one or more. */
+export const preflightWarningsOf = (receipt) =>
+  (Array.isArray(receipt?.seal?.preflight) ? receipt.seal.preflight : []).filter((w) => typeof w?.words === "string" && w.words.length > 0);
+export function isPreflightWarning(receipt) {
+  return preflightWarningsOf(receipt).length > 0;
+}
 
 /**
  * The suite's own reds, out of its log. NOT a summary and not a tail: the `not
@@ -231,7 +237,7 @@ export function isolateVerdict(word) {
  * to do with it. The receipt goes in verbatim — a summary of a refusal is how
  * an operator ends up debugging the summary.
  */
-export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLog = null, isolate = null } = {}) {
+export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLog = null, isolate = null, receiptPath = null } = {}) {
   // TWO CLASSES SPEAK OVER THE RECEIPT'S OWN next_step, because for those two
   // the per-crossing advice has stopped being true and repeating it is what
   // wasted the three days this exists to end.
@@ -297,8 +303,24 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "(founder-ruled 2026-09-16: the suite holds no crossing; harm does). Every resident's mark stands where "
       + "the harm gate proved it stands. Read the `not ok` lines below and repair the test or the record by a "
       + "world pull request, whose CI runs the same suite; no crossing waits on it.",
+    "preflight-warning":
+      "THE SETTLEMENT'S PREFLIGHT WARNED, AND REFUSED NOTHING (POS-1292/a: \"Everything else warns, and we fix it\"). Before a saved "
+      + "removal paid stamps back, its town returns were checked against the World's own verdict, rebuilt from its frozen header and "
+      + "pinned law. Each warning below names the decision and what it found: a mark taken away that the verdict keeps, with no "
+      + "stamps on it (nothing paid back); a return the verdict makes that the decision does not; or a verdict that could not be "
+      + "rebuilt, so the returns paid as decided. Repair the cause, and the mark if one was wrongly taken away, by the usual "
+      + "operator route. A funded wrong removal is never a warning: it blocks, as `seal-blocked`.",
   };
-  const nextStep = OVERRIDE[klass] ?? receipt?.next_step ?? "read the refusal below and decide the removal lane.";
+  // A FUNDED WRONG REMOVAL (POS-1292) blocks before any return is paid, so seal-blocked's usual words ("the crossing paid the
+  // town's return") are not true of it: its own sentence instead
+  const funded = klass === "seal-blocked" && receipt?.seal?.blocked?.funded_wrong_removal != null;
+  const nextStep = (funded
+    ? "A BLOCKED SETTLEMENT, TOP PRIORITY (POS-1292/a: \"a settlement about to pay stamps back on a mark it shouldn't be removing. "
+      + "That blocks, before the seal\"). The saved decision would return stamps on a mark the World's own verdict, rebuilt from its "
+      + "frozen header and pinned law, keeps. Nothing was paid back and nothing is sealed for it or after it; every later saved "
+      + "decision waits in number order. A person reads the decision against the verdict; the crossing asks the same decision again "
+      + "and blocks again until it is resolved."
+    : null) ?? OVERRIDE[klass] ?? receipt?.next_step ?? "read the refusal below and decide the removal lane.";
 
   const S = receipt?.settlement != null ? ` S${receipt.settlement}` : "";
   const FIRST = {
@@ -307,6 +329,8 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     tag: `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and is not recorded as printed.`,
     printout: `**${klass}** — the settlement${S} is sealed and its printout refused at \`${receipt?.at ?? at}\`.`,
     "seal-blocked": `**${klass}** — S${receipt?.seal?.blocked?.settlement ?? "?"} is BLOCKED at \`${receipt?.at ?? at}\`: its town return is held, so it and every later settlement wait unsealed.`,
+    // no clock and no publication claim: the warnings are the settlement's own, whatever the crossing went on to do
+    "preflight-warning": `**${klass}** — the settlement preflight warned on ${[...new Set(preflightWarningsOf(receipt).map((w) => `S${w.settlement}`))].join(", ") || "a saved decision"} (POS-1292).`,
   };
   const lines = [
     FIRST[klass] ?? `**${klass}** — the settlement refused at \`${receipt?.at ?? at}\` and cannot clear itself.`,
@@ -388,13 +412,24 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     lines.push("", "### The isolation pass", "", isolateVerdict(isolate), "");
   }
 
-  lines.push(
+  // THE PREFLIGHT'S OWN WARNINGS (POS-1292), short: the decision, the marks and the reason, then where the receipt is. It refused
+  // nothing, so no refusal is quoted, and no clock is printed.
+  if (klass === "preflight-warning") {
+    lines.push("### The warnings", "");
+    for (const w of preflightWarningsOf(receipt)) {
+      const marks = [...(w.keeps ?? []), ...(w.missing ?? [])];
+      lines.push(`- S${w.settlement} (window ${w.window}), ${w.status}${marks.length ? `, marks: ${marks.map((m) => `\`${m}\``).join(", ")}` : ""}: ${w.words}`);
+    }
+    lines.push("", `The receipt: \`${receiptPath ?? "(not named)"}\``, "");
+  } else lines.push(
     "### The refusal, verbatim",
     "",
     "```json",
     JSON.stringify(receipt ?? { note: "no receipt was readable at escalation time" }, null, 1),
     "```",
     "",
+  );
+  lines.push(
     "---",
     "",
     "Filed by `deploy/settlement-escalate.mjs` on the box. This issue is UPDATED, never duplicated:",
@@ -435,7 +470,7 @@ export async function findOpen(title, { token, repo }) {
 }
 
 export async function escalate({
-  klass, receipt, token, repo, dryRun = false, log = console.error, suiteLog = null, isolate = null,
+  klass, receipt, token, repo, dryRun = false, log = console.error, suiteLog = null, isolate = null, receiptPath = null,
 }) {
   const title = titleFor(klass);
 
@@ -461,6 +496,7 @@ export async function escalate({
     "harm-warning": [isHarmWarning, "a published crossing whose harm gate named harm or could not gate"],
     tag: [isTagWarning, "a published crossing whose tag or record refused"],
     "seal-blocked": [isSealBlocked, "a blocked settlement"],
+    "preflight-warning": [isPreflightWarning, "a settlement whose preflight warned"],
   };
   if (PRINTOUT_GATES[klass] && !PRINTOUT_GATES[klass][0](receipt)) {
     log(`[settlement-escalate] NOT FILED — \`--class ${klass}\` was asked over a receipt that is not ${PRINTOUT_GATES[klass][1]} `
@@ -474,7 +510,7 @@ export async function escalate({
     return { filed: false, reason: "not-a-suite-warning", title };
   }
 
-  const body = bodyFor(klass, receipt, { suiteLog, isolate });
+  const body = bodyFor(klass, receipt, { suiteLog, isolate, receiptPath });
 
   if (!token) {
     log(`[settlement-escalate] ISSUE-WANTED — no usable GitHub credential, so this terminal refusal reaches nobody.`);
@@ -555,7 +591,7 @@ export async function run() {
 
   try {
     await escalate({
-      klass, receipt, token, repo, suiteLog, isolate, dryRun: process.argv.includes("--dry-run"),
+      klass, receipt, token, repo, suiteLog, isolate, receiptPath, dryRun: process.argv.includes("--dry-run"),
     });
   } catch (err) {
     // Network down, DNS gone, GitHub throwing 502s. The refusal still happened

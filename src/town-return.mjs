@@ -166,10 +166,11 @@ export async function townReturnOpen({ townClone, read = liveLedgerOpen }) {
  * throws: a refusal, a busy lock or a tripped exec is `{ error }`, and the gate
  * reads the stakes as they stand.
  */
-export async function runTownReturn({ marks, removal, date }, { townClone, exec = execUnderTownLock, env = process.env } = {}) {
+export async function runTownReturn({ marks, removal, date, keep = [] }, { townClone, exec = execUnderTownLock, env = process.env } = {}) {
   let out;
   try {
-    out = await exec(join(HERE, "town-return-exec.mjs"), JSON.stringify({ marks, removal, date }), { ...env, ...(townClone ? { TOWN_CLONE: townClone } : {}) });
+    // `keep` (POS-1292): marks the World's own verdict keeps; the exec refuses the whole return if any carries stamps at the call
+    out = await exec(join(HERE, "town-return-exec.mjs"), JSON.stringify({ marks, removal, date, ...(keep.length ? { keep } : {}) }), { ...env, ...(townClone ? { TOWN_CLONE: townClone } : {}) });
   } catch (e) {
     if (lockTimedOut(e)) return { error: { code: LOCK_BUSY.code, defect: LOCK_BUSY.defect } };
     return { error: { code: 500, defect: "the town's return could not be run", hint: faultLogged("the town's return could not be run", e) } };
@@ -211,10 +212,12 @@ export function closedByReceipt(receipt, targets) {
  * closed (§ closedByReceipt); otherwise every target is held, `open: null`, as
  * unknown, whether or not a write was asked for.
  */
-export async function settleTownReturns({ targets, removal, date, townClone, write = null, read = liveLedgerOpen }) {
+export async function settleTownReturns({ targets, removal, date, townClone, write = null, read = liveLedgerOpen, keep = [] }) {
   let receipt = null;
+  // `keep` (POS-1292, settlement-preflight.mjs): the marks among these the World's own verdict, rebuilt from the saved decision's
+  // frozen header, keeps. They ride the write, and the exec refuses the whole return, before any line, when one carries stamps.
   if (write && targets.length)
-    receipt = await write({ marks: [...new Set(targets.flatMap((t) => t.leaving))].sort(), removal, date });
+    receipt = await write({ marks: [...new Set(targets.flatMap((t) => t.leaving))].sort(), removal, date, ...(keep.length ? { keep: [...keep].sort() } : {}) });
   const after = await townReturnOpen({ townClone, read });
   let held, source = after.source;
   if (after.source === "live") held = heldTownReturns(targets, after.open, after.holders ?? null);
