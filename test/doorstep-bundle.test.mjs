@@ -868,3 +868,41 @@ test("POS-902 · THE DOORSTEP CARRIES NO MISTS BLOCK on any door, even where the
     } finally { __setMistsDepsForTest(null); }
   }
 });
+
+// ── THE OUTCOMES SEGMENT, HELD WHOLE OVER A WINDOW OF MORE THAN ONE PAGE (POS-732, truey-2 at a7c38cec; Rivet's FIX) ──────────────
+// THE BUNDLE test above holds the segment equal to its read's every page, but this fixture's window fits one page, so a segment that
+// paged would pass it too. Here the window holds 25 locked claims (50 events: each went forward and was locked), more than two pages of
+// the read's 20, read from the record store this file's index already runs on. The segment must carry every event and no pager; the
+// household door's read pages them (20 a page) and, walked over every page, is the segment.
+test("THE BUNDLE · the outcomes segment stays whole over a window of more than one page, equal to its read walked over every page", async () => {
+  const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  process.env.WORLD2_PG = "1";
+  process.env.WORLD2_PG_URL = IX.store.url("office_api");
+  const owner = await IX.store.connect("world2_owner");
+  const { currentCrossing } = await import("../src/crossings.mjs");
+  const now = Date.now();
+  const n = currentCrossing(now);
+  const iso = (t) => new Date(t).toISOString();
+  const slugs = Array.from({ length: 25 }, (_, i) => `${HANDLE}/a-bundle-outcome-${String(i).padStart(2, "0")}`);
+  try {
+    await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, $3, 'closed') ON CONFLICT DO NOTHING", [n, iso(now - 3_600_000), iso(now)]);
+    for (const [i, slug] of slugs.entries())
+      await owner.query(`INSERT INTO claims (window_id, class, claimant, household, submitted_at, status, decided_at, slug, stake)
+        VALUES ($1, 'mark', $2, $3, $4, 'locked', $5, $6, 1)`, [n, HANDLE, `solo:${HANDLE}`, iso(now - 3_000_000 + i * 1000), iso(now - 600_000 + i * 1000), slug]);
+    const d = await doorstepBundle(HANDLE, { ...ctx, nowMs: now });
+    const seg = answerOf(d.outcomes);
+    assert.ok(Array.isArray(seg.events) && seg.events.length >= 50, `the window holds more than two pages of events (${seg.events?.length}): ${JSON.stringify(seg).slice(0, 300)}`);
+    for (const k of ["next_offset", "limit", "offset", "complete"]) assert.ok(!(k in seg), `the segment carries no pager (${k}): it is whole, for the site's dashboard`);
+    const first = await ask(d.outcomes.serves, d.outcomes.args);
+    assert.equal(first.complete, false, "the household door's read pages the same window (its first page is not the whole)");
+    assert.ok(first.events.length < seg.events.length, `…and carries fewer events than the segment (${first.events.length} of ${seg.events.length})`);
+    const whole = await readAllPages((page) => ask(d.outcomes.serves, { ...d.outcomes.args, ...page }), "events");
+    const strip = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !PAGER_FIELDS.includes(k)));
+    assert.deepEqual(strip(seg), strip(whole), "the segment is its read's every page");
+  } finally {
+    // the claims stay: the store refuses to delete a locked claim, by design, and this file's own store stops after its last test
+    await owner.end();
+    if (keep.on === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = keep.on;
+    if (keep.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = keep.url;
+  }
+});
