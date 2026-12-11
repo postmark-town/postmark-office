@@ -72,6 +72,7 @@ At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh 
 - **The gate does not verify the Access JWT.** `nginx-uat.sh` admits any request to `127.0.0.1:8480` with a non-empty `Cf-Access-Jwt-Assertion`; from the internet that is Cloudflare Access's doing, from the box itself (the meeps share it) there is no gate. Verifying the JWT would need an nginx module.
 - **Cores 12–15 are not reserved.** `CPUWeight=25` makes UAT yield to the meeps (CORE-72), so a load run on a busy box can read slower than prod would; a reservation is `AllowedCPUs=0-11` on `system.slice` and `user.slice`, which changes the box's other tenants.
 - **The sentinel.** It posts to a Discord webhook. Give UAT its own channel, or leave it off (`units.sh` leaves it off).
+- **POS-1320's snapshot profile** (`postmark-town-verify-snapshot.socket` and its `@.service`). It is left off, and UAT's ferry keeps prod's installed single-hold chain through `postmark-ferry-single-hold.conf`, whose header says why and when it goes. It waits for prod's hand install (Darko's go) and for UAT's stamp trust reaching the snapshot profile, which it doesn't yet.
 - **`TOWN_PUSH`, `POSTMARK_TOWN_REPO` and the human tokens** are marked CHECK in `env/office.env.template`.
 - **The site refresh's `POSTMARK_API`** (prod's unit points at a read pool on :4390). Point it at UAT's office, or bring the read pool too.
 - **UAT's own roll-call row and sentinel probe,** so it can't drift unseen.

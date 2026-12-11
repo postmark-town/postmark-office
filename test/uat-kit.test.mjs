@@ -26,7 +26,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -470,6 +470,64 @@ bashTest("units.lists.sh: the lists are disjoint, and prod's planned restart and
   assert.match(readFileSync(join(DEPLOY, "postmark-planned-restart.sh"), "utf8"), /systemctl restart "\$u"/);
   assert.doesNotMatch(readFileSync(join(DEPLOY, "postmark-loop-lag-keep.service"), "utf8"), /^User=/m, "no User=: the keeper runs as root, from the uat-owned tree");
   assert.match(readFileSync(join(DEPLOY, "postmark-loop-lag-keep.service"), "utf8"), /ExecStart=\/usr\/bin\/node \/srv\/postmark-office\/deploy\/loop-lag-keep\.mjs/);
+});
+
+// ── 7c. THE FERRY ON UAT (POS-1320; Office #1409, option (a)): prod's INSTALLED single-hold chain ──────────────────────
+// Prod's ferry unit is installed by hand, so it still runs the crossing under one town-lock hold, while the unit FILE now
+// runs deploy/ferry-crossing.sh. UAT installs unit files by glob, so its drop-in puts the installed chain back, and the
+// snapshot profile's two units stay off (ASK) until prod's hand install and UAT's stamp trust reaching that profile.
+const SINGLE_HOLD = "postmark-ferry-single-hold.conf";
+/** A drop-in's settings as systemd reads them: continuation lines joined (backslash-newline to a space), comments and sections dropped. */
+const settingsOf = (text) => text.replace(/\\\n/g, " ").split("\n").filter((l) => l && !/^[#;[]/.test(l));
+
+test("the ferry's UAT drop-in clears the unit file's ExecStart and runs the single-hold chain under one town-lock hold, never ferry-crossing.sh", () => {
+  const text = read(SINGLE_HOLD);
+  assert.match(text, /^# \/etc\/systemd\/system\/postmark-ferry\.service\.d\/uat-single-hold\.conf$/m, "it names where units.sh puts it");
+  assert.match(text, /^# UAT ONLY\. NEVER INSTALLED ON PROD\./m);
+  assert.ok(text.split("\n").includes("[Service]"));
+  const set = settingsOf(text);
+  assert.equal(set.length, 2, `exactly the reset and one ExecStart: ${set.map((s) => s.slice(0, 60)).join(" | ")}`);
+  assert.equal(set[0], "ExecStart=", "the empty ExecStart= clears the unit file's own (deploy/ferry-crossing.sh)");
+  assert.ok(set[1].startsWith("ExecStart=/usr/bin/flock -w 300 /srv/postmark-office/town.lock /bin/sh -c '"), "the whole crossing under one hold, as prod's installed unit runs it");
+  assert.ok(set[1].endsWith("wstage=done'"), "the chain ends where the single-hold chain ends");
+  assert.doesNotMatch(set[1], /ferry-crossing\.sh|verify-snapshot|ferry-snapshot/, "nothing of POS-1320's snapshot route");
+  // the premise: the unit file it overrides really does run the new script
+  assert.match(readFileSync(join(DEPLOY, "postmark-ferry.service"), "utf8"), /^ExecStart=\/bin\/sh \/srv\/postmark-office\/deploy\/ferry-crossing\.sh$/m);
+});
+
+test("every office file the UAT ferry's chain runs is in this tree (a removal under it reds here, not at a UAT crossing)", () => {
+  const chain = settingsOf(read(SINGLE_HOLD))[1];
+  const used = [...new Set([...chain.matchAll(/\/srv\/postmark-office\/((?:tools|src|deploy|world2\/tools)\/[\w.-]+\.(?:mjs|sh))/g)].map((m) => m[1]))];
+  assert.ok(used.length >= 10, `the denominator, read from the chain: ${used.length} files`);
+  const missing = (paths) => paths.filter((p) => !existsSync(join(ROOT, p)));
+  assert.deepEqual(missing(used), [], "each is in the tree");
+  assert.deepEqual(missing([...used, "tools/no-such-ferry-step.mjs"]), ["tools/no-such-ferry-step.mjs"], "control: the same check names a file that isn't");
+});
+
+bashTest("the UAT ferry's chain is shell that sh parses, once systemd has joined its lines", () => {
+  const chain = settingsOf(read(SINGLE_HOLD))[1];
+  const open = "/bin/sh -c '";
+  const body = chain.slice(chain.indexOf(open) + open.length, -1);
+  const r = spawnSync("sh", ["-n", "-c", body], { encoding: "utf8" });
+  assert.equal(r.status, 0, `sh -n: ${r.stderr}`);
+  assert.notEqual(spawnSync("sh", ["-n", "-c", `${body} && {`], { encoding: "utf8" }).status, 0, "control: the same parse refuses a broken chain");
+});
+
+bashTest("units.lists.sh: POS-1320's snapshot units are ASK (left off for a person), never ENABLE", () => {
+  const list = (name) => lib(`. ./units.lists.sh; printf "%s\\n" "\${${name}[@]}"`).stdout.split("\n");
+  for (const u of ["postmark-town-verify-snapshot.socket", "postmark-town-verify-snapshot@.service"]) {
+    assert.ok(list("ASK").includes(u), `${u} is ASK`);
+    assert.ok(!list("ENABLE").includes(u), `${u} is not enabled`);
+    assert.ok(readdirSync(DEPLOY).includes(u), `control: ${u} is a unit this tree carries`);
+  }
+});
+
+test("TEXT PIN (weak): units.sh installs the single-hold drop-in into the ferry's drop-in directory, after the uat.conf loop and before the reload", () => {
+  const units = read("units.sh");
+  const at = units.indexOf('install -m 0644 "$HERE/postmark-ferry-single-hold.conf" /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf');
+  assert.ok(at > 0, "the install line");
+  assert.ok(at > units.indexOf('} > "$d/uat.conf" ;;'), "after the loop that makes the ferry's drop-in directory");
+  assert.ok(at < units.indexOf("systemctl daemon-reload"), "before the first reload");
 });
 
 test("TEXT PIN (weak): units.sh sources the lists and refuses an unclassified unit before it installs anything; the scrub runs as world2_owner; the pgpass is for one database", () => {

@@ -80,6 +80,9 @@ for f in "$SRC"/postmark-*.service "$SRC"/postmark-*.socket; do
       } > "$d/uat.conf" ;;
   esac
 done
+# The ferry keeps prod's INSTALLED single-hold chain, not the unit file's deploy/ferry-crossing.sh (POS-1320), until prod's
+# hand install: the file's header says why, and when it goes. The loop above made the ferry's drop-in directory.
+install -m 0644 "$HERE/postmark-ferry-single-hold.conf" /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
 systemctl daemon-reload
 
 # The last guard: no unit this kit installed may still resolve to meepo.
