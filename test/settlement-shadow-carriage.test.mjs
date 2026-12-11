@@ -32,7 +32,7 @@ import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { buildManifest, captureId, DUMP_FILE, MANIFEST_FILE } from "../src/settlement-shadow/manifest.mjs";
-import { composeVerdict, MAX_AGE_MS, MAX_VERDICT_BYTES, STAGES } from "../src/settlement-shadow/verdict.mjs";
+import { composeVerdict, MAX_AGE_MS, MAX_VERDICT_BYTES, NOT_REHEARSED, STAGES } from "../src/settlement-shadow/verdict.mjs";
 import {
   carry, DEFAULTS, expire, listPublished, lockArgv, main, makeSsh, parseVerb, PUBLISHED_ID, publishedName, pull, readBounded,
   receive, resolvePublished, send, sha256hex, sshArgs, tarExtractArgs, verifyCaptureDir,
@@ -80,7 +80,8 @@ function validVerdict({ run = "a".repeat(32), captureMinutesAgo = 30 } = {}) {
     pins: { office: c40("1"), world: c40("2"), town: c40("3"), law: c40("4") },
     snapshot: { window_id: 401, digest: h("5") },
     started_at: iso(-(captureMinutesAgo - 2) * M), completed_at: iso(-2 * M),
-    stages: STAGES.map((name) => ({ name, outcome: "ok", ms: 1000 })), refusal: null,
+    // verdict/2 (POS-1542): the crossing's steps a shadow does not rehearse are always `not-run`
+    stages: STAGES.map((name) => ({ name, outcome: Object.hasOwn(NOT_REHEARSED, name) ? "not-run" : "ok", ms: 1000 })), refusal: null,
     resources: { cpu_s: 1800, max_rss_bytes: 2_000_000_000, disk_peak_bytes: 5_000_000_000, wall_s: 2280,
       budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3 * 3600 }, exhausted: false },
   });

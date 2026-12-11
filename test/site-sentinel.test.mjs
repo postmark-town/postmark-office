@@ -3222,14 +3222,18 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
 // is expired. CAN-FAIL FLIPS: answer OK for any state (the refusing and expired cases go green); judge the slot while the
 // row is parked (the parked tick grows a probe).
 
-import { acceptVerdict as _accept, composeVerdict as _compose, STAGES as _STAGES } from "../src/settlement-shadow/verdict.mjs";
+import { acceptVerdict as _accept, composeVerdict as _compose, STAGES as _STAGES, NOT_REHEARSED as _NOT_REHEARSED } from "../src/settlement-shadow/verdict.mjs";
 import { classifyShadowSlot } from "../tools/site-sentinel.mjs";
 
-/** A delivered slot at T0: the verdict composed around T0 (captured `capturedAgoH` before it), installed by the receiver's step. */
-function shadowSlot({ capturedAgoH = 2, refuse = false } = {}) {
+/**
+ * A delivered slot at T0: the verdict/2 composed around T0 (captured `capturedAgoH` before it), installed by the receiver's step;
+ * refusing at the printout, or a would-settle carrying `warnings` (POS-1542). The steps a shadow does not rehearse are `not-run`.
+ */
+function shadowSlot({ capturedAgoH = 2, refuse = false, warnings = [] } = {}) {
   const at = (h) => new Date(T0 - h * HOUR).toISOString();
   const H64 = (c) => c.repeat(64), C40 = (c) => c.repeat(40);
-  const stages = _STAGES.map((name) => ({ name, outcome: refuse && name === "sweep" ? "refused" : refuse && _STAGES.indexOf(name) > _STAGES.indexOf("sweep") && name !== "drop" ? "not-run" : "ok", ms: 1000 }));
+  const stages = _STAGES.map((name) => ({ name, outcome: Object.hasOwn(_NOT_REHEARSED, name) ? "not-run"
+    : refuse && name === "printout" ? "refused" : refuse && _STAGES.indexOf(name) > _STAGES.indexOf("printout") && name !== "drop" ? "not-run" : "ok", ms: 1000 }));
   const v = _compose({
     run_id: (refuse ? "b" : "a").repeat(32),
     window: { id: 401, opens_at: at(capturedAgoH + 9), closes_at: at(capturedAgoH - 3) },
@@ -3238,7 +3242,7 @@ function shadowSlot({ capturedAgoH = 2, refuse = false } = {}) {
     pins: { office: C40("1"), world: C40("2"), town: C40("3"), law: C40("4") },
     snapshot: refuse ? { window_id: null, digest: null } : { window_id: 401, digest: H64("5") },
     started_at: at(capturedAgoH - 0.1), completed_at: at(capturedAgoH - 0.9),
-    stages, refusal: refuse ? { stage: "sweep", code: "sweep-refused", count: null } : null,
+    stages, refusal: refuse ? { stage: "printout", code: "printout-refused", count: null } : null, warnings,
     resources: { cpu_s: 10, max_rss_bytes: 1e9, disk_peak_bytes: 1e9, wall_s: 10, budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3600 }, exhausted: false },
   });
   const dir = join(tempDir("sentinel-shadow-"), "slot");
@@ -3281,7 +3285,13 @@ test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe,
   assert.equal((await run(shadowManifest("retired"), fresh)).verdict, "OK");
   const refusing = await run(shadowManifest("retired"), shadowSlot({ refuse: true }));
   assert.equal(refusing.verdict, "WARN");
-  assert.match(refusing.reason, /would-refuse: the next crossing would refuse at sweep: sweep-refused/);
+  assert.match(refusing.reason, /would-refuse: the next crossing would refuse at printout: printout-refused/);
+  // POS-1542: a would-settle with warnings is never plain green: WARN (between OK and DOWN), each warning named in the reason and the detail
+  const warned = await run(shadowManifest("retired"), shadowSlot({ warnings: [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }] }));
+  assert.deepEqual([warned.verdict, warned.detail.state, warned.detail.warnings], ["WARN", "would-settle", ["harm-named at harm", "suite-red at suite"]]);
+  assert.match(warned.reason, /^the settlement shadow says would-settle: WARNINGS: harm-named at harm, suite-red at suite/);
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "warn", state: "would-settle", why: "WARNINGS: suite-red at suite; …", warnings: [{ stage: "suite", code: "suite-red" }] } }).finding,
+    "would-settle-with-warnings");
   const old = await run(shadowManifest("retired"), shadowSlot({ capturedAgoH: 20 }));
   assert.deepEqual([old.verdict, old.detail.state], ["WARN", "expired"], "delivered a minute ago, captured 20 h ago: expired");
   const none = await run(shadowManifest("retired"), join(tempDir("sentinel-shadow-empty-"), "slot"));

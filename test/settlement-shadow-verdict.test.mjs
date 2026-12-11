@@ -19,6 +19,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import {
   acceptVerdict, canonical, composeVerdict, DELIVERED_FILE, MAX_AGE_MS, MAX_VERDICT_BYTES, readDelivered, readSlot,
   REFUSAL_CODES, STAGES, verdictDigest, verdictProblems,
+  MAX_WARNINGS, NOT_REHEARSED, STAGES_V1, UNMEASURED, VERDICT_SCHEMA_V1, VERDICT_SCHEMA_V2, WARNING_CODES,
 } from "../src/settlement-shadow/verdict.mjs";
 
 const scratch = tempDir("postmark-shadow-verdict-");
@@ -30,7 +31,8 @@ const H = (c) => c.repeat(64);
 const C = (c) => c.repeat(40);
 const CAPTURE_AT = "2026-12-20T16:10:00.000Z";
 const NOW = Date.parse("2026-12-20T17:00:00.000Z");
-const ok = (name) => ({ name, outcome: "ok", ms: 1000 });
+// a whole run: every stage the shadow rehearses passed, and each step it does not rehearse is `not-run` (verdict/2)
+const ok = (name) => ({ name, outcome: Object.hasOwn(NOT_REHEARSED, name) ? "not-run" : "ok", ms: Object.hasOwn(NOT_REHEARSED, name) ? 0 : 1000 });
 
 /** A whole run's parts, every stage passed; `over` replaces any. */
 function parts(over = {}) {
@@ -65,11 +67,14 @@ test("a run whose every stage passed, whose copy was dropped and whose snapshot 
 });
 
 test("the status follows the stages: a finding refuses, the machinery and the copy's faults are incomplete, never would-settle", () => {
-  const refuse = composeVerdict(parts({ stages: withStage("sweep", "refused"), refusal: { stage: "sweep", code: "sweep-refused", count: null } }));
-  assert.equal(refuse.status, "would-refuse");
-  const harm = composeVerdict(parts({ stages: withStage("harm", "refused"), refusal: { stage: "harm", code: "harm-named", count: 3 } }));
-  assert.equal(harm.status, "would-refuse");
-  for (const [stage, code] of [["verify-capture", "capture-stale"], ["open-window", "open-window-count"], ["restore", "restore-failed"], ["harm", "harm-could-not-gate"]]) {
+  // WOULD-REFUSE STAYS ONLY FOR WHAT HOLDS THE TOWN (POS-1542, Jetto): the clearing, the seal's dry run holding, the printout refusing
+  for (const [stage, code] of [["clear", "clearing-refused"], ["seal-dry", "seal-held"], ["seal-dry", "seal-blocked"], ["seal-dry", "seal-refused"],
+    ["seal-copy", "seal-refused"], ["printout", "printout-refused"]]) {
+    assert.equal(composeVerdict(parts({ stages: withStage(stage, "refused"), refusal: { stage, code, count: null } })).status, "would-refuse", `${stage}/${code}`);
+  }
+  for (const [stage, code] of [["verify-capture", "capture-stale"], ["open-window", "open-window-count"], ["restore", "restore-failed"], ["harm", "harm-could-not-gate"],
+    // POS-1542: a seal pointed off the copy, a preflight the crossing only warns on, a printout of something other than the saved settlement
+    ["seal-copy", "not-the-copy"], ["seal-dry", "preflight-warned"], ["printout", "printout-mismatch"]]) {
     const v = composeVerdict(parts({ stages: withStage(stage, "failed"), refusal: { stage, code, count: null }, snapshot: { window_id: null, digest: null } }));
     assert.equal(v.status, "incomplete", `${stage}/${code} says nothing about the next crossing`);
   }
@@ -77,22 +82,88 @@ test("the status follows the stages: a finding refuses, the machinery and the co
     "a budget that ran out is incomplete evidence, never fewer checks passed");
   assert.equal(composeVerdict(parts({ copy: { ...parts().copy, dropped: false } })).status, "incomplete", "a copy not dropped is not green (Wright's condition 3)");
   assert.equal(composeVerdict(parts({ stages: withStage("suite", "not-run") })).status, "incomplete");
-  assert.equal(composeVerdict(parts({ snapshot: { window_id: 401, digest: null } })).status, "incomplete", "no sealed snapshot read, no would-settle");
+  assert.equal(composeVerdict(parts({ snapshot: { window_id: 401, digest: null } })).status, "incomplete", "no saved decision's digest read, no would-settle");
+  // a step the shadow does not rehearse can never be said to have run: invalid, and its status is never would-settle
+  for (const name of Object.keys(NOT_REHEARSED)) {
+    assert.throws(() => composeVerdict(parts({ stages: withStage(name, "ok") })), /is not rehearsed, and says ok/, name);
+  }
+});
+
+test("POS-1542 · verdict/2's warnings: a closed set, each at its own stage, once, from a stage that ran, within its bound; a would-settle stays would-settle with them", () => {
+  assert.deepEqual(WARNING_CODES, { "harm-named": "harm", "suite-red": "suite" }, "today's set (Jetto)");
+  const both = [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }];
+  const v = composeVerdict(parts({ warnings: both }));
+  assert.deepEqual([v.status, v.warnings, v.schema], ["would-settle", both, VERDICT_SCHEMA_V2], "warnings never change the status");
+  assert.deepEqual(verdictProblems(v), []);
+  for (const [what, warnings] of [
+    ["an unknown code", [{ stage: "harm", code: "harm-maybe" }]],
+    ["a code at another stage", [{ stage: "suite", code: "harm-named" }]],
+    ["a code twice", [{ stage: "harm", code: "harm-named" }, { stage: "harm", code: "harm-named" }]],
+    ["over the bound", [...both, { stage: "suite", code: "suite-red" }]],
+    ["a free-text field", [{ stage: "harm", code: "harm-named", detail: "the bell is bad" }]],
+    ["not a list", { stage: "harm", code: "harm-named" }],
+  ]) {
+    assert.throws(() => composeVerdict(parts({ warnings })), /composed no verdict/, `composed: ${what}`);
+    const forgedV = { ...composeVerdict(parts()), warnings };
+    assert.notDeepEqual(verdictProblems(forgedV), [], `read: ${what}`);
+    assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(forgedV)), { now: NOW }), { accepted: false, reason: "invalid" }, `the receiver refuses ${what}`);
+  }
+  assert.equal(MAX_WARNINGS, 2, "the bound is the set's size: each code at most once");
+  // a warning from a stage that did not run to its end is not one
+  assert.throws(() => composeVerdict(parts({ stages: withStage("suite", "budget"), warnings: [{ stage: "suite", code: "suite-red" }], resources: { ...parts().resources, exhausted: true } })), /did not run to its end/);
+});
+
+test("POS-1542 F2 · THE ORDER (Jetto, 12-11 14:06Z): would-refuse at any stage, then incomplete naming every unmeasured step, then would-settle with its warnings; and no refused stage hides behind an unmeasured one", () => {
+  assert.deepEqual(UNMEASURED, { "seal-dry": "preflight-warned", "harm": "harm-could-not-gate" }, "the two steps the crossing only warns on and goes past");
+  const stagesWith = (outcomes) => STAGES.map((s) => (Object.hasOwn(outcomes, s) ? { name: s, outcome: outcomes[s], ms: 10 } : ok(s)));
+  const read = (v) => { const dir = slot(); assert.equal(deliver(dir, v).accepted, true); return readSlot(dir, { now: NOW }); };
+  // a preflight warning, then a printout that refuses: would-refuse AT THE PRINTOUT, never incomplete at seal-dry
+  const refused = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", printout: "refused" }), refusal: { stage: "printout", code: "printout-refused", count: null } }));
+  assert.equal(refused.status, "would-refuse");
+  const r = read(refused);
+  assert.equal(r.state, "would-refuse");
+  assert.match(r.why, /^the next crossing would refuse at printout: printout-refused; not measured, and the chain went on past it: preflight-warned at seal-dry$/);
+  // a preflight warning, then a clean chain (every later stage ran): incomplete, naming it, and never "stopped"
+  const clean = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed" }), refusal: { stage: "seal-dry", code: "preflight-warned", count: 1 } }));
+  assert.equal(clean.status, "incomplete");
+  assert.deepEqual(clean.stages.filter((s) => s.outcome === "ok").map((s) => s.name).slice(-5), ["seal-copy", "printout", "harm", "suite", "drop"], "every later stage ran");
+  const c = read(clean);
+  assert.equal(c.state, "incomplete");
+  assert.equal(c.why, "not measured, and the chain went on past it: preflight-warned at seal-dry");
+  // both unmeasured steps, and the suite's warning: incomplete, every step named, the warning first
+  const both = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", harm: "failed" }), refusal: { stage: "seal-dry", code: "preflight-warned", count: 1 }, warnings: [{ stage: "suite", code: "suite-red" }] }));
+  assert.equal(both.status, "incomplete", "a warning never lifts an unmeasured step");
+  assert.match(read(both).why, /^WARNINGS: suite-red at suite .*; not measured, and the chain went on past it: preflight-warned at seal-dry, harm-could-not-gate at harm$/);
+  // a stopping fault after an unmeasured step: it is still said where the run stopped, and the step before it is still named
+  const stoppedAfter = composeVerdict(parts({ stages: stagesWith({ "seal-dry": "failed", printout: "failed", harm: "not-run", suite: "not-run" }), refusal: { stage: "printout", code: "printout-mismatch", count: null }, snapshot: { window_id: 401, digest: H("5") } }));
+  assert.equal(read(stoppedAfter).why, "stopped at printout: printout-mismatch; not measured, and the chain went on past it: preflight-warned at seal-dry");
+  // THE RECEIVER'S HALF: a refused stage the refusal does not name is invalid, so no producer can file a would-refuse as incomplete
+  for (const [what, refusal] of [["behind the unmeasured step", { stage: "seal-dry", code: "preflight-warned", count: 1 }], ["behind no refusal", null]]) {
+    const forged = { ...refused, refusal };
+    forged.status = "incomplete";
+    assert.match(verdictProblems(forged).join("; "), /stages\[11\] \(printout\) refused, and the refusal names/, what);
+    assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(forged)), { now: NOW }), { accepted: false, reason: "invalid" }, `the receiver refuses a refusal hidden ${what}`);
+    assert.throws(() => composeVerdict(parts({ stages: refused.stages, refusal })), /composed no verdict/, `the producer cannot compose one ${what}`);
+  }
 });
 
 test("the contract is closed: an unknown key, a free-text field, a wrong stage order or an unsafe code is invalid", () => {
   const good = composeVerdict(parts());
   const cases = [
     { ...good, detail: "stderr: password=hunter2" },
-    { ...good, refusal: { stage: "sweep", code: "a message from a tool", count: null } },
+    { ...good, refusal: { stage: "printout", code: "a message from a tool", count: null } },
     { ...good, stages: [...good.stages].reverse() },
     { ...good, stages: good.stages.slice(1) },
     { ...good, capture: { ...good.capture, claimant: "rei" } },
-    { ...good, schema: "postmark.settlement-shadow.verdict/2" },
-    { ...good, status: "would-settle", stages: withStage("sweep", "refused"), refusal: { stage: "sweep", code: "sweep-refused", count: null } },
+    { ...good, schema: "postmark.settlement-shadow.verdict/3" },
+    { ...good, status: "would-settle", stages: withStage("printout", "refused"), refusal: { stage: "printout", code: "printout-refused", count: null } },
+    // POS-1542: the old crossing's stages and codes are verdict/1's, never a v2's
+    { ...good, refusal: { stage: "printout", code: "sweep-refused", count: null } },
+    { ...good, stages: STAGES_V1.map(ok) },
+    { ...good, warnings: undefined },
   ];
   for (const v of cases) assert.notDeepEqual(verdictProblems(v), [], JSON.stringify(v).slice(0, 120));
-  assert.throws(() => composeVerdict(parts({ refusal: { stage: "sweep", code: "not-a-code", count: null } })), /composed no verdict/);
+  assert.throws(() => composeVerdict(parts({ refusal: { stage: "printout", code: "not-a-code", count: null } })), /composed no verdict/);
   assert.ok(Object.values(REFUSAL_CODES).every((k) => ["input", "machinery", "finding"].includes(k)));
 });
 
@@ -163,8 +234,17 @@ test("the readers: fresh would-settle is ok; would-refuse warns; missing, unread
   assert.match(green.why, /110 min of it not seen/);
 
   const refusing = slot();
-  deliver(refusing, composeVerdict(parts({ stages: withStage("suite", "refused"), refusal: { stage: "suite", code: "suite-red", count: null } })));
+  deliver(refusing, composeVerdict(parts({ stages: withStage("printout", "refused"), refusal: { stage: "printout", code: "printout-refused", count: null } })));
   assert.deepEqual([readSlot(refusing, { now: NOW }).health, readSlot(refusing, { now: NOW }).state], ["warn", "would-refuse"]);
+  // POS-1542: A WOULD-SETTLE WITH WARNINGS IS NEVER PLAIN GREEN (Jetto), and each warning is named first, before anything a reader might cut
+  const warned = slot();
+  deliver(warned, composeVerdict(parts({ warnings: [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }] })));
+  const w = readSlot(warned, { now: NOW });
+  assert.deepEqual([w.health, w.state], ["warn", "would-settle"]);
+  assert.deepEqual(w.warnings, [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }]);
+  assert.match(w.why, /^WARNINGS: harm-named at harm, suite-red at suite/);
+  // and what a v2 green does not certify is in the verdict's own reading, not only in the box packet (Jetto)
+  assert.match(green.why, /window 401 would settle: sealed on the copy, unpaid; not certified: .*the town's returns paying and POS-1138's gate.*world main's push, the settlement tag/);
 
   const partial = slot();
   deliver(partial, composeVerdict(parts({ stages: withStage("restore", "failed"), refusal: { stage: "restore", code: "restore-failed", count: null }, snapshot: { window_id: null, digest: null } })));
@@ -304,6 +384,26 @@ test("(3) the accept CLI reads at most the limit and one byte: a 2 GiB file is r
   const ok = join(dir, "ok.json");
   writeFileSync(ok, JSON.stringify(composeVerdict(parts())));
   assert.equal(await main(["accept", "--verdict", ok, "--slot", join(dir, "slot")], { log: () => {}, err: () => {}, now: NOW }), 0);
+});
+
+test("POS-1542 · THE RECEIVER ACCEPTS verdict/1 AND verdict/2, AND NOTHING ELSE: a v1 verdict (the old crossing's stages) still installs and reads as before; a v3, or a v1 carrying v2's key, is refused", () => {
+  const v1parts = { ...parts({ stages: STAGES_V1.map((name) => ({ name, outcome: "ok", ms: 1000 })) }), schema: VERDICT_SCHEMA_V1 };
+  const v1 = composeVerdict(v1parts);
+  assert.deepEqual([v1.schema, Object.hasOwn(v1, "warnings"), v1.status], [VERDICT_SCHEMA_V1, false, "would-settle"]);
+  const dir1 = slot();
+  assert.equal(deliver(dir1, v1).accepted, true, "a runner still on v1 is accepted (the receiver is installed first)");
+  const r1 = readSlot(dir1, { now: NOW });
+  assert.deepEqual([r1.health, r1.state, r1.warnings], ["ok", "would-settle", []]);
+  assert.match(r1.why, /^window 401 would settle; 110 min/, "a v1 reads exactly as it did");
+  const v2 = composeVerdict(parts());
+  assert.equal(deliver(slot(), v2).accepted, true);
+  for (const [what, v] of [
+    ["verdict/3", { ...v2, schema: "postmark.settlement-shadow.verdict/3" }],
+    ["no schema", { ...v2, schema: undefined }],
+    ["a v1 carrying v2's warnings", { ...v1, warnings: [] }],
+    ["a v1 with v2's stages", { ...v1, stages: v2.stages }],
+    ["a v2 with v1's stages", { ...v2, stages: v1.stages }],
+  ]) assert.deepEqual(acceptVerdict(slot(), Buffer.from(JSON.stringify(v)), { now: NOW }), { accepted: false, reason: "invalid" }, what);
 });
 
 test("canonical JSON is key-order independent, so the receipt's digest is of the content", () => {
