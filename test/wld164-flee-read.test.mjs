@@ -15,8 +15,15 @@
 //   · their happened (creatures-read.mjs § fleeEventsOf, riding creatureToYou like every creature's effect on you): the office's
 //     own exit act, which records `fled: "nerve"` and `fled_by`. A flee not recorded is not claimed.
 // Invented creatures, residents and rows throughout; the record is injected, as in test/wld153-per-act-nerve.test.mjs.
+//
+// ONE CLOCK, MID-WINDOW (WLD-199). Nerve counts only rows inside the current settlement window (encounter.mjs § inWindow),
+// and windows turn at 06:00 and 18:00 UTC. Until 2026-12-10 this file took NOW from the wall clock once at load, stamped
+// its nerve rows NOW - 60 s, and its readers took a fresh Date.now(): a load in the first minute after a turn, or a read
+// that crossed one, put the rows in the previous window and three cases went red (registered flaky, WLD-200). Now the
+// whole file, fixture and readers alike, reads one fixed instant six hours from either turn (node:test mock.timers, Date
+// only), so no wall clock reaches it.
 
-import { test as nodeTest } from "node:test";
+import { test as nodeTest, mock, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -26,6 +33,10 @@ import * as creaturesRead from "../src/creatures-read.mjs";
 import { __setCreaturesForTest, creaturesAnswer } from "../src/creatures-hook.mjs";
 import { toYou } from "../src/world-happened.mjs";
 import { NO_WORLD, worldModuleUrl } from "./fixture-paths.mjs";
+
+const CLOCK = Date.parse("2026-11-09T12:00:00.000Z"); // midway between the 06:00Z and 18:00Z turns of the day UNTIL names
+mock.timers.enable({ apis: ["Date"], now: CLOCK });
+after(() => mock.timers.reset());
 
 const test = (name, fn) => nodeTest(name, { skip: NO_WORLD || false }, fn);
 
@@ -164,6 +175,13 @@ test("controls: no flee recorded, an exit the resident made, one for another cau
 
 test("an exit record that cannot be read is said so, never read as no flee", async () => {
   await assert.rejects(creaturesRead.readFleeRows("mo", async () => null), /cannot be read/);
+});
+
+test("[clock] the fixture and the readers read one fixed instant, six hours from either settlement turn (WLD-199)", () => {
+  assert.equal(NOW, CLOCK, "the fixture's NOW is the file's clock");
+  assert.equal(Date.now(), CLOCK, "and a reader's fresh Date.now() is the same instant, not the wall clock");
+  const w = windowAt(Date.now());
+  assert.deepEqual([NOW - w.start, w.ends - NOW], [6 * 3600_000, 6 * 3600_000], "mid-window: a nerve row at NOW - 60 s is inside it");
 });
 
 test("[pin] the apex's happened reads the recorded flee for the caller and hands it to creatureToYou", () => {

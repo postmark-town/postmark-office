@@ -792,10 +792,13 @@ export function amendCallFor(thingId, at) {
  * accepted drops. `settledWindowOf` is needed only for a locked amend.
  * `escrowOf(id)` answers the escrow behind a mark (the stake read), asked only
  * for an accepted stranger's set-down with no amend on the docket.
+ * `ownershipOf(id)` answers the thing's owner and current outing from the one
+ * fold (world-stance.mjs § ownershipFor: `{ owner, outing }` or `{ unreadable }`),
+ * asked only for a stranger's set-down the POS-138 arm never answered (POS-1294).
  */
 export async function whereThingStands(thingId, {
   attachments = null, journal = null, fold = null, standpointOf = null, centreOf = null, householdOf = null, stances = [],
-  amends = null, acceptedAmendsOf = null, settledWindowOf = null, escrowOf = null,
+  amends = null, acceptedAmendsOf = null, settledWindowOf = null, escrowOf = null, ownershipOf = null,
 } = {}) {
   const id = String(thingId);
   if (attachments == null) return { where: null, source: "unreadable", says: "the office could not read the holding record — this is not an answer about where it stands" };
@@ -827,6 +830,13 @@ export async function whereThingStands(thingId, {
       // the read says, in the ruling's words, that the move is unaccepted and
       // where canon keeps it. A household record that cannot be read decides
       // neither way, and the read says so rather than promising either.
+      //
+      // THAT VETO IS RETIRED (POS-688; World LOGOS/classes.md § Maker and owner: "The old opposition to a
+      // set-down (accept re-sites it, refuse keeps canon) is retired"). A take moves the holding, never the
+      // ownership, and the owner's word decides: silence or neutral is borrowed, welcomed is yours, opposed is
+      // bring it back. This read is reached only for a set-down from before the record's first printout (world.mjs
+      // § thingStandsBlock; world-apex.mjs § groundWithinReach), and it speaks that law (POS-1294). A POS-138
+      // answer still on the record is said as the retired rule's, never as the rule.
       const madeBy = id.split("/")[0];
       const setter = drop.actor == null ? null : String(drop.actor);
       const house = setter == null ? { same: false, how: "handle-only" } : sameHousehold(madeBy, setter, householdOf);
@@ -868,7 +878,7 @@ export async function whereThingStands(thingId, {
         if (answer?.stance === "opposed")
           return { where: foldAt, source: "fold", set_down_by: setter, act_seq: drop.seq ?? null,
             accepted: false, refused_by: answer.by,
-            says: `set down by ${setter} at ${placeText(at)} — refused by ${madeBy}'s house; canon stands at ${canonText}, where ${madeBy} put it` };
+            says: `set down by ${setter} at ${placeText(at)} — refused by ${madeBy}'s house under the retired set-down rule, which kept canon at ${canonText}` };
         if (answer?.stance === "welcomed") {
           // WHAT THE STANCE PROVES, AND NOTHING MORE. The row is written before
           // the amend is filed, and the amend door can still refuse; this read
@@ -885,7 +895,7 @@ export async function whereThingStands(thingId, {
           // puts a draft forward: a stake on the mark (`promoteDraftOnStake`).
           // It never says a draft exists: the amend door may have refused.
           const accepted = { ...base, accepted: true, accepted_by: answer.by, canon_at: foldAt };
-          const lead = `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house`;
+          const lead = `set down by ${setter} at ${placeText(at)} — accepted by ${madeBy}'s house under the retired set-down rule`;
           const docket = acceptedAmendsOf ? await acceptedAmendsOf(id) : amends;
           const row = findSetDownAmend(docket, id, drop.seq);
           if (row) {
@@ -908,7 +918,7 @@ export async function whereThingStands(thingId, {
               says: `${lead}; the docket could not be read here, so whether ${madeBy}'s amend can publish is not known — canon has it at ${canonText}` };
           const escrow = typeof escrowOf === "function" ? await Promise.resolve(escrowOf(id)).catch(() => null) : null;
           const known = escrow != null && Number.isFinite(Number(escrow));
-          const nothing = `${lead}, but no amend from this set-down is on the docket, so canon stays at ${canonText}: ${madeBy}'s amend is a draft or was refused`;
+          const nothing = `${lead}, but no amend from this set-down is on the docket, so canon last printed it at ${canonText}: ${madeBy}'s amend is a draft or was refused`;
           // At ✦0 the read still cannot tell a draft from a refusal (the door
           // refuses a mark carrying `loot`, and then there is no draft at all),
           // and it does not ask whose ground the set-down is on. What it knows:
@@ -922,8 +932,20 @@ export async function whereThingStands(thingId, {
           return { ...accepted, amend: null, ...(known ? { escrow: Number(escrow) } : {}),
             says: `${nothing}${known ? "" : " (the escrow behind it could not be read here)"}, and a stake on ${id} by ${madeBy}'s house puts a draft forward` };
         }
-        return { ...base, accepted: false, canon_at: foldAt,
-          says: `set down by ${setter} at ${placeText(at)} — unaccepted; canon stays at ${canonText}, where ${madeBy} put it` };
+        // NO POS-138 ANSWER: the owner's word, from the one fold (POS-1294). `accepted: false` keeps the read's shape: it
+        // says only that no POS-138 answer stands, and the words say whose the thing is.
+        const own = typeof ownershipOf === "function" ? await Promise.resolve(ownershipOf(id)).catch(() => null) : null;
+        const owner = own && !own.unreadable && own.owner != null ? String(own.owner) : null;
+        const stood = `set down by ${setter} at ${placeText(at)} before the record's first printout, and it stands where they stood`;
+        const printed = `canon last printed it at ${canonText}`;
+        const says = owner == null
+          ? `${stood}. Whose it is could not be read here: a take or a set-down never moves ownership, so it stays its owner's, lent, until the owner's house says otherwise; ${printed}`
+          : sameHousehold(owner, setter, householdOf).same
+            ? `${stood}, and it is ${owner}'s now; ${printed}`
+            : own.outing?.word?.stance === "opposed"
+              ? `${stood}. It is ${owner}'s, and ${owner}'s house has asked for it back: the next settlement returns it to ${owner}'s hands, or onto ${owner}'s parcel if their hands are full; ${printed}`
+              : `${stood}. It is ${owner}'s, lent to ${setter}: ${owner}'s house may welcome it (then it is ${setter}'s to keep) or ask for it back (the next settlement returns it); ${printed}`;
+        return { ...base, accepted: false, canon_at: foldAt, says };
       }
       return { ...base, accepted: null,
         says: `${setter ?? "somebody"} set it down here and it stands where they stood; whether canon follows depends on whose household set it down, and the household record could not be read here` };

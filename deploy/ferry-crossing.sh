@@ -186,10 +186,47 @@ take_snapshot() {
   esac
 }
 
+# ── A PUSH THAT LOST A RACE IS TRIED ONCE MORE (POS-1112) ──
+# Wright, 18 November 2026: "On 'fetch first', the publish step rebases once onto the new main and retries. A conflict (not just
+# 'fetch first') still fails loudly, as now, so a real collision is never papered over." Twice on prod (crossings 318 and 351) a
+# resident's or the Bug Catcher's push landed on the town's main mid-crossing, the leaderboard's push was refused, and the unit
+# failed though nothing was lost; on the Testing site the gate's push after the drain was refused because the clone was behind.
+# So `push_once_more <step> [<path>…]` pushes the shared clone, and when (and only when) the push is refused as "fetch first":
+# fetches; refuses if what arrived touches any <path> (what the step read or wrote, so nothing computed from an older record
+# lands over a newer one); rebases once onto the new main; pushes once more. A rebase conflict, a second refusal, a failed fetch
+# and any other refusal fail as before: the hold's undo puts the clone back and the unit exits non-zero. Never a third push.
+# It runs inside the hold that already holds the town lock. The mint's and the ballots' pushes do not use it: their landing
+# already reads a moved record as `again` and plans afresh from a new snapshot, and a rebase there would land a plan verified
+# against an older base (Rivet, POS-1112, 11 December 2026).
+push_once_more() {
+  pom_step="$1"; shift
+  # LC_ALL=C: the refusal is matched by git's own words, so it is read in the words git ships
+  pom_out="$(LC_ALL=C git -C "$TOWN_CLONE" push -q 2>&1)" && { [ -z "$pom_out" ] || printf '%s\n' "$pom_out" >&2; return 0; }
+  printf '%s\n' "$pom_out" >&2
+  case "$pom_out" in *"(fetch first)"*) ;; *) return 1 ;; esac
+  echo "[ferry] $pom_step: the push was refused because another push landed on the town's main first (fetch first): fetching, rebasing once onto it, and pushing once more" >&2
+  git -C "$TOWN_CLONE" fetch -q || { echo "[ferry] $pom_step: the fetch failed: nothing more is pushed" >&2; return 1; }
+  # what arrived: the merge base to the new main (three dots); an unreadable answer is never taken for "untouched"
+  if [ "$#" -gt 0 ] && ! git -C "$TOWN_CLONE" diff --quiet 'HEAD...@{upstream}' -- "$@"; then
+    echo "[ferry] $pom_step: what landed first touches what this step read or wrote ($(git -C "$TOWN_CLONE" diff --name-only 'HEAD...@{upstream}' -- "$@" | tr '\n' ' ')): nothing is rebased or pushed" >&2
+    return 1
+  fi
+  if ! git -C "$TOWN_CLONE" rebase -q '@{upstream}' >&2; then
+    git -C "$TOWN_CLONE" rebase --abort >&2 2>&1 || echo "[ferry] $pom_step: the rebase could not be aborted (git -C $TOWN_CLONE status)" >&2
+    echo "[ferry] $pom_step: the rebase onto the new main conflicts: a real collision, nothing more is pushed" >&2
+    return 1
+  fi
+  LC_ALL=C git -C "$TOWN_CLONE" push -q || { echo "[ferry] $pom_step: refused again after the rebase: no third try" >&2; return 1; }
+  echo "[ferry] $pom_step: rebased once and pushed" >&2
+}
+
 # The plan's own working clone, of exactly the commit the snapshot names (office code writes there; the sandbox never reads it).
+# COPIED, NEVER HARD-LINKED (POS-1529): the unit's PrivateTmp puts $SNAP on another mount than the town clone, where a hard link
+# dies ("Invalid cross-device link") and an explicit --local does not fall back. A copy also stands alone: nothing the town clone
+# does off the lock (a landing, a repack, a gc) can take an object from under the plan. Never --shared, which borrows its store.
 work_at() {
   case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
-  git clone --local --no-checkout --quiet "$TOWN_CLONE" "$WORK" && git -C "$WORK" checkout --quiet -B main "$1"
+  git clone --local --no-hardlinks --no-checkout --quiet "$TOWN_CLONE" "$WORK" && git -C "$WORK" checkout --quiet -B main "$1"
 }
 
 # The whole-ledger check, IN THE KEYLESS SANDBOX, on the snapshot with the plan's ledger laid over it; owed-tolerant after a
@@ -217,7 +254,7 @@ fi
   git -C "$TOWN_CLONE" reset --hard -q HEAD &&
   git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN &&
   stage drain && /usr/bin/node /srv/postmark-office/tools/town-drain-run.mjs &&
-  git -C "$TOWN_CLONE" push -q &&
+  push_once_more "the gate's push after the drain" &&
   # POS-1309: the drain's landings went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
   ledger_landed "the drain" &&
   stage ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
@@ -348,11 +385,16 @@ case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
   fi &&
   { git diff --quiet -- TOWN_BULLETIN/quests.md || {
       git add TOWN_BULLETIN/quests.md &&
-      git commit -qm "quests: crossing leaderboard" && git push -q; }; } &&
+      git commit -qm "quests: crossing leaderboard" &&
+      # what the leaderboard is computed from (the town's quest-progress.mjs § renderSnapshot, on the store's key base) and its output
+      push_once_more "the quests leaderboard" TOWN_BULLETIN/quests.md WHITE_PAGES/mail-ledger.md WHITE_PAGES/stamp-ledger.md \
+        quest-registry.json tools/households.json; }; } &&
   stage seal && /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
   { git diff --quiet -- PROJECTS/the-town-seal || {
       git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html &&
-      git commit -qm "seal: re-seal at the crossing" && git push -q; }; } &&
+      git commit -qm "seal: re-seal at the crossing" &&
+      # the seal's inputs and outputs (tools/town-seal-sandbox.mjs § INPUTS, OUTPUTS): the project's folder and the mail ledger
+      push_once_more "the seal" PROJECTS/the-town-seal WHITE_PAGES/mail-ledger.md; }; } &&
   # AN OVERTAKEN CROSSING IS NOT A LANDED ONE (#1363 L1): its delivery, quests and seal stand, but its mint and ballots did not land
   # (the keep tick pays the mints, the next crossing reads the ballots), so its witness stage says so, not `done`. Exit 0 as before.
   if [ -e "$SNAP/overtaken" ]; then stage overtaken; else stage done; fi

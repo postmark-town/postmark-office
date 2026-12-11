@@ -183,6 +183,9 @@ const markPath = (id) => `WORLD/marks/${id}/mark.md`;
 // ── the lock composition, on any platform ────────────────────────────────────
 
 test("the draft lane takes town.lock SHARED plus a household lock; every other lane stays exclusive", () => {
+  // put back what was there, never a bare delete: under the suite's shard this file runs on a town lock of its own
+  // (POS-1468), and a delete sent every later write here back to the checkout's town.lock that its siblings share
+  const was = process.env.TOWN_LOCK;
   process.env.TOWN_LOCK = "/srv/postmark-office/town.lock";
   const [sharedFile, sharedArgs] = lockArgv("/o/src/leave-exec.mjs", "{}",
     { shared: true, alsoLock: "/srv/postmark-office/draft-locks/house-a.lock" }, true);
@@ -205,7 +208,7 @@ test("the draft lane takes town.lock SHARED plus a household lock; every other l
   // no flock (dev, Windows): the child is spawned bare, exactly as before
   assert.deepEqual(lockArgv("/o/src/leave-exec.mjs", "{}", { shared: true, alsoLock: "/x.lock" }, false),
     [process.execPath, ["/o/src/leave-exec.mjs", "{}"]]);
-  delete process.env.TOWN_LOCK;
+  if (was === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = was;
 });
 
 // ── (a) two households in flight at once ─────────────────────────────────────

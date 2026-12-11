@@ -682,6 +682,93 @@ test("ferry · control: a green crossing commits every pass and ends clean, with
   assert.doesNotMatch(r.stderr, /a gate refused/);
 });
 
+// ── POS-1112: A PUSH THAT LOST A RACE IS REBASED ONCE AND PUSHED ONCE MORE, AT THE GATE, THE QUESTS AND THE SEAL ONLY ──
+// LAW (Wright, 18 November 2026): "On 'fetch first', the publish step rebases once onto the new main and retries. A conflict (not just
+// 'fetch first') still fails loudly, as now". Rivet (11 December): the gate's push, the quests and the seal; never the mint or the ballots.
+// The race is real: a `git` on the crossing's PATH that, just before the push whose commit carries the named subject, lets another
+// writer land on origin's main (a clone of the same bare origin), and then runs the real push, which meets "fetch first".
+// test/ferry-push-once-more.test.mjs holds each branch of push_once_more itself (conflict, second refusal, other refusals).
+// THE CAN-FAIL FLIP: push_once_more `return 1` straight after the first refusal → the gate, quests and window-seal tests red.
+function raceBefore(fx, subject, file, body) {
+  const realGit = spawnSync(SH, ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const other = fwd(join(fx.root, "other-writer"));
+  writeFileSync(join(fx.root, "race.sh"), `"${realGit}" clone -q "${fwd(fx.origin)}" "${other}" && mkdir -p "$(dirname "${other}/${file}")" && printf '%s\\n' ${JSON.stringify(body)} > "${other}/${file}" && "${realGit}" -C "${other}" add -A && "${realGit}" -C "${other}" commit -qm "another writer: ${file}" && "${realGit}" -C "${other}" push -q\n`);
+  writeFileSync(join(fx.bin, "git"), `#!/bin/sh
+d=.; [ "$1" = "-C" ] && d="$2"
+case " $* " in *" push "*)
+  if [ ! -e "${fwd(fx.root)}/raced" ] && [ "$("${realGit}" -C "$d" log -1 --format=%s 2>/dev/null)" = ${JSON.stringify(subject)} ]; then
+    : > "${fwd(fx.root)}/raced"; . "${fwd(join(fx.root, "race.sh"))}"
+  fi ;;
+esac
+exec "${realGit}" "$@"
+`);
+  chmodSync(join(fx.bin, "git"), 0o755);
+  return () => existsSync(join(fx.root, "raced"));
+}
+const GREEN = { STUB_FERRY_DELIVER: "letter-1", STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_QUESTS: "quests moved", STUB_SEAL: "resealed" };
+const originLog = (fx) => fx.g("-C", fx.origin, "log", "--format=%s", "main").trim().split("\n");
+
+test("ferry · POS-1112: the gate's push after the drain meets a clone behind main, rebases once, and the crossing lands whole", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  // the Testing site, 2026-11-28: the gate pushes right after the drain with no pull first, and the clone was behind
+  const raced = raceBefore(fx, "founding", "WITNESS/record-1.json", "{\"n\":1}");
+  const r = run(fx, [ferryScript(fx)], GREEN);
+  assert.ok(raced(), "control: another writer landed before the gate's push");
+  assert.match(r.stderr, /\(fetch first\)/, "control: the gate's push was refused as fetch first");
+  assert.equal(r.status, 0, `the crossing completed: ${r.stderr}`);
+  assert.match(r.stderr, /the gate's push after the drain: rebased once and pushed/);
+  assert.equal(head(fx), originHead(fx), "everything pushed");
+  assert.ok(originLog(fx).includes("another writer: WITNESS/record-1.json"), "the other writer's commit stands");
+  assert.deepEqual(originLog(fx).slice(0, 2), ["seal: re-seal at the crossing", "quests: crossing leaderboard"]);
+});
+
+test("ferry · POS-1112: the quests push loses a race to a resident's window push, rebases once, and the leaderboard and the seal land", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  // crossing 351 (4 December): a resident's own window push landed about a minute before the leaderboard's
+  const raced = raceBefore(fx, "quests: crossing leaderboard", "WHITE_PAGES/someone/WINDOW/window.html", "<p>a window</p>");
+  const r = run(fx, [ferryScript(fx)], GREEN);
+  assert.ok(raced(), "control: the window landed before the leaderboard's push");
+  assert.equal(r.status, 0, `the crossing completed: ${r.stderr}`);
+  assert.match(r.stderr, /the quests leaderboard: rebased once and pushed/);
+  assert.deepEqual(originLog(fx).slice(0, 3), ["seal: re-seal at the crossing", "quests: crossing leaderboard", "another writer: WHITE_PAGES/someone/WINDOW/window.html"]);
+  assert.equal(head(fx), originHead(fx));
+  assert.equal(status(fx), "");
+});
+
+test("ferry · POS-1112: the seal push loses a race to a window push and lands; a race that moved the mail ledger fails loudly and lands no seal", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const raced = raceBefore(fx, "seal: re-seal at the crossing", "WHITE_PAGES/someone/WINDOW/window.html", "<p>a window</p>");
+  const r = run(fx, [ferryScript(fx)], GREEN);
+  assert.ok(raced(), "control: the race ran");
+  assert.equal(r.status, 0, `the crossing completed: ${r.stderr}`);
+  assert.match(r.stderr, /the seal: rebased once and pushed/);
+  assert.equal(originLog(fx)[0], "seal: re-seal at the crossing");
+  // THE GUARD: the seal reads WHITE_PAGES/mail-ledger.md, so a seal computed before the ledger moved never lands over it
+  const fy = fixture(["row 1"]);
+  const raced2 = raceBefore(fy, "seal: re-seal at the crossing", "WHITE_PAGES/mail-ledger.md", "the mail ledger, moved");
+  const g = run(fy, [ferryScript(fy)], GREEN);
+  assert.ok(raced2(), "control: the race ran");
+  assert.notEqual(g.status, 0, "the unit fails loudly");
+  assert.match(g.stderr, /the seal: what landed first touches what this step read or wrote \(WHITE_PAGES\/mail-ledger\.md \)/);
+  assert.equal(originLog(fy)[0], "another writer: WHITE_PAGES/mail-ledger.md", "no seal landed over the moved ledger");
+  assert.equal(originLog(fy)[1], "quests: crossing leaderboard", "what landed before the seal stands");
+  assert.equal(tracked(fy), "", "the hold's undo left the clone clean");
+});
+
+for (const [what, subject] of [["the mint's push", "mint: crossing pass"], ["the ballot belt's push", "ballot: crossing pass"]]) {
+  test(`ferry · POS-1112: ${what} that loses a race is NOT rebased: the crossing fails as before, and the next one plans again`, { skip: fskip }, () => {
+    const fx = fixture(["row 1"]);
+    const raced = raceBefore(fx, subject, "WHITE_PAGES/someone/WINDOW/window.html", "<p>a window</p>");
+    const r = run(fx, [ferryScript(fx)], GREEN);
+    assert.ok(raced(), `control: the race ran before ${what}`);
+    assert.match(r.stderr, /\(fetch first\)/, "control: the push was refused as fetch first");
+    // Rivet (POS-1112): "A blind rebase there would land a plan verified against an older base."
+    assert.notEqual(r.status, 0, "the unit fails, as before");
+    assert.doesNotMatch(r.stderr, /rebas/, "nothing was rebased");
+    assert.ok(!originLog(fx).includes(subject), `${what}'s commit did not land`);
+  });
+}
+
 test("ferry · a red verify after the mint leaves the clone at its last commit, and the delivery stays", { skip: fskip }, () => {
   const fx = fixture(["row 1"]);
   const r = run(fx, [ferryScript(fx)], { STUB_FERRY_DELIVER: "letter-1", STUB_APPEND: "mint row 2 RED" });

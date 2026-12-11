@@ -624,6 +624,17 @@ async function townApexAnswer(args, key, ctx) {
     judgedEnvelope = judged.fields;
     renamed = judged.renamed;
   }
+  // POS-1508: A TOP-LEVEL `preview` IS JUDGED AS ONE IN `args` IS. Only the envelope is judged above, so a top-level
+  // `preview` rode `rest` into the fields and the post machine dropped it: the event posted and the poster's stamps were
+  // staked. Refused here, before the writer, by the same judgement and in the same words (household-apex.mjs § POS-1135,
+  // POS-1508); a verb that declares `preview` passes. No dry run is admitted.
+  if (rest.preview !== undefined && declared) {
+    const judged = judgeActFields({ tool: spec.tool, declared, fields: { preview: rest.preview }, exempt: ["handle"] });
+    if (judged.bounce) {
+      const { code, defect, hint, ...extra } = judged.bounce;
+      return bounce(code, defect, hint, { ...extra, did: act, dispatched_to: spec.tool });
+    }
+  }
   const merged = judgedEnvelope && typeof judgedEnvelope === "object" && !Array.isArray(judgedEnvelope) ? { ...rest, ...judgedEnvelope } : rest;
   const fields = actor != null && merged.handle == null ? { ...merged, handle: actor } : merged;
 

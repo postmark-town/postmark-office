@@ -96,12 +96,15 @@ export function referrerHost(referrer, ownHost) {
 
 /**
  * Fold parsed lines into per-day counts: `{ visits: {day: {tag: n}}, referrers: {day: {host: n}}, shorts: {day: {tag: {shortId: n}}} }`.
+ * The innermost count maps (`{tag: n}`, `{host: n}`, `{shortId: n}`) have no prototype; read them as own keys.
  * `shorts` counts the tagged page views that also carry a short id; it adds to `visits` (every one of those is also a visit
  * of its tag) and reads nothing but the tag, the id and the day from the line. `since` (a Date) drops older lines.
  */
 export function foldLog(lines, { since = null } = {}) {
   const visits = {}, referrers = {}, shorts = {};
-  const bump = (o, day, k) => { (o[day] ??= {})[k] = (o[day][k] ?? 0) + 1; };
+  // A referring host is the VISITOR's string too (POS-1134), so each per-day count map has no prototype: a host named
+  // `constructor` or `__proto__` is counted as an integer like any other, not started from the inherited member or dropped.
+  const bump = (o, day, k) => { const d = (o[day] ??= Object.create(null)); d[k] = (d[k] ?? 0) + 1; };
   for (const r of lines) {
     if (!r || !isPageView(r) || (since && r.at < since)) continue;
     const day = dayET(r.at);

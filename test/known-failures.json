@@ -8,33 +8,6 @@
       "owner": "POS-1542",
       "date": "2026-12-11",
       "until": "2026-12-18"
-    },
-    {
-      "file": "test/wld164-flee-read.test.mjs",
-      "name": "the act whose press takes a HOUSEMATE to 0 says their nerve is gone and what the office does, beside who paid; the actor and the others carry no such line",
-      "reason": "intermittent: red in attempt 1 and green in whole attempt 2 of suite run 44364665198 at the same Office head e32c67cd (all eight shards and the verdict passed on attempt 2); cause not established (a clock boundary is only a hypothesis); repair is WLD-199, which removes the row",
-      "owner": "WLD-199",
-      "date": "2026-11-18",
-      "until": "2026-11-25",
-      "flaky": true
-    },
-    {
-      "file": "test/wld164-flee-read.test.mjs",
-      "name": "controls: nobody at 0, and the ACTOR taken to 0 by their own act (nerve_said's, not said twice), carry no pressed.nerve_gone",
-      "reason": "intermittent: red in attempt 1 and green in whole attempt 2 of suite run 44364665198 at the same Office head e32c67cd (all eight shards and the verdict passed on attempt 2); cause not established (a clock boundary is only a hypothesis); repair is WLD-199, which removes the row",
-      "owner": "WLD-199",
-      "date": "2026-11-18",
-      "until": "2026-11-25",
-      "flaky": true
-    },
-    {
-      "file": "test/wld164-flee-read.test.mjs",
-      "name": "a flee that does not happen (outside a dungeon, or the exit fails) is never claimed: the answer promises only what is true, and nothing is recorded for their happened",
-      "reason": "intermittent: red in attempt 1 and green in whole attempt 2 of suite run 44364665198 at the same Office head e32c67cd (all eight shards and the verdict passed on attempt 2); cause not established (a clock boundary is only a hypothesis); repair is WLD-199, which removes the row",
-      "owner": "WLD-199",
-      "date": "2026-11-18",
-      "until": "2026-11-25",
-      "flaky": true
     }
   ]
 }
