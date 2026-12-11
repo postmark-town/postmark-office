@@ -15,7 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
-import { fixtureKey, fixtureTown } from "./fixture.mjs";
+import { fixtureKey, fixtureTown, tempClone } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { sendLetterAsRow, hotLetters } from "../src/town-mail.mjs";
 import { amendLetterAtOffice, withdrawLetterAtOffice, pendingLetterRead } from "../src/letter-amend.mjs";
@@ -23,6 +23,9 @@ import { amendLetterAtOffice, withdrawLetterAtOffice, pendingLetterRead } from "
 delete process.env.TOWN_PUSH;
 
 const db = fixtureTown();
+// POS-1165 (week 50, #1182): a letter's fields are judged through the office's pinned letter-fields.mjs, held to the clone's
+// pin, so this fixture clone carries the reviewed file and every send and amend names it (as letter-amend.test does)
+const LF_CLONE = tempClone();
 const IX = await indexStore(db);
 const RESTORE = await IX.useInProcess();
 test.after(async () => { await RESTORE(); await IX.stop(); });
@@ -42,14 +45,14 @@ const letterTo = (title, body) => ({ from: "wright", to: "limen", title, thread:
 test("an id withdrawn, sent again and withdrawn again is told it is withdrawn, by bare id, for amend and withdraw alike", async () => {
   const o = odb();
   await flagOn(async () => {
-    const first = await sendLetterAsRow(letterTo("withdrawn twice", "the first"), fixtureKey, db, null, o);
+    const first = await sendLetterAsRow(letterTo("withdrawn twice", "the first"), fixtureKey, db, LF_CLONE, o);
     await withdrawLetterAtOffice({ id: first.letter_id }, fixtureKey, { odb: o, lock });
-    const second = await sendLetterAsRow(letterTo("withdrawn twice", "the second"), fixtureKey, db, null, o);
+    const second = await sendLetterAsRow(letterTo("withdrawn twice", "the second"), fixtureKey, db, LF_CLONE, o);
     assert.equal(second.letter_id, first.letter_id);
     await withdrawLetterAtOffice({ id: second.letter_id }, fixtureKey, { odb: o, lock });
     assert.deepEqual(await hotLetters(o, fixtureKey), [], "nothing stands");
     // flip: the `hits.every((h) => h.withdrawn)` line in letter-amend.mjs § judgeTarget
-    await assert.rejects(() => amendLetterAtOffice({ id: first.letter_id, body: "again" }, fixtureKey, { db, odb: o, lock }),
+    await assert.rejects(() => amendLetterAtOffice({ id: first.letter_id, body: "again" }, fixtureKey, { db, clone: LF_CLONE, odb: o, lock }),
       (e) => e.code === 409 && /already withdrawn/.test(e.defect));
     await assert.rejects(() => withdrawLetterAtOffice({ id: first.letter_id }, fixtureKey, { odb: o, lock }),
       (e) => e.code === 409 && /already withdrawn/.test(e.defect));
@@ -59,9 +62,9 @@ test("an id withdrawn, sent again and withdrawn again is told it is withdrawn, b
 test("the letter's own read, when every letter under the id is withdrawn, shows the latest one", async () => {
   const o = odb();
   await flagOn(async () => {
-    const first = await sendLetterAsRow(letterTo("read the latest", "the first"), fixtureKey, db, null, o);
+    const first = await sendLetterAsRow(letterTo("read the latest", "the first"), fixtureKey, db, LF_CLONE, o);
     await withdrawLetterAtOffice({ id: first.letter_id }, fixtureKey, { odb: o, lock });
-    await sendLetterAsRow(letterTo("read the latest", "the second"), fixtureKey, db, null, o);
+    await sendLetterAsRow(letterTo("read the latest", "the second"), fixtureKey, db, LF_CLONE, o);
     await withdrawLetterAtOffice({ id: first.letter_id }, fixtureKey, { odb: o, lock });
     // flip: the `.at(-1)` in letter-amend.mjs § pendingLetterRead
     const read = await pendingLetterRead(o, fixtureKey, first.letter_id);
