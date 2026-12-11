@@ -172,6 +172,7 @@ const HERE = "paged-reads-at-scale.test.mjs";
 const STORE = "paged-reads-at-scale-store.test.mjs";
 const OLDER = "paged-reads-at-scale-older.test.mjs";
 const CURSOR = "paged-reads-at-scale-cursor.test.mjs";
+const HOUSE = "paged-reads-at-scale-house.test.mjs";
 const COVERAGE = {
   "household fund": HERE, "household outcomes": HERE,
   "town votes": HERE, "town bounties": HERE,
@@ -182,10 +183,11 @@ const COVERAGE = {
   "town bulletin": OLDER, "town search": OLDER, "household mail": OLDER, "world who": OLDER, "world find": OLDER,
   "town feed": CURSOR, "household house": CURSOR,   // the house at Starforge's scale; its 10× is todo, the frame on Darko's Call
   "household media": CURSOR,
+  "household closer": HOUSE, "household correspondents": HOUSE, "household happened": HOUSE, "household stamps": HOUSE,   // stamps: its paged view, went
+  "household marks": HOUSE, "household refusals": STORE, "household posts": "household-posts.test.mjs",
 };
 const PENDING = new Set([
-  "household stances", "household stakes", "household stamps", "household posts",
-  "household closer", "household correspondents", "household happened", "household marks", "household refusals",
+  "household stances", "household stakes",
   "town discover", "town marks", "town posts", "town quest",
   "world say", "world declare-stance-on",
 ]);

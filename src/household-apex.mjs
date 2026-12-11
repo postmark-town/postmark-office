@@ -46,7 +46,7 @@ import { standingBounce } from "./standing.mjs";
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
-import { holdPage, pageAsked, pageRows, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
+import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
 import { actionFields, declareStanceAtOffice, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
@@ -1506,7 +1506,8 @@ export async function ideaIdSet() {
 // Each is the house's, read by a key that holds it, and each answers typed
 // rows (Darko 21:55: rows any Hearth layout can project). `since: "<cursor>"`
 // (the one cursor) narrows happened and went to what came after it.
-async function householdDeep(what, f, args, key, ctx) {
+// Exported for the size-at-scale test (POS-732), which hands it a town index in `ctx.ix`; the door hands it the store's.
+export async function householdDeep(what, f, args, key, ctx) {
   const v2 = await import("./household-read-v2.mjs");
   const { decodeCursor, encodeCursor } = await import("./read-grammar.mjs");
   const { currentCrossing } = await import("./crossings.mjs");
@@ -1578,9 +1579,10 @@ async function householdDeep(what, f, args, key, ctx) {
     const head = { read: "happened", household: house.slug, ...(named ? { public: true } : {}), ...(judgedHand.hand ? { hand: judgedHand.hand } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
     const out = { ...head, ...page(rows, { ...head, cursor: next }), cursor: next };
     out.complete = out.complete && !acts.cut;
-    // past the store's cut (review of #678, item 4): the rows below the last one read, by `before`
-    if (acts.cut && acts.next_before) Object.assign(out, { next_before: acts.next_before,
-      more_note: `the window holds more than one read takes: household { read: "happened", args: { before: "${acts.next_before}" } } reads on below it` });
+    // past the store's cut (review of #678, item 4): the rows below the last one read, by `before`. POS-732: while the window has a
+    // page left, its more_note is the offset's; the window's last page says `before`
+    if (acts.cut && acts.next_before) Object.assign(out, { next_before: acts.next_before, ...(out.next_offset != null ? {} : {
+      more_note: `the window holds more than one read takes: household { read: "happened", args: { before: "${acts.next_before}" } } reads on below it` }) });
     return out;
   }
   // stamps, view "went"
@@ -1591,8 +1593,8 @@ async function householdDeep(what, f, args, key, ctx) {
   const head = { read: "stamps", view: "went", household: house.slug, ...(named ? { public: true } : {}), ...(kindNote ? { kind_note: kindNote } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
   const out = { ...head, ...page(rows, { ...head, cursor }), cursor };
   out.complete = out.complete && !lines.cut;
-  if (lines.cut && lines.next_before) Object.assign(out, { next_before: lines.next_before,
-    more_note: `the window holds more ledger lines than one read takes: household { read: "stamps", args: { view: "went", before: "${lines.next_before}" } } reads on below it` });
+  if (lines.cut && lines.next_before) Object.assign(out, { next_before: lines.next_before, ...(out.next_offset != null ? {} : {   // POS-732: as happened's
+    more_note: `the window holds more ledger lines than one read takes: household { read: "stamps", args: { view: "went", before: "${lines.next_before}" } } reads on below it` }) });
   return out;
 }
 
@@ -1645,7 +1647,9 @@ async function householdWaiting(key, ctx) {
  *   at_risk    doorstep-stakes.mjs § stakesFor, the stakes read's rows the next
  *              settlement would take
  */
-async function householdMarks(f, key, ctx) {
+// Exported for the size-at-scale test (POS-732), which hands it a town index in `ctx.ix` and its three readers in `ctx.readers`
+// (`marks`, town-marks.mjs's; `claimEffects`; `stakesFor`), as needsYou's readers seam is handed; the door hands it the real ones.
+export async function householdMarks(f, key, ctx) {
   if (!key?.household) return bounce(422, "whose house?", "this read is a household's; this key holds none yet");
   const scope = await glanceScope(key, ctx);
   if (scope.refused) return bounce(...scope.refused);
@@ -1654,7 +1658,7 @@ async function householdMarks(f, key, ctx) {
   const limit = Math.min(Math.max(Number(f.limit) || 20, 1), 100);
   const offset = Math.max(Number(f.offset) || 0, 0);
   const only = f.state == null || f.state === "" ? null : String(f.state);
-  const tm = await import("./town-marks.mjs");
+  const tm = ctx.readers?.marks ?? await import("./town-marks.mjs");
   const docket = ashore.length ? await tm.liveDocket() : null;
   const lists = { drafts: [], pending: [], standing: [] };
   const unread = {};
@@ -1668,25 +1672,27 @@ async function householdMarks(f, key, ctx) {
   }
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
-  // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own
-  const page = (rows) => pageRows([...rows].sort(newestFirst), { limit, offset }, { max: 100, key: "rows",
+  // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own, and the
+  // three held as one answer, in step (POS-1102's rule for the stakes read's two parts: fewer rows of each, all saying the smaller `limit`)
+  const sorted = Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, [...rows].sort(newestFirst)]));
+  const page = (k, n) => pageRows(sorted[k], { limit: n, offset }, { max: 100, key: "rows",
     moreNote: (left, next) => `${left} further — call again with offset: ${next}` });
   const { readClaimEffects, RULINGS_SINCE_CROSSINGS } = await import("./claim-effects.mjs");
   const { currentCrossing: crossingAt } = await import("./crossings.mjs");
   const nowCrossing = crossingAt(nowMs);
-  const effects = ashore.length ? await readClaimEffects({ key, handles: ashore, sinceCrossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), nowCrossing }) : { events: [] };
+  const effects = ashore.length ? await (ctx.readers?.claimEffects ?? readClaimEffects)({ key, handles: ashore, sinceCrossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), nowCrossing }) : { events: [] };
   const { stakesFor, SNAPSHOT_LIMIT } = await import("./doorstep-stakes.mjs");
-  const stakes = ashore.length ? await stakesFor(ashore, { now: new Date(nowMs) }) : { rows: [] };
-  return {
+  const stakes = ashore.length ? await (ctx.readers?.stakesFor ?? stakesFor)(ashore, { now: new Date(nowMs) }) : { rows: [] };
+  return holdByLimit((n) => ({
     read: "marks", residents: ashore,
-    ...Object.fromEntries(["drafts", "pending", "standing"].filter((k) => !only || k === only).map((k) => [k, page(lists[k])])),
+    ...Object.fromEntries(["drafts", "pending", "standing"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
     decided: effects.readable === false ? { unavailable: effects.reason ?? "the docket store could not be read" }
       : { since_crossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), rows: (effects.events ?? []).filter((e) => e.yours && (e.kind === "claim-locked" || e.kind === "claim-refused" || e.kind === "mark-withdrawn")) },
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
     note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
-  };
+  }), limit);
 }
 
 async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas, schemaRequired, asOf, canWrite, channel, slim, ix }) {

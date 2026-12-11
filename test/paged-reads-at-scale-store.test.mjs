@@ -104,3 +104,25 @@ for (const [label, n] of [["Starforge's scale", 40], ["10×", 400]]) {
     t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
   });
 }
+
+// ── household { read: "refusals" } · refusal-log.mjs § readOwnRefusals, on the store ───────────────────────────────────────────
+// ESTIMATED: 150 refused acts kept for one house over the 90 days kept at Starforge's scale, 1,500 at 10×, each with a defect and a
+// hint of the length the doors write. Rows are refused_acts rows in the shape noteRefusal writes (refusal-log.test.mjs records them).
+for (const [label, n] of [["Starforge's scale", 150], ["10×", 1500]]) {
+  test(`household { read: "refusals" } at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its pages ends complete`, { skip }, async (t) => {
+    const { readOwnRefusals } = await import("../src/refusal-log.mjs");
+    await asOwner("TRUNCATE refused_acts");
+    await asOwner(`INSERT INTO refused_acts (household, handle, held, door, act, target, code, defect, hint, at)
+      SELECT 'hh:hearth', CASE WHEN i % 2 = 0 THEN 'alpha' ELSE 'aleph' END, ARRAY['alpha','aleph'], 'mcp', 'household:letter-note',
+        jsonb_build_object('letter', 'alpha-2026-12-0' || (i % 9 + 1) || '-to-a-resident-with-a-long-handle-' || lpad(i::text, 4, '0') || '-on-the-lamps'),
+        422, 'the letter "alpha-2026-12-01-to-a-resident-with-a-long-handle" is not one of yours to note: it was written to another house',
+        'household { read: "mail", view: "inbox" } lists the letters written to your residents; a note rides one of those, by its id', now() - make_interval(mins => i)
+      FROM generate_series(1, $1::int) AS i`, [n]);
+    const read = (asked) => readOwnRefusals(hearth, asked, { env: ENV });
+    const first = await read({});
+    t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total}`);
+    assert.equal(first.total, n);
+    const { sizes } = await walk('household { read: "refusals" }', read, (p) => p.refusals, (r) => r.target.letter);
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+  });
+}
