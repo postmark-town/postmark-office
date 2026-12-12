@@ -1367,6 +1367,21 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  28352 -> 28348 (-4) · slim  25913 -> 25909 (-4) · the file 54419 -> 54415 B,
   //   sha256 0f622f7b9827992514486f3619eae93d555e8ef75965c52834cc0add2f638291
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-FIFTH TIME, 2026-12-06 (lane POS-1401, the dev seed advance's pin move, POS-1174), because the PR
+  // moved the clone pins to World S214 and its town: world 90a869e1 -> 9ae5cf39 (461 commits on, none behind) and town e9cb5e87 ->
+  // 3cce44ba (3334 on, none behind). The source is this PR's own, with no doorstep segment changed:
+  // tools/capture-doorstep-golden.mjs unchanged at GOLDEN_NOW_MS, run once, exit 0, on CI-shaped clones (HEAD and origin/main at
+  // the pins, the world's settlement tags S174..S214 and both sandbox/seed tags as GitHub holds them, no tag newer than the pin,
+  // the clones sparse per this PR's test/clone-sparse.json). The diff was run leaf by leaf against the previous golden BEFORE it
+  // was replaced: 1301 -> 1385 leaves (658 changed, 88 added, 4 removed), and every one sits in two segments, on both skins: `stances`
+  // (332 leaves each skin) and `stakes` (43 each), the world's own data at the pin (the stakes count 285 -> 329, the rows the world
+  // holds now, the stances' awaiting rows and `ground`); the other 25 of the golden's 27 segments are byte-identical, none added or
+  // removed. No leaf holds a carriage return. Not captured with the OLD town as a control: this lane's clones carry no second
+  // checkout of the old pair.
+  //
+  //   full  28345 -> 30742 (+2397) · slim  25906 -> 28303 (+2397) · the file 54409 -> 59207 B,
+  //   sha256 b13e5fcb52a3f33f21a616674d6ba86b1c168b20c3fefb34a93ceb37679bc579
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,
