@@ -205,6 +205,11 @@ CHANGED["MCP household {}"].push(
     `"acts":[{"act":"add-resident"`],
   [`,{"act":"buy-parcel-room","teaches":"Buy room for one more parcel.","fields":{"from":{"required":true},"preview":{}}},{"act":"letter-note"`,
     `,{"act":"letter-note"`]);
+// AND A HOUSEHOLD DELETES ITS OWN UPLOAD THAT NOTHING USES (POS-737/c, Darko 2026-11-21 21:18 EST, "Yes, both"): the act joins the
+// index at the roster's end, after letter-note; nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  [`{"act":"letter-note","teaches":"Note a letter.","fields":{"letter":{"required":true},"state":{"required":true},"on":{}}}]`,
+    `{"act":"letter-note","teaches":"Note a letter.","fields":{"letter":{"required":true},"state":{"required":true},"on":{}}},{"act":"delete-media","teaches":"Delete an upload of yours that nothing uses.","fields":{"url":{"required":true}}}]`]);
 // AND THE FULL ADDRESS IS ITS OWN NAME (POS-1237, from CORE-152, closed by Darko 2026-11-25; Darko sees it before merge): add-resident's
 // `card` is `full_address`, in the same place and still required; `card` still answers through the contract's alias. Nothing else moves.
 CHANGED["MCP household {}"].push(
