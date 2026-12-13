@@ -131,6 +131,10 @@ test("POS-1098 · the post-push suite and its descendants run at Nice 19, IO bes
   assert.equal(run.receipt?.suite?.red, true);
   assert.deepEqual(run.receipt?.suite?.reds, ["not ok 1 - a probe red"]);
   assert.deepEqual(escalatedAs({ res: run.res }), ["suite-warning"]);
+  // `nice -n` is an increment, clamped at 19: a runner already reniced (run-heavy starts at 10) reads 19 from any increment
+  // of 9 or more, so the probe alone cannot tell 19 from a weaker one there. The command itself is pinned too.
+  const suiteLine = readFileSync(join(b.office, "deploy", "settlement-auto.sh"), "utf8").split("\n").find((l) => l.includes("npm run test:candle"));
+  assert.match(suiteLine ?? "", /\bionice -c 2 -n 7 nice -n 19 npm run test:candle\b/, `the checker's priority command moved: ${suiteLine}`);
 });
 
 test("THE CONTROL · no harm and a GREEN suite publishes, exits 0, and escalates nothing", { skip }, () => {
