@@ -638,11 +638,15 @@ fi
 # published. A red is a WARNING: on the receipt (`suite.red`), an issue on the
 # first occurrence, and it holds nothing. The suite's scratch lives and dies
 # with this run (2026-09-01, the day the box filled).
+# IN THE BACKGROUND (POS-1098): the suite and everything it starts run at Nice 19 and best-effort IO priority 7, the
+# settlement shadow's own values, so a checker over a town already published yields the CPU and the disk to the office
+# serving residents. Only this command is lowered: the seal, the printout, the gate, the push, the receipt and the
+# escalations keep the unit's priority. `nice -n 19` clamps at 19 whatever the unit starts at; ionice's class is absolute.
 SUITE_TMP="$WORK/tmp"; mkdir -p "$SUITE_TMP"
 SUITE_JSON="$WORK/suite.json"
 SUITE_WORD="suite not run"
 if [ "$PRINT_KIND" = "printed" ]; then
-  if (cd "$CLONE" && TMPDIR="$SUITE_TMP" TMP="$SUITE_TMP" TEMP="$SUITE_TMP" npm run test:candle --silent) > "$WORK/suite.log" 2>&1; then
+  if (cd "$CLONE" && TMPDIR="$SUITE_TMP" TMP="$SUITE_TMP" TEMP="$SUITE_TMP" ionice -c 2 -n 7 nice -n 19 npm run test:candle --silent) > "$WORK/suite.log" 2>&1; then
     node -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null},null,1)+"\n")' "$SUITE_JSON" 2>/dev/null || SUITE_JSON=""
     SUITE_WORD="suite green"
   else

@@ -30,8 +30,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { getPriority as osPriority } from "node:os";
 import { SH_OK, bottle, cross } from "./helpers/settlement-bottle.mjs";
 
 const skip = !SH_OK && "no POSIX sh";
@@ -86,6 +88,49 @@ test("THE WIRING · a RED suite after the push is a WARNING: the town publishes,
   assert.match(run.res.stderr, /not ok 12 - the-town\/pledges names a mark canon does not carry/);
   assert.match(run.res.stderr, /THE TOWN IS PUBLISHED/, "the issue must say the town published");
   assert.equal(existsSync(join(run.b.office, "settlement-last-suite.log")), true, "the red log is copied where the deploy docs say to look");
+});
+
+// ── POS-1098: THE CHECKER RUNS IN THE BACKGROUND, AND ONLY THE CHECKER ─────
+//
+// The suite and what it starts run at Nice 19 and best-effort IO priority 7 (the settlement shadow's values); the
+// publication side keeps the unit's priority. The world's checker and its harm gate are replaced by probes that write
+// their own `nice` and `ionice -p` to a log: the suite's probe is npm's grandchild, so it reads what the suite's
+// descendants inherit, and the gate is a command on the publication side. The suite's probe goes red, so the warning
+// path is the one measured: lowered, it still runs after the push, still warns and still escalates.
+const ioniceSkip = skip || (spawnSync("ionice", ["-p", String(process.pid)], { encoding: "utf8" }).status !== 0 && "no ionice here");
+const priorityOf = (pid) => `${osPriority(pid)}|${spawnSync("ionice", ["-p", String(pid)], { encoding: "utf8" }).stdout.trim()}`;
+
+test("POS-1098 · the post-push suite and its descendants run at Nice 19, IO best-effort 7; the harm gate keeps the run's priority; a red still warns and escalates", { skip: ioniceSkip }, () => {
+  const b = bottle({ realEscalate: true, suiteRed: true });
+  const prio = join(b.root, "priority.log");
+  const work = join(b.root, "probe-seed");
+  const gw = (...a) => execFileSync("git", ["-C", work, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("git", ["clone", "-q", b.origin, work], { stdio: "ignore" });
+  const probe = `"$(nice)|$(ionice -p $$)"`;
+  writeFileSync(join(work, "package.json"), JSON.stringify({ name: "world-fixture", scripts: {
+    "test:candle": `sh -c 'echo "suite|"${probe} >> "$PRIORITY_LOG"; echo "not ok 1 - a probe red"; exit 1'`,
+  } }));
+  writeFileSync(join(work, "tools", "harm-gate.mjs"), `import { appendFileSync } from "node:fs";\nimport { getPriority } from "node:os";\nimport { execFileSync } from "node:child_process";\n`
+    + `appendFileSync(process.env.PRIORITY_LOG, "gate|" + getPriority() + "|" + execFileSync("ionice", ["-p", String(process.pid)], { encoding: "utf8" }).trim() + "\\n");\n`
+    + `process.stdout.write(JSON.stringify({ ok: true, checks: [] }) + "\\n");\n`);
+  gw("add", "-A");
+  gw("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "priority probes");
+  gw("push", "-q", "origin", "main");
+
+  const run = cross(b, { SETTLEMENT_ESCALATE_CRED: join(b.root, "no-such-credentials"), PRIORITY_LOG: prio });
+  assert.equal(run.res.status, 0, `a red checker holds nothing: ${run.res.stderr.slice(-800)}`);
+  const lines = existsSync(prio) ? readFileSync(prio, "utf8").trim().split("\n") : [];
+  const suite = lines.filter((l) => l.startsWith("suite|")), gate = lines.filter((l) => l.startsWith("gate|"));
+  assert.equal(suite.length, 1, `the suite ran once after the push: ${lines.join(" / ")}`);
+  assert.equal(suite[0], "suite|19|best-effort: prio 7", "the checker and its descendants run at Nice 19, best-effort IO priority 7");
+  assert.ok(gate.length >= 1, `the harm gate ran: ${lines.join(" / ")}`);
+  for (const l of gate) assert.equal(l, `gate|${priorityOf(process.pid)}`, "a publication-side command keeps the run's own priority; only the checker is lowered");
+  // lowered, the checker's red is still the warning it was: published, on the receipt, escalated
+  assert.match(run.res.stderr, /SUITE WARNING/);
+  assert.equal(run.receipt?.status, "published");
+  assert.equal(run.receipt?.suite?.red, true);
+  assert.deepEqual(run.receipt?.suite?.reds, ["not ok 1 - a probe red"]);
+  assert.deepEqual(escalatedAs({ res: run.res }), ["suite-warning"]);
 });
 
 test("THE CONTROL · no harm and a GREEN suite publishes, exits 0, and escalates nothing", { skip }, () => {
