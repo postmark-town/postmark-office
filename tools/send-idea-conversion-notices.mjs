@@ -35,10 +35,17 @@
 //     the letter it spent is found and recorded with its own id (town-mail.mjs § spentNonce). Otherwise, it is HELD: never sent again, named
 //     in the receipt for a person. Flag-off (the box today) the pen keeps no nonce at all, so a `sending` author is always held there.
 // A letter id is the pen's one-per-correspondent-per-day guard too (`a letter with this id already exists today`, 409): a send that meets it is
-// HELD, never counted as sent. What no existing mark can tell apart: a state file that is lost, on an office with no town log, after the
-// letter has sailed or the town's day has turned. Keep the state file; this step does not invent a second record to cover that.
+// HELD, never counted as sent. The pass STOPS at its first unclassified error, leaving that author `sending` and the rest unattempted.
+//
+// ONE RUN OWNS THE STATE (`<state>.lock`, made only if absent) from before it reads the state, and before the pen is opened, until after its
+// last save; a second run refuses and sends nothing, and a marker a crash left is a person's to remove. The dry run takes no ownership.
+//
+// WHAT NO EXISTING MARK CAN TELL APART, and so the run's preconditions: ONE fixed --state path, kept until every author is sent or decided, and
+// custody of the apply's receipt. If the state is lost, the pen's own guards answer only while they hold: flag-on, the nonce while the letter
+// still stands in the town log (until the crossing drains it) and its id for that town day; flag-off, the id for that day while the outbox file
+// stands. After that, on either provider, a notice sent and one never sent look the same. This step does not invent a second record for it.
 
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -104,6 +111,7 @@ const refusedBeforeWriting = (e) => Number.isInteger(e?.code) && e.code >= 400 &
  * letter id a nonce already spent, or null (only with a town log); `save(state)` writes the state whole. Answers the receipt.
  */
 export async function sendNotices({ digest, notices, state, port, spent = null, save, now = () => new Date().toISOString() }) {
+  let stopped = null;
   for (const n of notices) {
     const was = state.authors[n.to];
     if (was?.state === "sent" || was?.state === "held") continue;
@@ -131,6 +139,10 @@ export async function sendNotices({ digest, notices, state, port, spent = null, 
           // anything else (a store or git failure mid-write) cannot be told apart from a letter written: left `sending`, held on the next run
           : { ...state.authors[n.to], interrupted: String(e?.defect ?? e?.message ?? e).slice(0, 300) };
       save(state);
+      // THE PASS STOPS AT ITS FIRST UNCLASSIFIED ERROR (POS-1675 FIX, the lead's operability call): a failure the pen does not classify may
+      // recur for every author after it (a dirty clone, a git failure), and each would be left `sending` and then held. That author keeps
+      // its ambiguous state; the authors after it are not attempted, and stay unsent for the next run once a person has looked.
+      if (state.authors[n.to].state === "sending") { stopped = { at: n.to, why: state.authors[n.to].interrupted }; break; }
       continue;
     }
     state.authors[n.to] = r?.ok && r.letter_id
@@ -138,7 +150,7 @@ export async function sendNotices({ digest, notices, state, port, spent = null, 
       : { state: "failed", nonce, title: n.title, why: `the pen wrote nothing: ${r?.detail ?? "it answered no letter id"}`, at: now() };
     save(state);
   }
-  return receiptOf(digest, notices, state);
+  return { ...receiptOf(digest, notices, state), ...(stopped ? { stopped } : {}) };
 }
 
 /** What the run answers: each author and their letter id, and every author not sent, with why. PURE. */
@@ -163,18 +175,45 @@ export async function main(argv = process.argv.slice(2), { env = process.env, pe
   try { receipt = JSON.parse(readFileSync(receiptPath, "utf8")); } catch { err(`send-idea-conversion-notices: ${receiptPath} is not JSON`); return 1; }
   const judged = appliedNotices(receipt, { expect });
   if (judged.refused) { err(`send-idea-conversion-notices: refused — ${judged.refused}. Nothing sent.`); return 1; }
-  const read = readState(statePath, { digest: judged.digest, receipt: resolve(receiptPath) });
-  if (read.refused) { err(`send-idea-conversion-notices: refused — ${read.refused}. Nothing sent.`); return 1; }
 
   if (!send) {
+    // the dry run writes nothing, so it takes no ownership: it reads the state as it stands
+    const read = readState(statePath, { digest: judged.digest, receipt: resolve(receiptPath) });
+    if (read.refused) { err(`send-idea-conversion-notices: refused — ${read.refused}. Nothing sent.`); return 1; }
     log(JSON.stringify({ dry_run: true, would: receiptOf(judged.digest, judged.notices, read.state), note: "nothing written, nothing sent: add --send to send" }, null, 1));
     return 0;
   }
-  const road = pen ?? await penRoad(env, argv);
-  if (road.refused) { err(`send-idea-conversion-notices: refused — ${road.refused}. Nothing sent.`); return 1; }
-  const out = await sendNotices({ digest: judged.digest, notices: judged.notices, state: read.state, port: road.port, spent: road.spent, save: (s) => writeState(statePath, s) });
-  log(JSON.stringify(out, null, 1));
-  return out.sent.length === out.notices ? 0 : 3;
+  // ONE SEND RUN AT A TIME PER STATE FILE (POS-1675 FIX, #1510's review): the run owns the state from BEFORE it reads it, and before the pen is
+  // opened, until after its last save. The pen's own guards do not serialize two processes (its in-flight nonce map is one process's; its
+  // daily id and its transaction are per process), and two runs over one state would each send from an old snapshot and overwrite the other's
+  // receipt. A run that finds the state owned refuses, reading nothing and sending nothing. The owner's marker is removed on every way out of
+  // this run; one left behind by a crash is a person's to check and remove, never taken over here.
+  const owned = takeOwnership(statePath);
+  if (owned.refused) { err(`send-idea-conversion-notices: refused — ${owned.refused}. Nothing read, nothing sent.`); return 1; }
+  try {
+    const read = readState(statePath, { digest: judged.digest, receipt: resolve(receiptPath) });
+    if (read.refused) { err(`send-idea-conversion-notices: refused — ${read.refused}. Nothing sent.`); return 1; }
+    const road = pen ?? await penRoad(env, argv);
+    if (road.refused) { err(`send-idea-conversion-notices: refused — ${road.refused}. Nothing sent.`); return 1; }
+    const out = await sendNotices({ digest: judged.digest, notices: judged.notices, state: read.state, port: road.port, spent: road.spent, save: (s) => writeState(statePath, s) });
+    log(JSON.stringify(out, null, 1));
+    return out.sent.length === out.notices ? 0 : 3;
+  } finally { owned.release(); }
+}
+
+/** The state's owner's marker, `<state>.lock`, created only if absent (`wx`): `{ release }`, or `{ refused }` naming the marker and its writer. */
+export function takeOwnership(statePath) {
+  const lock = `${statePath}.lock`;
+  let fd;
+  try { fd = openSync(lock, "wx", 0o600); }
+  catch (e) {
+    if (e?.code !== "EEXIST") return { refused: `the state's owner's marker ${lock} could not be made (${e?.code ?? e?.message})` };
+    let who = "";
+    try { who = readFileSync(lock, "utf8").trim(); } catch { /* unreadable: named by its path alone */ }
+    return { refused: `${lock} exists${who ? ` (${who})` : ""}: another send run owns this state, or one stopped without removing its marker. A person checks that no run is going and removes it; this run never takes it over` };
+  }
+  try { writeSync(fd, `pid ${process.pid}, started ${new Date().toISOString()}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  return { release: () => { try { unlinkSync(lock); } catch { /* already gone: nothing of this run's left */ } } };
 }
 
 /** The pen's road, as the earpiece's deliverer opens it (world2/tools/earpiece-deliver.mjs): the store's index, the paper when flag-on, the clone. */

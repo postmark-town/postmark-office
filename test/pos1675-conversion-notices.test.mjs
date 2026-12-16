@@ -20,8 +20,12 @@
 //   N7  the same crash, flag-on: the re-run finds the letter by its nonce in the town log and records the pen's own id, once
 //   N8  a lost state file: flag-off the pen's one-letter-a-day id holds it (409, held, not counted sent); flag-on the nonce returns the first
 //       letter's receipt (one letter)
-// THE FALSIFIERS: drop the `sending` write before the send and N6 sends a second letter; count a 409 as sent and N8 reds; skip the nonce and
-// N7/N8 flag-on write a second row.
+//   N9  two overlapping runs on one state: the second refuses before its pen is reached; the first completes, one letter per author
+//   N10 a marker a crash left is refused, never taken over; the marker goes on every way out; the dry run owns nothing
+//   N11 the pass stops at its first unclassified error, that author ambiguous and the rest unattempted
+// THE FALSIFIERS: drop the `sending` write before the send and N6 goes red on its HOLD REASON (the same-day 409 still stops a second letter in
+// this fixture) and N7 on its recovery; count a 409 as sent and N8 reds; skip the nonce and N7/N8 flag-on red; drop the ownership and N9 reds;
+// continue past an unclassified error and N11 reds.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -240,4 +244,83 @@ test("N8 · a lost state file: flag-off the pen's one-letter-a-day id HOLDS the 
       assert.equal((await hotLetters(odb, PEN_KEY, { handle: PEN_HANDLE })).length, 1, "one letter");
     });
   } finally { rmSync(c.clone, { recursive: true, force: true }); }
+});
+
+// ── POS-1675 FIX (#1510's review): one run owns the state; the pass stops at its first unclassified error ──
+
+test("N9 · TWO OVERLAPPING RUNS on one state: the second refuses before its pen is reached, and the first completes, one letter per author", async () => {
+  const b = bench();
+  try {
+    const real = await T.penRoadOver({ clone: b.clone });
+    let open, reached = 0;
+    const gate = new Promise((r) => { open = r; });
+    // the first run's pen: held mid-send, after its first author's letter is written and before the step can record it
+    const gated = { ...real, port: async (a) => { const r = await real.port(a); reached++; if (reached === 1) await gate; return r; } };
+    const first = run(argsOf(b, "--send"), { pen: gated });
+    while (reached === 0) await new Promise((r) => setImmediate(r));
+    assert.equal(existsSync(`${b.state}.lock`), true, "the first run owns the state");
+    const second = await run(argsOf(b, "--send"), { pen: NO_PEN });   // NO_PEN throws if it is ever reached
+    assert.equal(second.code, 1);
+    assert.match(second.err, /\.lock exists \(pid \d+, started .*\): another send run owns this state/);
+    assert.match(second.err, /Nothing read, nothing sent/);
+    open();
+    const done = await first;
+    assert.equal(done.code, 0, done.err);
+    assert.deepEqual(done.json.sent.map((s) => s.to), ["limen", "wright"]);
+    assert.equal(outbox(b.clone).length, 2, "one letter per author: the overlap sent nothing");
+    assert.deepEqual(Object.values(stateOf(b).authors).map((a) => a.state), ["sent", "sent"], "and the first run's receipt stands whole");
+    assert.equal(existsSync(`${b.state}.lock`), false, "released after its last save");
+  } finally { rmSync(b.clone, { recursive: true, force: true }); }
+});
+
+test("N10 · a marker a crash left is REFUSED, never taken over; the marker is removed on every way out of a run", async () => {
+  const b = bench();
+  try {
+    writeFileSync(`${b.state}.lock`, "pid 4242, started 2026-12-16T00:00:00.000Z\n");
+    const left = await run(argsOf(b, "--send"), { pen: NO_PEN });
+    assert.equal(left.code, 1);
+    assert.match(left.err, /\(pid 4242, started 2026-12-16T00:00:00\.000Z\): another send run owns this state, or one stopped without removing its marker/);
+    assert.equal(existsSync(b.state), false, "the state was not read or written");
+    assert.equal(readFileSync(`${b.state}.lock`, "utf8"), "pid 4242, started 2026-12-16T00:00:00.000Z\n", "and the marker is not taken over");
+    unlinkSync(`${b.state}.lock`);   // the person's recovery
+    // released on a refusal after ownership (another plan's state), on a pen that cannot open, and on a pen that throws
+    writeFileSync(b.state, JSON.stringify({ digest: "ef".repeat(32), authors: {} }));
+    assert.equal((await run(argsOf(b, "--send"), { pen: NO_PEN })).code, 1);
+    assert.equal(existsSync(`${b.state}.lock`), false, "released after a refusal");
+    unlinkSync(b.state);
+    assert.match((await run(argsOf(b, "--send"), { pen: { refused: "no clone" } })).err, /no clone/);
+    assert.equal(existsSync(`${b.state}.lock`), false, "released when the pen cannot open");
+    const threw = await run(argsOf(b, "--send"), { pen: { port: async () => { throw new Error("the store went away"); }, spent: null } });
+    assert.equal(threw.code, 3);
+    assert.equal(existsSync(`${b.state}.lock`), false, "released after a pen that threw");
+    // and a run that THROWS out from inside its ownership (here its own printout fails, after the sends) still releases it
+    unlinkSync(b.state);
+    await assert.rejects(() => T.main(argsOf(b, "--send"), { pen: { port: async (a) => ({ ok: true, letter_id: `id-${a.to}` }), spent: null },
+      log: () => { throw new Error("stdout went away"); }, err: () => {} }), /stdout went away/);
+    assert.equal(existsSync(`${b.state}.lock`), false, "released when the run throws");
+    // the dry run takes no ownership
+    writeFileSync(`${b.state}.lock`, "pid 1\n");
+    assert.equal((await run(argsOf(b), { pen: NO_PEN })).code, 0, "a dry run reads, and owns nothing");
+    unlinkSync(`${b.state}.lock`);
+  } finally { rmSync(b.clone, { recursive: true, force: true }); }
+});
+
+test("N11 · the pass STOPS at its first unclassified error: that author stays ambiguous, the rest are not attempted; a 4xx and a 409 still go on", async () => {
+  const b = bench();
+  try {
+    const calls = [];
+    const dying = { port: async (a) => { calls.push(a.to); throw new Error("git: index.lock exists"); }, spent: null };
+    const r = await run(argsOf(b, "--send"), { pen: dying });
+    assert.equal(r.code, 3);
+    assert.deepEqual(calls, ["limen"], "one attempt, then the pass stopped");
+    assert.deepEqual(r.json.stopped, { at: "limen", why: "git: index.lock exists" });
+    assert.deepEqual(r.json.interrupted.map((a) => a.to), ["limen"], "its state stays ambiguous");
+    assert.deepEqual(r.json.unsent, ["wright"], "the next author was not attempted");
+    // the next run holds the ambiguous author (no town log) and sends the one the stop left unattempted
+    const real = await T.penRoadOver({ clone: b.clone });
+    const again = await run(argsOf(b, "--send"), { pen: real });
+    assert.deepEqual(again.json.held.map((a) => a.to), ["limen"], "never quietly retried");
+    assert.deepEqual(again.json.sent.map((s) => s.to), ["wright"]);
+    assert.equal(again.json.stopped, undefined);
+  } finally { rmSync(b.clone, { recursive: true, force: true }); }
 });
