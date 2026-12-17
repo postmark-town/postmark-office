@@ -608,7 +608,12 @@ export async function runExec(payload) {
 // "the resident was not charged" is an absence, and an absence needs a witness.
 //
 // Defaults are the real ones, so no caller changes and the office is untouched.
-export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
+// THE ONE FOREIGN DRAFT A STAKE MAY BACK (POS-1632; Darko 2026-12-17 "Yes, as any thing"): a thing made in hand set down by the house
+// that owns it is filed as its MAKER's draft, and on the commons it publishes only with the dropper's stamp behind it, as any thing set
+// down there does. `hand` is the hold door's attestation for exactly that draft (named-making.mjs § handOwnerAttestation): its mark,
+// its maker and the resident who set it down, who is the one this door debits. With it, and only for that mark, the door sees the draft
+// and puts it forward under its maker's house; every other stake on another household's draft is still refused below.
+export async function worldStakeViaOffice(args = {}, key = null, deps = {}, { hand = null } = {}) {
   const {
     exists = markExists,
     ledger = runExec,
@@ -655,6 +660,12 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   // put forward too, told that the crossing will refuse it by name.
   if (!Number.isInteger(n) || n < 0) return bounce(422, "how many stamps?", "pass stamps: a whole number — at least 1 on the commons, or 0 on your own household's ground, where a zero stake still puts the mark forward");
   const by = String(args.mark).slice(0, String(args.mark).indexOf("/"));
+  if (hand != null) {
+    const { isHandOwnerAttestation } = await import("./named-making.mjs");
+    if (!(hand.attested === true && isHandOwnerAttestation(hand, args.mark) && hand.maker === by && hand.actor === who.handle))
+      return bounce(500, "a set-down's attestation reached the stake door for another mark or another resident",
+        "the hold door's attestation backs one draft, staked by the resident who set it down, and nothing else. Nothing was staked.");
+  }
   // § THE GROUND, JUDGED. A judge that cannot answer is "could not tell", never
   // either ground: the crossing still judges, and the answer says so.
   const judgeGround = async () => {
@@ -665,8 +676,9 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     }
   };
 
-  // the door's own gate: the ledger cannot see the world record
-  const ex = await exists(args.mark, key);
+  // the door's own gate: the ledger cannot see the world record. The attested draft is the one the set-down filed a moment ago, under its
+  // maker's house, which this key cannot see; the promotion below finds it there or puts nothing forward.
+  const ex = hand ? { known: true, exists: true } : await exists(args.mark, key);
   if (ex.known && !ex.exists)
     return bounce(404, `no mark "${args.mark}" in the world you can see`,
       "ids are <by>/<slug> as the telling shows them — you can back published marks and your own household's drafts; another household's draft becomes stakeable when Settlement publishes it");
@@ -754,7 +766,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     // `escrow_projection`, through the candle's own reader. See
     // world2-claims.mjs § WHY THE ROW DOES NOT SAY WHAT IT HOLDS.
     putForward = await promote({
-      actor: by, householdName: key?.household, key, slug: args.mark, stamps: n,
+      actor: by, householdName: key?.household, key, slug: args.mark, stamps: n, ...(hand ? { hand } : {}),
       // the exit question again, under the mark's lock in the promotion's own
       // transaction: an exited unit's draft is never put forward (WLD-27 A)
       guard: (await import("./mark-stake-lock.mjs")).stakeGuard(args.mark) });
@@ -1031,11 +1043,13 @@ export const WORLD_STAKE_TOOLS = [
 
 // POS-637 PR-B: a stake that releases a private draft's leave-mark into the record is the
 // leave-mark the creatures perceive (act-watch.mjs § perceived; the draft itself never is).
-export async function callWorldStakeTool(name, args = {}, key = null) { return perceived(() => stakeAct(name, args, key)); }
-async function stakeAct(name, args = {}, key = null) {
+// `opts` is the office's own, never a request's: every door hands this function (name, args, key) only. Its one member, `hand`
+// (POS-1632), is the hold door's attestation for the draft a set-down just filed (world-hold.mjs § stakeTheDrop).
+export async function callWorldStakeTool(name, args = {}, key = null, opts = {}) { return perceived(() => stakeAct(name, args, key, opts)); }
+async function stakeAct(name, args = {}, key = null, opts = {}) {
   if (name === "world_stake" || name === "world_unstake") { const fz = worldFreezeBounce(); if (fz) return fz; }
   switch (name) {
-    case "world_stake": return worldStakeViaOffice(args, key);
+    case "world_stake": return worldStakeViaOffice(args, key, {}, opts?.hand ? { hand: opts.hand } : {});
     case "world_unstake": return worldUnstakeViaOffice(args, key);
     case "world_stake_read": return worldStakeRead(args);
     default: return null;
