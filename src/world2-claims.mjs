@@ -879,8 +879,8 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
     // forward — `promoted: false`, which is a lawful answer on this path.
     const { rows: [draft] } = await c.query(
       `SELECT id, data->'_deferred_act' AS held FROM claims
-        WHERE status = 'draft' AND claimant = $1 AND slug = $2 AND household = ANY($3)`,
-      [actor, slug, keys]);
+        WHERE status = 'draft' AND claimant = $1 AND slug = $2 AND household = ANY($3)${hand ? " AND data->>'owned_by' = $4" : ""}`,
+      hand ? [actor, slug, keys, hand.owner] : [actor, slug, keys]); // the attested draft is the one that records its owner (POS-1632)
     if (!draft) return null;
     // Put forward, it replaces the author's earlier pending claim on this mark
     // (ruling 1): the same rule the filing arm keeps.

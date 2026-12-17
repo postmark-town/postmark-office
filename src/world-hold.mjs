@@ -1479,6 +1479,34 @@ async function ownerNow(thing) {
 }
 
 /**
+ * THE OWNER'S LATER STAKE ON ITS OWN FIRST SET-DOWN, FROM THE DURABLE RECORD (POS-1632; review FIX 2, Rivet's bounded choice). A set-down
+ * stands even when its stake bounces ("a stake that bounces never unwrites the act"), and the answer's `stake_bounce` names the public
+ * stake as the way to back it. For a thing the owner's house set down, that draft is its MAKER's, under the maker's house, which the
+ * owner's key cannot see; so the stake door asks this, only after its own visibility gate found nothing, and only for the mark asked:
+ *   · the thing's LATEST hold act is a `set-down` of that exact draft by this very resident (nothing has moved it since);
+ *   · the RECORDED owner (the hold record's fold) is not its maker, and this resident is of the owner's house by the household record;
+ *   · the maker's household is known (the store's pins), the house the draft was filed under.
+ * Then, and only then, it mints the same attestation the set-down did, for that draft and that resident; the promotion is further bound
+ * to the draft that records that owner (world2-claims § promoteDraftOnStake). Null for anything else. Nothing a request carries is read.
+ */
+export async function setDownStakeAuthority(mark, actor) {
+  const thing = String(mark ?? ""), who = String(actor ?? "");
+  if (!thing.includes("/") || !who) return null;
+  let rows;
+  try { rows = await (await import("./world2-guards.mjs")).storeHoldingRows({ thing }); } catch { return null; }
+  const last = (rows ?? []).filter((r) => String(r.object ?? r.payload?.thing) === thing).at(-1);
+  if (!last || last.action !== "set-down" || String(last.actor) !== who || String(last.payload?.set_down?.draft ?? "") !== thing) return null;
+  const maker = String(last.payload?.made_by ?? thing.split("/")[0]);
+  const recorded = await recordedOwnerOf(thing);
+  if (!recorded.read || recorded.owner === maker) return null;
+  const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
+  if (!sameHousehold(recorded.owner, who, householdOf).same) return null;
+  const household = await (await import("./households.mjs")).pinnedLoginOf(maker).catch(() => null);
+  if (!household) return null;
+  return (await import("./named-making.mjs")).handOwnerAttestation({ draft: thing, maker, household, owner: recorded.owner, actor: who, attested: true });
+}
+
+/**
  * The RECORDED owner (POS-1632): the hold record's ownership fold, and `read: false` when that record cannot answer. Unlike `ownerNow`
  * it never falls back to the maker id, because who may set a thing down on another house's behalf is decided by it.
  */

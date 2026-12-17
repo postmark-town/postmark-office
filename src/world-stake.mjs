@@ -613,7 +613,8 @@ export async function runExec(payload) {
 // down there does. `hand` is the hold door's attestation for exactly that draft (named-making.mjs § handOwnerAttestation): its mark,
 // its maker and the resident who set it down, who is the one this door debits. With it, and only for that mark, the door sees the draft
 // and puts it forward under its maker's house; every other stake on another household's draft is still refused below.
-export async function worldStakeViaOffice(args = {}, key = null, deps = {}, { hand = null } = {}) {
+export async function worldStakeViaOffice(args = {}, key = null, deps = {}, { hand: attested = null } = {}) {
+  let hand = attested;
   const {
     exists = markExists,
     ledger = runExec,
@@ -641,6 +642,9 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}, { ha
     // (world2-claims.mjs § claimGroundClass). Injectable so a falsifier can put
     // each ground in front of the door with no store.
     ground = async (p) => (await import("./world2-claims.mjs")).claimGroundClass(p),
+    // THE EIGHTH (POS-1632, review FIX 2): may this resident back this one draft, which another house holds, because the record shows
+    // they set it down as its owner's house (world-hold.mjs § setDownStakeAuthority)? Asked only where the gate below sees no mark.
+    setDownAuthority = async (mark, actor) => (await import("./world-hold.mjs")).setDownStakeAuthority(mark, actor),
   } = deps;
   const who = actingAs(args.handle, key);
   if (who.bounce) return who.bounce;
@@ -679,7 +683,17 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}, { ha
   // the door's own gate: the ledger cannot see the world record. The attested draft is the one the set-down filed a moment ago, under its
   // maker's house, which this key cannot see; the promotion below finds it there or puts nothing forward.
   const ex = hand ? { known: true, exists: true } : await exists(args.mark, key);
-  if (ex.known && !ex.exists)
+  // THE OWNER'S OWN SET-DOWN, BACKED LATER (POS-1632, review FIX 2): a draft this key cannot see is still this resident's to back when the
+  // durable record proves they set it down as the house that owns it; that proof is the same attestation the set-down carried, for this
+  // mark and this resident only. Anything else is the 404 it always was.
+  if (ex.known && !ex.exists && !hand) {
+    let recovered = null;
+    try { recovered = await setDownAuthority(String(args.mark), who.handle); }
+    catch (e) { console.error(`[world-stake] could not read whether "${args.mark}" is ${who.handle}'s own set-down: ${String(e?.message ?? e)}`); }
+    const { isHandOwnerAttestation } = await import("./named-making.mjs");
+    if (recovered && recovered.attested === true && isHandOwnerAttestation(recovered, args.mark) && recovered.actor === who.handle && recovered.maker === by) hand = recovered;
+  }
+  if (ex.known && !ex.exists && !hand)
     return bounce(404, `no mark "${args.mark}" in the world you can see`,
       "ids are <by>/<slug> as the telling shows them — you can back published marks and your own household's drafts; another household's draft becomes stakeable when Settlement publishes it");
 

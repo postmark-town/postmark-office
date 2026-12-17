@@ -228,41 +228,84 @@ test("OFF THE OWNER'S GROUND: sbx-ren, given a bowl, standing on sbx-will's deck
   assert.deepEqual(await claimsOf(bowl), [], "no draft until accepted");
 });
 
-test("THE DROPPER'S STAMP BACKS EXACTLY THE ATTESTED DRAFT: the stake door puts it forward under the maker's house and debits sbx-ren; any other mark, resident or forged attestation is refused", { skip }, async () => {
+// THE TOWN COPY THE STAKE DOOR TENDS (clone-fresh.mjs § tendingBefore): with TOWN_PUSH=1 a tracked change it has not written refuses every
+// stake with the 503 "needs tending", BEFORE the promotion (world-stake.mjs § the tending check). The door reads TOWN_CLONE once at load,
+// so the copy is made at that path. A real, transient, pre-promotion bounce, from the door's own collaborator: no fault switch.
+const townCopy = () => {
+  const town = process.env.TOWN_CLONE;
+  mkdirSync(town, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main", town]);
+  writeFileSync(join(town, "LEDGER.md"), "the town's own copy\n");
+  execFileSync("git", ["-C", town, "add", "LEDGER.md"]);
+  execFileSync("git", ["-C", town, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "town"]);
+  return {
+    dirty: () => writeFileSync(join(town, "LEDGER.md"), "a change the town copy has not written\n"),
+    clean: () => execFileSync("git", ["-C", town, "checkout", "--", "LEDGER.md"]),
+  };
+};
+
+test("FIX 2 · A BOUNCED COMMONS STAKE IS RECOVERED BY THE ORDINARY PUBLIC CALL: the exact maker's draft is put forward, the dropper pays once, and nobody else's call reaches it", { skip }, async () => {
   await fresh();
   const bowl = await make("a-bowl", LEO);
   await give(bowl, LEO, REN);
-  // the set-down, accepted: the draft is filed; the real stake door's ledger is a town exec this rig has no town for, so the door is
-  // driven again below with its ledger stubbed and everything else real
-  const r = await setDown(bowl, REN, { accept: true });
-  assert.equal(r.did, "set-down", JSON.stringify(r).slice(0, 400));
-  const [draft] = await claimsOf(bowl);
-  assert.equal(draft.claimant, LEO);
-  assert.equal(draft.data.owned_by, REN);
-  const ledgerCalls = [];
-  const deps = { tending: async () => null, held: async () => ({ liquid: 5, staked: 0 }),
-    ledger: async (p) => { ledgerCalls.push(p); return { applied: p.n, requested: p.n, clipped: false, balance_before: 5 }; } };
+  const cup = await make("a-cup", LEO); // the maker's own, set down by him while the copy is dirty: another private draft in lathe's house
+  const town = townCopy();
+  const wasPush = process.env.TOWN_PUSH, wasWait = process.env.TOWN_CLEAN_WAIT_MS;
+  Object.assign(process.env, { TOWN_PUSH: "1", TOWN_CLEAN_WAIT_MS: "0" });
+  try {
+    town.dirty();
+    // THE SET-DOWN STANDS, ITS STAKE BOUNCES before any promotion: the maker's draft stays a private draft in the maker's house
+    const r = await setDown(bowl, REN, { accept: true });
+    assert.equal(r.did, "set-down", JSON.stringify(r).slice(0, 400));
+    assert.ok(r.stake_bounce, `the stake bounced (${JSON.stringify(r).slice(0, 400)})`);
+    assert.match(r.stake_bounce.hint, new RegExp(`world \\{ do: "stake", args: \\{ mark: "${bowl}"`), "and the answer names the public stake as the way back");
+    let [draft] = await claimsOf(bowl);
+    assert.deepEqual([draft.status, draft.claimant, draft.household, draft.data.owned_by], ["draft", LEO, "hh:lathe", REN], "a private draft of the maker's, recording its owner");
+    assert.equal((await setDown(cup, LEO, { accept: true })).did, "set-down");
+    assert.equal((await claimsOf(cup))[0].status, "draft");
+    // the stake door's ledger is a town exec this rig cannot run, so it (and the purse it reads) are stubbed below; everything else is real:
+    // the visibility gate, the durable-record authority, the tending check, the promotion under the maker's house
+    const ledgerCalls = [];
+    const deps = { held: async () => ({ liquid: 5, staked: 0 }),
+      ledger: async (p) => { ledgerCalls.push(p); return { applied: p.n, requested: p.n, clipped: false, balance_before: 5 }; } };
+    const pub = (mark, who) => worldStakeViaOffice({ mark, stamps: 1, handle: who }, keyOf(who), deps);
+    // WHILE THE CAUSE STANDS, the public retry is refused by it, and nothing moves
+    const early = await pub(bowl, REN);
+    assert.equal(early.code, 503, `the copy still needs tending (${JSON.stringify(early).slice(0, 300)})`);
+    assert.equal((await claimsOf(bowl))[0].status, "draft");
+    // NOBODY ELSE'S PUBLIC CALL REACHES IT, and ren's reaches no other mark
+    for (const [mark, who, why] of [[bowl, MOSS, "a stranger"], [bowl, WILL, "another owner's house"], [cup, REN, "the maker's own other draft"]]) {
+      const no = await pub(mark, who);
+      assert.equal(no.code, 404, `${why}: ${JSON.stringify(no).slice(0, 300)}`);
+    }
+    assert.equal(ledgerCalls.length, 0, "none of those debited anyone");
+    // THE CAUSE CLEARS, and the ordinary public call recovers it: no token, no attestation in the request
+    town.clean();
+    const ok = await pub(bowl, REN);
+    assert.ok(!ok?.error, JSON.stringify(ok).slice(0, 400));
+    [draft] = await claimsOf(bowl);
+    assert.deepEqual([draft.status, draft.claimant, draft.household, draft.body, draft.data.owned_by],
+      ["pending", LEO, "hh:lathe", "A a bowl, made by hand.", REN], "the exact draft, put forward: the maker's name, house and words, and its owner");
+    assert.equal(ledgerCalls.length, 1, "the dropper pays once: the bounced stake never reached the ledger, the recovery once");
+    assert.equal(String(ledgerCalls[0].handle), REN, `and it is the dropper's (${JSON.stringify(ledgerCalls[0])})`);
+    assert.equal((await claimsOf(cup))[0].status, "draft", "the maker's other draft is untouched");
+  } finally {
+    if (wasPush == null) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = wasPush;
+    if (wasWait == null) delete process.env.TOWN_CLEAN_WAIT_MS; else process.env.TOWN_CLEAN_WAIT_MS = wasWait;
+  }
+});
+
+test("THE PRIVATE SEAM STAYS PRIVATE: a copied attestation, or one for another mark or another resident, opens nothing at the stake door", { skip }, async () => {
+  await fresh();
+  const bowl = await make("a-bowl", LEO);
+  const deps = { tending: async () => null, held: async () => ({ liquid: 5, staked: 0 }), ledger: async () => { throw new Error("no ledger call is expected"); } };
   const hand = handOwnerAttestation({ draft: bowl, maker: LEO, household: LEO, owner: REN, actor: REN, attested: true });
   assert.equal(isHandOwnerAttestation(hand, bowl), true);
-  // WITHOUT the attestation the draft is another household's, unseen: refused before anything moves
-  const plain = await worldStakeViaOffice({ mark: bowl, stamps: 1, handle: REN }, keyOf(REN), deps);
-  assert.equal(plain.error, "bounce", JSON.stringify(plain).slice(0, 300));
-  assert.equal(ledgerCalls.length, 0, "nothing debited");
-  // a look-alike object is no attestation, and an attestation for another mark or another resident is refused
-  const forged = { ...hand };
-  const viaForged = await worldStakeViaOffice({ mark: bowl, stamps: 1, handle: REN }, keyOf(REN), deps, { hand: forged });
-  assert.equal(viaForged.error, "bounce", "a copied object is not the hold door's frozen, branded attestation");
-  const otherMark = await worldStakeViaOffice({ mark: `${LEO}/a-cup`, stamps: 1, handle: REN }, keyOf(REN), deps, { hand });
-  assert.equal(otherMark.error, "bounce");
-  const otherHand = await worldStakeViaOffice({ mark: bowl, stamps: 1, handle: MOSS }, keyOf(MOSS), deps, { hand });
-  assert.equal(otherHand.error, "bounce", "only the resident who set it down stakes it under the attestation");
-  assert.equal(ledgerCalls.length, 0, "and none of those debited anyone");
-  // WITH it: put forward under the maker's house, the dropper debited
-  const ok = await worldStakeViaOffice({ mark: bowl, stamps: 1, handle: REN }, keyOf(REN), deps, { hand });
-  assert.ok(!ok?.error, JSON.stringify(ok).slice(0, 400));
-  assert.equal((await claimsOf(bowl))[0].status, "pending", "the draft is on the docket");
-  assert.equal(ledgerCalls.length, 1);
-  assert.equal(String(ledgerCalls[0].handle ?? ledgerCalls[0].who ?? ledgerCalls[0].staker ?? ""), REN, `the dropper pays (${JSON.stringify(ledgerCalls[0])})`);
+  assert.equal(isHandOwnerAttestation({ ...hand }, bowl), false, "a copy loses the brand's frozen object");
+  for (const [args, who, h] of [[{ mark: bowl }, REN, { ...hand }], [{ mark: `${LEO}/a-cup` }, REN, hand], [{ mark: bowl }, MOSS, hand]]) {
+    const no = await worldStakeViaOffice({ ...args, stamps: 1, handle: who }, keyOf(who), deps, { hand: h });
+    assert.equal(no.error, "bounce", JSON.stringify(no).slice(0, 300));
+  }
 });
 
 test("THE MAKER'S WORDS STAY THE MAKER'S: sbx-will cannot amend or withdraw the chair's draft; sbx-leo still can", { skip }, async () => {
@@ -294,6 +337,59 @@ test("THE COMPENSATING UNDO IS AS NARROW: the attestation withdraws its own draf
   const forged = await withdrawMarkViaOffice(repo, { mark: CHAIR }, keyOf(WILL), { undoSetDown: true, hand: { ...hand } }).catch((e) => e);
   assert.equal(forged.code, 403, "a copied object is not the attestation");
   assert.equal((await claimsOf(CHAIR)).length, 1, "the draft is untouched by all three");
+});
+
+test("THE COMPENSATION, DRIVEN: the owner's set-down whose act the store refuses withdraws its maker-house draft, leaves no live claim, and the chair stays in will's hands; the record keeps both acts", { skip }, async () => {
+  await fresh();
+  await make("a-chair-for-the-sloop", LEO);
+  await give(CHAIR, LEO, WILL);
+  // the store refuses the set-down act itself, as set-down-holder-put-back.test.mjs's F1 drives the maker's own: the pen's pool, swapped
+  const pen = await import("../src/world2-pen.mjs");
+  const refusing = {
+    connect: async () => {
+      const c = await pool.connect();
+      return new Proxy(c, { get(t, k) {
+        if (k === "query") return (text, params) => {
+          const sql = String(text?.text ?? text), vals = params ?? text?.values ?? [];
+          return /INSERT INTO acts/i.test(sql) && vals.includes("set-down") ? Promise.reject(new Error("the store refused the set-down (test)")) : t.query(text, params);
+        };
+        const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
+      } });
+    },
+    query: (...a) => pool.query(...a),
+  };
+  const { readStrands } = await import("../src/set-down-strands.mjs");
+  const strandsBefore = readStrands().strands.length;
+  pen.__setPoolForTest(refusing);
+  try {
+    await assert.rejects(callHoldTool("world_hold", { thing: CHAIR }, keyOf(WILL), { verb: "drop" }), (e) => String(e?.cause?.message ?? e?.message ?? "").includes("refused the set-down (test)"));
+  } finally { pen.__setPoolForTest(pool); }
+  const claims = await claimsOf(CHAIR);
+  assert.deepEqual(claims.filter((c) => ["draft", "pending"].includes(c.status)), [], `the maker-house draft went back out (${JSON.stringify(claims.map((c) => c.status))})`);
+  const { guardedAttachments } = await import("../src/world2-guards.mjs");
+  const holding = (await guardedAttachments()).filter((a) => String(a.target ?? a.object) === CHAIR).at(-1);
+  assert.equal(String(holding?.entity ?? holding?.holder), WILL, "the chair is still in will's hands");
+  assert.equal(readStrands().strands.length, strandsBefore, "no strand: the undo landed");
+  const acts = await q("SELECT action, actor FROM acts WHERE object = $1 AND class <> 'holding' ORDER BY id", [CHAIR]);
+  assert.deepEqual(acts.map((a) => a.action), ["leave-mark", "withdraw"], "the record keeps the draft's filing and its withdrawal");
+  assert.ok(acts.every((a) => a.actor === LEO), "both in the maker's name, as the draft was");
+  // and the owner can set it down once the store answers again
+  assert.equal((await setDown(CHAIR, WILL)).did, "set-down");
+});
+
+test("THE CAN READ AGREES WITH THE DOOR, through its real provider: will holding the chair he owns is offered drop; a borrower is not", { skip }, async () => {
+  await fresh();
+  await make("a-chair-for-the-sloop", LEO);
+  await give(CHAIR, LEO, WILL);
+  const stool = await make("a-stool", LEO);
+  await owner((c) => c.query(
+    `INSERT INTO acts (at, crossing, actor, action, object, class, payload, effect) VALUES (now(), 300.5, $1, 'take', $2, 'holding', $3, 'a borrow')`,
+    [MOSS, stool, JSON.stringify({ thing: stool, holder: MOSS, previous_holder: LEO, policy: "cascade", made_by: LEO })]));
+  const [{ usableAt }, { canVerbs }] = await Promise.all([import("../src/world-kinds.mjs"), import("../src/usable-verbs.mjs")]);
+  const can = async (actor) => canVerbs(await usableAt({ actor, here: { x: 0, y: 0 } }));
+  assert.ok((await can(WILL)).includes("drop"), "the owner is offered the set-down the door admits");
+  assert.ok(!(await can(MOSS)).includes("drop"), "a borrower is offered none, as the door refuses");
+  assert.equal((await setDown(CHAIR, WILL)).did, "set-down", "and the door does what the read offered");
 });
 
 test("NO PUBLIC ROAD: a leave-mark naming the maker, or carrying owned_by, files nothing in another's name and writes no owner", { skip }, async () => {
