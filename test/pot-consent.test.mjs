@@ -445,6 +445,45 @@ test("A STAYING STAKE ON A ONCE-ONLY POT is told its one close brings it home, a
   assert.match(m.choice.to_change, new RegExp(`lot: "${m.lot}", keep: "back"`));
 });
 
+test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, says or repeat refusal promises a close, a count or a retirement outcome; escrow is unchanged", async () => {
+  // Rivet's ruling on the review of #1535, F1: "The change ruling adds no pot-status condition. Preserve the one-way change,
+  // but on a pot that is not open let no preview, receipt, explanation or repeat-refusal wording promise a close, counting or
+  // retirement outcome. Regress real answers and unchanged escrow, with the open-pot control."
+  const { CHANGE_NOT_OPEN_SAYS, STAKE_CHOICE_SAYS } = await import("../src/household-stamps.mjs");
+  const promises = /next close|count|retir|sends home|comes? home/i;
+  const t = await town();
+  const a = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  const b = await act(t, { from: "ana", pot: "keep", stamps: 1, keep: "stay" }, KEY("ana"));
+  // control: on the open pot, today's wording, the change and its repeat refusal both name the next close
+  const ok = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
+  assert.equal(ok.change.comes_back, "whole, at the next close, where it still counts in full");
+  assert.equal(ok.change.says, STAKE_CHOICE_SAYS);
+  const openAgain = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
+  assert.match(openAgain.defect, /already comes back at the next close/);
+  // the pot's file is set to closed
+  const p = join(t.dir, "WHITE_PAGES", "pot-keep.json");
+  writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
+  git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "-m", "keep closes");
+  const before = { liquid: balance(t, "ana"), open: open(t, "keep", "ana") };
+  const pv = await act(t, { from: "ana", pot: "keep", lot: b.lot, keep: "back", preview: true }, KEY("ana"));
+  const r = await act(t, { from: "ana", pot: "keep", lot: b.lot, keep: "back" }, KEY("ana"));
+  assert.equal(r.error, undefined, `the one-way change still lands: ${JSON.stringify(r)}`);
+  assert.ok(r.commit, "and is really written");
+  assert.match(entriesOf(t).at(-1).canonical, new RegExp(`· pot-keep · pot:keep · lot: ${b.lot} · by: ana · keep: back · `));
+  for (const [where, c] of [["preview", pv.change], ["receipt", r.change]]) {
+    assert.equal(c.comes_back, CHANGE_NOT_OPEN_SAYS, `${where}: ${JSON.stringify(c)}`);
+    assert.equal(c.says, CHANGE_NOT_OPEN_SAYS, `${where}`);
+    for (const k of ["comes_back", "says"]) assert.equal(promises.test(c[k]), false, `${where}.${k} promises nothing: ${c[k]}`);
+    assert.equal(c.moves_now, 0);
+  }
+  assert.deepEqual({ liquid: balance(t, "ana"), open: open(t, "keep", "ana") }, before, "nothing left the pot, nothing reached the balance");
+  // the repeat refusal on the closed pot names no close either
+  const again = await act(t, { from: "ana", pot: "keep", lot: b.lot, keep: "back" }, KEY("ana"));
+  assert.equal(again.code, 409, JSON.stringify(again));
+  assert.equal(promises.test(`${again.defect} ${again.hint}`), false, `the repeat refusal promises nothing: ${again.defect} | ${again.hint}`);
+  assert.match(again.defect, /is already set to come back \(changed once already\)/);
+});
+
 // ── the door's own checks ────────────────────────────────────────────────────
 
 test("an invalid choice is refused by name, at the preview and the act, and writes nothing", async () => {

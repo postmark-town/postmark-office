@@ -56,9 +56,15 @@ const PREDATES = err(503, "town-law-predates-choice",
  */
 export function judgePotKeep({ lots, pots, pot, lot, from, handles }) {
   if (!pot || !lot) return err(422, "incomplete change", 'required: pot and lot — household { do: "stake", args: { from: "…", pot: "…", lot: "…", keep: "back" } }');
-  if (!pots.some((p) => p.id === pot)) {
+  const row = pots.find((p) => p.id === pot);
+  if (!row) {
     return err(404, `no pot "${pot}"`, `the town posts: ${pots.map((p) => p.id).join(", ") || "no pots at all right now"}`);
   }
+  // A pot that is not open has no close this office runs (the monthly close skips it; the town's close refuses it). The
+  // change ruling adds no status condition, so the one-way change still lands there; what changes is the wording: nothing
+  // the door says about such a pot names a close, a count or a retirement outcome (Rivet's ruling on the review of #1535,
+  // F1; CORE-307/b's retire act is unbuilt and CALL CORE-307/c is open).
+  const open = row.data?.status === "open";
   const l = lots.get(`${pot}|${lot}`);
   if (!l) return err(404, `no stake on pot ${pot} is lot "${lot}"`, "a lot is named on the receipt of the stake that made it (`lot`), and only a stake that chose stay or back has one");
   const staker = l.handle;
@@ -73,10 +79,12 @@ export function judgePotKeep({ lots, pots, pot, lot, from, handles }) {
   }
   if (!(l.n > 0)) return err(409, `lot "${lot}" has already come home`, "there is nothing left in the pot to change");
   if (l.keep !== "stay") {
-    return err(409, `lot "${lot}" already comes back at the next close${l.changed ? " (changed once already)" : ""}`,
-      "the one change is stay → back, once; there is no way back to staying, and nothing comes out in part");
+    return err(409, open
+      ? `lot "${lot}" already comes back at the next close${l.changed ? " (changed once already)" : ""}`
+      : `lot "${lot}" is already set to come back${l.changed ? " (changed once already)" : ""}`,
+    "the one change is stay → back, once; there is no way back to staying, and nothing comes out in part");
   }
-  return { pot, lot, handle: staker, stamps: l.n, keep_was: "stay", keep: "back" };
+  return { pot, lot, handle: staker, stamps: l.n, keep_was: "stay", keep: "back", open };
 }
 
 /** The judgment's inputs, built once for the preview and the act: the pinned engine, the ledger's lots, the pots. */
