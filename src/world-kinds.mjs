@@ -30,7 +30,7 @@ import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
-  oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder, potLuck,
+  oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder,
 } from "./kind-holding.mjs";
 
 const bounce = (code, defect, hint, extra = {}) => {
@@ -675,18 +675,19 @@ export async function callKinds(route, args, key, actor, deps) {
         }
         const edge = selectKind(edible, args.kind ?? null, { where: "your hands", verb: "consume" });
         refuseIfStolenNow(deps, () => edge.kind);
-        // POT LUCK WITHIN THE KIND, over the counted ones and the named ones alike (POS-766/f; the take draw's own potLuck)
+        // A KIND EATS A COUNTED ONE, NEVER A NAMED THING BY CHANCE (postmark#5579). A counted mark has no name, so its
+        // kind is the only way to reach it; a named thing has its own, consume { thing }. Before, a kind drew pot luck
+        // over both (POS-766/f), so eating a nameless unit could use up a named thing the resident was keeping, and an
+        // eaten thing never comes back. Now a counted one of the kind is eaten when there is one; when the kind in hand
+        // is only named things, nothing is drawn: the door names them and asks for one by name.
         const ofKind = named.filter((t) => t.class === edge.kind);
-        if (ofKind.length) {
-          const stamp = await deps.stamp(actor);
-          const d = potLuck({ edges: counted.filter((e) => e.kind === edge.kind), things: ofKind, n: 1,
-            seed: drawSeed({ actor, from: actor, crossing: deps.crossing(), at: stamp.at, ordinal: units.length }) });
-          if (d.things?.length) {
-            const thing = d.things[0];
-            const w = await eatNamed(deps, key, actor, attachments, thing, stamp);
-            const after = [...attachments, { entity: String(actor), target: thing, policy: "detach", born_at: new Date().toISOString() }];
-            return { did: "consume", thing, kind: edge.kind, count: 1, draw: `pot luck within ${edge.kind}`, ...w, holds: await shownIn(fold, actor, after, view, deps) };
-          }
+        const countedOfKind = counted.some((e) => e.kind === edge.kind && e.count > 0);
+        if (!countedOfKind && ofKind.length) {
+          const ids = ofKind.map((t) => String(t.thing)).sort();
+          const shown = ids.slice(0, 10).join(", ") + (ids.length > 10 ? `, and ${ids.length - 10} more` : "");
+          throw bounce(409, `eat which ${edge.kind}? the ${ids.length === 1 ? "one" : `${ids.length}`} in your hands ${ids.length === 1 ? "has a name" : "have names"}`,
+            `a kind eats a counted one, never a named thing by chance, and your hands hold no counted ${edge.kind}; you hold ${shown}. Eat one by its name: consume { thing: "${ids[0]}" }. Nothing was changed.`,
+            { things: ids });
         }
         const plan = { action: UNIT_ACTION.consume, object: String(actor), moves: [{ from: String(actor), to: null, kind: edge.kind, n: 1 }], edge: { giver: String(actor), receiver: null } };
         const w = await writeKinds(deps, key, actor, plan, { words: `${actor} consumed 1 ${edge.kind}` });

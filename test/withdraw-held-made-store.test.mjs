@@ -159,7 +159,7 @@ test("refused, writing nothing in any table: another house's key, an eaten thing
 // what a holder holds "stays its contents, by its id ... never loose", and "A holder whose claim the clearing refuses is
 // never stranded either". Its withdrawal is refused while it holds anything (chest-lock.mjs § chestEmptyGuard, above); an
 // eat ends a holding the same way ("The holding ends the way an eaten thing's does"), so it is refused the same way.
-test("POS-997 · eating a made holder that still holds something is refused, writing nothing in any table, by consume { thing } and by consume { kind }'s draw; an empty one is still eaten", { skip }, async () => {
+test("POS-997 · eating a made holder that still holds something is refused, writing nothing in any table, by consume { thing }; consume { kind } never draws a named thing; an empty one is still eaten", { skip }, async () => {
   const who = "sbx-qi", tin = `${who}/tin`, slip = `${who}/tin-slip`, tin2 = `${who}/tin-two`;
   await make(who, "tin", { kind: "pocket-comet", holder: true });
   await make(who, "tin-slip", {}, tin);
@@ -168,8 +168,11 @@ test("POS-997 · eating a made holder that still holds something is refused, wri
   const strandRefused = (e) => e.code === 409 && e.defect === `${tin} still holds 1 whole thing` && /eaten only when it is empty/.test(e.hint ?? "");
   await assert.rejects(callHoldTool("world_hold", { thing: tin, act: "consume" }, keyOf(who)), strandRefused,
     `LAW "never loose ... never stranded": consume { thing } on a holder with something in it is refused`);
-  await assert.rejects(callHoldTool("world_hold", { kind: "pocket-comet", act: "consume" }, keyOf(who)), strandRefused,
-    "and consume { kind }, whose draw lands on the same tin (the only pocket-comet in hand), is refused the same way");
+  // consume { kind } never lands on a named thing by chance (postmark#5579): with the tin the only pocket-comet in hand, it draws
+  // nothing and names the tin, so nothing inside it can be stranded by a kind; the tin is eaten only by its name, as above
+  await assert.rejects(callHoldTool("world_hold", { kind: "pocket-comet", act: "consume" }, keyOf(who)),
+    (e) => e.code === 409 && /eat which pocket-comet\? the one in your hands has a name/.test(e.defect ?? "") && (e.hint ?? "").includes(`consume { thing: "${tin}" }`),
+    "and consume { kind }, with the tin the only pocket-comet in hand, draws nothing: it names the tin");
   assert.deepEqual(await storeImage(), image, "both refusals wrote nothing in any table");
   assert.equal((await worldMarkById(slip)).mark?.held_by, tin, "the slip is still inside the tin, never stranded");
   assert.equal((await worldMarkById(tin)).mark?.held_by, who, "and the tin is still in hand");
