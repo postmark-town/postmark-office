@@ -105,6 +105,8 @@ const choiceFromSays = (from) => from
  * happened and what did not, and nothing about what comes next.
  */
 export const CHANGE_NOT_OPEN_SAYS = "the change is recorded and moves nothing now; this pot is not open, so this answer names no close for the lot, and it does not say what becomes of the pot's stakes";
+/** The same, in the preview's tense: nothing has been recorded yet (Rivet's read of #1535 at 627c0667). */
+export const CHANGE_NOT_OPEN_PREVIEW_SAYS = "the change would be recorded and would move nothing now; this pot is not open, so this answer names no close for the lot, and it does not say what becomes of the pot's stakes";
 
 /** A once-only pot's one close (the town's potTakesOnce; Jetto's queue instruction on POS-1305): every stake comes home there. */
 export const ONCE_COMES_BACK = "whole, at this pot's one close: a once-only pot brings every stake home there, whatever it chose";
@@ -431,11 +433,15 @@ export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep
   const { potKeepInputs, judgePotKeep } = await import("./pot-keep-exec.mjs");
   // On a pot that is not open the answer names no close, no count and no retirement outcome (Rivet's ruling on the review of
   // #1535, F1): neither "the next close" nor STAKE_CHOICE_SAYS, whose rules speak of the next close and of retiring.
-  const change = (j) => ({
-    lot: j.lot, pot: j.pot, staker: j.handle, stamps: j.stamps, was: "stay", now: "back",
-    comes_back: j.open === false ? CHANGE_NOT_OPEN_SAYS : "whole, at the next close, where it still counts in full",
-    moves_now: 0, says: j.open === false ? CHANGE_NOT_OPEN_SAYS : STAKE_CHOICE_SAYS,
-  });
+  // The preview speaks of what would happen and the act of what did (the not-open sentence only; the open pot's words are tenseless).
+  const change = (j, { preview: asPreview = false } = {}) => {
+    const notOpen = asPreview ? CHANGE_NOT_OPEN_PREVIEW_SAYS : CHANGE_NOT_OPEN_SAYS;
+    return {
+      lot: j.lot, pot: j.pot, staker: j.handle, stamps: j.stamps, was: "stay", now: "back",
+      comes_back: j.open === false ? notOpen : "whole, at the next close, where it still counts in full",
+      moves_now: 0, says: j.open === false ? notOpen : STAKE_CHOICE_SAYS,
+    };
+  };
 
   // SAY IT, MOVE NOTHING (POS-83): every check the change runs, from the same
   // judgment and the same inputs, without the flock, the pen or the append.
@@ -450,7 +456,7 @@ export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep
     const judged = judgePotKeep({ lots: inputs.lots, pots: inputs.pots, pot, lot, from, handles: key.handles });
     if (judged.error) return bounce(judged.error.code ?? 500, judged.error.defect, judged.error.hint);
     return {
-      preview: true, did: "stake", change: change(judged),
+      preview: true, did: "stake", change: change(judged, { preview: true }),
       to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }`),
       nothing_written: NOTHING_MOVED,
     };

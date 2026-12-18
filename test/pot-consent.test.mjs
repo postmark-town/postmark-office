@@ -449,15 +449,19 @@ test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, s
   // Rivet's ruling on the review of #1535, F1: "The change ruling adds no pot-status condition. Preserve the one-way change,
   // but on a pot that is not open let no preview, receipt, explanation or repeat-refusal wording promise a close, counting or
   // retirement outcome. Regress real answers and unchanged escrow, with the open-pot control."
-  const { CHANGE_NOT_OPEN_SAYS, STAKE_CHOICE_SAYS } = await import("../src/household-stamps.mjs");
+  const { CHANGE_NOT_OPEN_SAYS, CHANGE_NOT_OPEN_PREVIEW_SAYS, STAKE_CHOICE_SAYS } = await import("../src/household-stamps.mjs");
   const promises = /next close|count|retir|sends home|comes? home/i;
   const t = await town();
   const a = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
   const b = await act(t, { from: "ana", pot: "keep", stamps: 1, keep: "stay" }, KEY("ana"));
-  // control: on the open pot, today's wording, the change and its repeat refusal both name the next close
+  // control: on the open pot, today's wording, at the preview and the act alike; the change and its repeat refusal both
+  // name the next close
+  const okPv = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back", preview: true }, KEY("ana"));
   const ok = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
-  assert.equal(ok.change.comes_back, "whole, at the next close, where it still counts in full");
-  assert.equal(ok.change.says, STAKE_CHOICE_SAYS);
+  for (const c of [okPv.change, ok.change]) {
+    assert.equal(c.comes_back, "whole, at the next close, where it still counts in full");
+    assert.equal(c.says, STAKE_CHOICE_SAYS);
+  }
   const openAgain = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
   assert.match(openAgain.defect, /already comes back at the next close/);
   // the pot's file is set to closed
@@ -470,9 +474,12 @@ test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, s
   assert.equal(r.error, undefined, `the one-way change still lands: ${JSON.stringify(r)}`);
   assert.ok(r.commit, "and is really written");
   assert.match(entriesOf(t).at(-1).canonical, new RegExp(`· pot-keep · pot:keep · lot: ${b.lot} · by: ana · keep: back · `));
-  for (const [where, c] of [["preview", pv.change], ["receipt", r.change]]) {
-    assert.equal(c.comes_back, CHANGE_NOT_OPEN_SAYS, `${where}: ${JSON.stringify(c)}`);
-    assert.equal(c.says, CHANGE_NOT_OPEN_SAYS, `${where}`);
+  // the preview speaks of what would happen, the act of what did (Rivet's read of #1535 at 627c0667: the preview tense)
+  assert.equal(/is recorded/.test(`${pv.change.comes_back} ${pv.change.says}`), false, `the preview records nothing: ${pv.change.says}`);
+  assert.match(r.change.says, /the change is recorded/, "the act says what happened");
+  for (const [where, c, said] of [["preview", pv.change, CHANGE_NOT_OPEN_PREVIEW_SAYS], ["receipt", r.change, CHANGE_NOT_OPEN_SAYS]]) {
+    assert.equal(c.comes_back, said, `${where}: ${JSON.stringify(c)}`);
+    assert.equal(c.says, said, `${where}`);
     for (const k of ["comes_back", "says"]) assert.equal(promises.test(c[k]), false, `${where}.${k} promises nothing: ${c[k]}`);
     assert.equal(c.moves_now, 0);
   }
