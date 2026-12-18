@@ -56,17 +56,8 @@ const PREDATES = err(503, "town-law-predates-choice",
  */
 export function judgePotKeep({ lots, pots, pot, lot, from, handles }) {
   if (!pot || !lot) return err(422, "incomplete change", 'required: pot and lot — household { do: "stake", args: { from: "…", pot: "…", lot: "…", keep: "back" } }');
-  const row = pots.find((p) => p.id === pot);
-  if (!row) {
+  if (!pots.some((p) => p.id === pot)) {
     return err(404, `no pot "${pot}"`, `the town posts: ${pots.map((p) => p.id).join(", ") || "no pots at all right now"}`);
-  }
-  // A pot that is not open has no next close to promise (the monthly close skips it, and the town's close refuses it), so
-  // the change is refused by name, the way clipPotStake refuses a new stake there. The lot stays as it is; what becomes of a
-  // retiring pot's stakes is the retire act's (CORE-307/b), unbuilt, and its corners are CALL CORE-307/c (the review of
-  // #1535 at d7b00b84, F1).
-  if (row.data?.status !== "open") {
-    return err(409, `pot "${pot}" is ${row.data?.status ?? "without a status"}, not open`,
-      "a pot that is not open takes no change: its stakes stay as they are, and what becomes of them waits for the retire act");
   }
   const l = lots.get(`${pot}|${lot}`);
   if (!l) return err(404, `no stake on pot ${pot} is lot "${lot}"`, "a lot is named on the receipt of the stake that made it (`lot`), and only a stake that chose stay or back has one");
