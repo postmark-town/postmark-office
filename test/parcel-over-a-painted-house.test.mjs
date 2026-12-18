@@ -47,6 +47,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const EXEC = join(ROOT, "src", "leave-exec.mjs");
@@ -195,6 +196,7 @@ git("commit", "-qm", "canon: one painted house off every parcel, one ordinary pa
 git("branch", "-q", "draft/claimanthouse");
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_DYNAMIC_DB = join(scratch, "dynamic.db");
 process.env.W2_GUARDS = "";

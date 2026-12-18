@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 import { join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { foldOfSnapshot, canonicalJson } from "../src/world-snapshot.mjs";
@@ -172,6 +173,7 @@ test("a later word revises an earlier one: latest wins, and a welcomed takes not
 test("the town's opposed word reaches the engine as its own `townWords`; an engine older than world#146 is disclosed, never pretended", { skip }, async () => {
   // A stand-in engine at a law sha of its own: it returns whatever the town opposes.
   const repo = tempDir("settlement-engine-");
+  const pinsBefore = process.env.WORLD_PINS_DIR;   // POS-1078: the stand-in engine is pinned for this test only
   try {
     mkdirSync(join(repo, "tools"));
     writeFileSync(join(repo, "tools", "consent.mjs"), 'export const TOWN_WORDS = new Set(["neutral", "opposed"]);\n');
@@ -184,6 +186,7 @@ test("the town's opposed word reaches the engine as its own `townWords`; an engi
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine");
     const stand = git(repo, "rev-parse", "HEAD");
+    pinFixtureWorld(repo);
     await seed({ lawSha: stand });
     const { TOWN_SPEAKER } = await import("../src/town-stance.mjs");
     await speak({ actor: TOWN_SPEAKER, on: "cy/bench", stance: "opposed", as: "town" });
@@ -192,7 +195,10 @@ test("the town's opposed word reaches the engine as its own `townWords`; an engi
     assert.ok(!ids(r).includes("cy/bench"), "the town's opposition took the bench away");
     assert.deepEqual(r.meta.opposed.town, ["cy/bench"]);
     assert.equal(r.meta.opposed_unread, undefined);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    if (pinsBefore === undefined) delete process.env.WORLD_PINS_DIR; else process.env.WORLD_PINS_DIR = pinsBefore;
+  }
 
   // The pinned clone's engine has no TOWN_WORDS: the word is named as not carried.
   await seed();
@@ -459,7 +465,8 @@ test("--verify derives a settlement carrying stance_through: the seal's words, a
   const { s11 } = await seed({ sealWords: [{ actor: "ann", on: "bo/shed", stance: "opposed" }] });
   await serve({ settlement: "S11" });                     // the office keeps S11's World under its digest
   const r = spawnSync(process.execPath, [join(WORLD, "..", "world2", "tools", "world-snapshot.mjs"), "--verify", "--window", "501", "--world-repo", WORLD],
-    { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api") } });
+    // WORLD_PINS_DIR: the World pins in force (POS-1078), handed to the verify as the box hands it the office's own
+    { encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_PG_URL: store.url("office_api"), WORLD_PINS_DIR: process.env.WORLD_PINS_DIR } });
   const out = `${r.stdout}\n${r.stderr}`;
   assert.match(out, /digests: .* hash to what they say/, out);
   assert.match(out, /words: the stance acts up to \d+ — the town opposes 0 mark\(s\), holders 1 word\(s\)/, out);
@@ -468,6 +475,7 @@ test("--verify derives a settlement carrying stance_through: the seal's words, a
 
 test("the town's word at the seal reaches the engine as `townWords`, and the asked settlement serves it", { skip }, async () => {
   const repo = tempDir("settlement-engine-");
+  const pinsBefore = process.env.WORLD_PINS_DIR;   // POS-1078: the stand-in engine is pinned for this test only
   try {
     mkdirSync(join(repo, "tools"));
     writeFileSync(join(repo, "tools", "consent.mjs"), 'export const TOWN_WORDS = new Set(["neutral", "opposed"]);\n');
@@ -480,12 +488,16 @@ test("the town's word at the seal reaches the engine as `townWords`, and the ask
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "stand-in engine");
     const stand = git(repo, "rev-parse", "HEAD");
+    pinFixtureWorld(repo);
     const { TOWN_SPEAKER } = await import("../src/town-stance.mjs");
     await seed({ lawSha: stand, sealWords: [{ actor: TOWN_SPEAKER, on: "cy/bench", stance: "opposed", as: "town" }] });
     const r = await serve({ worldRepo: repo, settlement: "S11" });
     assert.ok(!ids(r).includes("cy/bench"), "the town's opposition at the seal took the bench out of S11");
     assert.deepEqual(r.meta.opposed.town, ["cy/bench"]);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    if (pinsBefore === undefined) delete process.env.WORLD_PINS_DIR; else process.env.WORLD_PINS_DIR = pinsBefore;
+  }
 });
 
 // ── R14 (POS-364 delta review): NO STANCE TAKES A MARK OUT OF GIT BEFORE THE CUTOVER ──
@@ -544,11 +556,11 @@ test("THE SEAL'S DECISION: stancesAtSeal reads the settlement this crossing make
   await seed();
   const { stancesAtSeal } = await import("../src/world-settlement.mjs");
   const at = (cutover) => asOffice((p) => stancesAtSeal(p, { env: cutover ? { TOWN_STANCE_CUTOVER: cutover } : {} }));
-  assert.deepEqual(await at("S12"), { counted: true, cutover: "S12", settlement_inferred: 12, how: "inferred" });
-  assert.deepEqual(await at("S13"), { counted: false, cutover: "S13", settlement_inferred: 12, how: "inferred" });
-  assert.deepEqual(await at(null), { counted: false, cutover: null, settlement_inferred: 12, how: "inferred" });
+  assert.deepEqual(await at("S12"), { counted: true, cutover: "S12", settlement_inferred: 12, how: "inferred", welcomes: true });
+  assert.deepEqual(await at("S13"), { counted: false, cutover: "S13", settlement_inferred: 12, how: "inferred", welcomes: true });
+  assert.deepEqual(await at(null), { counted: false, cutover: null, settlement_inferred: 12, how: "inferred", welcomes: true });
   const named = await asOffice((p) => stancesAtSeal(p, { env: { TOWN_STANCE_CUTOVER: "S11" }, header: { id: 2 } }));
-  assert.deepEqual(named, { counted: true, cutover: "S11", settlement_inferred: 11, how: "row" }, "a snapshot a settlement already names reads its row");
+  assert.deepEqual(named, { counted: true, cutover: "S11", settlement_inferred: 11, how: "row", welcomes: true }, "a snapshot a settlement already names reads its row");
 });
 
 test("A LAGGING INGEST IS DECIDED ONCE: S11 sealed while the store's newest was S9 records S10, not counted; S10's and S11's rows arrive, and every re-fold still answers not counted", { skip }, async () => {
@@ -556,7 +568,7 @@ test("A LAGGING INGEST IS DECIDED ONCE: S11 sealed while the store's newest was 
   const { stancesAtSeal } = await import("../src/world-settlement.mjs");
   const lagging = { query: async (sql) => ({ rows: /snapshot_id/.test(sql) ? [] : [{ n: 9 }] }) };
   const decided = await stancesAtSeal(lagging, { env: { TOWN_STANCE_CUTOVER: "S11" } });
-  assert.deepEqual(decided, { counted: false, cutover: "S11", settlement_inferred: 10, how: "inferred" });
+  assert.deepEqual(decided, { counted: false, cutover: "S11", settlement_inferred: 10, how: "inferred", welcomes: true });
   // Sealed with that record; the rows for S10 and S11 are written later by the tick.
   await seed({ cutover: "S11", s11Stances: decided, sealWords: [{ actor: "ann", on: "bo/shed", stance: "opposed" }] });
   // Every re-fold runs on the box as it is now: the cutover set to S11, and S11 a settlements row.
@@ -708,6 +720,6 @@ test("AT THE SEAL THE ROW IS NOT LOOKED FOR (review of #451, F5): no snapshot id
     if (/snapshot_id/.test(sql)) throw Object.assign(new Error("current transaction is aborted"), { code: "25P02" });
     return { rows: [{ n: 41 }] };
   } };
-  assert.deepEqual(await stancesAtSeal(pen, { env: { TOWN_STANCE_CUTOVER: "S42" } }), { counted: true, cutover: "S42", settlement_inferred: 42, how: "inferred" });
+  assert.deepEqual(await stancesAtSeal(pen, { env: { TOWN_STANCE_CUTOVER: "S42" } }), { counted: true, cutover: "S42", settlement_inferred: 42, how: "inferred", welcomes: true });
   assert.equal(asked.length, 1, "only the newest settlement is read");
 });

@@ -378,25 +378,26 @@ export const CLASS_LAYER_HEADS_SQL = `
  * folds. The store has three readings of "which commit", written by pens on
  * their own timers, and the clearing ingests none of them itself:
  *
- *   world-marks  projection_heads, moved by marks-ingest (:12/:27/:42/:57), the
- *                commit the `marks` rows were blessed at;
+ *   world-marks  projection_heads, moved by the settlement's record of its own
+ *                printout (095 § record_printout, POS-1025; marks-ingest's until
+ *                the printout cutover), the commit the `marks` rows were printed at;
  *   world-law    projection_heads, moved by law-ingest (:04/:19/:34/:49), the
  *                clearing's law pin;
  *   door         the newest settlement whose commit law_projection holds:
  *                src/law-classes.mjs § LAW_AT_BLESSING_SQL, the pin the doors
  *                read classes at, and so the form the door writes new claims in.
  *
- * Both pens read the newest settlement tag's peeled commit (marks-ingest
- * `--ref blessed` → src/world-branches.mjs § blessed; world2-ingest.sh `law` →
+ * All three name the newest settlement's commit (the printout records the commit
+ * its settlement/S<n> tag stands on; world2-ingest.sh `law` →
  * world2-refresh-clone.sh `world-blessed`, then law-ingest's main run moves the
- * pin), so at a settlement all three are one sha and the chain answers.
+ * pin), so once the law has caught up all three are one sha and the chain answers.
  *
  * THEY PART IN BOTH DIRECTIONS, and either way one layer is wrong for some rows:
  *   · the LAW behind (a bless the law timer has not reached, a lossy law refused
  *     whole, POS-619, a held pin, POS-635, a parked unit): the pre-W2 rulebook,
  *     where `thing` extends `mark`, read over W2 rows makes them no ground (B1);
- *   · the MARKS behind (marks-ingest REFUSED on a STOP or a failed statement,
- *     likeliest right after the W2 bless) while the door writes the new form at
+ *   · the MARKS behind (a printout not recorded: its record refused, or a stale
+ *     replay left unprinted, POS-1025) while the door writes the new form at
  *     W2's pin: the old rulebook read at world-marks over new-form claims makes
  *     a ✦0 `kind: thing` on its own parcel commons, refused escrow-absent (B2).
  * So a skew is null: the place answers, which agrees with the chain wherever the
@@ -596,13 +597,20 @@ export function containmentParentOf(mark, marks, root = worldRootOf(marks), rank
  * nearest sovereign ground and therefore the most specific holder", and it is
  * the AUTHORED word (`consentMap`), never resolveConsent's output.
  */
-export function groundVerdict(ground, mark, house) {
+export function groundVerdict(ground, mark, house, welcomed = null) {
   const holder = standingHouseholdOf(ground);
   if (holder == null || house == null) return "market";
   if (holder === house) return "home";
   const map = ground?.consent;
   const word = map != null && typeof map === "object" && !Array.isArray(map) ? map[mark.id] : undefined;
-  return mark.id != null && word === "welcomed" ? "home" : "market";
+  if (mark.id != null && word === "welcomed") return "home";
+  // THE AUTHORED OPPOSED OUTRANKS ANY WELCOME (POS-1316, part D/E): the settlement keeps an authored `opposed` over every welcome it writes
+  // (src/ground-welcome.mjs § withWelcomes), so the store's walk answers the same here, before it asks for a welcome at all.
+  if (mark.id != null && word === "opposed") return "market";
+  // A WELCOME THE GROUND SPOKE OR A TRANSFER LEFT (POS-1316): the authored map is not the only place a ground's welcome lives.
+  // `welcomed(mark, ground)` is src/ground-welcome.mjs's answer for this thing on this nearest sovereign ground; absent, the verdict is
+  // the authored word's alone, as it was.
+  return mark.id != null && welcomed?.(mark, ground) === true ? "home" : "market";
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -758,14 +766,14 @@ const boxesTouch = (a, b) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y
  *    'the tree's paths make no assertion' — so the directory is now historical
  *    filing and is the LAST thing this walk should believe."
  */
-export function markStanding(mark, byId) {
+export function markStanding(mark, byId, welcomed = null) {
   if (!mark) return "market";
   // mark-standing.mjs § markStanding, POS-702: every town mark is the constitution.
   if (townOwned(mark)) return "constitution";
   const house = standingHouseholdOf(mark);
   let m = mark;
   for (let hops = 0; m && hops < 32; hops++) {
-    if (m.kind === "parcel" || m.sovereign || m._sovereign) return groundVerdict(m, mark, house);
+    if (m.kind === "parcel" || m.sovereign || m._sovereign) return groundVerdict(m, mark, house, welcomed);
     // 1.0: `m.parent ?? m._containedBy ?? m._parentMarkId ?? m.placementParent`.
     // `_parentSlug` is 1.0's `parent` resolved out of the `parent` uuid column;
     // `_parent_is_law` is the same authored edge for the 76 rows whose parent is
@@ -836,7 +844,7 @@ export function markStanding(mark, byId) {
  * the set. So an `only` naming a slug that is not among `rows` throws here, where
  * the mistake is, instead of passing quietly through a gate.
  */
-export function computeStanding(rows, { only = null, containment = null, houseOf = null, classes = null } = {}) {
+export function computeStanding(rows, { only = null, containment = null, houseOf = null, classes = null, ownerHouseOf = null, welcomed = null } = {}) {
   const records = rows.map(recordOf);
   // ── ONE HOUSE, WHICHEVER SPELLING ITS ROW WAS STORED UNDER (2026-09-30) ────
   //
@@ -851,6 +859,19 @@ export function computeStanding(rows, { only = null, containment = null, houseOf
   // the string walk it always was, which is what the checkout-side falsifier
   // compares against.
   if (typeof houseOf === "function") for (const r of records) r._cred = houseOf(r._cred) ?? r._cred;
+  // ── A THING OWNED APART FROM ITS MAKER STANDS IN ITS OWNER'S HOUSEHOLD (POS-688 D-O2; POS-1293) ──
+  //
+  // marks-fold.mjs § the preamble: `mk._cred = credHh(ownedBy(mk) ?? mk.household)` — "its ground is judged by whoever has the
+  // say". `marks.owner`/`household` stay the MAKER's (authorship and the amend's authority are the maker's); the recorded
+  // `data.owned_by` is the ground-standing credential and nothing else. `ownerHouseOf` is handle → live house key (materialize.mjs §
+  // recomputeStanding builds it from the current resolver, `solo:<handle>` for a handle no house holds, as the fold's credHh does);
+  // absent, the walk is the maker's, as it always was. The same slug and household as every other row of `rows`: no row is added.
+  if (typeof ownerHouseOf === "function") {
+    for (const [i, row] of rows.entries()) {
+      const owned = row.data?.owned_by;
+      if (typeof owned === "string" && owned.trim()) records[i]._cred = ownerHouseOf(owned.trim()) ?? records[i]._cred;
+    }
+  }
   const byId = new Map();
   for (const r of records) if (!byId.has(r.id)) byId.set(r.id, r);
 
@@ -998,7 +1019,7 @@ export function computeStanding(rows, { only = null, containment = null, houseOf
 
   const out = new Map();
   if (only == null) {
-    for (const mk of records) out.set(mk.slug, markStanding(mk, byId));
+    for (const mk of records) out.set(mk.slug, markStanding(mk, byId, welcomed));
     return out;
   }
   // LAST-WINS, and it is the whole of `only`'s exactness.
@@ -1024,7 +1045,7 @@ export function computeStanding(rows, { only = null, containment = null, houseOf
     // See § `only` — a slug the caller asked about and did not hand in is a
     // caller bug, and the reader downstream cannot tell it from "no verdict".
     if (!mk) throw new Error(`computeStanding: \`only\` names ${slug}, which is not among the ${rows.length} row(s) given`);
-    out.set(slug, markStanding(mk, byId));
+    out.set(slug, markStanding(mk, byId, welcomed));
   }
   return out;
 }

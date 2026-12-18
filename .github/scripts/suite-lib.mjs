@@ -36,6 +36,23 @@ export function listTestFiles(root) {
     .map((n) => `test/${n}`);
 }
 
+/**
+ * THE TOWN LOCK A FILE RUNS ON (POS-1468). The office's pen takes flock on
+ * src/town-lock.mjs § townLockPath(): TOWN_LOCK, or the checkout's own
+ * town.lock when it is unset. A shard runs --jobs files at once in ONE
+ * checkout, so every file that left TOWN_LOCK unset shared that one file, and
+ * a sibling's long hold (dev-rehearsal-local's crossing jobs hold it for 30 to
+ * 42 s at a time) made a write wait out flock -w 30 and come back "the office
+ * pen is busy". So the shard names one lock per file, in `dir` (the shard's own
+ * temp folder), keyed by the file's repo path: two files never share one, and
+ * none is the checkout's. Each still ends in town.lock, as every town lock's
+ * name does (letter-amend.test.mjs reads the held lock's name). The office's own
+ * lock is untouched: this names only what a suite file runs on.
+ */
+export function fileTownLock(dir, file) {
+  return join(dir, `${String(file).replaceAll("\\", "/").replaceAll("/", "__")}.town.lock`);
+}
+
 const median = (xs) => {
   if (!xs.length) return 1;
   const s = [...xs].sort((a, b) => a - b);
@@ -106,13 +123,14 @@ const key = (file, name) => `${file}\u0000${name}`;
 // because a quarantine's deadline is a question for its owner, not for every PR.
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // An owner is a Postmark Linear issue: a team key the Linear handler parses
-// (POS, WLD, CORE, CON) and a number (WLD-200).
-export const OWNER_KEY = /^(?:POS|WLD|CORE|CON)-\d+$/;
+// (POS, WLD, CORE, CON, UI) and a number (WLD-200). UI is the Interfaces team (Facet's), split
+// from CORE on 2026-11-25.
+export const OWNER_KEY = /^(?:POS|WLD|CORE|CON|UI)-\d+$/;
 export function rowShapeProblems(row) {
   const out = [];
   for (const k of ["file", "name", "reason", "owner", "date", "until"])
     if (typeof row[k] !== "string" || !row[k].trim()) out.push(`no ${k}`);
-  if (typeof row.owner === "string" && row.owner.trim() && !OWNER_KEY.test(row.owner)) out.push(`owner "${row.owner}" is not a Linear issue (POS-N, WLD-N, CORE-N or CON-N)`);
+  if (typeof row.owner === "string" && row.owner.trim() && !OWNER_KEY.test(row.owner)) out.push(`owner "${row.owner}" is not a Linear issue (POS-N, WLD-N, CORE-N, CON-N or UI-N)`);
   for (const k of ["date", "until"])
     if (typeof row[k] === "string" && row[k].trim() && !DAY.test(row[k])) out.push(`${k} "${row[k]}" is not YYYY-MM-DD`);
   if (DAY.test(row.date ?? "") && DAY.test(row.until ?? "") && row.until < row.date) out.push(`until ${row.until} is before date ${row.date}`);

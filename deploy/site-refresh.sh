@@ -133,7 +133,7 @@
 #    box-config drift surface at zero.
 #
 # Env (unit): SITE_REFRESH_ROOT, SITE_WEBROOT, SITE_REMOTE, TOWN_REMOTE,
-#             WORLD_REMOTE, POSTMARK_API, SITE_REFRESH_REPORT,
+#             WORLD_REMOTE, WORLD_PACKAGE, POSTMARK_API, SITE_REFRESH_REPORT,
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional).
 # Cwd: irrelevant — every path is absolute.
@@ -256,6 +256,11 @@ WEBROOT="${SITE_WEBROOT:-/var/www/postmark-town-site}"
 SITE_REMOTE="${SITE_REMOTE:-https://github.com/postmark-town/postmark-site.git}"
 TOWN_REMOTE="${TOWN_REMOTE:-https://github.com/postmark-town/postmark.git}"
 WORLD_REMOTE="${WORLD_REMOTE:-https://github.com/postmark-town/postmark-world.git}"
+# Where npm installs the world package from: an npm spec without its #sha. Prod's is GitHub's shorthand, which
+# npm fetches as a codeload tarball, so no git setting redirects it (CORE-165, 2026-11-28). A box whose WORLD_REMOTE
+# is another repo sets this to the same repo (UAT: git+file:///srv/uat-stubs/postmark-world.git), or the pin it
+# resolves there names a commit GitHub doesn't have and the install refuses (CORE-205).
+WORLD_PACKAGE="${WORLD_PACKAGE:-github:postmark-town/postmark-world}"
 # The office's box door, never the public URL (Darko 2026-10-13): through
 # nginx every read of a pass spent the box's own keyless bucket, and a day of
 # refreshes drew 17,531 429s. 127.0.0.1:4390 is the office's second listener,
@@ -336,6 +341,23 @@ quiet_build_log() {
   '
 }
 die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
+
+# THE LIVE LINE (POS-1412; Darko, 2026-12-12, POS-1412/a: "Yes, as a hotfix"). When a publish
+# serves a code tag or a settlement the previous release did not, every fix in between is live,
+# and each town bug those PRs name hears it (deploy/live-line.mjs, with the box's town pen
+# credential; idempotent, so a repeat says nothing twice). The site's code is live at the
+# release tag this build came from; the World's law and data at the settlement tag the World
+# page now serves. Prod's own publishes only: a hand build for dev (SITE_REFRESH_CODE_REF) is
+# not live, and SITE_REFRESH_LIVE_LINE=0 (the selftest's sandbox) says nothing. It never fails
+# the run: the site is already serving, and the line it prints says how to finish by hand.
+live_line() { # repo was-live now-live
+  [ -z "$CODE_BRANCH" ] && [ "${SITE_REFRESH_LIVE_LINE:-1}" = 1 ] || return 0
+  [ -n "$3" ] && [ "$2" != "$3" ] || return 0
+  [ -f "$SELF_DIR/live-line.mjs" ] || { say "live line: $SELF_DIR/live-line.mjs is missing, so $1 $3 is live and unsaid"; return 0; }
+  say "live line: $1 ${2:-<the tag before>} -> $3"
+  timeout 300 node "$SELF_DIR/live-line.mjs" --repo "$1" --to "$3" ${2:+--from "$2"} \
+    || say "live line: it did not finish for $1 $3 (its words are above); the publish stands. To finish it: node $SELF_DIR/live-line.mjs --repo $1 --to $3${2:+ --from $2}"
+}
 
 # EVERY failure writes the board, not just the ones with a `|| die` on them.
 # Without this, an unguarded command failing under `set -e` exits with its own
@@ -506,6 +528,61 @@ crossing_now() {
     2>/dev/null || true
 }
 
+# ── THE EVENTS ARCHIVE (POS-1203, with CORE-174; the Office publisher half) ─────────────────────────────
+# The site's events feed is capped, and this script resets and cleans $SITE at the top of every pass, so src/data/postmark/events.json goes back to the
+# empty COMMITTED file before every fetch. The site (CORE-174) keeps the events it has seen in an archive it reads, merges and writes atomically itself, at
+# POSTMARK_EVENTS_ARCHIVE; this script's part is only WHERE that file lives and that it is there, never wiped:
+#   · it is $ROOT/events-archive.json by default, beside letter-cache.json, OUTSIDE $SITE, $BUILD and $TOWN (a path inside any of them is refused: they are
+#     reset and cleaned), and an explicitly configured POSTMARK_EVENTS_ARCHIVE is respected;
+#   · it is handed to tools/fetch-town.mjs beside POSTMARK_LETTER_CACHE;
+#   · SEEDED, once, only when it does not exist, from the events input a previous pass left in the extract tree, BEFORE this pass's reset takes it. The bytes are
+#     copied as they are (the input's own evidence and provenance stay with it: it is never restamped as newly read) and the source is named in a note beside
+#     the archive. An existing archive is never touched, and an input that is empty or is the committed file is no seed. The extract tree's input is a
+#     retained pre-reset one, not a verified last-PUBLISHED snapshot (a release holds dist-town, not the raw input; the build tree's overlaid copy can be a failed
+#     attempt's), and the note says so. With none to seed from the pass says so and does not call the archive's start lossless. Nothing is rebuilt from rendered HTML.
+# One pass holds $LOCK (fd 9), so the seed has one writer; it lands by a temporary file and a no-clobber rename.
+EVENTS_ARCHIVE="${POSTMARK_EVENTS_ARCHIVE:-$ROOT/events-archive.json}"
+EVENTS_INPUT_REL="src/data/postmark/events.json"
+
+# 0 when $1 is valid JSON holding at least one event (a non-empty array, or an object with a non-empty array in it)
+events_input_usable() {
+  node -e '
+    const v = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const some = (a) => Array.isArray(a) && a.length > 0;
+    process.exit(some(v) || (v && typeof v === "object" && Object.values(v).some(some)) ? 0 : 1);
+  ' "$1" 2>/dev/null
+}
+
+seed_events_archive() {
+  case "$EVENTS_ARCHIVE" in
+    "$SITE"/*|"$BUILD"/*|"$TOWN"/*) die "POSTMARK_EVENTS_ARCHIVE ($EVENTS_ARCHIVE) is inside a tree this script resets; it belongs beside letter-cache.json" ;;
+  esac
+  [ -e "$EVENTS_ARCHIVE" ] && return 0
+  mkdir -p "$(dirname "$EVENTS_ARCHIVE")"
+  local src="" what="" dir f
+  for dir in "$SITE" "$BUILD"; do
+    f="$dir/$EVENTS_INPUT_REL"
+    [ -f "$f" ] || continue
+    # the committed file is no retained input (it is what the reset restores)
+    if git -C "$dir" show "HEAD:$EVENTS_INPUT_REL" 2>/dev/null | cmp -s - "$f"; then continue; fi
+    events_input_usable "$f" || continue
+    src="$f"
+    if [ "$dir" = "$SITE" ]; then what="the extract tree's events input as the previous pass's fetch left it, retained before this pass's reset (not a verified last-published snapshot)"
+    else what="the build tree's overlaid copy of an earlier pass's events input, which can be a failed attempt's (not a verified last-published snapshot)"; fi
+    break
+  done
+  if [ -z "$src" ]; then
+    say "events archive: nothing to seed from (no retained events input in $SITE or $BUILD): the archive starts empty, and events that already left the capped feed are NOT in it — a bootstrap coverage limit, not proof nothing was lost"
+    return 0
+  fi
+  cp "$src" "$EVENTS_ARCHIVE.seed.$$" && mv -n "$EVENTS_ARCHIVE.seed.$$" "$EVENTS_ARCHIVE" || { rm -f "$EVENTS_ARCHIVE.seed.$$"; die "could not seed the events archive at $EVENTS_ARCHIVE"; }
+  rm -f "$EVENTS_ARCHIVE.seed.$$"
+  local sum; sum="$(sha256sum "$EVENTS_ARCHIVE" | cut -d' ' -f1)"
+  printf '{"seeded_at":"%s","source":"%s","source_kind":"retained pre-reset input","source_note":"%s","sha256":"%s","bytes_copied_as_they_were":true}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$src" "$what" "$sum" > "$EVENTS_ARCHIVE.seed-note.json.$$" && mv -f "$EVENTS_ARCHIVE.seed-note.json.$$" "$EVENTS_ARCHIVE.seed-note.json" || true
+  say "events archive: seeded $EVENTS_ARCHIVE from $what"
+}
+
 # ── one build pass ──────────────────────────────────────────────────────────
 build_once() {
   PASSES=$((PASSES + 1))
@@ -518,6 +595,9 @@ build_once() {
   # mid-extract cannot smear two town states into one page.
   git -C "$TOWN" checkout -qf --detach "$TOWN_SHA"
   git -C "$TOWN" clean -qfd
+
+  # THE EVENTS ARCHIVE is seeded BEFORE the first reset of the extract tree below takes the retained events input with it (§ the events archive, above)
+  seed_events_archive
 
   # ── the extract tree: site @ main, exactly what sync-atlas.yml checks out ──
   git -C "$SITE" checkout -qf -B refresh-main "$SITE_MAIN"
@@ -561,8 +641,8 @@ build_once() {
   # keeps this file's floor fields and re-derives world_installed from the BUILD
   # tree, the same answer /build.json's world_sha gives — see "the pin".)
   # The letter cache lives beside the clones, outside the extract tree that is
-  # reset every pass: the next pass reads only the letters that moved.
-  ( cd "$SITE" && POSTMARK_API="$API" POSTMARK_LETTER_CACHE="$ROOT/letter-cache.json" PUBLIC_CHANNEL=release BUILD_CODE_REF="$TAG" node tools/fetch-town.mjs --town "$TOWN" ) \
+  # reset every pass: the next pass reads only the letters that moved. The events archive lives there too (POSTMARK_EVENTS_ARCHIVE).
+  ( cd "$SITE" && POSTMARK_API="$API" POSTMARK_LETTER_CACHE="$ROOT/letter-cache.json" POSTMARK_EVENTS_ARCHIVE="$EVENTS_ARCHIVE" PUBLIC_CHANNEL=release BUILD_CODE_REF="$TAG" node tools/fetch-town.mjs --town "$TOWN" ) \
     || die "fetch-town.mjs tripped"
   say "extract: approved renditions"
   ( cd "$SITE" && node tools/sync-renditions.mjs --town "$TOWN" ) \
@@ -690,11 +770,11 @@ build_once() {
     # install runs, as before) unless that record names exactly `want`. The verify below reads the same files.
     if [ -n "$want" ] && { [ "$want" != "$have" ] || [ "$decision" = "advance" ]; }; then
       if [ "$want" = "$have" ] && [ -f "$SELF_DIR/site-refresh-relock.mjs" ] \
-        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want"; then
+        && node "$SELF_DIR/site-refresh-relock.mjs" --tree "$BUILD" --sha "$want" --spec "$WORLD_PACKAGE"; then
         say "world: node_modules already carries $(echo "$want" | cut -c1-8); re-locked without an install"
       else
         say "world: node_modules carries ${have:-nothing}, this build wants $(echo "$want" | cut -c1-8) — installing"
-        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@github:postmark-town/postmark-world#$want" ) \
+        ( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@$WORLD_PACKAGE#$want" ) \
           || die "the world this build decided on would not install"
       fi
     fi
@@ -860,6 +940,13 @@ build_once() {
   mv -Tf "$tmplink" "$link"
   PUBLISHED="$rel"
   say "published: $link -> $rel ($(du -sh "$rel" | cut -f1))"
+  # What the release this one replaced was serving, from its own stamp (POS-1412), read now,
+  # before the prune below can take that release; said at the end of this pass.
+  local was_code="" was_world=""
+  if [ -n "$prev" ] && [ -f "$prev/build.json" ]; then
+    was_code="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).code_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
+    was_world="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).world_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
+  fi
   # the manifest the NEXT pass carries from: named for the release it describes, beside it, never inside it
   [ -f "$NEW_MANIFEST" ] && mv -f "$NEW_MANIFEST" "$MANIFESTS/$(basename "$rel").json"
 
@@ -880,6 +967,11 @@ build_once() {
     [ -e "$m" ] || continue
     [ -d "$RELEASES/$(basename "$m" .json)" ] || rm -f "$m"
   done
+
+  # THE LIVE LINE, LAST (POS-1412): after the manifest move, the state write and the prune, so a
+  # TERM inside its up-to-2×300 s leaves this pass's state whole; the line itself is idempotent.
+  live_line postmark-town/postmark-site "$was_code" "$TAG"
+  live_line postmark-town/postmark-world "$was_world" "$world_ref"
 }
 
 # ── build, then converge ────────────────────────────────────────────────────

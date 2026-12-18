@@ -18,12 +18,18 @@
 // `sparse`, which the verdict reds. Exits 0 once every file has run, whatever they
 // said: the summary job is the verdict, and it reads every shard. Exits 2 only
 // when the shard itself cannot run.
+//
+// Each file runs on a town lock of its own (POS-1468): TOWN_LOCK is set per file
+// (suite-lib.mjs § fileTownLock, in this shard's temp folder), so the files running
+// at once never wait on each other's hold of the checkout's one town.lock. A file
+// or fixture that names its own TOWN_LOCK still wins inside its process.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync, closeSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FILE_CAP_MS, fileTimeoutOf, listTestFiles, planShards } from "./suite-lib.mjs";
+import { FILE_CAP_MS, fileTimeoutOf, fileTownLock, listTestFiles, planShards } from "./suite-lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -63,6 +69,7 @@ if (!Number.isInteger(jobs) || jobs < 1) die(`--jobs must be a positive integer,
 const mine = planShards(files, timings, of)[shard - 1].files;
 if (!mine.length) die(`shard ${shard} of ${of} was dealt no files (${files.length} in the suite)`);
 for (const d of ["tap", "events", "stderr", "sparse"]) mkdirSync(join(out, d), { recursive: true });
+const LOCKS = mkdtempSync(join(tmpdir(), `office-suite-locks-${shard}-`));
 
 const stem = (f) => basename(f, ".test.mjs");
 const record = { shard, of, jobs, node: process.version, started_at: new Date().toISOString(), files: {} };
@@ -87,7 +94,7 @@ function runOne(file, suffix = "") {
       "--test-reporter=tap", `--test-reporter-destination=${join(out, "tap", `${s}.tap`)}`,
       `--test-reporter=${REPORTER}`, `--test-reporter-destination=${join(out, "events", `${s}.jsonl`)}`,
       file,
-    ], { cwd: ROOT, stdio: ["ignore", "ignore", errFd], env: { ...process.env, POSTMARK_SPARSE_MISSES: missesFile } });
+    ], { cwd: ROOT, stdio: ["ignore", "ignore", errFd], env: { ...process.env, POSTMARK_SPARSE_MISSES: missesFile, TOWN_LOCK: fileTownLock(LOCKS, file) } });
     const kill = setTimeout(() => child.kill("SIGKILL"), Math.max(FILE_CAP_MS, cap.ms + 30_000));
     child.on("exit", (code, signal) => {
       clearTimeout(kill);

@@ -10,9 +10,10 @@
 //        the clone first and pushes what lands; STAMP_LINES=store records the
 //        landed lines in the store (stamp_lines) in the commit's transaction.
 //
-//   On the box, by hand, as the office user, with the office's env:
-//     sudo -u meepo sh -c 'set -a; . /etc/postmark-office.env; cd /srv/postmark-office;
-//       node tools/post-award-plan.mjs --town "$TOWN_CLONE"'
+//   On the box, by hand, as the office user, with the office's env. The env file is
+//   0600 root, so root reads it inside the process (never printed) and the run and
+//   the clone stay meepo's (POS-1497; the road ON_THE_BOX below prints):
+//     sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo node tools/post-award-plan.mjs --town \$TOWN_CLONE"
 //   then, once the plan reads right, the command it printed beneath its digest.
 //   On the box, always this way: linux, as meepo. The --apply holds the town lock
 //   only where /usr/bin/flock exists (linux); off linux there is no lock at all,
@@ -182,9 +183,22 @@ export function planDigest(rows) {
   return `sha256:${createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 16)}`;
 }
 
-/** The digest, and beneath it the exact command that applies this plan and no other. */
+/**
+ * THE ROAD THAT RUNS ON THE BOX (POS-1497). /etc/postmark-office.env is 0600 root, so meepo cannot source it:
+ * root reads it inside the process, where it is never printed, and setpriv hands the run back to meepo, so
+ * the run and the clone stay meepo's. systemd-run is no alternative: the pass refuses INVOCATION_ID (scheduled).
+ * `env HOME=/home/meepo`: setpriv changes the uid and leaves HOME as root's (/root), so anything that reads meepo's
+ * own home (git's global config and ignore file, a credential helper, node's cache) is missing, and an apply could
+ * land in the clone and then fail at the push. Measured by Wright on the box: `git config --global --list` exited
+ * 128 and git warned "unable to access '/root/.config/git/ignore'". The service unit sets HOME itself (User=meepo).
+ * quest-pay-plan.mjs prints its apply through the same road.
+ */
+export const ON_THE_BOX = (command) =>
+  `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo ${command}"`;
+
+/** The digest, and beneath it the exact command that applies this plan and no other, on the road that runs. */
 export const renderApplyHint = (digest, { town, date, keyPath }) =>
-  `digest: ${digest}\napply exactly this plan with:\n  node tools/post-award-plan.mjs --town ${town} --date ${date} --apply --key ${keyPath} --expect ${digest}\n`;
+  `digest: ${digest}\napply exactly this plan with:\n  ${ON_THE_BOX(`node tools/post-award-plan.mjs --town ${town} --date ${date} --apply --key ${keyPath} --expect ${digest}`)}\n`;
 
 /**
  * The plan, read back. PURE. Throws on a plan it cannot account for: the

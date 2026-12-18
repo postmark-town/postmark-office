@@ -85,7 +85,8 @@ const pending = (c, { slug, by, house, x, date, supersedes = null }) => c.query(
 function clear() {
   const r = spawnSync(process.execPath, [JOB, "--window", String(WIN), "--world-repo", WORLD], {
     cwd: ROOT, encoding: "utf8",
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") },
+    // WORLD_PINS_DIR: the World pins in force (POS-1078: the suite's own), handed to the clearing as the box hands it the office's
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"), WORLD_PINS_DIR: process.env.WORLD_PINS_DIR },
   });
   return { code: r.status, out: `${r.stdout}\n${r.stderr}` };
 }

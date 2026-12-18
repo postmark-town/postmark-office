@@ -129,8 +129,10 @@ test("3 · ALWAYS ANONYMOUS: the maps are identical for anonymous, the house's o
     assert.deepEqual(json(other.quests), json(anon.quests));
   }
   // no owner-enriched letter rides the outbox: the rows are the public list's own keys
-  const publicKeys = Object.keys((await legacyOutbox("wright"))[0]);
-  for (const l of owner.outboxes.wright) assert.deepEqual(Object.keys(l), publicKeys);
+  // (POS-1231: an unferried outbox row says written-not-delivered, so rows no longer share one key list: each is compared with the public list's row for the same id)
+  const publicRows = new Map((await legacyOutbox("wright")).map((r) => [r.id, r]));
+  assert.ok(owner.outboxes.wright.length > 0 && owner.outboxes.wright.length === publicRows.size, "the same letters, none added or dropped");
+  for (const l of owner.outboxes.wright) assert.deepEqual(Object.keys(l), Object.keys(publicRows.get(l.id)), `${l.id}: the public list's own keys`);
   // the owner gate is the doorstep's, as before: owner-only blocks ride only a key that holds that resident
   assert.ok("unread" in owner.residents.wright, "the owner's own resident carries the owner-only block");
   assert.ok(!("unread" in anon.residents.wright) && !("unread" in foreign.residents.wright), "an anonymous or foreign caller does not");

@@ -68,8 +68,10 @@ test("the earpiece: who was attending when the host spoke is counted from the la
   assert.deepEqual(standingFirstRsvps([rsvp(E, "bo", 1), rsvp("x/y", "bo", 2), back(E, "bo", 3)]), [{ event: "x/y", handle: "bo", act: 2 }]);
 });
 
-test("the cards: the compact line names withdraw as one of rsvp's fields", () => {
-  assert.ok(HOUSEHOLD_LINES.rsvp.fields.includes("withdraw?"), JSON.stringify(HOUSEHOLD_LINES.rsvp));
+test("the cards: the compact line says take-back, and leaves withdraw? out of the glance's field list (Part 1's budget)", () => {
+  // Until 2026-12-08 this asserted the glance's field list named withdraw?: week 50's Part 1 was 5118 of 5120, and the name alone overran it
+  // (Jetto's call, take-main/2026-w50). The field stays on the act's own card (read: "rsvp"); test/foyer-shrink.test.mjs's golden holds /acts/*/fields/withdraw.
+  assert.deepEqual(HOUSEHOLD_LINES.rsvp.fields, ["event"], JSON.stringify(HOUSEHOLD_LINES.rsvp));
   assert.match(HOUSEHOLD_LINES.rsvp.says, /take it off/);
 });
 

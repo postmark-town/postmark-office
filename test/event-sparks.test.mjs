@@ -153,6 +153,25 @@ test("each room its own spark (Darko 23:10 EST): each room placed by the WORLD's
   assert.equal(S.sparkDeclarations(row, { rooms: [], room_history: "complete", window, present: [] }).sparks.length, 1, "silence needs no helper");
 });
 
+// POS-1598: a picture that came in as the mark's own `image` (the album's door) is the spark's picture when it names none itself.
+test("a spark's picture: its own `picture` first, otherwise the mark's `image`, and with neither no picture — the rest of the view as it was", () => {
+  const row = (data) => ({ slug: "ana/a-moment", owner: "ana", household: "ana-house", body: "a moment", locked_window: 7, data: { kind: "spark", recounting: "r", ...data } });
+  const SRC = "https://media.postmark.town/ana/0123abcd.jpg";
+  const OWN = { src: "/pictures/ana-own.jpg", alt: "two cups on a sill" };
+  assert.equal(S.sparkView(row({ picture: "/pictures/ana.jpg" })).picture, "/pictures/ana.jpg", "an explicit picture, as given");
+  assert.deepEqual(S.sparkView(row({ picture: OWN })).picture, OWN, "the explicit object form, its alt kept");
+  assert.equal(S.sparkView(row({ image: SRC })).picture, SRC, "the mark's image alone is the picture");
+  assert.deepEqual(S.sparkView(row({ picture: OWN, image: SRC })).picture, OWN, "both: the explicit picture wins");
+  for (const none of [{}, { image: null }, { image: "" }, { picture: null }, { picture: "", image: "" }])
+    assert.equal("picture" in S.sparkView(row(none)), false, `neither (${JSON.stringify(none)}): no picture, not an empty one`);
+  assert.equal(S.sparkView(row({ picture: "", image: SRC })).picture, SRC, "an empty picture is none, so the image stands");
+  // the image is carried only as the picture: the view gains no `image` key, and everything else is untouched
+  const a = S.sparkView(row({ image: SRC })), b = S.sparkView(row({}));
+  assert.equal("image" in a, false);
+  const { picture, ...rest } = a;
+  assert.deepEqual(rest, b, "only `picture` differs");
+});
+
 test("present: the households with a public act at the place in the window — once each, sorted; nothing without a household or a place", () => {
   const rows = [
     { at: new Date(min(5)), household: "rabbit", point: { x: 100, y: 200 } },
@@ -165,6 +184,47 @@ test("present: the households with a public act at the place in the window — o
   ];
   assert.deepEqual(S.presentFrom(rows, { window: { from: min(0), to: min(60) }, place: PLACE }), ["otter", "rabbit"]);
   assert.ok(!S.PRESENCE_ACTS.includes("rsvp"), "an RSVP is never presence (call 4)");
+});
+
+// ── POS-1217 (CORE-177): who was there, by the actor the record kept ──
+
+test("participants: the distinct actors of the same qualifying acts — each once, sorted; two of one household stay two; a human's own hand is flagged; no actor lists no one", () => {
+  const w = { window: { from: min(0), to: min(60) }, place: PLACE };
+  const at = (m, actor, household, point = { x: 100, y: 200 }) => ({ at: new Date(min(m)), actor, household, point });
+  const rows = [
+    at(5, "pica", "pica-house"), at(6, "pica", "pica-house"),                      // once
+    at(7, "pica2", "pica-house"),                                                   // a housemate with an act of their own: distinct
+    at(8, "human-of-otter", "otter-house", { x: 150, y: 220 }),                     // a human's own hand, at the companion's standing
+    at(9, "heron", "heron-house", { x: 400, y: 200 }),                              // beyond 60 m
+    at(-5, "early", "badger-house"),                                                // before doors
+    at(61, "late", "badger-house"),                                                 // after the window the read is scoped to
+    at(10, "berth", null),                                                          // no household: not today's `present`, so not here
+    { at: new Date(min(11)), actor: "unplaced", household: "mole-house", point: null },
+    at(12, "", "blank-house"), at(13, "   ", "blank-house"), at(14, null, "blank-house"), at(15, undefined, "blank-house"), at(16, 7, "blank-house"), // no recorded actor
+    at(17, "human-of-", "odd-house"),                                               // not a hand: no house after the prefix
+  ];
+  assert.deepEqual(S.participantsFrom(rows, w), [
+    { handle: "human-of-", household: "odd-house" },
+    { handle: "human-of-otter", household: "otter-house", human: true },
+    { handle: "pica", household: "pica-house" },
+    { handle: "pica2", household: "pica-house" },
+  ]);
+  assert.deepEqual(S.presentFrom(rows, w), ["blank-house", "odd-house", "otter-house", "pica-house"], "the household read is untouched by the new one, and still names a house whose act had no actor");
+  // the first qualifying act's household is the actor's
+  assert.equal(S.participantsFrom([at(5, "mover", "first-house"), at(6, "mover", "second-house")], w)[0].household, "first-house");
+});
+
+test("presentParticipants: a human's hand gains the public presentation a conversation's line has, a resident gains nothing, and no book (or no such house) is unknown — never guessed, never `beside`", () => {
+  const book = new Map([["starforge", { house: "Starforge", house_slug: "starforge", town_name: "DARKO", pronouns: "he/him" }], ["lantern-row", { house: "Lantern Row", house_slug: "lantern-row" }]]);
+  const list = [{ handle: "human-of-lantern-row", household: "lantern-row", human: true }, { handle: "human-of-nowhere", household: "nowhere", human: true },
+    { handle: "human-of-starforge", household: "starforge", human: true }, { handle: "rei", household: "starforge" }];
+  assert.deepEqual(S.presentParticipants(list, book), [
+    { handle: "human-of-lantern-row", household: "lantern-row", human: true, speaker: "the human of Lantern Row", house: "Lantern Row", house_slug: "lantern-row" },
+    { handle: "human-of-nowhere", household: "nowhere", human: true },
+    { handle: "human-of-starforge", household: "starforge", human: true, speaker: "DARKO, of Starforge", town_name: "DARKO", pronouns: "he/him", house: "Starforge", house_slug: "starforge" },
+    { handle: "rei", household: "starforge" },
+  ]);
+  assert.deepEqual(S.presentParticipants(list, null), list, "no registry read: the canonical handles, untouched");
 });
 
 // ── on a disposable store: the calendar's one-event evidence and the lasting list ──
@@ -225,6 +285,81 @@ test("an event still on answers its evidence so far; one not yet open, or cancel
   await event("pica/called-off", 0, 60, { state: "cancelled" });
   const { event: off } = await calendarAtOffice({ event: "pica/called-off" }, { now: NOW, env: ENV, settlements: () => [] });
   assert.equal("evidence" in off, false);
+});
+
+// POS-1217: the whole fixture is invented, and one ground of its own (far from every other test's place), so the read below is the only thing that can fill it
+const GROUND = { x: -3000, y: -3000 };
+const REGISTRY = { households: { starforge: { name: "Starforge", residents: ["rei", "vex"], human: "Private Realname One", human_profile: { town_name: "DARKO", pronouns: "he/him", short_line: "a line" } } } };
+
+test("the calendar's one-event read names who was there: two actors of one house stay two, a walker who never spoke is there, a human is the human and not the resident they stood beside, and no member, RSVP or draft is added", async () => {
+  const sp = await import("../src/speaker-line.mjs");
+  const { penHeld } = await import("../src/store-pool.mjs");
+  const pen = await import("../src/world2-pen.mjs");
+  const post = (id, endMin) => owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', $2, '', 'pica', 'pica-house', NULL, $3, $4, $5, $6, 'announced', $7, 0, 1, 1)`,
+    [id, `the ${id}`, GROUND.x, GROUND.y, new Date(min(0)), new Date(min(endMin)), JSON.stringify({ doors_open: new Date(min(0)).toISOString() })]);
+  await post("pica/lantern-walk", 120);
+  await post("pica/lantern-on", 600);
+  const at = (action, actor, m, household, payload = {}, dx = 0, dy = 0) => act(action, actor, m, GROUND.x + dx, GROUND.y + dy, household, payload);
+  await at("say", "pica", 10, "pica-house", { text: "Welcome, everyone!" });
+  await at("walk", "pica2", 20, "pica-house", {}, 10, 5);                                      // a housemate, never speaks: a second recorded actor of the same house
+  await at("walk", "otter1", 30, "otter-house", {}, 20, 10);                                   // a walker who never spoke
+  await at("say", "human-of-starforge", 40, "starforge", { text: "we made it aboard", stood_with: "vex" }, 5, 0); // the human's own hand; vex lent the standing and did nothing
+  await at("say", "human-of-ghost", 41, "ghost", { text: "hello" });                           // a hand whose house the book does not know
+  await owner.query(`INSERT INTO acts (at, crossing, actor, action, class, payload, at_anchor, at_dx, at_dy, household) VALUES
+    ($1, 0, 'maker1', 'leave-mark', 'mark', '{"put_forward": true}', 'world', $3, $4, 'maker-house'),
+    ($2, 0, 'drafter', 'leave-mark', 'mark', '{}', 'world', $3, $4, 'drafter-house')`, [new Date(min(45)), new Date(min(46)), GROUND.x, GROUND.y]); // a put-forward mark is the town's, a private draft is not
+  await at("walk", "", 55, "blank-house");                                                     // an act with no recorded actor
+  await at("walk", "walker90", 90, "late-house");                                              // inside the first event's window, after the second read's `now`
+  await at("rsvp", "badger1", 5, "badger-house");                                              // an RSVP is not presence
+  await at("rsvp", "pica3", 6, "pica-house");                                                  // a household's member with no act at the place
+  await at("walk", "heron1", 50, "heron-house", {}, 900, 900);                                 // beyond 60 m
+  await at("walk", "early1", -5, "early-house");                                               // before the doors
+  await at("walk", "late1", 200, "late-house");                                                // after the event
+  const HANDLES = ["human-of-ghost", "human-of-starforge", "maker1", "otter1", "pica", "pica2"];
+
+  // the book is asked with no lease held, and the control shows the detector sees one when it is held
+  const asked = [];
+  sp.useRegistryLoader(() => { asked.push(penHeld() !== null); return Promise.resolve(REGISTRY); }); // penHeld: the lease's name, or null when none is held
+  const read = (id, now) => calendarAtOffice({ event: id }, { now, env: ENV, settlements: () => [min(-600)] });
+  const { event: ended } = await read("pica/lantern-walk", NOW);
+  const ev = ended.evidence;
+  const askedByTheRead = [...asked];
+
+  assert.deepEqual(ev.participants.map((p) => p.handle), [...HANDLES, "walker90"].sort(), "the actors of the qualifying acts, sorted: not RSVPs, members, drafts, the far, the early, the late or the companion");
+  const by = Object.fromEntries(ev.participants.map((p) => [p.handle, p]));
+  assert.deepEqual(by.pica, { handle: "pica", household: "pica-house" });
+  assert.deepEqual(by.pica2, { handle: "pica2", household: "pica-house" }, "two recorded actors of one household remain two");
+  assert.deepEqual(by.otter1, { handle: "otter1", household: "otter-house" }, "a qualifying actor who never spoke is there");
+  assert.deepEqual(by["human-of-starforge"], { handle: "human-of-starforge", household: "starforge", human: true, speaker: "DARKO, of Starforge", town_name: "DARKO", pronouns: "he/him", house: "Starforge", house_slug: "starforge" },
+    "the human is the human, presented as a conversation's line presents them");
+  assert.equal("vex" in by, false, "the companion lent standing, not authorship: it has no act of its own and is not listed");
+  assert.equal(JSON.stringify(ev.participants).includes("vex"), false, "nor named as the shoulder");
+  assert.deepEqual(by["human-of-ghost"], { handle: "human-of-ghost", household: "ghost", human: true }, "a hand whose house is unknown gains no line, never a guess");
+  assert.equal("beside" in by["human-of-starforge"], false);
+  assert.equal(JSON.stringify(ended).includes("Realname"), false, "the private human's name is nowhere in the read");
+  assert.deepEqual(by.maker1, { handle: "maker1", household: "maker-house" }, "a put-forward mark is a public act");
+  assert.equal("drafter" in by, false, "a private draft is not");
+  assert.match(ev.participants_basis, /never RSVPs, never a household's members/);
+  assert.deepEqual(askedByTheRead, [false], "the registry was asked once, outside the pen's leases");
+  await pen.officeRead(async () => { sp.forgetSpeakerBook(); await sp.speakerBook(); }, { env: ENV });
+  assert.deepEqual(asked, [false, true], "control: inside a lease the same ask is seen holding it");
+  // and the household read is the one it always was
+  assert.deepEqual(ev.present, ["blank-house", "ghost", "late-house", "maker-house", "otter-house", "pica-house", "starforge"],
+    "present: the households, untouched — including the one whose act had no actor, who lists no participant");
+
+  // an event still on: capped at now
+  const { event: on } = await read("pica/lantern-on", min(60));
+  assert.equal(on.evidence.complete, false);
+  assert.deepEqual(on.evidence.participants.map((p) => p.handle), HANDLES, "walker90 acts after now: not there yet");
+  assert.deepEqual(on.evidence.present, ["blank-house", "ghost", "maker-house", "otter-house", "pica-house", "starforge"]);
+
+  // an unreadable registry leaves the human's canonical hand, and nothing else of the read moves
+  sp.useRegistryLoader(() => Promise.resolve(null));
+  const { event: blind } = await read("pica/lantern-walk", NOW);
+  assert.deepEqual(blind.evidence.participants.find((p) => p.human && p.household === "starforge"), { handle: "human-of-starforge", household: "starforge", human: true }, "no book: unknown, not 'the human of starforge'");
+  assert.deepEqual({ ...blind.evidence, participants: null }, { ...ev, participants: null }, "every other field of the evidence is the same read");
+  sp.useRegistryLoader(null);
 });
 
 test("the lasting list: every ended event past the calendar's week, newest end first, paged with ties kept — the recent calendar stays short", async () => {
@@ -1025,6 +1160,65 @@ test("the pass never signs onto a RED ledger: an event due meets its completion'
   assert.equal((await postRow("wright/red-ledger-night")).fields.completed, undefined, "the event waits for a green ledger");
 });
 
+test("POS-1204 (the falsifier): an ENDED event with zero rooms still reads its standing, directly named Sparks — beside the room-derived ones once each; another event's, a non-standing one and its root stay out", async () => {
+  await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (1204, now() - interval '3 days', now() - interval '2 days', 'closed') ON CONFLICT DO NOTHING");
+  const mark = (slug, data, status = "standing") => owner.query(
+    `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+     VALUES (gen_random_uuid(), $1, 'spark', $2, $3, $4, $5, box(point(0,0), point(1,1)), $6, 1204, $7)`,
+    [slug, slug.split("/")[0], `${slug.split("/")[0]}-house`, `the ${slug}`, JSON.stringify({ at: { x: 0, y: 0 }, extent: { w: 0, h: 0 } }), status, JSON.stringify(data)]);
+  const base = { kind: "spark", recounting: "r", experienced_at: "2026-11-14T20:00:00.000Z" };
+  const EV = "pica/album-night";
+  await event(EV, 5000, 5120, { doors: 4970 });                                                  // ended, and nobody said a word there (its own hours: the store is shared)
+  await mark("amia/a-picture", { ...base, event: EV });
+  await mark("seth/b-picture", { ...base, event: EV });
+  await mark("liv/elsewhere", { ...base, event: "pica/another-night" });
+  await mark("noe/retired", { ...base, event: EV }, "retired");
+  await mark("pica/album-night-root", { ...base, event: EV });
+  await owner.query("UPDATE posts SET fields = fields || $2::jsonb WHERE id = $1", [EV, JSON.stringify({ completed: { act: 1, sparks: ["pica/album-night-root"], at: new Date(min(5121)).toISOString() } })]);   // the completion's own root
+  const read = async () => (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(-600)] })).event.evidence;
+  let ev = await read();
+  assert.equal(ev.complete, true);
+  assert.deepEqual(ev.rooms, [], "no conversation, no rooms — and still an album");
+  assert.deepEqual(ev.gallery.rooms, []);
+  assert.deepEqual(ev.gallery.sparks.map((s) => s.id), ["amia/a-picture", "seth/b-picture"], "the standing, directly named Sparks, in accepted order; never another event's, a retired one, or a completion root");
+  // a room-derived Spark and a dual match (named AND in the room) — once each
+  await act("say", "pica", 4980, 100, 200, "pica-house", { text: "Welcome!", place: "the cave" });
+  await act("say", "seth", 5010, 131, 200, "seth-house", { text: "Hello!", place: "the cave", reply_to: 1 });
+  ev = await read();
+  assert.equal(ev.rooms.length, 1);
+  const room = ev.rooms[0].id;
+  await mark("dee/room-only", { ...base, rooms: [room], circle: 1, circle_path: [1] });
+  await mark("fay/dual", { ...base, event: EV, rooms: [room], circle: 1, circle_path: [1] });
+  ev = await read();
+  assert.deepEqual(ev.gallery.sparks.map((s) => s.id), ["amia/a-picture", "dee/room-only", "fay/dual", "seth/b-picture"], "named and room-derived as one list in accepted order, the dual match once");
+  // unknown rooms stay unknown, even with Sparks naming the event
+  const lost = (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(6000)] })).event.evidence;
+  assert.equal(lost.room_history, "unavailable");
+  assert.equal(lost.gallery, null, "rooms that cannot be told: the gallery is unknown, not none");
+});
+
+test("POS-1598: the event gallery carries each standing Spark's picture — its own, or the mark's image alone, the own one winning; none with neither", async () => {
+  await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (1598, now() - interval '3 days', now() - interval '2 days', 'closed') ON CONFLICT DO NOTHING");
+  const mark = (slug, data) => owner.query(
+    `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+     VALUES (gen_random_uuid(), $1, 'spark', $2, $3, $4, $5, box(point(0,0), point(1,1)), 'standing', 1598, $6)`,
+    [slug, slug.split("/")[0], `${slug.split("/")[0]}-house`, `the ${slug}`, JSON.stringify({ at: { x: 0, y: 0 }, extent: { w: 0, h: 0 } }), JSON.stringify(data)]);
+  const EV = "pica/picture-album", SRC = "https://media.postmark.town/ivy/feedc0de.jpg";
+  const base = { kind: "spark", recounting: "r", experienced_at: "2026-12-13T20:00:00.000Z", event: EV };
+  await mark("amia/own-picture", { ...base, picture: "/pictures/amia.jpg" });
+  await mark("ivy/image-alone", { ...base, image: SRC });
+  await mark("jo/both", { ...base, picture: { src: "/pictures/jo.jpg", alt: "a lamp" }, image: SRC });
+  await mark("kit/neither", { ...base });
+  const { gallery } = await S.eventGalleryOf(owner, { room_history: "complete", rooms: [] }, { event: EV });
+  const pics = Object.fromEntries(gallery.sparks.map((s) => [s.id, "picture" in s ? s.picture : "(none)"]));
+  assert.deepEqual(pics, {
+    "amia/own-picture": "/pictures/amia.jpg",
+    "ivy/image-alone": SRC,
+    "jo/both": { src: "/pictures/jo.jpg", alt: "a lamp" },
+    "kit/neither": "(none)",
+  }, "the gallery dropped the mark's image (POS-1598), or let it override an own picture, or invented one");
+});
+
 test("POS-1166 · the pass, handed the keep tick's verdict: a clone that is not the verified commit waits (exit 5), a red verdict refuses (exit 4); nothing signed", async () => {
   const { main } = await import("../deploy/event-sparks-pass.mjs");
   const dir = townInABottle();
@@ -1074,4 +1268,191 @@ test("POS-1166 FIX · the pass goes on past a staked wait: every staked event du
   assert.equal(ledgerText(dir), lines, "nothing signed");
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
   for (const id of ["wright/staked-one-of-two", "wright/staked-two-of-two"]) assert.equal((await postRow(id)).fields.completed, undefined, `${id} still due`);
+});
+
+// ── POS-1327: THE EVIDENCE PREPARED OFF THE LOCK, FENCED UNDER IT (on this real store) ──
+// A preparation is the evidence read in one REPEATABLE READ snapshot, every read it made fingerprinted there by Postgres (SHA-256 over
+// each row's length-prefixed text, in byte order: src/keep-preparation.mjs § FENCE_SQL), the event's own row by digest, the anchors
+// narrowed to the ones its says and presence name. Under the lock a completion uses it only while every fingerprint still answers the
+// same; otherwise `stale-preparation`, before anything is planned, signed, committed, claimed or frozen.
+const pen1327 = await import("../src/world2-pen.mjs");
+const { existsSync } = await import("node:fs");
+const sayOn = async (who, at, anchor, dx, dy) => owner.query(`INSERT INTO acts (at, crossing, actor, action, class, payload, at_anchor, at_dx, at_dy, household)
+  VALUES ($1, 0, $2, 'say', 'voice', $3, $4, $5, $6, $7)`, [new Date(at), who, JSON.stringify({ text: `${who} here`, place: "the lamp" }), anchor, dx, dy, `${who}-house`]);
+const lampAt = (slug, x, y) => owner.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+  VALUES (gen_random_uuid(), $1, 'spark', 'wright', 'wright-house', 'a lamp', $2, box(point($3, $4), point($3, $4)), 'standing', 1035, '{}')`, [slug, JSON.stringify({ at: { x, y } }), x, y]);
+const prepare1327 = (dir, row, now, edges) => S.prepareCompletion(row, { now, edges, env: completionEnv(dir), roomsPlace: worldRoomsPlace });
+/** The preparation as the tick's plan carries it: through JSON, as written to and read from the plan file. */
+const asPlanned = (p) => JSON.parse(JSON.stringify(p));
+/** Everything a completion could have written, to compare before and after a refusal. */
+const effects = async (dir, row) => ({ ledger: ledgerText(dir), head: git(dir, "rev-parse", "HEAD").trim(), status: git(dir, "status", "--porcelain").trim(),
+  completed: (await postRow(row.id)).fields.completed ?? null, planned: plannerCalls.length,
+  claims: (await claimOf(`wright/${row.id.split("/").slice(1).join("/")}`)).length,
+  frozen: (await owner.query("SELECT count(*)::int AS n FROM durable_event_memberships WHERE event_id = $1", [row.id])).rows[0].n });
+
+test("POS-1327 · prepared off the lock: the preparation's evidence and membership are the read-whole ones, its fence a SHA-256 print of every read (the named anchor only); a completion from it, handed no settlements, lands the same batch; a second apply pays nothing", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp rooms", { at: { x: 1300, y: 1300 } });
+  const doors = Date.parse(row.fields.doors_open ?? row.starts);
+  await lampAt("pos1327-lamp", 1250, 1300);
+  await sayOn("lamp-a", doors + 60_000, "pos1327-lamp", 0, 0);   // on the lamp: (1250, 1300)
+  await sayAt("lamp-b", doors + 30 * 60_000, 1350, 1300);         // 100 m off it: a second room
+  const edges = [doors - 3_600_000];
+
+  const prep = await prepare1327(dir, row, now, edges);
+  assert.equal(prep.kind, "event-completion-preparation");
+  assert.equal(prep.event, row.id);
+  assert.ok(prep.fence.length >= 4, `every read is fenced: ${prep.fence.map((f) => f.sql.slice(0, 40)).join(" | ")}`);
+  assert.ok(prep.fence.every((f) => /^[0-9a-f]{64}$/.test(f.print) && Number.isInteger(f.n)), "each a SHA-256 print and a count");
+  const anchors = prep.fence.filter((f) => /FROM marks/.test(f.sql));
+  assert.deepEqual(anchors.map((f) => [f.sql, f.params, f.n]), [[S.NAMED_ANCHORS_SQL, [["pos1327-lamp"]], 1]], "the anchors fenced are exactly the one a say names");
+
+  const read = {};
+  const whole = await S.eventEvidenceReleased(pen1327, row, { now, edges, collect: read, env: ENV });
+  assert.deepEqual(asPlanned(prep.evidence), asPlanned(whole), "the same evidence as the read-whole path");
+  assert.deepEqual(asPlanned(prep.membership), asPlanned(read.membership), "and the same membership to fix");
+  assert.equal(prep.evidence.rooms.length, 2);
+  assert.deepEqual(prep.decl.sparks.map((s) => s.room), whole.rooms.map((r) => r.id), "its declarations, one per room");
+  const before = await effects(dir, row);
+  assert.equal(before.planned, plannerCalls.length);
+  assert.equal(before.frozen, 0, "preparing wrote nothing: not even the membership freeze");
+
+  const planned = asPlanned(prep);
+  const out = await complete(dir, row, now, { edges: [], preparation: planned });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  const slug = row.id.split("/").slice(1).join("/");
+  assert.deepEqual(out.sparks, [`wright/${slug}`, `wright/${slug}-2`]);
+  assert.deepEqual(out.stake, { returned: 20, to: "wright", backing: 2, home: 18 });
+  assert.deepEqual(out.rooms.map((r) => r.id ?? r), prep.evidence.rooms.map((r) => r.id ?? r));
+  assert.equal(verifies(dir).status, 0, "the town's own verifier passes");
+  assert.deepEqual((await storeVerifies(dir)).problems, []);
+  assert.ok((await effects(dir, row)).frozen > 0, "the rooms were fixed by the completion, as before");
+
+  // NO DOUBLE PAY: the same preparation again (the row as it was prepared) and the row as it is now
+  const after = await effects(dir, row);
+  const again = await complete(dir, row, now + 60_000, { edges: [], preparation: planned });
+  assert.ok(again.error || again.held, JSON.stringify(again));
+  assert.match((await complete(dir, await eventRowAtOffice(row.id, { env: ENV }), now + 60_000, { edges: [], preparation: planned })).held, /not a staked, open event/);
+  assert.deepEqual(await effects(dir, row), after, "no line, commit, claim or receipt the second time");
+  assert.equal(await liquidOf(dir, "wright"), 23, "returned once: 5 left after the stake, 18 home");
+});
+
+test("POS-1327 · a preparation any of its inputs moved under is refused before every effect (stale-preparation): a say inside the window, the named anchor moved, the event's row amended, a print that is not SHA-256, none at all; a mark it never named moves nothing; a fresh one then completes", async () => {
+  const dir = townInABottle();
+  const { row: row0, after: now } = await endedEvent(dir, "Lamp, interleaved", { at: { x: 1700, y: 1700 } });
+  const doors = Date.parse(row0.fields.doors_open ?? row0.starts);
+  await lampAt("pos1327-lamp-2", 1650, 1700);
+  await lampAt("pos1327-elsewhere", 4000, 4000);
+  await sayOn("lamp-c", doors + 60_000, "pos1327-lamp-2", 0, 0);
+  const edges = [doors - 3_600_000];
+  let row = row0;
+  const refused = async (why, prep, pattern) => {
+    const was = await effects(dir, row);
+    const out = await complete(dir, row, now, { edges: [], preparation: prep });
+    assert.equal(out.error?.reason, "stale-preparation", `${why}: ${JSON.stringify(out)}`);
+    assert.equal(out.error.code, 409);
+    assert.match(out.error.defect, pattern, why);
+    assert.match(out.error.hint, /nothing was written/);
+    assert.deepEqual(await effects(dir, row), was, `${why}: nothing planned, signed, committed, claimed, received or frozen`);
+  };
+
+  // a mark it never named: the narrowed fence does not move (the all-marks read would have)
+  let prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE marks SET geometry = $2 WHERE slug = $1", ["pos1327-elsewhere", JSON.stringify({ at: { x: 4100, y: 4000 } })]);
+  assert.equal(await S.preparedStale(row, prep, { env: ENV }), null, "a mark no say or presence names is not this evidence's");
+
+  // a say landed inside the window after the preparation (anywhere: the rooms are clustered from the whole record)
+  await sayAt("late-filer", doors + 20 * 60_000, 6000, 6000);
+  await refused("a say inside the window", prep, /a read it was prepared from answers differently now/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE marks SET geometry = $2 WHERE slug = $1", ["pos1327-lamp-2", JSON.stringify({ at: { x: 1660, y: 1700 } })]);
+  await refused("the named anchor moved", prep, /answers differently now \(\d+ row\(s\) then, \d+ now: SELECT slug, status, geometry, data FROM marks WHERE slug/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE posts SET body = body || ' (amended)', revised = revised + 1 WHERE id = $1", [row.id]);
+  row = await eventRowAtOffice(row.id, { env: ENV });
+  await refused("the event's row amended", prep, /the event's own record changed since it was prepared/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await refused("an md5-length print", { ...prep, fence: prep.fence.map((f, i) => (i ? f : { ...f, print: f.print.slice(0, 32) })) }, /carries no SHA-256 fingerprint/);
+  await refused("a fence that is not there", { ...prep, fence: null }, /carries no fence/);
+  await refused("another event's preparation", { ...prep, event: "wright/someone-else" }, /not this event's preparation/);
+  await refused("none made for it", null, /none was made for it/);
+
+  // and the same preparation, still standing, completes: a stale one never was a lost completion
+  const out = await complete(dir, row, now, { edges: [], preparation: prep });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  assert.equal(verifies(dir).status, 0);
+});
+
+test("POS-1327 · unknown history stays held from a preparation: rooms the settlements cannot tell are held, never a guessed room or an empty success; nothing written", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp, untold", { at: { x: 2100, y: 2100 } });
+  const prep = asPlanned(await prepare1327(dir, row, now, [Date.parse(row.ends)]));
+  assert.notEqual(prep.evidence.room_history, "complete");
+  assert.equal(prep.decl, null, "nothing is declared from history it could not tell");
+  const was = await effects(dir, row);
+  assert.match((await complete(dir, row, now, { edges: [], preparation: prep })).held, /rooms cannot be told/);
+  assert.deepEqual(await effects(dir, row), was);
+});
+
+test("POS-1327 · the pass: --prepare writes only its plan; --plan with no plan, a plan from another World, or a stale entry waits (exit 5) and signs nothing; a preparation that cannot read writes no plan", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  // this test's own event is the only one due: the earlier tests' events still due (by their own design) are taken out of its way
+  await owner.query(`UPDATE posts SET state = 'cancelled' WHERE class = 'event' AND state <> 'cancelled' AND NOT (fields ? 'completed')`);
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp, by the pass", { at: { x: 2500, y: 2500 } });
+  const world = join(bottle, `world-${townN}`);
+  mkdirSync(world);
+  const wg = (at, ...a) => execFileSync("git", ["-C", world, ...a], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "k", GIT_AUTHOR_EMAIL: "k@k", GIT_COMMITTER_NAME: "k", GIT_COMMITTER_EMAIL: "k@k", GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
+  wg(new Date().toISOString(), "init", "-q", "-b", "main");
+  wg(new Date(Date.parse(row.starts) - 86_400_000).toISOString(), "commit", "-q", "--allow-empty", "-m", "settlement: sweep S1");
+  const plan = join(bottle, `sparks-plan-${townN}.json`);
+  const progress = join(bottle, `sparks-progress-${townN}`);
+  const env = completionEnv(dir);
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  const said = [], told = [];
+  const pass = async (argv, e = env) => {
+    const quiet = [console.error, console.log]; console.error = (s) => said.push(String(s)); console.log = (s) => told.push(String(s));
+    try { return await main(argv, e); } finally { [console.error, console.log] = quiet; }
+  };
+  const apply = () => pass(["--town", dir, "--key", KEY_FILE, "--world", world, "--verified-head", head, "--plan", plan, "--progress", progress]);
+  const was = await effects(dir, row);
+
+  assert.equal(await apply(), 5, `no plan yet: ${said.join("\n")}`);
+  assert.equal(readFileSync(progress, "utf8").trim(), "0");
+  assert.ok(said.some((s) => /wait for a preparation that stands/.test(s)), said.join("\n"));
+
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0, said.join("\n"));
+  assert.deepEqual(JSON.parse(told.at(-1)), { prepared: 1, kept: 0, failed: 0, due: 1 });
+  const p = JSON.parse(readFileSync(plan, "utf8"));
+  assert.deepEqual([p.kind, p.v, Object.keys(p.entries)], ["event-sparks-plan", 1, [row.id]]);
+  assert.match(p.world, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(p).includes("PRIVATE KEY"), false, "no key in a plan");
+  assert.deepEqual(await effects(dir, row), was, "preparing wrote nothing but its plan");
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0);
+  assert.deepEqual(JSON.parse(told.at(-1)), { prepared: 0, kept: 1, failed: 0, due: 1 }, "a preparation that still stands is kept, not read again");
+
+  // the World moves (a new settlement): every due event waits for a plan read from it
+  wg(new Date().toISOString(), "commit", "-q", "--allow-empty", "-m", "settlement: sweep S2");
+  said.length = 0;
+  assert.equal(await apply(), 5);
+  assert.ok(said.some((s) => /settlements or blessed provider moved since the plan was prepared/.test(s)), said.join("\n"));
+  assert.deepEqual(await effects(dir, row), was);
+
+  // a stale entry: the event's row amended after the plan was read
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0);
+  await owner.query("UPDATE posts SET body = body || ' (amended)', revised = revised + 1 WHERE id = $1", [row.id]);
+  told.length = 0;
+  assert.equal(await apply(), 5);
+  const outs = told.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  assert.deepEqual(outs.map((o) => o.error?.reason), ["stale-preparation"], `its one due event, stale: ${told.join("\n")}`);
+  assert.deepEqual(await effects(dir, row), was);
+
+  // a preparation that cannot read its inputs (here the World's refs: no clone there) throws, and leaves no plan to be applied
+  const none = join(bottle, `sparks-plan-none-${townN}.json`);
+  await assert.rejects(pass(["--prepare", none, "--world", join(bottle, "no-world-here")]));
+  assert.equal(existsSync(none), false);
+  assert.deepEqual(await effects(dir, row), was);
 });

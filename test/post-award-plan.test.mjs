@@ -54,7 +54,7 @@ beforeEachPins(() => { if (SUITE_PINS === undefined) delete process.env.TOWN_PIN
 // pure argv tests name a town that holds exactly the pinned files (removed at exit).
 const PT = pinnedTown();
 
-const { planAwards, renderPlan, parseAwardPlan, planDiffers, townEngine, storeFacts, awardMintArgv, lockedArgv, planDigest, scheduled, main } =
+const { planAwards, renderPlan, parseAwardPlan, planDiffers, townEngine, storeFacts, awardMintArgv, lockedArgv, planDigest, scheduled, main, renderApplyHint } =
   await import("../tools/post-award-plan.mjs");
 const { verifyStampLinesVia } = await import("../src/stamp-lines.mjs");
 const { useFlock } = await import("../src/town-lock.mjs");
@@ -214,8 +214,9 @@ test("the plan ends with its digest and the one command that applies it; --apply
     const digest = DIGEST_RE.exec(plan.text())[1];
     const lines = plan.text().split("\n");
     const at = lines.indexOf(`digest: ${digest}`);
+    // until 2026-12-10 the line was the bare `node tools/…` command; POS-1497 prints it on the box's road
     assert.deepEqual(lines.slice(at + 1, at + 3), ["apply exactly this plan with:",
-      `  node tools/post-award-plan.mjs --town ${town.repo} --date ${DATE} --apply --key ${town.keyFile} --expect ${digest}`]);
+      `  sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo node tools/post-award-plan.mjs --town ${town.repo} --date ${DATE} --apply --key ${town.keyFile} --expect ${digest}"`]);
     const before = ledgerOf(town.repo);
     const head = git(town.repo, "rev-parse", "HEAD");
     const nothingWritten = async () => {
@@ -487,6 +488,23 @@ test("the digest is over the exact lines in order: another amount, another order
   assert.notEqual(planDigest(plan(pureActs, "2026-10-10")), base, "another date");
   const meep = { id: 9, actor: "wright", action: "award", object: "errant/x", at: "2026-10-09T15:00:00Z", payload: { post: "errant/x", to: "ferry", stamps: 5, label: "the-oar", hand: "wright" } };
   assert.equal(planDigest(plan([...pureActs, meep], DATE, { isMeep: (h) => h === "ferry" })), base, "a meep row writes nothing, so it is not in the digest");
+});
+
+// POS-1497: the printed apply line is the road that runs on the box. LAW (POS-1497, the road used for POS-985 and
+// dry-run on 2026-12-10): `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec
+// setpriv --reuid=meepo --regid=meepo --init-groups node tools/quest-pay-plan.mjs …"`. The old line,
+// `sudo -u meepo sh -c '. /etc/postmark-office.env …'`, could not run: the env file is 0600 root. And `env HOME=/home/meepo`
+// before the command (Wright, measured on the box on #1424): setpriv leaves HOME as /root, so meepo's own git config and
+// credential helper were missing ("unable to access '/root/.config/git/ignore'"; `git config --global --list` exit 128).
+const BOX_ROAD = (command) => `sudo -n bash -c "set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo ${command}"`;
+
+test("POS-1497 · the apply line the plan prints is the box's working road, whole, carrying --expect <digest>", () => {
+  const hint = renderApplyHint("sha256:0123456789abcdef", { town: "/srv/postmark-office/town-clone", date: DATE, keyPath: "/srv/postmark-office/stamp-key.pem" });
+  assert.equal(hint, "digest: sha256:0123456789abcdef\napply exactly this plan with:\n  " +
+    BOX_ROAD(`node tools/post-award-plan.mjs --town /srv/postmark-office/town-clone --date ${DATE} --apply --key /srv/postmark-office/stamp-key.pem --expect sha256:0123456789abcdef`) + "\n",
+    "POS-1497: the header prints the road that runs, with --expect <digest>");
+  assert.doesNotMatch(hint, /sudo -u meepo/, "and NOT the line meepo cannot run (the env is 0600 root)");
+  assert.match(hint, /--init-groups env HOME=\/home\/meepo node tools\//, "and meepo's own HOME, not root's, for the command setpriv runs");
 });
 
 test("a run is scheduled when the tick's marker or systemd's unit id is set, and by hand otherwise", () => {

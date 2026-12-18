@@ -444,7 +444,7 @@ test("NEEDS-YOU (POS-1035): the host is asked to write what happened — a waiti
 
 test("THE DOOR: both reads are on the household door's list, declare their field, and refuse an unknown one", async () => {
   assert.ok(HOUSEHOLD_READS.house && HOUSEHOLD_READS["needs-you"]);
-  assert.deepEqual(Object.keys(HOUSEHOLD_READ_FIELDS.house), ["household", "limit", "offset", "full"]);
+  assert.deepEqual(Object.keys(HOUSEHOLD_READ_FIELDS.house), ["household", "limit", "offset", "doorstep", "full"]); // POS-1311: `doorstep` is the one additive opt-in
   const bad = await householdApex({ read: "house", args: { household: HOUSE, bogus: 1 } }, null,
     { clone: scratch, asOf: AS_OF, strictFields: true });
   assert.equal(bad.code, 422);
@@ -784,4 +784,34 @@ test("read: \"waiting\" and read: \"marks\" answer through the store: needs-you 
   assert.deepEqual(["drafts", "pending", "standing"].filter((k) => k in one), ["standing"], "state: narrows to one list");
   const bad = await householdApex({ read: "marks", args: { state: "retired" } }, key, ctx);
   assert.match(bad.defect ?? "", /state/, "a state the read does not list is refused by name");
+});
+
+// POS-1311 (the office piece of UI-55): `doorstep: true` adds ONE `doorstep` field to the house read, from MCP args and from a GET's query string, on the page and on the whole
+// house; without it the answer is as it was, and a caller who holds none of the house gets the town's facts alone. (The projection's own claims: test/house-doorstep.test.mjs.)
+test("THE DOOR (POS-1311): doorstep: true is one additive field on the house read, for the page and the whole house, and absent without it", async () => {
+  const readers = {
+    call: async (tool, f) => (tool === "world" ? { you: { here: `${f.handle}'s room` }, who: { active: [], around_but_quiet: { count: 0 } }, happening_here: [] }
+      : ({ posts: { rows: [] }, calendar: { now: [], coming: [] }, votes: { topics: [] }, bulletin: { entries: [] } })[f.read]),
+    marksOf: async () => [], needs: async () => ({ count: 0 }), unread: async (hs) => new Map(hs.map((h) => [h, []])), steps: async () => [],
+  };
+  const base = { clone: scratch, asOf: AS_OF, readers };
+  const key = { household: "fixture", handles: new Set(["r000", "r002"]) };
+  const plain = await householdApex({ read: "house", household: HOUSE }, key, base);
+  assert.ok(!("doorstep" in plain), "no flag, no projection: the answer is as it was");
+  const paged = await householdApex({ read: "house", args: { household: HOUSE, doorstep: true } }, key, { ...base, strictFields: true });
+  assert.ok(Array.isArray(paged.members), "the page is still the page");
+  assert.equal(paged.doorstep.viewer, "house");
+  assert.deepEqual(paged.doorstep.scope, { held: ["r000", "r002"], of: 3 });
+  assert.deepEqual(paged.doorstep.here.residents.map((r) => [r.handle, r.place.what]), [["r000", "r000's room"], ["r002", "r002's room"]]);
+  const full = await householdApex({ read: "house", household: HOUSE, full: "true", doorstep: "true" }, key, base);
+  assert.deepEqual(Object.keys(full.residents), ["r000", "r001", "r002"], "the whole house, and the projection beside it");
+  assert.deepEqual(full.doorstep.you.residents.map((r) => r.handle), ["r000", "r002"]);
+  const fullPlain = await householdApex({ read: "house", household: HOUSE, full: "true" }, key, base);
+  assert.deepEqual(Object.keys(full).filter((k) => k !== "doorstep"), Object.keys(fullPlain), "only `doorstep` is new");
+  for (const anon of [null, { household: "other", handles: new Set(["r-stranger"]) }]) {
+    const v = await householdApex({ read: "house", household: HOUSE, doorstep: "true" }, anon, base);
+    assert.equal(v.doorstep.viewer, "town");
+    assert.ok(!("you" in v.doorstep) && !("here" in v.doorstep) && !("scope" in v.doorstep));
+    assert.ok(!JSON.stringify(v.doorstep).includes("r000's room"));
+  }
 });

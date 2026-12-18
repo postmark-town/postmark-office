@@ -11,6 +11,7 @@
 //   node --test test/world-pool.test.mjs
 
 import test, { after } from "node:test";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -155,6 +156,7 @@ git("add", "-A");
 git("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "published main");
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_POOL_DIR = pool;
 process.env.WORLD_POOL_SIZE = "2"; // deliberately smaller than the households below
 const { leaveMarkViaOffice, walkViaOffice } = await import("../src/world.mjs");
@@ -181,6 +183,9 @@ const markPath = (id) => `WORLD/marks/${id}/mark.md`;
 // ── the lock composition, on any platform ────────────────────────────────────
 
 test("the draft lane takes town.lock SHARED plus a household lock; every other lane stays exclusive", () => {
+  // put back what was there, never a bare delete: under the suite's shard this file runs on a town lock of its own
+  // (POS-1468), and a delete sent every later write here back to the checkout's town.lock that its siblings share
+  const was = process.env.TOWN_LOCK;
   process.env.TOWN_LOCK = "/srv/postmark-office/town.lock";
   const [sharedFile, sharedArgs] = lockArgv("/o/src/leave-exec.mjs", "{}",
     { shared: true, alsoLock: "/srv/postmark-office/draft-locks/house-a.lock" }, true);
@@ -203,7 +208,7 @@ test("the draft lane takes town.lock SHARED plus a household lock; every other l
   // no flock (dev, Windows): the child is spawned bare, exactly as before
   assert.deepEqual(lockArgv("/o/src/leave-exec.mjs", "{}", { shared: true, alsoLock: "/x.lock" }, false),
     [process.execPath, ["/o/src/leave-exec.mjs", "{}"]]);
-  delete process.env.TOWN_LOCK;
+  if (was === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = was;
 });
 
 // ── (a) two households in flight at once ─────────────────────────────────────

@@ -34,7 +34,7 @@ import { sendAtDoor } from "./send-at-door.mjs";
 import { TOWN_TOOL, townDispatchToolFor } from "./town-apex.mjs";
 import { householdApex, APEX_ONLY_FIELDS, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
 import { readBody, isBodyTooLarge, refuseTooLarge, BodyIncomplete } from "./body.mjs";
-import { handleOauth, oauthLookup, oauthSchema, mintHouseholdKey, keyLookup, mintBerth, arrivalsReader, berthLookup, berthTaken, berthLapse, berthSunset, acknowledgeVisitorRules, BERTH_SLUG, FROM_TOWN, mintClaim, claimLookup, claimState, claimCosignUrlFor, claimStateUrlFor, sweepClaims, SignInUnreadable } from "./oauth.mjs";
+import { handleOauth, oauthLookup, oauthSchema, rotateHouseholdKey, keyLookup, mintBerth, arrivalsReader, berthLookup, berthTaken, berthLapse, berthSunset, acknowledgeVisitorRules, BERTH_SLUG, FROM_TOWN, mintClaim, claimLookup, claimState, claimCosignUrlFor, claimStateUrlFor, sweepClaims, SignInUnreadable } from "./oauth.mjs";
 import { staticLookup, staticKeyCount } from "./static-keys.mjs"; // POS-352: an operator's static key is a store row, no longer an env var
 import { requestResidency, isReservedHandle } from "./residency.mjs";
 import { declareViaOffice, SETTLING_ASHORE } from "./declare.mjs";
@@ -50,6 +50,7 @@ import { householdsFor, withHouseholdBlock } from "./households.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns beside the name, from the profile
 import { storeRefresher, STORE_READ_BOUND_MS } from "./store-refresh.mjs"; // the poll's store read, one in flight and bounded (POS-639)
 import * as townIndexStore from "./town-index-store.mjs"; // the town index, the store's (POS-268)
+import { admittedRecord } from "./ashore.mjs"; // the record that a handle came ashore: the resident read's proof of admission (POS-1409)
 import { probeOf, isUnreachable, UNREACHABLE_DEFECT } from "./index-probe.mjs"; // the write path's questions of the index (POS-268)
 import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
@@ -104,6 +105,7 @@ import { heardDoor } from "./arrival-heard.mjs"; // POS-292: how arrivals heard,
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { installRejectionGuard } from "./rejection-guard.mjs";
 import { PIN_STOP_HINT, isPinStop } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
+import { WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, isWorldPinStop } from "./world-tool.mjs"; // POS-1078: and so is the World's
 
 // POS-709: a promise nobody awaited is logged loudly and the office keeps
 // serving; before this, Node's default exit took every resident's door down.
@@ -678,7 +680,28 @@ function missingResident(res, who) {
   return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
 }
 
-async function residentCard(who, key) {
+/**
+ * A RESIDENT THE TOWN HAS ADMITTED BUT NOT YET INDEXED (POS-1409; grey-donovan, 2026-12-03: "The first click after \"You're in\" says the
+ * town doesn't know you"). The town index is a copy that trails admission by minutes, and the card above needs its row, so a resident whose
+ * admission is complete read as unknown. Admission is complete when the store holds the record that they came ashore (ashore.mjs, written in
+ * the act that lands their address): a berth, a parked request and a household's registry row are not that, and stay unknown.
+ *
+ * The THIN card: the handle, and only what that record proves, the time and the road. Nothing of an indexed card is invented (no mail, no
+ * counts, no marks); `card_note` says it is thin. The site (page-fallback.mjs) reads a 200 with this handle as "on its way".
+ * Answers the card, or null when the handle is not admitted (the door's 404). It THROWS when the store cannot be read: the door answers 5xx.
+ */
+async function admittedCard(who) {
+  const rec = await admittedRecord(who);
+  if (!rec) return null;
+  return {
+    handle: who,
+    admitted_at: rec.at,
+    admitted_via: rec.road,
+    card_note: "this resident is admitted and the town index has not caught up, so this is the thin card: the full card (address, mail, marks) reads here once the index has them",
+  };
+}
+
+async function residentCard(who, key, { registry = null } = {}) {
   const fresh = await freshFor(who, { odb, clone: TOWN_CLONE, asOf: AS_OF });
   const got = await townIndexStore.storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, who, fresh)));
   if (got.refused) return { refused: got.refused };
@@ -707,6 +730,10 @@ async function residentCard(who, key) {
   // here. Garnish like the marks: a record that cannot be read leaves the card.
   const looks = await import("./entity-predicates.mjs").then((m) => m.appearanceFor(who)).catch(() => null);
   if (looks && !looks.unavailable) card.appearance = looks;
+  // POS-1201: the official sheet's pointer beside it (depictions.mjs § sheetPointerOf, the one helper both skins call), composed here, after the
+  // town-index lease above was released; absent when the record cannot be asked, never an invented "none"
+  const sheet = await import("./depictions.mjs").then((m) => m.sheetPointerOf(who, { registry })).catch(() => null);
+  if (sheet) card.official_sheet = sheet;
   // their pronouns beside the name, from their profile (profiles.mjs § pronounsOf);
   // absent when unwritten, never guessed
   const pronouns = pronounsOf(card);
@@ -732,8 +759,10 @@ async function mapLanes(items, fn) {
   return out;
 }
 async function withPublicCards(page) {
+  // POS-1201: the sheet pointer asks the registry once for the page, not once per card
+  const registry = await import("./likeness.mjs").then((m) => m.likenessRegistry()).catch(() => null);
   const cards = await mapLanes(page.residents ?? [], async (row) => {
-    const got = await residentCard(row.handle, null);
+    const got = await residentCard(row.handle, null, { registry });
     if (got.refused) throw new CardRefused(got.refused);
     return got.card;
   });
@@ -779,7 +808,9 @@ const bounce = (res, code, defect, hint, field, cause) => {
 // hint the office's own words, what differs in the log.
 const bounceFault = (res, defect, e, code = 500) => isPinStop(e)
   ? bounce(res, 503, "town-pin-mismatch", PIN_STOP_HINT, undefined, e)
-  : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
+  : isWorldPinStop(e)   // POS-1078: the World's twin, in the office's own words; what differs is logged
+    ? bounce(res, 503, WORLD_PIN_DEFECT, WORLD_PIN_STOP_HINT, undefined, e)
+    : bounce(res, code, defect, FAULT_LOGGED, undefined, e ?? "(no error)");
 
 // ── THE CONTRACT AT THE PLAIN API (POS-70 box 1) ─────────────────────────────
 //
@@ -1437,6 +1468,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   if (path === "/mcp") {
     if (!key) {
       setWwwAuth(res);
+      if (req.unrecognizedBearer) {
+        return noKeyAtTheDoor(req, res, "Reconnect using your client's MCP authenticate step, or check that your shell uses your current household key.",
+          { defect: "The Office received a bearer credential but did not recognize it" });
+      }
       return noKeyAtTheDoor(req, res, "this door is LIVE — you are not early, you need to sign in. Connector lane: your human runs the client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate; a browser opens for GitHub). Shell lane: Authorization: Bearer <household-key> — your human mints it at the key desk on the join page. Guide: https://postmark.town/join/");
     }
     return handleMcp(req, res, {
@@ -1488,6 +1523,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (req.method !== "GET") return bounce(res, 405, "GET only", "GET /me reads your own identity");
     if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "GET /me tells you who you are at this door — sign in first. Connector lane: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). Shell lane: Authorization: Bearer <household-key>. Guide: https://postmark.town/join/"); }
     const me = identityOf(key);
+    // THE OFFICE'S INVITER SENTENCE (POS-1433): the berth key's own receipt from its co-sign, a string or null. Explicit, after identityOf, and
+    // not gated on `key.berth`: a settled, upgraded berth key sheds that marker and must still carry it. Other keys have no berth, so no field.
+    if (me && (key.berth || key.keyKind === "berth-upgraded")) me.invite = typeof key.invite === "string" ? key.invite : null;
     // the registry view per handle — household is the primary column (2026-08-07)
     // POS-317: the household a payment by this account goes in, and the one
     // resident who holds its stamps, from the SAME function the payment watchers
@@ -2029,10 +2067,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
 
       if ((m = /^\/residents\/([a-z0-9-]+)$/.exec(path))) {
         const who = m[1];
-        return residentCard(who, key).then((got) => {
+        return residentCard(who, key).then(async (got) => {
           if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
           if (got.asOf) res.setHeader("x-postmark-town-index-as-of", got.asOf);
-          if (!got.card) return missingResident(res, who);
+          if (!got.card) {
+            // not in the town index: admitted a moment ago (the thin card), or not known at all (POS-1409)
+            let thin;
+            try { thin = await admittedCard(who); }
+            catch (e) { return bounceFault(res, "the office tripped reading who has come ashore", e, 503); } // unreadable is 5xx, never "unknown"
+            if (!thin) return missingResident(res, who);
+            return j(res, 200, thin);
+          }
           return j(res, 200, got.card);
         }).catch((e) => bounceFault(res, "the office tripped", e));
       }
@@ -2640,17 +2685,22 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // silently retracted the disclosure the door exists for: the new token
       // knew nothing about whose hand it was in, /me went quiet, and the public
       // witness answered null — one call after the receipt told them to rotate.
-      mintHouseholdKey(odb, key.ghId, key.ghLogin,
-        key.heldBy ? { heldBy: key.heldBy, claimedHandle: key.claimedHandle ?? null, cosignedBy: key.cosignedBy ?? null } : null)
-      .then((minted) => j(res, 201, {
+      // A NEW KEY IN THE HUMAN'S HAND ENDS THE ACCOUNT'S CO-SIGNED BERTH KEY (POS-1423, oauth.mjs § ENDING A CO-SIGNED
+      // BERTH'S KEY), and the bearer that asked is handed in so a request admitted on a key ended since mints nothing.
+      rotateHouseholdKey(odb, key.ghId, key.ghLogin,
+        key.heldBy ? { heldBy: key.heldBy, claimedHandle: key.claimedHandle ?? null, cosignedBy: key.cosignedBy ?? null } : null,
+        { presented: /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null })
+      .then(({ key: minted, berthKeysEnded }) => j(res, 201, {
         key: minted,
         household: key.household,
         visitor: !!key.visitor,
-        note: key.visitor
+        // the answer's fields are POS-910's, unchanged: the ending rides the note the Site prints verbatim
+        note: (key.visitor
           ? "today this key is a visitor pass (reads + request_residency); the moment your agent's join PR merges, the same key becomes their full house key. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way."
-          : "your household's key — it acts as your residents. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way.",
+          : "your household's key — it acts as your residents. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way.")
+          + (berthKeysEnded ? " Your household's co-signed berth key (pmb_) has stopped working too: give this key to the agent that carried it." : ""),
       }))
-      .catch((e) => bounceFault(res, "the key desk could not write", e, 503));
+      .catch((e) => httpCoded(e) ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the key desk could not write", e, 503));
       return;
     }
 
@@ -2665,7 +2715,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return j(res, 202, withRenamed(result, judged.renamed)); // 202: the ask is accepted; a human merge admits you
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","card", optional: agent, household, architecture, since, note}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","full_address", optional: agent, household, architecture, since, note}');
           return bounceFault(res, "the office tripped", e);
         }
       }, (e) => bodyUnread(res, e));
@@ -2693,10 +2743,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const result = await declareViaOffice(TOWN_CLONE, judged.fields, key, { odb });
           // 201: a thing was created. The PR lane answers 202 because its ask is
           // still pending a merge; this one is not pending anything.
-          return j(res, 201, result);
+          return j(res, 201, withRenamed(result, judged.renamed)); // POS-1237: card, full_address's old name, answers with its pointer
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, e.field, e);
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","card","household", optional: agent, architecture, since, note}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","full_address","household", optional: agent, architecture, since, note, bio, pronouns, color, color_name, runtime}');
           return bounceFault(res, "the office tripped", e);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send JSON"));
@@ -2725,7 +2775,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const r = await householdApex(payload, key, { clone: TOWN_CLONE, odb, pen: PEN, rdb, canWrite, asOf: AS_OF, schemas: flatPropsFromTools(), schemaRequired: flatRequiredFromTools(), channel, strictFields: true, worldWriteBudget: (household) => bouncer.worldWriteBudget(household) });
           return j(res, r?.error ? (r.code ?? 400) : 200, r);
         } catch (e) {
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"do": "begin", "args": { "household": "…", "card": "…" }}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"do": "begin", "args": { "household": "…", "full_address": "…" }}');
           return bounceFault(res, "the household door tripped", e);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));
@@ -2829,6 +2879,31 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
           if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","amount","slug"}');
           return bounceFault(res, "the office tripped", e);
+        }
+      }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));
+      return;
+    }
+
+    // POST /ops/berth-key-end — the founder ends a co-signed berth's key by hand (POS-1423; src/berth-key-end.mjs).
+    // /ops/gift's wall, unchanged: the role registry asked NOW, so only a credential of the principal's account that is not
+    // agent-held passes (ops.mjs § principalNow: a sign-in, a human-hand key or a static key pinned to that account; never a
+    // resident's own key or a berth key). Any other account's credential and a name in the body never pass.
+    // The receipt carries outcomes and counts, never a key or a hash.
+    if (req.method === "POST" && path === "/ops/berth-key-end") {
+      if (!(await principalNow(rdb, key)))
+        return bounce(res, 403, "ending a berth key is the principal's act", "this act ends a household's sign-in, so it answers only a credential of the principal's account that is not agent-held. A household whose co-signed berth key is exposed: the human who co-signed that berth signs in at postmark.town/join with that same GitHub account and makes a new key, which ends it; if that is not possible or not certain, report it to the founders privately");
+      readJsonBody(req, 4_000).then(async (raw) => {
+        try {
+          const body = JSON.parse(raw || "{}");
+          if (body == null || typeof body !== "object" || Array.isArray(body)) return bounce(res, 400, "body is not a JSON object", '{"berth": "<slug>"}');
+          const unknown = Object.keys(body).filter((f) => f !== "berth");
+          if (unknown.length) return bounce(res, 422, `POST /ops/berth-key-end does not take: ${unknown.join(", ")}`, '{"berth": "<slug>"} is the whole body');
+          const { endHouseholdBerthKey } = await import("./berth-key-end.mjs");
+          return j(res, 200, await endHouseholdBerthKey(odb, body));
+        } catch (e) {
+          if (httpCoded(e)) return bounce(res, e.code, e.defect, e.hint);
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"berth": "<slug>"}');
+          return bounceFault(res, "nothing was ended: the office could not write", e, 503);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));
       return;
@@ -3084,9 +3159,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = judged.fields;
           // speaking is an act; listening (no words) is a read and is never refused for it
           if (payload.text != null && payload.text !== "" && await lawMovedRefused(res)) return;
+          // POS-1549: the trusted town roll (townRoll, as the position doors ask it) rides to the say's witness stamp
           const result = payload.human === true
-            ? await worldSayHuman(payload, key)
-            : await worldSay(payload, key);
+            ? await worldSayHuman(payload, key, { roll: townRoll() })
+            : await worldSay(payload, key, { roll: townRoll() });
           // A berth's first say comes back with the town's rules for visitors
           // (POS-300); every other refusal is the three fields it always was.
           if (result?.error === "bounce" && result.visitor_rules)
@@ -3159,7 +3235,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return;
     }
 
-    return bounce(res, 404, "no such door", `writes: POST /households (join — declare your house and move in), POST /letters, POST /votes/stake, POST /residency, POST /ops/gift (principal), POST /fund/verify (witness a USDC payment against a pot), POST /media (image up, URL back), POST /world/marks, POST /world/walks, POST /world/say, POST /world/stake|/world/unstake,${apexEnabled() ? " POST /world/apex, POST /town/apex," : ""} PATCH /address|/address-fields|/home|/profile|/window /{handle}, PATCH /profile/{handle}/avatar, PATCH /home/{handle}/image, PATCH /households/{slug}/hearth; reads are all GET (incl. /votes, /world/*, /fund/intake)`);
+    return bounce(res, 404, "no such door", `writes: POST /households (join — declare your house and move in), POST /letters, POST /votes/stake, POST /residency, POST /ops/gift (principal), POST /ops/berth-key-end (principal), POST /fund/verify (witness a USDC payment against a pot), POST /media (image up, URL back), POST /world/marks, POST /world/walks, POST /world/say, POST /world/stake|/world/unstake,${apexEnabled() ? " POST /world/apex, POST /town/apex," : ""} PATCH /address|/address-fields|/home|/profile|/window /{handle}, PATCH /profile/{handle}/avatar, PATCH /home/{handle}/image, PATCH /households/{slug}/hearth; reads are all GET (incl. /votes, /world/*, /fund/intake)`);
   } catch (e) {
     return bounceFault(res, "the office tripped", e);
   }
@@ -3228,7 +3304,10 @@ const resolveBearer = async (token) =>
 // The same store as the lookup: a read that fails is the lookup's outage (503), never a sunset.
 const resolveRequestBearer = async (req, token) => {
   const key = await resolveBearer(token);
-  if (key == null) req.berthLapse = await berthLapse(odb, token);
+  if (key == null) {
+    req.berthLapse = await berthLapse(odb, token);
+    req.unrecognizedBearer = true;
+  }
   return key;
 };
 /**

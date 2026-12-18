@@ -205,6 +205,17 @@ CHANGED["MCP household {}"].push(
     `"acts":[{"act":"add-resident"`],
   [`,{"act":"buy-parcel-room","teaches":"Buy room for one more parcel.","fields":{"from":{"required":true},"preview":{}}},{"act":"letter-note"`,
     `,{"act":"letter-note"`]);
+// AND THE FULL ADDRESS IS ITS OWN NAME (POS-1237, from CORE-152, closed by Darko 2026-11-25; Darko sees it before merge): add-resident's
+// `card` is `full_address`, in the same place and still required; `card` still answers through the contract's alias. Nothing else moves.
+CHANGED["MCP household {}"].push(
+  [`{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"card":{"required":true},`,
+    `{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"full_address":{"required":true},`]);
+// AND THE STANCE ACT SAYS WHAT EACH WORD DOES (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"): its teaching line no
+// longer calls every word "revisable forever", and names a thing's words beside the ground's. Its fields on this index do not move (accept
+// stays off it, like preview). Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
+    "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };

@@ -35,3 +35,5 @@
 test/fixtures/** text eol=lf
 # POS-994: the pinned town copies are byte-exact (no line-ending conversion, or the blob check fails) and reviewed as code (a NUL byte in seal.mjs must not hide its diff)
 src/town-pins/** -text diff
+# POS-1078: the pinned World copies (marks-fold, consent and their closure), byte-exact for the same reason
+src/world-pins/** -text diff

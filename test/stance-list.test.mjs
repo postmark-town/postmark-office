@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: each stand-in World is one the office has pinned
 
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 import { CLASS_STANCE, STANCE_LIST_MAX, STANCE_TOOLS, declareStanceViaOffice, resetStanceGeometry } from "../src/world-stance.mjs";
@@ -68,6 +69,7 @@ git("config", "user.email", "t@postmark.invalid");
 git("config", "user.name", "stance list falsifier");
 git("add", "-A");
 git("commit", "-qm", "canon");
+pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
 const alpha = { household: "alpha", handles: new Set(["alpha"]) };
 
@@ -177,6 +179,18 @@ test("the act's schema takes either form, and the door's validator lets both thr
   assert.equal(STANCE_LIST_MAX, 100);
   assert.equal(validateArgs(tool, { on: THREE, stance: "welcomed" }), null);
   assert.equal(validateArgs(tool, { on: THREE[0], stance: "welcomed" }), null);
+});
+
+test("POS-1295 · a list of ground words is unchanged (welcomed on an edge lands, no gift terms), and an accept on a list is refused before anything is spoken", async () => {
+  const tool = STANCE_TOOLS[0];
+  assert.equal(validateArgs(tool, { on: THREE[0], stance: "welcomed", accept: { to: "beta", act: "7" } }), null, "accept is the act's own field");
+  const listed = await speak({ on: THREE, stance: "welcomed" });
+  assert.equal(listed.landed, 3, "ground welcomed is a revisable word on an edge, written at once");
+  assert.equal(listed.gifts_unconfirmed, undefined);
+  freshPen();
+  await assert.rejects(() => speak({ on: THREE, stance: "welcomed", accept: { to: "beta", act: "7" } }),
+    (e) => e.code === 422 && e.defect === "accept confirms a gift, and this call gives nothing" && /one thing at a time/.test(e.hint));
+  assert.equal(acts().length, 0, "nothing written");
 });
 
 test("by: and over: narrow the inbox to one waiting group, and its ids go straight into a list stance", async () => {

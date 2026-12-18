@@ -260,6 +260,31 @@ test("refusals · the interval: end before start, doors after start, already end
   assert.equal(pen.rows().length, 0);
 });
 
+// POS-1385: the year's-end album runs 13 December to 6 January. Fixed dates and a fixed pre-opening clock, and the numbers are written out
+// (not read from EVENT_MAX_DAYS), so restoring the old seven-day cap turns this red.
+test("the interval · the year's-end album (13 December to 6 January, 24 days) is hosted and amended on the ordinary path; 31 days is the top and a minute past it is refused", async () => {
+  const { pen } = setup();
+  const D = 24 * H;
+  // (1) the fixed witness: the album's own dates, judged at a fixed clock before it opens. The numbers are literals.
+  const before = Date.parse("2026-12-01T12:00:00Z");
+  const album = { starts: "2026-12-13T00:00:00Z", ends: "2027-01-06T23:59:00Z" };
+  assert.deepEqual(judgeInterval(album, before), { doors_open: "2026-12-13T00:00:00.000Z", starts: "2026-12-13T00:00:00.000Z", ends: "2027-01-06T23:59:00.000Z" });
+  assert.doesNotThrow(() => judgeInterval({ starts: "2026-12-13T00:00:00Z", ends: "2027-01-13T00:00:00Z" }, before), "31 days exactly");
+  assert.throws(() => judgeInterval({ starts: "2026-12-13T00:00:00Z", ends: "2027-01-13T00:01:00Z" }, before), (e) => e.code === 422 && /at most 31 days/.test(e.defect));
+  // (2) the real ordinary path (the pen stamps the office's own clock, so these are relative to it): a 24-day event is hosted and amended
+  // within the window, 31 days is the top, and a minute past it is refused on create and on amend.
+  const now = Date.now();
+  const s = now + 7 * D;
+  const long = { title: "A Little Light at Year's End", invitation: "Bring a picture.", place: { mark: "current-the-reader/the-snug-harbour" }, starts: iso(s), ends: iso(s + 24 * D) };
+  const { event } = await hostAtOffice(long, WRIGHT, { now });
+  const moved = await hostAtOffice({ event: event.id, ends: iso(s + 31 * D) }, WRIGHT, { now });
+  assert.deepEqual(moved.amended, ["ends"]);
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
+  await refusedWith(hostAtOffice({ ...long, title: "Thirty-one days and a minute", ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
+  assert.deepEqual(pen.rows().map((a) => a.action), ["post", "amend", "announce"], "post, amend and (POS-1393) the office's notice for the moved end; the refusals wrote nothing");
+  assert.equal(JSON.parse(pen.rows()[2].payload).office, true, "the third row is the office's own schedule-change notice (POS-1393)");
+});
+
 test("a point place: the payload keeps the absolute point, the act anchors to the world with the point as its offset", async () => {
   const { pen } = setup();
   const r = await hostAtOffice(HOST(Date.now(), { at: { x: 120, y: 64 } }), WRIGHT);
@@ -1381,6 +1406,131 @@ test("POS-1135 · an amendment (host with event:) asked as a top-level preview i
   assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
   assert.equal(pen.rows().length, acts + 1);
   assert.equal(posts.get(id).title, "Renamed");
+});
+
+// ── POS-1508: a top-level `preview` on ANY act that takes none, on both doors ────────────────────────────────────────────
+//
+// Filed from POS-1135's hand-in: "`src/town-apex.mjs:599-627` merges top-level leftovers the same way, so
+// `town { do: "post", preview: true, args: { class: "event" } }` likely posts and stakes." Widened on the issue to every household
+// act that does not declare `preview` (cancel-event, which brings a stake home, among them). Each door's act branch judged only
+// `args`, so a top-level `preview` rode `rest` into the fields and the writer dropped it. Asked (POS-1508): "refuse it before the
+// writer, with the same field judge and words as the args door (the POS-1135 pattern, no new text, no dry run), with a control
+// showing that the same post without preview still posts." An act that DECLARES preview keeps its dry run at the top level.
+const stakeCalls = () => {
+  const seen = { post: 0, close: 0 };
+  stakeExecutorForTests(async (p, env) => { seen[p.mode === "post" ? "post" : "close"]++; return STAKE_IN_PROCESS(p, env); });
+  return seen;
+};
+
+// The household apex in process with no context: the act branch alone. The live door's own context is the next test.
+test("POS-1508 · the household apex: cancel-event asked with a top-level preview is refused by name, as in args; the event stands, no act, no stake home", async (t) => {
+  t.after(() => stakeExecutorForTests(STAKE_IN_PROCESS));
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const { pen, posts } = setup();
+  const id = (await hostAtOffice(HOST(Date.now()), WRIGHT)).event.id;
+  const staked = stakeCalls();
+  const acts = pen.rows().length;
+  const before = JSON.stringify(posts.get(id));
+  // the args door's answer, which this fix leaves alone: the words the top level must now hear too
+  const inArgs = await householdApex({ do: "cancel-event", args: { event: id, preview: true } }, WRIGHT, {});
+  const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields];
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "cancel-event does not take: preview"]);
+  for (const [what, call] of [
+    ["preview: true beside args", { do: "cancel-event", preview: true, args: { event: id } }],
+    ["preview: true, every field at the top level", { do: "cancel-event", event: id, preview: true }],
+    ["preview: false at the top level (cancel-event takes no preview at either level)", { do: "cancel-event", preview: false, args: { event: id } }],
+  ]) {
+    const r = await householdApex(call, WRIGHT, {});
+    // the behaviour first, so a red names the write; the refusal's words last
+    assert.equal(staked.close, 0, `${what}: a preview reached the stake executor, so the hosting stake went home`);
+    assert.equal(pen.rows().length, acts, `${what}: a preview wrote an act`);
+    assert.equal(JSON.stringify(posts.get(id)), before, `${what}: a preview cancelled the event`);
+    assert.deepEqual([r.error, r.code, r.defect, r.hint, r.unknown_fields], want,
+      `${what}: refused before the writer, in the args door's words. Got ${JSON.stringify(r).slice(0, 240)}`);
+  }
+  // CONTROL: the same cancel without preview cancels through the same door and brings the stake home
+  const ok = await householdApex({ do: "cancel-event", args: { event: id } }, WRIGHT, {});
+  assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
+  assert.equal(staked.close, 1, "the plain cancel reached the stake executor");
+  assert.equal(pen.rows().length, acts + 1);
+  assert.notEqual(JSON.stringify(posts.get(id)), before, "the plain cancel changed the event");
+});
+
+// THE LIVE DOOR (the independent review of #1425, finding B). At base, the MCP door and POST /town/apex already refused a
+// top-level `preview` through validateArgs ("unknown argument"): neither tool's schema declares it. The one door where it
+// wrote was POST /household, which hands its payload to the apex with no top-level validator and THIS context
+// (server.mjs § POST /household): `householdApex(payload, key, { …, canWrite, schemas: flatPropsFromTools(),
+// schemaRequired: flatRequiredFromTools(), strictFields: true, … })`, the two maps built from the MCP tool list. server.mjs
+// exports no handler, so the route's context is rebuilt here from the same list, and the route itself is driven over HTTP
+// in test/one-contract.test.mjs § POS-1508.
+const postHouseholdCtx = async () => {
+  const { TOOLS } = await import("../src/mcp.mjs");
+  return { canWrite: true, strictFields: true,
+    schemas: Object.fromEntries(TOOLS.map((tool) => [tool.name, tool.inputSchema?.properties ?? {}])),
+    schemaRequired: Object.fromEntries(TOOLS.map((tool) => [tool.name, tool.inputSchema?.required ?? []])) };
+};
+
+test("POS-1508 · POST /household's own context: cancel-event with a top-level preview (true or false) is refused by name, and every table is unchanged", async (t) => {
+  t.after(() => stakeExecutorForTests(STAKE_IN_PROCESS));
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const ctx = await postHouseholdCtx();
+  const { pen, posts, responses, harnesses, stale } = setup();
+  const id = (await hostAtOffice(HOST(Date.now()), WRIGHT)).event.id;
+  const staked = stakeCalls();
+  const tables = () => JSON.stringify([[...posts], [...responses], [...harnesses], [...stale], pen.rows()]);
+  const before = tables();
+  for (const preview of [true, false]) {
+    const r = await householdApex({ do: "cancel-event", preview, args: { event: id } }, WRIGHT, ctx);
+    assert.equal(staked.close, 0, `preview: ${preview}: the hosting stake went home`);
+    assert.equal(tables(), before, `preview: ${preview}: a table changed (acts, posts, responses, harnesses)`);
+    assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, "cancel-event does not take: preview", ["preview"]],
+      `preview: ${preview}: refused by name before the writer. Got ${JSON.stringify(r).slice(0, 240)}`);
+  }
+  // CONTROL: the same body without preview, in the same context, cancels and brings the stake home
+  const ok = await householdApex({ do: "cancel-event", args: { event: id } }, WRIGHT, ctx);
+  assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
+  assert.equal(staked.close, 1, "the plain cancel reached the stake executor");
+  assert.notEqual(tables(), before, "the plain cancel wrote");
+});
+
+test("POS-1508 · the town apex, in process (defence in depth): an event post with a top-level preview is refused by name, as in args; no act, no post, no stake", async (t) => {
+  t.after(() => stakeExecutorForTests(STAKE_IN_PROCESS));
+  // IN PROCESS, ONE LAYER BELOW BOTH PUBLIC DOORS: callTool("town") is the dispatcher the MCP door and POST /town/apex call
+  // AFTER validateArgs, which already refused a top-level `preview` ("unknown argument") at base (the review of #1425,
+  // finding A). No public caller posted this way; the town guard is defence in depth for an in-process caller.
+  const { callTool } = await import("../src/mcp.mjs");
+  const { pen, events } = setup();
+  const staked = stakeCalls();
+  const now = Date.now();
+  const town = (args) => callTool("town", args, { key: WRIGHT });
+  const inArgs = await town({ do: "post", args: { ...TOWN_EVENT(now), preview: true } });
+  const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields, inArgs.did, inArgs.dispatched_to];
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "town_post does not take: preview"], JSON.stringify(inArgs).slice(0, 240));
+  for (const [what, call] of [
+    ["preview: true beside args", { do: "post", preview: true, args: TOWN_EVENT(now) }],
+    ["preview: true, every field at the top level", { do: "post", ...TOWN_EVENT(now), preview: true }],
+    ["preview: false at the top level (town_post takes no preview at either level)", { do: "post", preview: false, args: TOWN_EVENT(now) }],
+  ]) {
+    const r = await town(call);
+    assert.equal(staked.post, 0, `${what}: a preview reached the stake executor, so a resident's stamps were staked`);
+    assert.equal(events.size, 0, `${what}: a preview posted the event`);
+    assert.equal(pen.rows().length, 0, `${what}: a preview wrote an act`);
+    assert.deepEqual([r.error, r.code, r.defect, r.hint, r.unknown_fields, r.did, r.dispatched_to], want,
+      `${what}: refused before the writer, in the args door's words. Got ${JSON.stringify(r).slice(0, 240)}`);
+  }
+  // CONTROL: the same post without preview posts through the same door and stakes
+  const ok = await town({ do: "post", args: TOWN_EVENT(now) });
+  assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
+  assert.equal(staked.post, 1, "the plain post reached the stake executor");
+  nothingWritten(pen, events, 1);
+});
+
+test("POS-1508 · an act that DECLARES preview keeps it at the top level: buy-parcel-room is not refused for it (its dry run is its own)", async () => {
+  const { householdApex, APEX_ONLY_FIELDS } = await import("../src/household-apex.mjs");
+  setup();
+  assert.ok(APEX_ONLY_FIELDS["buy-parcel-room"].properties.preview, "control: buy-parcel-room declares preview");
+  const r = await householdApex({ do: "buy-parcel-room", preview: true, args: { from: "wright" } }, WRIGHT, {});
+  assert.doesNotMatch(String(r.defect ?? ""), /does not take: preview/, `a declared preview was refused: ${JSON.stringify(r).slice(0, 240)}`);
 });
 
 

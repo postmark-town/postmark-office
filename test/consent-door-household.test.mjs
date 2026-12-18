@@ -43,6 +43,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld, withWorldUnpinned, worldPinStopAnswerProblems } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 // ── ISOLATION, BEFORE THE FIRST `../src` IMPORT ─────────────────────────────
 // The office caches the world ENGINE under a machine-global directory keyed on
@@ -168,6 +169,7 @@ export function publicResidents() { return []; }
 git("init", "--quiet", "--initial-branch=main");
 git("-c", "user.name=t", "-c", "user.email=t@t", "add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "fixture world");
+pinFixtureWorld(repo);
 
 const { SCHEMA } = await import("../src/world-store.mjs");
 {
@@ -315,6 +317,16 @@ test("the standing-scoped DO performs end to end, and the acts row carries a NON
   assert.equal(rows[0].object, "beta/on-wrights-edge");
 });
 
+// POS-1078 · THE WORLD PIN AT THE STANCE DOOR (the stance family's one unpinned case). LAW (POS-994 /b, for the World's
+// marks-fold and consent by POS-1078 /a /c): "a mismatch stops that part by name". The same act over a World the office has
+// NOT pinned answers the office's own words under 503 world-pin-mismatch, writes no word, and leaks no path or raw sentence.
+test("POS-1078 · over a World the office has not pinned, the stance door answers 503 world-pin-mismatch in its own words and writes nothing", async () => {
+  freshLog();
+  const done = await withWorldUnpinned(() => door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } }));
+  assert.deepEqual(worldPinStopAnswerProblems(done, { folders: [repo] }), [], `"a mismatch stops that part by name": ${JSON.stringify(done).slice(0, 600)}`);
+  assert.equal(stanceRows().length, 0, "no word was written");
+});
+
 test("latest wins — the second word supersedes the first, and a declared neutral is a word", async () => {
   // Same class mark: "latest wins". Its second clause, "neutral is never
   // stored, it is absence", was AMENDED BY RULING (Darko, 2026-10-06, POS-361):
@@ -404,7 +416,7 @@ test("card-by-its-own-name — household { read: \"declare-stance-on\" } answers
   // reads as THIS ACT TAKES NO ARGUMENTS.
   // `as` and `law` are the town's word (POS-361): as: "town", and the law an
   // opposition cites.
-  assert.deepEqual(Object.keys(read.card.fields).sort(), ["as", "handle", "law", "on", "preview", "stance"]); // preview (POS-1136): the town's word on one mark, written nowhere
+  assert.deepEqual(Object.keys(read.card.fields).sort(), ["accept", "as", "handle", "law", "on", "preview", "stance"]); // preview (POS-1136): the town's word on one mark, written nowhere; accept (POS-1295): a gift's confirmation
   assert.equal(read.card.fields.on.required, true);
   assert.equal(read.card.fields.stance.required, true);
   assert.deepEqual(read.card.fields.stance.enum, ["welcomed", "neutral", "opposed"]);
@@ -418,7 +430,34 @@ test("an unknown field bounces BY NAME against the act's own schema", async () =
   const bounced = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed", stanse: "typo" } });
   assert.equal(bounced.code, 422);
   assert.deepEqual(bounced.unknown_fields, ["stanse"]);
-  assert.deepEqual(bounced.allowed, ["on", "stance", "preview", "as", "law", "handle"]);
+  assert.deepEqual(bounced.allowed, ["on", "stance", "preview", "accept", "as", "law", "handle"]);
+});
+
+test("POS-1295 · accept is a field of the act at the household door (not an unknown one) and reaches the gift's guard, never dropped: on ground, malformed or in a list it refuses and writes nothing", async () => {
+  freshLog();
+  const before = stanceRows().length;
+  const gift = { to: "beta", act: "1" };
+  for (const [args, what, defect] of [
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: gift }, "ground", /accept confirms a gift, and this call gives nothing/],
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: true }, "accept: true", /accept names the gift you confirm/],
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: null }, "accept: null", /accept names the gift you confirm/],
+    [{ on: ["beta/on-wrights-edge"], stance: "welcomed", accept: gift }, "a list", /accept confirms a gift, and this call gives nothing/],
+  ]) {
+    const r = await door({ do: ACTION_STANCE, args });
+    assert.equal(r.code, 422, `${what}: ${JSON.stringify(r).slice(0, 300)}`);
+    assert.ok(!r.unknown_fields, `${what}: accept is a field the act's own schema declares`);
+    assert.match(String(r.defect ?? r.result?.defect ?? JSON.stringify(r)), defect, what);
+  }
+  assert.equal(stanceRows().length, before, "nothing written by any of them");
+  // the control: ground welcomed with no accept is the revisable word on an edge it always was, written at once
+  const written = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } });
+  assert.ok(!written.error && written.recorded !== false, JSON.stringify(written).slice(0, 300));
+  assert.equal(stanceRows().length, before + 1);
+  // the household's own index line says the difference at the choice, and never "revisable forever" of every word
+  const { capabilityIndex } = await import("../src/household-apex.mjs");
+  const row = capabilityIndex().find((a) => a.act === ACTION_STANCE);
+  assert.equal(row.teaches, "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: \"stances\".");
+  assert.equal("accept" in row.fields, false, "accept stays off the slim index, like preview: the gift's terms hand it over");
 });
 
 test("POS-1136 · preview is a field of the act at the household door (not an unknown one) and is judged, not dropped: a resident's preview refuses and writes nothing", async () => {

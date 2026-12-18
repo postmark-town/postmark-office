@@ -51,6 +51,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this fixture World is one the office has pinned
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 
@@ -218,6 +219,7 @@ git("branch", "-q", "draft/readerhouse");
 git("branch", "-q", "draft/strangerhouse");
 
 process.env.WORLD_CLONE = repo;
+pinFixtureWorld(repo);
 process.env.WORLD_SINGLE_LOG = "1";
 process.env.WORLD_DYNAMIC_DB = join(scratch, "dynamic.db");
 // ── THE DOOR TALKS TO A RECORD NOW (G1 / POS-156, RULINGS 3 and 3a) ─────
@@ -432,6 +434,16 @@ test("POS-493: a mark 0.5 m outside the parcel's edge warns, names the parcel's 
     assert.match(off.note, /writes nothing/);
     assert.equal(out._ground_own, undefined, "the internal field never leaves the door");
   }
+});
+
+test("POS-1212: the preview and the act answer the SAME dir for a mark nested on a region-filed parcel (the preview asks with the act's resolver)", async () => {
+  const body = { slug: "the-flat-colour", kind: "predicated", by: "reader", parent_id: "reader/the-keepers-flat", slot: "name", value: "the keeper's flat", body: "the flat is green" };
+  const previewed = await leave({ ...body, preview: true }, HOUSE);
+  assert.equal(previewed.ok, true, JSON.stringify(previewed));
+  const wrote = await leave(body, HOUSE);
+  assert.equal(wrote.ok, true, JSON.stringify(wrote));
+  assert.equal(previewed.dir, "let-there-be-light/the-doubled-coast/the-keepers-flat/the-flat-colour", "under its parent's real (region) filing, not the root");
+  assert.equal(wrote.dir, previewed.dir, "what the preview says is what the act files");
 });
 
 test("POS-493: a mark inside the parcel does not warn, and still names your ground", async () => {

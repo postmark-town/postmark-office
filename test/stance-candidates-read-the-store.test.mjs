@@ -42,6 +42,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: this stand-in World is one the office has pinned
 
 import { openDynamic } from "../src/dynamic-store.mjs";
 import { CLASS_MARK, ACTION_LEAVE } from "../src/world-journal.mjs";
@@ -94,6 +95,7 @@ git("config", "user.email", "t@postmark.invalid");
 git("config", "user.name", "pos195 falsifier");
 git("add", "-A");
 git("commit", "-qm", "canon");
+pinFixtureWorld(repo);   // POS-1078: this stand-in World is one the office has pinned
 
 const houseA = { household: "alpha", handles: new Set(["alpha"]) };
 

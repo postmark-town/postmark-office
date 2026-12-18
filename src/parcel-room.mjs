@@ -36,6 +36,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { onePerResidentDefect, onePerResidentHint } from "./parcel-law.mjs"; // POS-1355: the sentences the office already has, said at the door as advice
 import { importTownTool, importTownToolAtHead, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the live clone's engine is the office's pinned copy
 
 /**
@@ -166,9 +167,31 @@ export async function houseFactsNow({ env = process.env, townClone = null } = {}
  * `held` is how many parcels the household already holds or has claimed, this
  * one aside. `engine` is the world's fold module; an engine without the room
  * (before the world's law lands) says nothing. → `{ held, room, note }` or null.
+ *
+ * ONE PER RESIDENT COMES FIRST (POS-1355; Darko, POS-1349/d, 2026-12-04: "Fix the
+ * door's words"). `own` is the parcels THIS claimant already holds or has claimed,
+ * this one aside. A resident who holds one is told so in the office's own sentences
+ * (parcel-law.mjs: the defect, then the hint naming the held parcel and the amend
+ * route), whether or not the household has room, and is never pointed at buying
+ * room: room bought is for a housemate, and would not let this claim stand. The
+ * claim is still written (R11); this changes the words, not what the door accepts.
+ * → `{ held, holds, note }`. A housemate with no parcel of their own falls through
+ * to the room note below, whose `buy_room` is a true offer for them.
  */
-export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, by = null }) {
+export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, by = null, own = [] }) {
   if (kind !== "parcel" || amending) return null;            // an amend moves a parcel, it adds none
+  const mine = (Array.isArray(own) ? own : []).filter((s) => typeof s === "string" && s);
+  if (mine.length) {
+    // The room the housemate clause speaks of: the engine's own law over the facts, only when they were READ
+    // (`fact` null is unread, never "three"; an undefined fact is a read house with no row, as the room note below treats it).
+    const readable = fact !== null && Number.isInteger(held) && typeof engine?.parcelRoomOf === "function";
+    const room = readable ? engine.parcelRoomOf(fact ?? undefined) : null;
+    return {
+      held: Number.isInteger(held) ? held : mine.length, holds: mine[0],
+      note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0], Number.isInteger(room) ? { held, room } : null)}. Your claim is written, and the next settlement applies that limit to it.`,
+    };
+  }
+  if (fact === null) return null;                            // unread facts: the room note says nothing it cannot read
   if (typeof engine?.parcelRoomOf !== "function" || typeof engine?.parcelCapRefusal !== "function") return null;
   const room = engine.parcelRoomOf(fact ?? undefined);
   if (!Number.isInteger(held) || held < room) return null;   // it fits
@@ -176,9 +199,24 @@ export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, b
   const cap = Number.isInteger(engine.PARCEL_CLAIM_CAP) ? engine.PARCEL_CLAIM_CAP : 3;
   return {
     held, room,
-    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next crossing opposes it unless the household has room by then.`,
+    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next settlement opposes it unless the household has room by then.`,
     ...(room < cap && by ? { buy_room: { do: BUY_ROOM_ACT, args: { from: by, preview: true } } } : {}),
   };
+}
+
+/**
+ * What the door counts from `rows` (`{ slug, who }`: a standing parcel's owner or an open claim's claimant, the
+ * household's residents' only): the household's distinct parcels, this one aside, and the ones `by` holds themselves.
+ * Identity is read from the row, never guessed from the count. PURE.
+ */
+export function parcelsHeldFrom(rows, by, currentId = null) {
+  const slugs = new Set(), own = new Set();
+  for (const r of rows ?? []) {
+    if (!r?.slug || r.slug === currentId) continue;
+    slugs.add(r.slug);
+    if (by != null && r.who === by) own.add(r.slug);
+  }
+  return { held: slugs.size, own: [...own] };
 }
 
 // ── BUYING ROOM AHEAD (Darko, 2026-10-23 09:51 EDT; POS-762/e and /f) ────────
@@ -518,15 +556,27 @@ function houseAt(clone, handle) {
 
 /** Does the engine at the newest blessing size a household's parcel room? → `{ live, at }`. */
 export async function parcelLawBlessed(worldClone) {
-  const { blessed, materializeAtRef } = await import("./world-branches.mjs");
+  const { blessedHeld, materializeAtRef } = await import("./world-branches.mjs");
+  const { isWorldPinStop: pinStop } = await import("./world-tool.mjs");
   let b;
-  try { b = blessed(worldClone); } catch { return { live: false, at: "the newest blessing (the world clone could not be read)" }; }
+  try { b = blessedHeld(worldClone); }   // POS-1078 (Truey's R1): the blessing's sha is its own ref's commit with replacements off
+  catch (e) {
+    if (pinStop(e)) return { live: false, at: "the newest blessing", stopped: e };   // the door answers 503 world-pin-mismatch
+    return { live: false, at: "the newest blessing (the world clone could not be read)" };
+  }
   if (b?.source !== "settlement" || !b.tag) return { live: false, at: `${b?.ref ?? "main"} (no settlement tag)` };
   try {
     const dir = materializeAtRef(worldClone, b.ref, "tools");
-    const fold = await import(pathToFileURL(join(dir, "tools", "marks-fold.mjs")).href);
+    // POS-1078 /a /c: the blessing's marks-fold under the World pins' at rule (src/world-tool.mjs); a copy that differs is
+    // no "engine that could not be read": it answers `stopped`, and the door answers 503 world-pin-mismatch (no room sold).
+    const { importWorldToolAt } = await import("./world-tool.mjs");
+    const fold = await importWorldToolAt(dir, b.sha, "marks-fold.mjs", { gitRepo: worldClone });
     return { live: typeof fold.parcelRoomOf === "function", at: b.tag };
-  } catch { return { live: false, at: `${b.tag} (its engine could not be read)` }; }
+  } catch (e) {
+    const { isWorldPinStop } = await import("./world-tool.mjs");
+    if (isWorldPinStop(e)) return { live: false, at: b.tag, stopped: e };
+    return { live: false, at: `${b.tag} (its engine could not be read)` };
+  }
 }
 
 // ── THE PURCHASES IN FLIGHT (Truey's review of d97cfa2, F1) ─────────────────
@@ -562,6 +612,11 @@ export async function buyParcelRoomViaOffice(clone, { from, preview, nonce } = {
     if (bad) return bounce(422, bad.defect, bad.hint);
   }
   const law = await parcelLawBlessed(worldClone ?? (await import("./world.mjs")).WORLD_CLONE);
+  if (law.stopped) {   // POS-1078: the World pin stopped the gate: the office's own words, what differs in the log
+    const { worldPinStopAnswer } = await import("./world-tool.mjs");
+    const a = worldPinStopAnswer(law.stopped);
+    return bounce(a.code, a.defect, a.hint);
+  }
   if (!law.live)
     return bounce(409, "not-yet-open", `room is sold once the world's parcel law is blessed: the engine at ${law.at} does not size a household's parcel room yet, so room bought now would change nothing until it is blessed. Nothing was burned`);
   const { townDay } = await import("./votes.mjs");
