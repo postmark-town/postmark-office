@@ -30,7 +30,9 @@
 // — nothing was written, and nothing was lost" — as a 503, never a degrade
 // (world2-pen.mjs § THE REFUSAL, D2).
 
-import { officeRead, officeWrite, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { penFor, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.events); // POS-1697: this module's pen borrows say whose they are
 import { LANDED_UNRECORDED, unrecordedOf } from "./stamp-lines.mjs"; // POS-1309: a staked event's landing, the one window
 import { householdKeyFor } from "./world2-claims.mjs";
 import { holdsHand } from "./named-hand.mjs";

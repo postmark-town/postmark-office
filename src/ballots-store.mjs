@@ -41,7 +41,9 @@
 //
 // Both refuse before anything is written, and say where to look.
 
-import { officeRead, officeWrite, insertAct } from "./world2-pen.mjs";
+import { penFor, insertAct } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.ballots); // POS-1697: this module's pen borrows say they are the ballots'
 import { householdKeyFor } from "./world2-claims.mjs";
 import { currentCrossing } from "./crossings.mjs";
 import {

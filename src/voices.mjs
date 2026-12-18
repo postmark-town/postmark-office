@@ -1092,7 +1092,7 @@ export function createVoices({
         note: "you are not within earshot of a conversation, so there is no room here to find them talking in — walk to where they are, or read the town's conversations page" };
     if (circleAsk?.circle != null) circleSized = (measure) => readCircle(circleAsk, here, snap, measure);
     // THE SPEAKING RECEIPT NAMES THE SAY (POS-1035, call 3): its id (the act number — absent only when the record returned none,
-    // and then nothing can reply to it), the say it answers, and whether a NAME linked it rather than an explicit reply_to.
+    // and then nothing can reply to it), the say it answers, and how the explicit reply_to resolved.
     if (spokenSay) out.said = spokenSay;
     // the cursor: echo this back as `since` on your next call to receive only
     // what is new — the counts always ride, the lists when they changed
@@ -1318,20 +1318,6 @@ export function createVoices({
     return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll });
   }
 
-  // A cheap first look before the room is clustered for a name link: does the text contain the handle of anyone with a say id
-  // who spoke in the live settlement? Most says name nobody, and they pay nothing extra. resolveReplyTo makes the real decision.
-  function mightName(body, speaker, t) {
-    const lower = body.toLowerCase();
-    const since = liveSince(boundariesAt(t));
-    const seen = new Set();
-    for (const v of hydrate()) {
-      if (v.at < since || v.id == null || v.handle === speaker || seen.has(v.handle)) continue;
-      seen.add(v.handle);
-      if (lower.includes(v.handle.toLowerCase())) return true;
-    }
-    return false;
-  }
-
   async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     const body = String(text ?? "").trim();
@@ -1350,7 +1336,7 @@ export function createVoices({
     const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with
     // THE PARENT, RESOLVED BEFORE THE PEN WRITES (POS-1035, calls 3, 21, 25). An explicit `reply_to` (an id, or a handle plus a
-    // time) or — with none — a name in the words resolves against the ROOM the speaker is speaking into, and nowhere else: a
+    // time) resolves only against open conversations within earshot. Words alone never choose a parent. A
     // say outside it is refused, never linked (call 21's earshot rule; the room is POS-779's, carried over a settlement by
     // CORE-97, and never decided here). The parent persists ONCE, on this say's own act (`payload.reply_to`), and the receipt
     // says how it was resolved. With no pen there is no act number to point at, so a reply is refused rather than promised.
@@ -1358,10 +1344,10 @@ export function createVoices({
     if (replyTo != null && replyTo !== "" && !beforeSpoke)
       return refused("this office is not keeping say ids, so a reply has nothing to point at",
         "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to");
-    if ((replyTo != null && replyTo !== "") || mightName(body, handle, t)) {
+    if (replyTo != null && replyTo !== "") {
       // POS-1185: a reply may answer a say in ANY open room the speaker can hear (rooms no longer fuse, so two can be in earshot),
       // and it joins that say's room (`nameRoom` below)
-      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo, speaker: handle, text: body });
+      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo });
       if (link?.refused) {
         // WHY it is refused decides what the caller can do: a say whose conversation has CLOSED cannot be reached by walking back
         // (WLD-242: such a reply is refused, and nothing reopens the room), so it gets its own words; one that is open but out of
@@ -1400,9 +1386,6 @@ export function createVoices({
     const spokenSay = {
       id: voice.id ?? null,
       ...(link ? { reply_to: link.id, to: link.handle, linked: link.how } : {}),
-      ...(link?.how === "name"
-        ? { note: `linked by name: your words named ${link.handle}, so this say replies to their latest say in this room (${link.id}). A name links only when you pass no reply_to; pass one to answer a different say` }
-        : {}),
       ...(voice.id == null ? { id_note: "the record returned no act number for this say, so nothing can reply to it by id" } : {}),
     };
     if (!nonce) return reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra });
