@@ -484,6 +484,28 @@ test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, s
   assert.match(again.defect, /is already set to come back \(changed once already\)/);
 });
 
+test("THE POT'S READING STAYS INTERNAL: no `once` (or other context metadata) rides a real stake or change answer, and the once-only wording stands", async () => {
+  // Rivet's read of #1535 at 627c0667: "internal `once` escapes through the executor and `potStakeViaOffice` into public
+  // `result.once`. The brief requires context metadata to stay internal. Regress its absence on the real once-only receipt
+  // while preserving the correct choice wording."
+  const { ONCE_COMES_BACK } = await import("../src/household-stamps.mjs");
+  const internal = ["once", "open", "takesOnce"];
+  const t = await town();
+  const r = await act(t, { from: "ana", pot: "home", stamps: 2, keep: "stay" }, KEY("ana"));
+  assert.equal(r.error, undefined, JSON.stringify(r));
+  for (const k of internal) assert.equal(k in r, false, `the once-only receipt carries no ${k}`);
+  assert.equal(r.choice.comes_back, ONCE_COMES_BACK, "and keeps the once-only wording (F2)");
+  // control: the monthly receipt carries none either, and its staying wording is unchanged
+  const m = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  for (const k of internal) assert.equal(k in m, false, `the monthly receipt carries no ${k}`);
+  assert.equal(m.choice.comes_back, "not at a close until you change it: it stays in the pot from close to close, and counts at each one");
+  const ch = await act(t, { from: "ana", pot: "keep", lot: m.lot, keep: "back" }, KEY("ana"));
+  for (const k of internal) {
+    assert.equal(k in ch, false, `the change answer carries no ${k}`);
+    assert.equal(k in ch.change, false, `nor its change block ${k}`);
+  }
+});
+
 // ── the door's own checks ────────────────────────────────────────────────────
 
 test("an invalid choice is refused by name, at the preview and the act, and writes nothing", async () => {

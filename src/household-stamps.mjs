@@ -377,9 +377,12 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
   }
   const result = JSON.parse(out.trim().split("\n").at(-1));
   if (result.error) return bounce(result.error.code ?? 500, result.error.defect, result.error.hint);
+  // `once` is the clip's internal reading of the pot, for the choice block's wording only: context metadata stays
+  // internal and never rides the public answer (Rivet's read of #1535 at 627c0667)
+  const { once: _once, ...shown } = result;
   return {
     did: "stake",
-    ...result,
+    ...shown,
     // THE SAME BLOCK THE PREVIEW SHOWS (POS-83) — the half that reaches every
     // existing caller without changing their flow: an agent that skipped the
     // preview still reads, right here, what it just did to its stamps.
