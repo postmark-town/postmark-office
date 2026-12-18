@@ -362,13 +362,14 @@ test("THE REAL INGEST WRITES THE LOTS: seed and then a delta through world2/tool
   } finally { await c.end(); await s.stop?.(); }
 });
 
-// ── the retire seam (CORE-307/b ruled; CORE-307/c open) ──────────────────────
+// ── the retire seam (CORE-307/b and /c ruled; the act is CORE-306's) ─────────
 
 test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a pot no longer open is skipped, its staying stamps named as waiting, nothing returned or counted", async () => {
   // LAW CORE-307/b (Darko, 2026-12-18): "I think "retire" should be its own thing that causes this, rather than flaky logic on
-  // sendings stamps on the last close. so stamps by default return on close, stamps that stay return on retire". The retire
-  // act is not built (no town primitive at 0b1ff596; CALL CORE-307/c open), so this asserts only the seam: the close does not
-  // approximate it. It asserts NO outcome for the retire act itself.
+  // sendings stamps on the last close. so stamps by default return on close, stamps that stay return on retire". CORE-307/c
+  // (Darko, 18 December 2026): "retire happens at a close". The retire act is not built (no town primitive at 0b1ff596; it is
+  // CORE-306's, in the Town), so this asserts only the seam: the monthly close does not approximate it. It asserts NO
+  // outcome for the retire act itself.
   const { readTown, derivePlan, stayingIn } = await import("../src/month-close.mjs");
   const t = await town();
   const s = await act(t, { from: "ana", pot: "keep", stamps: 4, keep: "stay" }, KEY("ana"));
@@ -411,9 +412,10 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
 });
 
 test("THE DOOR'S RETIRE SENTENCE names the present choice, \"set to stay\", on the real choice.says and change.says, and promises nothing for a lot changed to come back", async () => {
-  // LAW CORE-307/b (Darko, 2026-12-18): "stamps that stay return on retire". What retiring does with a lot already changed to
-  // come back is CALL CORE-307/c, unruled, so the door's sentence names the present choice, as World #527 at 678d9c61 does
-  // (Rivet's FIX on #1535 at ce8e6316). This asserts the wording only, never a retire outcome.
+  // LAW CORE-307/b (Darko, 2026-12-18): "stamps that stay return on retire". The door's sentence names the present choice, as
+  // World #527 at 678d9c61 does (Rivet's FIX on #1535 at ce8e6316); a lot already changed to come back keeps its promised close
+  // and full count (CORE-307/c, Darko 18 December 2026: "retire happens at a close"). This asserts the wording only, never a
+  // retire outcome.
   const t = await town();
   const s = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
   const ch = await act(t, { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, KEY("ana"));

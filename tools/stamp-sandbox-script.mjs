@@ -702,9 +702,9 @@ export function scenario(ctx) {
         // the sandbox's bounty retires after its one close (the founder's file act): the office's monthly close below then
         // reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs).
         // THE RETIRE SEAM (CORE-307/b, Darko 2026-12-18: "stamps that stay return on retire"): this file act is NOT the retire
-        // act Darko ruled, which is not built (no town primitive at the pin; CALL CORE-307/c open). Under the choice law
-        // sbx-gus's staying lot is still in the pot here, and no step of this script asserts what becomes of it: the retire
-        // act's own events join this script when it is built and its corners are ruled.
+        // act Darko ruled, which is not built (no town primitive at the pin; CORE-307/c, 18 December 2026: "retire happens at a
+        // close"; the act is CORE-306's, in the Town). Under the choice law sbx-gus's staying lot is still in the pot here, and
+        // no step of this script asserts what becomes of it: the retire act's own events join this script when it is built.
         const p = `${ctx.town}/WHITE_PAGES/pot-${POT}.json`;
         writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
         ctx.commit(`pot: ${POT} retires after its close`);

@@ -63,7 +63,8 @@ export function judgePotKeep({ lots, pots, pot, lot, from, handles }) {
   // A pot that is not open has no close this office runs (the monthly close skips it; the town's close refuses it). The
   // change ruling adds no status condition, so the one-way change still lands there; what changes is the wording: nothing
   // the door says about such a pot names a close, a count or a retirement outcome (Rivet's ruling on the review of #1535,
-  // F1; CORE-307/b's retire act is unbuilt and CALL CORE-307/c is open).
+  // F1). CORE-307/c (Darko, 18 December 2026: "retire happens at a close") puts retirement in a real close; the retire act
+  // that runs it is the Town's to build (CORE-306), and until then this office runs no close for such a pot.
   const open = row.data?.status === "open";
   const l = lots.get(`${pot}|${lot}`);
   if (!l) return err(404, `no stake on pot ${pot} is lot "${lot}"`, "a lot is named on the receipt of the stake that made it (`lot`), and only a stake that chose stay or back has one");
