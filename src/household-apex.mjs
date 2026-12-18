@@ -132,7 +132,7 @@ const ACTS = {
   // the apex, so their tool is null and the unknown-field validator has no
   // flat schema to borrow. Each names the residue class mark it quotes.
   stake: { tool: null, residue: "the-town/stake-pot",
-    inline: "Stake stamps on a funding pot — escrow, not payment; it comes home whole at the close, and the share the dollars funded sizes the givers' fresh mint." },
+    inline: "Stake stamps on a funding pot — escrow, not payment; it comes home whole at the next close, or with keep: \"stay\" stays from close to close until changed or the pot retires; the share the dollars funded sizes the givers' fresh mint." },
   "fund-verify": { tool: null, residue: "the-town/keeping-stake",
     inline: "Witness a USDC payment against a pot: the tx hash in, a ledger receipt or the refusal, verbatim." },
   // ── THE CONSENT DOOR (the founder's ruling, #2392, 2026-09-02) ────────────

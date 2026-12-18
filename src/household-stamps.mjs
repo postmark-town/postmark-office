@@ -66,10 +66,16 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // falsifier reads the mark files themselves rather than trusting this copy.
 export const STAKE_POT_MARK = "the-town/stake-pot";
 export const POT_STAKEABLE_SLOT = "the-town/pot-stakeable-slot";
+//
+// POS-1305 (CORE-307): quoted from the World's CORE-308 declaration candidate, postmark-world#527 at f53cd7d3 (the stake's
+// choice, no hand take-out, the once-only close, and CORE-307/b's retire act), the World test/clone-pins.json pins. Until
+// 2026-12-18 they quoted the close-only bodies ("it comes home whole at the pot's published close").
 export const STAKE_POT_BODY =
-  "A pot stake is need with weight — it comes home whole at the pot's published close, and the mass it lent sizes what the givers are minted.";
+  "A pot stake is need with weight. At stake its household chooses: it comes home whole at the pot's next close, or it stays from close to close until changed to come home at the next one, still counting in full for that close. Saying nothing means it comes home at the next close. No household act takes it out by hand, and a once-only pot's one close returns it. Retiring a pot is its own act, and it sends home the stakes that stayed in it. The mass it lent sizes what the givers are minted; nothing burns.";
 export const POT_STAKEABLE_BODY =
-  "A pot accepts pot-mode stakes only: they come home whole at its own close, and what they lent sizes the givers' mint.";
+  "A pot accepts pot-mode stakes only. Each comes home whole at its next close unless its household chose at stake to keep it in; a staying stake may be changed to come home at the next close, counting in full for it. No household act takes one out by hand, a once-only pot's one close returns all, retiring a pot, its own act, sends home the stakes that stayed in it, and what they lent sizes the givers' mint.";
+// The slot's own `default`, the same mark's frontmatter (pot-stakeable-slot at f53cd7d3), quoted where the door names the menu.
+export const POT_STAKEABLE_VALUE = "pot-mode — returns whole at the next close, or later if its household set it to stay";
 // Still citable as the underlying keeping law; stake-pot is the primary residue.
 export const KEEPING_STAKE_MARK = "the-town/keeping-stake";
 
@@ -90,7 +96,7 @@ export const POT_RULE = Object.freeze({ mark: POT_STAKEABLE_SLOT, says: POT_STAK
 // them: those are the World's words, quoted from the record the office pins, and
 // the World's rewording is its own piece (CORE-308).
 export const STAKE_CHOICE_SAYS =
-  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home.';
+  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home. Retiring a pot is its own act, and it sends home the stakes that stayed in it.';
 
 /** When the town's law starts honouring the choice, in words (the dial's from_epoch). */
 const choiceFromSays = (from) => from
@@ -326,7 +332,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
         ...(clipped.reason ? { reason: clipped.reason } : {}),
         to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps}${clipped.keep ? `, keep: "${clipped.keep}"` : ""} } }`),
       }),
-      stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
+      stakeable: { slot: "stakeable", value: POT_STAKEABLE_VALUE, mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
       // POS-1305: what you are choosing, before you choose it (the lot is named only by the real act)
       choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot }),
@@ -374,7 +380,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
     // WHAT YOU JUST CONSENTED TO, in the planted marks' own words. The menu the
     // object published, and the edge your choice recorded — quoted, never
     // paraphrased, because a paraphrase of a consent term is not the term.
-    stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
+    stakeable: { slot: "stakeable", value: POT_STAKEABLE_VALUE, mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
     mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
     // POS-1305: what this stake chose, with the actual signed lot when it chose
     choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot }),
@@ -479,8 +485,10 @@ export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep
 //            truth. A pot that still names no word must still get this.
 //
 // The sentence is the pot file's, quoted: pot-keeping-ec2.json § source.
+// POS-1305 (CORE-307): the sentence as the town's CORE-306 candidate words it (postmark#5584 at 0b1ff596, the town the
+// office pins); until 2026-12-18 it read "At each month's close every stake comes home whole, and the stakes size the reward: …".
 export const EPOCH_CLOSE_SAYS =
-  "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
+  "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
 
 export const CLOSE_UNSTATED =
   "this pot's file names no close word — nothing in the record says when a stake on it would come home";
@@ -551,7 +559,7 @@ export function fundReadOf(list, { stripeUrl = process.env.FUND_STRIPE_URL ?? nu
       // consents to a return, and cannot consent to one nobody stated.
       stakeable: {
         slot: "stakeable",
-        value: "pot-mode — returns whole at the published close",
+        value: POT_STAKEABLE_VALUE,
         mark: POT_STAKEABLE_SLOT,
         says: POT_STAKEABLE_BODY,
         mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
