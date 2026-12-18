@@ -355,10 +355,11 @@ export const APEX_ONLY_FIELDS = {
       // these keys, so an undeclared `preview` would be refused by name.
       preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the same call without preview." },
     },
-    // Kept as it was (POS-1305 adds `keep` and `lot` and removes nothing): dropping `stamps` from here would remove a key
-    // from the REST bare answer's frozen shape (test/foyer-shrink.test.mjs § F5). A change (`lot`) still names no stamps,
-    // and the door refuses one that does; whether the card should say so in `required` is a shape question for the lead.
-    required: ["from", "pot", "stamps"],
+    // POS-1305 (CORE-307, Rivet's resolved card stop): `stamps` keeps its field and type, and the provider still requires it of
+    // a NEW stake; the card no longer marks it required unconditionally, because the change form (`lot`, keep "back") forbids
+    // any stamps. The card's marker was never a missing-field check at dispatch. Declared in the PSA: the stake card's
+    // `stamps.required` marker removed, and `keep` and `lot` added.
+    required: ["from", "pot"],
   },
   "fund-verify": {
     properties: {

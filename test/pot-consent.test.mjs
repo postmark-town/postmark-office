@@ -29,7 +29,13 @@ import { PIN_ROOT, importTownTool, townToolArgv } from "../src/town-tool.mjs";
 import { potStakeViaOffice } from "../src/household-stamps.mjs";
 import { choiceRow, judgeStakeChoice } from "../src/pot-stake-exec.mjs";
 import { judgePotKeep } from "../src/pot-keep-exec.mjs";
-import { foldFunding, parseLedgerText } from "../src/funding.mjs";
+import { foldFunding, foldPotLotIndex, parseLedgerText } from "../src/funding.mjs";
+import { fundingRows } from "../src/town-index.mjs";
+import * as indexStore from "../src/town-index-store.mjs";
+import { estateRead } from "../src/household-stamps.mjs";
+import { fixtureTown, putValues } from "./fixture.mjs";
+import { startStore } from "./helpers/embedded-store.mjs";
+import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { townDay } from "../src/votes.mjs";
 import { spawnSync } from "node:child_process";
 
@@ -277,6 +283,87 @@ test("THE BOOKS BALANCE: a close that leaves stakes staying passes the town's ve
   assert.deepEqual(f.invalid, [], "the office reads every new row: none surfaced invalid");
   assert.equal(f.potEscrow.get("keep"), 4);
   assert.deepEqual([...f.potEscrowByHandle].map(([h, m]) => [h, m.get("keep")]), [["ana", 4]]);
+});
+
+// ── the projection: signed rows, store and door agree ────────────────────────
+
+test("THE PER-LOT PROJECTION: the signed lots, the office's fold, the store's town_pot_lots and the household's books are one answer", async (t0) => {
+  // the brief's acceptance: "signed/store/public projections agree" — the derived per-lot projection (107_pot_choices.sql)
+  // beside the aggregates, canonically rebuilt from the signed rows, never authoritative
+  const t = await town();
+  const s1 = await act(t, { from: "ana", pot: "keep", stamps: 4, keep: "stay" }, KEY("ana"));
+  const s2 = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  await act(t, { from: "ana", pot: "keep", lot: s2.lot, keep: "back" }, KEY("ana"));
+  const b = await act(t, { from: "bo", pot: "keep", stamps: 3, keep: "back" }, KEY("bo"));
+  await act(t, { from: "cy", pot: "keep", stamps: 1 }, KEY("cy"));
+  const entries = entriesOf(t);
+  const open = (m) => [...m.values()].filter((l) => l.n > 0).map(({ pot, lot, handle, n, keep, changed }) => ({ pot, lot, handle, n, keep, changed }))
+    .sort((x, y) => (x.lot < y.lot ? -1 : 1));
+  // signed: the town's own fold (the pinned copy) and the office's restatement of it are equal
+  const signed = open(t.M.foldPotLotIndex(entries));
+  assert.deepEqual(open(foldPotLotIndex(entries)), signed, "the office's lot fold is the town's, lot for lot");
+  assert.deepEqual(signed.map((l) => [l.lot, l.handle, l.n, l.keep, l.changed]).sort(),
+    [[s1.lot, "ana", 4, "stay", false], [s2.lot, "ana", 2, "back", true], [b.lot, "bo", 3, "back", false]].sort(),
+    "control: three open lots, one changed; cy's stake chose nothing and has no lot");
+  // the ingest's rows, written into a real store as the ingest writes them
+  const funding = await fundingRows(t.dir, { log: { log() {}, warn() {} } });
+  assert.equal(funding.pot_lots.length, 3);
+  const s = await startStore({ db: "pot_consent_lots" });
+  if (s.skip) return t0.skip(s.skip);
+  try {
+    const db = fixtureTown();
+    for (const [name, rows] of Object.entries(funding)) { db[name] = []; for (const r of rows) putValues(db, name, r); }
+    const w = await s.connect("law_ingester");
+    try { await seedTownIndex(w, db); } finally { await w.end(); }
+    const api = await s.connect("office_api");
+    try {
+      const stored = await indexStore.potLots(api, ["ana", "bo", "cy"]);
+      const flat = [...stored].flatMap(([handle, ls]) => ls.map((l) => ({ pot: l.pot, lot: l.lot, handle, n: l.staked, keep: l.keep, changed: l.changed })))
+        .sort((x, y) => (x.lot < y.lot ? -1 : 1));
+      assert.deepEqual(flat, signed, "the store holds exactly the signed lots");
+      assert.equal(stored.has("cy"), false, "a stake that chose nothing is no lot");
+      // the household's own books carry the lots beside the aggregate, which still counts everything
+      const books = await estateRead(KEY("ana", "bo", "cy"), { ix: indexStore.storeIndex(api, t.dir) });
+      const ana = books.residents.find((r) => r.handle === "ana").escrow.by_pot.find((p) => p.pot === "keep");
+      assert.equal(ana.staked, 6);
+      assert.deepEqual(ana.lots.map((l) => l.lot).sort(), [s1.lot, s2.lot].sort());
+      const cy = books.residents.find((r) => r.handle === "cy").escrow.by_pot.find((p) => p.pot === "keep");
+      assert.deepEqual(cy, { pot: "keep", staked: 1 }, "no lots key where there are none: the old shape, unchanged");
+    } finally { await api.end(); }
+  } finally { await s.stop?.(); }
+  // a store without 107 answers null, never an empty map that would read as "no lots"
+  assert.equal(await indexStore.potLots({ query: async () => ({ rows: [{ present: false }] }) }, ["ana"]), null);
+});
+
+// ── the retire seam (CORE-307/b ruled; CORE-307/c open) ──────────────────────
+
+test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a pot no longer open is skipped, its staying stamps named as waiting, nothing returned or counted", async () => {
+  // LAW CORE-307/b (Darko, 2026-12-18): "I think "retire" should be its own thing that causes this, rather than flaky logic on
+  // sendings stamps on the last close. so stamps by default return on close, stamps that stay return on retire". The retire
+  // act is not built (no town primitive at 0b1ff596; CALL CORE-307/c open), so this asserts only the seam: the close does not
+  // approximate it. It asserts NO outcome for the retire act itself.
+  const { readTown, derivePlan, stayingIn } = await import("../src/month-close.mjs");
+  const t = await town();
+  const s = await act(t, { from: "ana", pot: "keep", stamps: 4, keep: "stay" }, KEY("ana"));
+  await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "back" }, KEY("ana"));
+  await act(t, { from: "bo", pot: "keep", stamps: 1 }, KEY("bo"));
+  assert.equal(stayingIn(t.M, entriesOf(t), "keep"), 4, "only the staying lot waits; back and no-choice stamps are the close's");
+  // the pot's file is set to closed (today's founder file act; it is not the retire act and claims to be none)
+  const p = join(t.dir, "WHITE_PAGES", "pot-keep.json");
+  writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
+  git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "-m", "keep closes");
+  const plan = derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month: E1, date: CLOSE1, attested: [] });
+  const keep = plan.pots.find((x) => x.pot === "keep");
+  assert.equal(keep.status, "skipped");
+  assert.equal(keep.code, "not-open");
+  assert.match(keep.reason, /4 staked stamp\(s\) in it chose to stay and wait for the retire act \(CORE-307\/b\), which is not built/);
+  assert.equal(keep.lines, undefined, "no row is planned for it: nothing returned, nothing counted");
+  assert.equal(open(t, "keep", "ana"), 6, "and the ledger still holds every stamp it held");
+  // control: with no staying lot the skip line is exactly as it always was
+  await act(t, { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, KEY("ana")).catch(() => null);
+  assert.equal(stayingIn(t.M, entriesOf(t), "keep"), 0);
+  const again = derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month: E1, date: CLOSE1, attested: [] }).pots.find((x) => x.pot === "keep");
+  assert.equal(again.reason, "closed, not open");
 });
 
 // ── the door's own checks ────────────────────────────────────────────────────

@@ -488,11 +488,12 @@ test("the stake's fields, read off the door: from, pot, stamps — and no mode",
   // argument sneaking in. So: the three that are required are still exactly
   // these three, and the only other field is the one that writes nothing.
   //
-  // POS-1305 (Darko, 2026-12-17): until that ruling the card had four fields in all. The household now chooses at stake
-  // (`keep`) and may change a staying stake once (`lot` with keep "back"); both are optional, so the required three stand.
-  // `keep` is the stake's own choice, not a mode: the pot's menu is still sealed to pot-mode.
+  // POS-1305 (Darko, 2026-12-17): until that ruling this asserted exactly three required fields, from, pot and stamps, and
+  // four fields in all. The household now chooses at stake (`keep`) and may change a staying stake once (`lot` with keep
+  // "back"), a form that forbids stamps, so the card marks only from and pot; the provider still requires stamps of a new
+  // stake (test/pot-consent.test.mjs). `keep` is the stake's own choice, not a mode: the pot's menu is still sealed to pot-mode.
   const required = Object.entries(stake.fields).filter(([, f]) => f.required).map(([k]) => k).sort();
-  assert.deepEqual(required, ["from", "pot", "stamps"]);
+  assert.deepEqual(required, ["from", "pot"]);
   assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "keep", "lot", "pot", "preview", "stamps"]);
   assert.equal(stake.fields.preview.required, undefined, "the founder ruled opt-in — a required preview would be the forced two-step he refused");
   assert.equal("mode" in stake.fields, false, "a mode argument would contradict the taxonomy");

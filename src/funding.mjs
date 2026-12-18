@@ -695,7 +695,57 @@ export function foldFunding(entries) {
     for (const [pot, v] of m) if (v === 0) m.delete(pot);
     if (m.size === 0) potEscrowByHandle.delete(h);
   }
-  return { holoByParty, keepingByParty, rollByParty, rollByPot, receiptsByPot, potEscrow, potEscrowByHandle, corrections, invalid };
+  return { holoByParty, keepingByParty, rollByParty, rollByPot, receiptsByPot, potEscrow, potEscrowByHandle, corrections, invalid,
+    // POS-1305: each open lot, the derived per-lot projection beside the aggregates above (never authoritative: a lot is
+    // canonically its signed rows, and this is rebuilt from them whole)
+    potLots: [...foldPotLotIndex(entries).values()].filter((l) => l.n > 0) };
+}
+
+// ── THE LOTS (POS-1305; the town's CORE-306) ────────────────────────────────
+// The town's own lot fold (tools/stamp-mint.mjs § potLotFold at the office's pin), restated over this module's classifier
+// in the same way the regexes above are copied, and held equal to the pinned copy by test/funding.test.mjs (the parity
+// arm). Per (pot, handle): `legacy`, the stamps staked with no choice, and the lots, each open stake that named one:
+//   { pot, lot, handle, n, keep: "stay" | "back", changed }
+// A lot's stamps leave only by a close's return naming it. A return, historical unstake or retired burn that names no lot
+// draws the legacy stamps first, then the lots in the order they were staked. A pot-keep turns an open staying lot of its
+// own staker into one that comes back at the next close, once; one that is not that applies nothing here (the town's
+// verifier names it). Pure. Every lot ever staked is in the index, a closed one at n 0.
+export function foldPotLotIndex(entries) {
+  const pairs = new Map();
+  const lots = new Map();
+  const pair = (pot, handle) => {
+    const k = `${pot}|${handle}`;
+    if (!pairs.has(k)) pairs.set(k, { legacy: 0, lots: [] });
+    return pairs.get(k);
+  };
+  for (const e of entries) {
+    const c = classifyFundingRow(e.canonical);
+    if (!c || c.kind === "invalid") continue;
+    if (c.kind === "pot-stake") {
+      const p = pair(c.pot, c.handle);
+      if (c.lot == null) { p.legacy += c.n; continue; }
+      if (lots.has(`${c.pot}|${c.lot}`)) continue; // a lot is one stake, ever (the verifier refuses the second)
+      const l = { pot: c.pot, lot: c.lot, handle: c.handle, n: c.n, keep: c.keep, changed: false };
+      p.lots.push(l); lots.set(`${c.pot}|${c.lot}`, l);
+    } else if (c.kind === "pot-return" && c.lot != null) {
+      const l = lots.get(`${c.pot}|${c.lot}`);
+      if (l && l.handle === c.handle) l.n = Math.max(0, l.n - c.n);
+    } else if (c.kind === "pot-return" || c.kind === "pot-unstake" || c.kind === "keeping-burn") {
+      const p = pair(c.pot, c.handle);
+      let left = c.n;
+      const fromLegacy = Math.min(p.legacy, left);
+      p.legacy -= fromLegacy; left -= fromLegacy;
+      for (const l of p.lots) {
+        if (left <= 0) break;
+        const take = Math.min(l.n, left);
+        l.n -= take; left -= take;
+      }
+    } else if (c.kind === "pot-keep") {
+      const l = lots.get(`${c.pot}|${c.lot}`);
+      if (l && l.handle === c.handle && l.n > 0 && l.keep === "stay") { l.keep = "back"; l.changed = true; }
+    }
+  }
+  return lots;
 }
 
 // ── pot files (the bounty files on the quest board) ─────────────────────────

@@ -128,12 +128,18 @@ const ownHandles = (key) => [...(key?.handles ?? [])].filter(Boolean).sort();
 // every call, from when the index keyed pot escrow by POT only; the per-handle
 // table has existed since, as the fold's own second key (POS-718). `total` stays
 // the index's authoritative figure — the split explains it, and never replaces it.
-export function escrowDetail({ total, byHandle, handle }) {
+export function escrowDetail({ total, byHandle, handle, lotsByHandle = null }) {
   const mine = byHandle?.get(handle) ?? new Map();
+  // POS-1305: the resident's open lots (the store's town_pot_lots, 107), each the stake's own choice. Only on a pot that
+  // holds one, and only where the store has the projection: `staked` is still the whole, lots and no-choice stamps together.
+  const lots = lotsByHandle?.get(handle) ?? [];
   const by_pot = [...mine.entries()]
     .filter(([, n]) => n > 0)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([pot, staked]) => ({ pot, staked }));
+    .map(([pot, staked]) => {
+      const here = lots.filter((l) => l.pot === pot).map(({ lot, staked: n, keep, changed }) => ({ lot, staked: n, keep, changed }));
+      return here.length ? { pot, staked, lots: here } : { pot, staked };
+    });
   const inPots = by_pot.reduce((n, r) => n + r.staked, 0);
   return {
     total,
@@ -164,6 +170,10 @@ export async function estateRead(key, { ix }) {
   let byHandle = new Map();
   try { byHandle = await ix.potStakes(handles); }
   catch (e) { if (unreachable(e)) throw e; byHandle = new Map(); }
+  // POS-1305: each resident's open lots, from the same store (null where 107 has not landed, or a reader without it)
+  let lotsByHandle = null;
+  try { lotsByHandle = typeof ix.potLots === "function" ? await ix.potLots(handles) : null; }
+  catch (e) { if (unreachable(e)) throw e; lotsByHandle = null; }
 
   const residents = [];
   for (const handle of handles) {
@@ -190,7 +200,7 @@ export async function estateRead(key, { ix }) {
       // founder's 2026-08-26 ruling — one register, not two.
       moved: detail.moved ?? null,
       quest_headroom: quests,
-      escrow: escrowDetail({ total: detail.staked ?? 0, byHandle, handle }),
+      escrow: escrowDetail({ total: detail.staked ?? 0, byHandle, handle, lotsByHandle }),
     });
   }
   // The roll-up sums only what sums. `ownership` is a derived READ (D1), so the

@@ -1010,6 +1010,30 @@ test("A CHANGE MOVES NOTHING: the escrow fold counts a pot-keep row as no moveme
   assert.equal(end.potEscrow.has("keep"), false, "absent == zero");
 });
 
+test("THE LOT FOLD IS THE TOWN'S: after every row of a ledger that uses each branch, the office's foldPotLotIndex equals the pinned copy's", async () => {
+  // The office restates the town's potLotFold (funding.mjs § foldPotLotIndex) for the store's per-lot projection; this is
+  // the warrant. Each prefix is compared, so a branch that diverges is named by the row where it first does.
+  const { foldPotLotIndex: town } = await import("../src/town-pins/tools/stamp-mint.mjs");
+  const { foldPotLotIndex: office } = await import("../src/funding.mjs");
+  const rows = [
+    ...CHOICE_ROWS.slice(0, 4),
+    "- 2027-01-03 · ana → stake:pot/keep · 2 · via: api · keep: stay · lot: 20270103-cc33",
+    "- 2027-01-03 · ana → stake:pot/keep · 9 · via: api · keep: stay · lot: 20270103-cc33",       // a reused lot: ignored
+    "- 2027-01-04 · pot-keep · pot:keep · lot: 20270103-cc33 · by: bo · keep: back · via: api",     // a stranger's change: applies nothing
+    "- 2026-09-17 · stake:pot/keep → ana · 4 · for: unstake · via: founder",                        // an old unstake: legacy first, then lots in order
+    "- 2027-02-01 · stake:pot/keep → bo · 2 · for: pot-return:2027-01 · lot: 20270102-bb22",
+    "- 2027-02-01 · stake:pot/keep → ana · 1 · for: pot-return:2027-01",
+  ];
+  const norm = (m) => [...m.values()].map(({ pot, lot, handle, n, keep, changed }) => ({ pot, lot, handle, n, keep, changed }));
+  for (let i = 1; i <= rows.length; i++) {
+    const entries = parseLedgerText(rows.slice(0, i).join("\n"));
+    assert.deepEqual(norm(office(entries)), norm(town(entries)), `after row ${i}: ${rows[i - 1]}`);
+  }
+  // control: the walk ended somewhere non-trivial (a drained lot, a changed lot, a lot the stranger could not change)
+  const end = norm(office(parseLedgerText(rows.join("\n"))));
+  assert.ok(end.some((l) => l.n === 0) && end.some((l) => l.changed) && end.some((l) => l.keep === "stay" && l.n > 0), JSON.stringify(end));
+});
+
 test("A MALFORMED CHOICE OR CHANGE is surfaced invalid under its own name, never read as good", () => {
   const cases = [
     ["- 2027-01-02 · ana → stake:pot/keep · 4 · via: api · keep: maybe · lot: aa11", /pot-stake's choice must be `keep: stay` or `keep: back`/],
