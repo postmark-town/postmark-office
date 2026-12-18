@@ -355,8 +355,10 @@ export const APEX_ONLY_FIELDS = {
       // these keys, so an undeclared `preview` would be refused by name.
       preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the same call without preview." },
     },
-    // `stamps` is required for a new stake and refused on a change (lot), so the door judges it, not this list
-    required: ["from", "pot"],
+    // Kept as it was (POS-1305 adds `keep` and `lot` and removes nothing): dropping `stamps` from here would remove a key
+    // from the REST bare answer's frozen shape (test/foyer-shrink.test.mjs § F5). A change (`lot`) still names no stamps,
+    // and the door refuses one that does; whether the card should say so in `required` is a shape question for the lead.
+    required: ["from", "pot", "stamps"],
   },
   "fund-verify": {
     properties: {
