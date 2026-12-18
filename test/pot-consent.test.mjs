@@ -358,12 +358,29 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
   assert.equal(keep.code, "not-open");
   assert.match(keep.reason, /4 staked stamp\(s\) in it chose to stay and wait for the retire act \(CORE-307\/b\), which is not built/);
   assert.equal(keep.lines, undefined, "no row is planned for it: nothing returned, nothing counted");
+  // and the REVIEWED-ORDER loop, the one every real monthly pot goes through, says the same (the review of #1535, F3)
+  const ordered = derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month: E1, date: CLOSE1, attested: [], order: ["keep"] })
+    .pots.find((x) => x.pot === "keep");
+  assert.equal(ordered.order, 1, "control: the pot went through the reviewed-order loop");
+  assert.equal(ordered.status, "skipped");
+  assert.equal(ordered.code, "not-open");
+  assert.match(ordered.reason, /4 staked stamp\(s\) in it chose to stay and wait for the retire act \(CORE-307\/b\), which is not built/);
+  assert.equal(ordered.lines, undefined, "no row is planned for it there either");
   assert.equal(open(t, "keep", "ana"), 6, "and the ledger still holds every stamp it held");
-  // control: with no staying lot the skip line is exactly as it always was
-  await act(t, { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, KEY("ana")).catch(() => null);
-  assert.equal(stayingIn(t.M, entriesOf(t), "keep"), 0);
-  const again = derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month: E1, date: CLOSE1, attested: [] }).pots.find((x) => x.pot === "keep");
-  assert.equal(again.reason, "closed, not open");
+  assert.ok(s.lot, "control: the staying stake was made");
+  // control: a town whose pot holds no staying lot gives exactly the skip line it always gave, in both loops
+  const t2 = await town();
+  await act(t2, { from: "ana", pot: "keep", stamps: 2, keep: "back" }, KEY("ana"));
+  await act(t2, { from: "bo", pot: "keep", stamps: 1 }, KEY("bo"));
+  assert.equal(stayingIn(t2.M, entriesOf(t2), "keep"), 0);
+  const p2 = join(t2.dir, "WHITE_PAGES", "pot-keep.json");
+  writeFileSync(p2, JSON.stringify({ ...JSON.parse(readFileSync(p2, "utf8")), status: "closed" }, null, 2) + "\n");
+  git(t2.dir, "add", "-A"); git(t2.dir, ...ident, "commit", "-q", "-m", "keep closes");
+  for (const order of [undefined, ["keep"]]) {
+    const again = derivePlan({ engine: t2.M, town: readTown(t2.dir, t2.M), month: E1, date: CLOSE1, attested: [], ...(order ? { order } : {}) })
+      .pots.find((x) => x.pot === "keep");
+    assert.equal(again.reason, "closed, not open", `order ${JSON.stringify(order ?? "default")}`);
+  }
 });
 
 test("THE DOOR'S RETIRE SENTENCE names the present choice, \"set to stay\", on the real choice.says and change.says, and promises nothing for a lot changed to come back", async () => {
