@@ -133,8 +133,11 @@ async function main() {
     inputs.mint.appendSigned(CLONE, [row.line], keyPem);
     const result = { ...judged, moved: 0 };
     // POS-1309: landed and not recorded is the change's own answer plus `unrecorded`, never a trip to retry
-    const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
-      `pot-keep: ${judged.handle}'s lot ${judged.lot} on pot/${judged.pot} comes back at the next close (via ${via})`);
+    // On a pot that is not open the commit names no close either, as the answer does (CHANGE_NOT_OPEN_SAYS; Rivet's read of
+    // #1535 at 627c0667); on an open pot it reads as before.
+    const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")], judged.open === false
+      ? `pot-keep: ${judged.handle}'s lot ${judged.lot} on pot/${judged.pot} set to come back; the pot is not open, so no close is named (via ${via})`
+      : `pot-keep: ${judged.handle}'s lot ${judged.lot} on pot/${judged.pot} comes back at the next close (via ${via})`);
     if (landing?.error) return landing;
     if (landing?.unrecorded) { result.commit = landing.unrecorded.commit; result.unrecorded = landing.unrecorded; }
     else result.commit = landing;

@@ -462,6 +462,8 @@ test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, s
     assert.equal(c.comes_back, "whole, at the next close, where it still counts in full");
     assert.equal(c.says, STAKE_CHOICE_SAYS);
   }
+  const subject = (dir) => git(dir, "log", "-1", "--format=%s").trim();
+  assert.equal(subject(t.dir), `pot-keep: ana's lot ${a.lot} on pot/keep comes back at the next close (via api)`, "control: the open pot's commit subject, unchanged");
   const openAgain = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
   assert.match(openAgain.defect, /already comes back at the next close/);
   // the pot's file is set to closed
@@ -474,6 +476,9 @@ test("A CHANGE ON A POT THAT IS NOT OPEN still lands, and no preview, receipt, s
   assert.equal(r.error, undefined, `the one-way change still lands: ${JSON.stringify(r)}`);
   assert.ok(r.commit, "and is really written");
   assert.match(entriesOf(t).at(-1).canonical, new RegExp(`· pot-keep · pot:keep · lot: ${b.lot} · by: ana · keep: back · `));
+  // the commit that landed it names no close either (Rivet's read of #1535 at 627c0667)
+  assert.equal(promises.test(subject(t.dir)), false, `the commit subject promises nothing: ${subject(t.dir)}`);
+  assert.equal(subject(t.dir), `pot-keep: ana's lot ${b.lot} on pot/keep set to come back; the pot is not open, so no close is named (via api)`);
   // the preview speaks of what would happen, the act of what did (Rivet's read of #1535 at 627c0667: the preview tense)
   assert.equal(/is recorded/.test(`${pv.change.comes_back} ${pv.change.says}`), false, `the preview records nothing: ${pv.change.says}`);
   assert.match(r.change.says, /the change is recorded/, "the act says what happened");
