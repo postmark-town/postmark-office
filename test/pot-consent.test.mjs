@@ -413,9 +413,9 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
 
 test("THE DOOR'S RETIRE SENTENCE names the present choice, \"set to stay\", on the real choice.says and change.says, and promises nothing for a lot changed to come back", async () => {
   // LAW CORE-307/b (Darko, 2026-12-18): "stamps that stay return on retire". The door's sentence names the present choice, as
-  // World #527 at 678d9c61 does (Rivet's FIX on #1535 at ce8e6316); a lot already changed to come back keeps its promised close
-  // and full count (CORE-307/c, Darko 18 December 2026: "retire happens at a close"). This asserts the wording only, never a
-  // retire outcome.
+  // World #527 at 678d9c61 does (Rivet's FIX on #1535 at ce8e6316). CORE-307/c (Darko, 18 December 2026): "retire happens at a
+  // close". A lot already changed to come back keeps its promised close and full count (as Rivet reads CORE-307/c). This
+  // asserts the wording only, never a retire outcome.
   const t = await town();
   const s = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
   const ch = await act(t, { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, KEY("ana"));
