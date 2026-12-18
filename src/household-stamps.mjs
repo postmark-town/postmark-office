@@ -99,14 +99,23 @@ const choiceFromSays = (from) => from
   ? `honoured from the close of ${from}; a close of an earlier month brings every stake home whole, as before`
   : null;
 
-/** What a stake's choice means for this stake, for the preview and the receipt alike. */
-function choiceBlock({ keep, lot = null, choice_from = null, from, pot }) {
+/** A once-only pot's one close (the town's potTakesOnce; Jetto's queue instruction on POS-1305): every stake comes home there. */
+export const ONCE_COMES_BACK = "whole, at this pot's one close: a once-only pot brings every stake home there, whatever it chose";
+
+/**
+ * What a stake's choice means for this stake, for the preview and the receipt alike. `once` is the clip's own reading of
+ * the pot (pot-stake-exec.mjs § clipPotStake, the town's potTakesOnce): such a pot's one close returns every stake, so a
+ * staying stake there is never told it stays from close to close, and is offered no change (the review of #1535, F2).
+ */
+function choiceBlock({ keep, lot = null, choice_from = null, from, pot, once = false }) {
+  const stays = keep === "stay" && !once;
   return {
     keep: keep ?? null,
     ...(lot ? { lot } : {}),
-    comes_back: keep === "stay" ? "not at a close until you change it: it stays in the pot from close to close, and counts at each one"
-      : "whole, at the next close",
-    ...(keep === "stay" && lot ? { to_change: `household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }` } : {}),
+    comes_back: once ? ONCE_COMES_BACK
+      : stays ? "not at a close until you change it: it stays in the pot from close to close, and counts at each one"
+        : "whole, at the next close",
+    ...(stays && lot ? { to_change: `household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }` } : {}),
     ...(choice_from ? { from_close: choiceFromSays(choice_from) } : {}),
     says: STAKE_CHOICE_SAYS,
   };
@@ -312,8 +321,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
     const { potStakeInputs, clipPotStake } = await import("./pot-stake-exec.mjs");
     let clipped;
     try {
-      const { state, pots, dial } = await potStakeInputs(clone);
-      clipped = clipPotStake({ state, pots, dial, handle: from, pot, n: stamps, date: townDay(), keep });
+      const { state, pots, dial, takesOnce } = await potStakeInputs(clone);
+      clipped = clipPotStake({ state, pots, dial, takesOnce, handle: from, pot, n: stamps, date: townDay(), keep });
     } catch (e) {
       return bounce(503, "not-yet-open",
         `the office could not read the ballot state or the pot board, so this stake could not be previewed; ${faultLogged("the stake preview could not read the ballot state or the pot board", e)}`);
@@ -331,7 +340,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
       stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
       // POS-1305: what you are choosing, before you choose it (the lot is named only by the real act)
-      choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot }),
+      choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot, once: clipped.once === true }),
       keeping_law: KEEPING_STAKE_MARK,
       why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
       nothing_written: NOTHING_MOVED,
@@ -379,7 +388,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
     stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
     mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
     // POS-1305: what this stake chose, with the actual signed lot when it chose
-    choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot }),
+    choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot, once: result?.once === true }),
     keeping_law: KEEPING_STAKE_MARK,
     // No mode argument was available to you, and that is the taxonomy: a pot's
     // menu offers exactly one mode, so the target implied it.

@@ -381,6 +381,26 @@ test("THE DOOR'S RETIRE SENTENCE names the present choice, \"set to stay\", on t
   }
 });
 
+test("A STAYING STAKE ON A ONCE-ONLY POT is told its one close brings it home, at the preview and the receipt, and is offered no change; on a monthly pot it still stays", async () => {
+  // LAW (Jetto's queue instruction on POS-1305): "A once-only pot (the meeps' home) has no next month, so its stakes come back
+  // at its end, as now." The town's potTakesOnce; test 5 above. The choice is taken, never refused (the review of #1535, F2).
+  const { ONCE_COMES_BACK } = await import("../src/household-stamps.mjs");
+  const t = await town();
+  const pv = await act(t, { from: "ana", pot: "home", stamps: 2, keep: "stay", preview: true }, KEY("ana"));
+  const r = await act(t, { from: "ana", pot: "home", stamps: 2, keep: "stay" }, KEY("ana"));
+  assert.equal(r.error, undefined, JSON.stringify(r));
+  assert.equal(r.keep, "stay", "the choice is taken on a once-only pot, not refused");
+  for (const [where, c] of [["preview", pv.choice], ["receipt", r.choice]]) {
+    assert.equal(c.comes_back, ONCE_COMES_BACK, `${where}: ${JSON.stringify(c)}`);
+    assert.equal(/stays/.test(c.comes_back), false, `${where} must not say the stake stays`);
+    assert.equal("to_change" in c, false, `${where} offers no change on a once-only pot`);
+  }
+  // control: the same stake on the monthly pot keeps today's wording, and its change
+  const m = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  assert.match(m.choice.comes_back, /it stays in the pot from close to close/);
+  assert.match(m.choice.to_change, new RegExp(`lot: "${m.lot}", keep: "back"`));
+});
+
 // ── the door's own checks ────────────────────────────────────────────────────
 
 test("an invalid choice is refused by name, at the preview and the act, and writes nothing", async () => {

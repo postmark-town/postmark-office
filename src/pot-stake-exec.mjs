@@ -81,7 +81,7 @@ export function judgeStakeChoice({ keep, dial }) {
   return { keep, choice_from: dial.choicesFrom };
 }
 
-export function clipPotStake({ state, pots, handle, pot, n, date, keep, dial }) {
+export function clipPotStake({ state, pots, handle, pot, n, date, keep, dial, takesOnce = null }) {
   if (!handle || !pot || !date) return err(422, "incomplete stake", "required: handle, pot, n");
   n = Number(n);
   if (!Number.isInteger(n) || n < 1) return err(422, "stamps must be a whole number of at least 1", "stakes move whole stamps");
@@ -106,8 +106,12 @@ export function clipPotStake({ state, pots, handle, pot, n, date, keep, dial }) 
 
   const balance = state.balances.get(handle) ?? 0;
   const applied = Math.min(n, balance);
+  // A pot that takes its need once (the town's own potTakesOnce: closes at fill, or cadence once) has no next month, so
+  // its one close brings every stake home whatever it chose: said on the answer, so the door never tells a staying stake
+  // there that it stays from close to close (the review of #1535 at d7b00b84, F2). The choice is still taken, not refused.
+  const once = typeof takesOnce === "function" && takesOnce(row.data) === true;
   const result = { requested: n, applied, clipped: applied < n, balance_before: balance, pot, handle,
-    keep: choice.keep, ...(choice.choice_from ? { choice_from: choice.choice_from } : {}) };
+    keep: choice.keep, ...(choice.choice_from ? { choice_from: choice.choice_from } : {}), ...(once ? { once: true } : {}) };
   if (applied <= 0) {
     result.reason = "your balance has no stamps free to stake";
     return result;
@@ -129,9 +133,10 @@ export function clipPotStake({ state, pots, handle, pot, n, date, keep, dial }) 
  */
 export async function potStakeInputs(clone) {
   const { ballotState } = await importTownTool(clone, "ballot.mjs"); // POS-994: the pinned copy
-  const { keepingDial } = await importTownTool(clone, "stamp-mint.mjs"); // POS-1305: the first close that honours a choice
+  const { keepingDial, potTakesOnce } = await importTownTool(clone, "stamp-mint.mjs"); // POS-1305: the first close that honours a choice, and which pots take their need once
   const { readPots } = await import(pathToFileURL(join(HERE, "funding.mjs")));
-  return { state: ballotState(clone), pots: readPots(clone).pots, dial: typeof keepingDial === "function" ? keepingDial(clone) : null };
+  return { state: ballotState(clone), pots: readPots(clone).pots, dial: typeof keepingDial === "function" ? keepingDial(clone) : null,
+    takesOnce: typeof potTakesOnce === "function" ? potTakesOnce : null };
 }
 
 /**
@@ -182,8 +187,8 @@ async function main() {
   const result = await penTransaction(CLONE, async () => {
     freshenExec(CLONE);   // POS-382: a dirty copy is answered by name (503) and exits, before anything is written
 
-    const { state, pots, dial } = await potStakeInputs(CLONE);
-    const result = clipPotStake({ state, pots, dial, ...payload });
+    const { state, pots, dial, takesOnce } = await potStakeInputs(CLONE);
+    const result = clipPotStake({ state, pots, dial, takesOnce, ...payload });
     if (result.error) return result;
 
     if (result.applied > 0) {
