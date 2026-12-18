@@ -250,7 +250,7 @@ test("A STRANGER'S CHANGE IS REFUSED, AND SO IS A HOUSEMATE'S: the row's `by:` i
   assert.match(entriesOf(t).at(-1).canonical, / · by: ana · keep: back · /);
   // the judgment itself, directly: a lot the key does not hold is refused whoever `from` says
   const lots = t.M.foldPotLotIndex(entriesOf(t));
-  assert.equal(judgePotKeep({ lots, pots: [{ id: "keep" }], pot: "keep", lot: s.lot, from: undefined, handles: ["bo"] }).error.code, 403);
+  assert.equal(judgePotKeep({ lots, pots: [{ id: "keep", data: { status: "open" } }], pot: "keep", lot: s.lot, from: undefined, handles: ["bo"] }).error.code, 403);
 });
 
 // ── 7 · the books balance at a close with stakes staying ─────────────────────
@@ -443,6 +443,32 @@ test("A STAYING STAKE ON A ONCE-ONLY POT is told its one close brings it home, a
   const m = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
   assert.match(m.choice.comes_back, /it stays in the pot from close to close/);
   assert.match(m.choice.to_change, new RegExp(`lot: "${m.lot}", keep: "back"`));
+});
+
+test("A CHANGE ON A POT THAT IS NOT OPEN is refused by name, at the preview and the act, and writes nothing; on the open pot it lands", async () => {
+  // The review of #1535 at d7b00b84, F1: a pot that is not open has no next close (the monthly close skips it; the town's
+  // close refuses it), so the door may not promise a lot one. Refused as clipPotStake refuses a new stake there; no retire
+  // outcome is chosen (CORE-307/b's act is unbuilt; CALL CORE-307/c is open).
+  const t = await town();
+  const a = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  const b = await act(t, { from: "ana", pot: "keep", stamps: 1, keep: "stay" }, KEY("ana"));
+  // control: on the open pot the change lands
+  const ok = await act(t, { from: "ana", pot: "keep", lot: a.lot, keep: "back" }, KEY("ana"));
+  assert.equal(ok.error, undefined, JSON.stringify(ok));
+  assert.ok(ok.commit, "control: the change on the open pot really landed");
+  // the pot's file is set to closed
+  const p = join(t.dir, "WHITE_PAGES", "pot-keep.json");
+  writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
+  git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "-m", "keep closes");
+  const ledger = t.ledgerText();
+  for (const preview of [true, undefined]) {
+    const r = await act(t, { from: "ana", pot: "keep", lot: b.lot, keep: "back", ...(preview ? { preview } : {}) }, KEY("ana"));
+    assert.equal(r.code, 409, `${preview ? "preview" : "act"}: ${JSON.stringify(r)}`);
+    assert.equal(r.defect, 'pot "keep" is closed, not open');
+    assert.equal("change" in r, false, "no answer names a close for the lot");
+  }
+  assert.equal(t.ledgerText(), ledger, "nothing was written");
+  assert.equal(t.M.foldPotLotIndex(entriesOf(t)).get(`keep|${b.lot}`).keep, "stay", "the lot stays as it was");
 });
 
 // ── the door's own checks ────────────────────────────────────────────────────
