@@ -335,6 +335,33 @@ test("THE PER-LOT PROJECTION: the signed lots, the office's fold, the store's to
   assert.equal(await indexStore.potLots({ query: async () => ({ rows: [{ present: false }] }) }, ["ana"]), null);
 });
 
+test("THE REAL INGEST WRITES THE LOTS: seed and then a delta through world2/tools/town-index-ingest.mjs leave town_pot_lots equal to the signed lots", async (t0) => {
+  // The review of #1535, F4: the projection arm above seeds through the test helper; this drives the ingest's own writer (its
+  // potLotsIn gate, the seed's table loop and the delta's diffTable over pot_lots) with lots present.
+  const { ingest } = await import("../world2/tools/town-index-ingest.mjs");
+  const t = await town();
+  const s1 = await act(t, { from: "ana", pot: "keep", stamps: 3, keep: "stay" }, KEY("ana"));
+  await act(t, { from: "bo", pot: "keep", stamps: 1 }, KEY("bo"));
+  const signed = () => [...t.M.foldPotLotIndex(entriesOf(t)).values()].filter((l) => l.n > 0)
+    .map((l) => [l.pot, l.lot, l.handle, l.n, l.keep, l.changed]).sort();
+  const s = await startStore({ db: "pot_consent_ingest" });
+  if (s.skip) return t0.skip(s.skip);
+  const c = await s.connect("law_ingester");
+  try {
+    const stored = async () => (await c.query("SELECT pot, lot, handle, staked, keep, changed FROM town_pot_lots"))
+      .rows.map((r) => [r.pot, r.lot, r.handle, r.staked, r.keep, r.changed]).sort();
+    await ingest(c, { townRepo: t.dir, sha: git(t.dir, "rev-parse", "HEAD").trim(), seed: true });
+    assert.deepEqual(await stored(), signed(), "the seed wrote every open lot");
+    assert.equal((await stored()).length, 1, "control: one lot (bo's stake chose nothing)");
+    // a change and a new staying stake, then a delta: the lot table moves with the ledger
+    await act(t, { from: "ana", pot: "keep", lot: s1.lot, keep: "back" }, KEY("ana"));
+    const s2 = await act(t, { from: "cy", pot: "keep", stamps: 2, keep: "stay" }, KEY("cy"));
+    await ingest(c, { townRepo: t.dir, sha: git(t.dir, "rev-parse", "HEAD").trim() });
+    assert.deepEqual(await stored(), signed(), "the delta rewrote the lots to the ledger's");
+    assert.deepEqual((await stored()).map((r) => [r[1], r[4], r[5]]).sort(), [[s1.lot, "back", true], [s2.lot, "stay", false]].sort());
+  } finally { await c.end(); await s.stop?.(); }
+});
+
 // ── the retire seam (CORE-307/b ruled; CORE-307/c open) ──────────────────────
 
 test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a pot no longer open is skipped, its staying stamps named as waiting, nothing returned or counted", async () => {
