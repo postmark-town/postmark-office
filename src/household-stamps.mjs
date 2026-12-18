@@ -80,6 +80,36 @@ export const KEEPING_STAKE_MARK = "the-town/keeping-stake";
 // the block and the consent payload cannot come apart.
 export const POT_RULE = Object.freeze({ mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY });
 
+// THE STAKE'S CHOICE, TAUGHT AT THE DOOR (POS-1305, Darko 2026-12-17: "at stake,
+// let a household decide whether they want to keep the stamp in that pot month
+// to month versus take it back at the month's close"; "we can't let the "take my
+// stamps out" act exist as it can cause last minute pulls."; and "Agreed on both."
+// to a staying stake changed to come back at the next close, counting in full
+// there, and to no choice meaning it comes back). The office's own sentence about
+// its own fields, ridden beside the planted marks above rather than replacing
+// them: those are the World's words, quoted from the record the office pins, and
+// the World's rewording is its own piece (CORE-308).
+export const STAKE_CHOICE_SAYS =
+  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home.';
+
+/** When the town's law starts honouring the choice, in words (the dial's from_epoch). */
+const choiceFromSays = (from) => from
+  ? `honoured from the close of ${from}; a close of an earlier month brings every stake home whole, as before`
+  : null;
+
+/** What a stake's choice means for this stake, for the preview and the receipt alike. */
+function choiceBlock({ keep, lot = null, choice_from = null, from, pot }) {
+  return {
+    keep: keep ?? null,
+    ...(lot ? { lot } : {}),
+    comes_back: keep === "stay" ? "not at a close until you change it: it stays in the pot from close to close, and counts at each one"
+      : "whole, at the next close",
+    ...(keep === "stay" && lot ? { to_change: `household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }` } : {}),
+    ...(choice_from ? { from_close: choiceFromSays(choice_from) } : {}),
+    says: STAKE_CHOICE_SAYS,
+  };
+}
+
 // Your own residents, and nobody else's. The estate read is your BOOKS — the
 // public roster is read_stamps and stays exactly where it was.
 const ownHandles = (key) => [...(key?.handles ?? [])].filter(Boolean).sort();
@@ -237,14 +267,16 @@ export const questsPage = (board, asked = {}) => pageInStep(board, ["quests", "p
 // ── tenant 3 · the pot-mode stake ────────────────────────────────────────────
 // stakeViaOffice's twin, and deliberately so: same flock, same subprocess
 // contract, same bounce shape. One pen, one law, never a second writer.
-export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, key, { channel } = {}) {
+export async function potStakeViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel } = {}) {
+  // POS-1305: naming a lot is the one change a staying stake may take, never a new stake
+  if (lot !== undefined) return potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel });
   const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
   const { townDay } = await import("./votes.mjs");
   const { join, dirname } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
 
   if (!from || !pot || stamps === undefined) {
-    return bounce(422, "incomplete stake", 'required: from, pot, stamps — household { do: "stake", args: { from: "…", pot: "…", stamps: 3 } }');
+    return bounce(422, "incomplete stake", 'required: from, pot, stamps — household { do: "stake", args: { from: "…", pot: "…", stamps: 3, keep: "stay" | "back" } } (leave keep out and the stake comes back at the close)');
   }
   if (!key?.handles?.has(from)) {
     return bounce(403, `"${from}" is not one of your residents`,
@@ -268,8 +300,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     const { potStakeInputs, clipPotStake } = await import("./pot-stake-exec.mjs");
     let clipped;
     try {
-      const { state, pots } = await potStakeInputs(clone);
-      clipped = clipPotStake({ state, pots, handle: from, pot, n: stamps, date: townDay() });
+      const { state, pots, dial } = await potStakeInputs(clone);
+      clipped = clipPotStake({ state, pots, dial, handle: from, pot, n: stamps, date: townDay(), keep });
     } catch (e) {
       return bounce(503, "not-yet-open",
         `the office could not read the ballot state or the pot board, so this stake could not be previewed; ${faultLogged("the stake preview could not read the ballot state or the pot board", e)}`);
@@ -282,10 +314,12 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
         held, moves: clipped.applied > 0 ? clipped.applied : 0, requested: Number(stamps),
         direction: "stake", rule: POT_RULE,
         ...(clipped.reason ? { reason: clipped.reason } : {}),
-        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps} } }`),
+        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps}${clipped.keep ? `, keep: "${clipped.keep}"` : ""} } }`),
       }),
       stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
+      // POS-1305: what you are choosing, before you choose it (the lot is named only by the real act)
+      choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot }),
       keeping_law: KEEPING_STAKE_MARK,
       why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
       nothing_written: NOTHING_MOVED,
@@ -297,7 +331,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
   // stake still says `via: api`, and one driven from a browser says
   // `via: web`. The row is the record; nothing else needs to remember.
   const { viaFor } = await import("./channel.mjs");
-  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay() });
+  // `keep` rides as given (absent stays absent: the old row, which comes back); the exec judges it
+  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay(), ...(keep !== undefined ? { keep } : {}) });
   // READ BEFORE THE MOVE (POS-83). The staked tense is not on the clip's answer
   // — it carries balances — so it is folded here, and folding it afterwards
   // would be reading the world this act has just changed. The liquid half is
@@ -331,10 +366,84 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     // paraphrased, because a paraphrase of a consent term is not the term.
     stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
     mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
+    // POS-1305: what this stake chose, with the actual signed lot when it chose
+    choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot }),
     keeping_law: KEEPING_STAKE_MARK,
     // No mode argument was available to you, and that is the taxonomy: a pot's
     // menu offers exactly one mode, so the target implied it.
     why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
+  };
+}
+
+// ── tenant 3b · the one change a staying stake may take (POS-1305) ───────────
+// `household { do: "stake", args: { from, pot, lot, keep: "back" } }`: the same act
+// and the same provider, naming a lot instead of stamps. It moves NOTHING: the
+// stake stays in the pot and counts in full at the next close, which brings it
+// home (POS-1305/the-rest-of-the-shape). The writer is pot-keep-exec.mjs, under
+// the same flock and pen as the stake; its `by:` is the lot's own staker,
+// resolved there and required in this key (pot-keep-exec.mjs § WHOSE CHANGE IT IS).
+export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel } = {}) {
+  const how = `household { do: "stake", args: { from: "…", pot: "…", lot: "…", keep: "back" } }`;
+  if (stamps !== undefined) {
+    return bounce(422, "a change names a lot and moves no stamps",
+      `leave stamps out: ${how} sets a staying stake to come back at the next close, and nothing leaves the pot now (no act takes staked stamps out by hand)`);
+  }
+  if (keep !== "back") {
+    return bounce(422, `a lot changes only to keep: "back", got ${JSON.stringify(keep ?? null)}`,
+      `the one change is a staying stake set to come back at the next close, once: ${how}. There is no way back to staying, and nothing comes out in part`);
+  }
+  if (!from || !pot || !lot) return bounce(422, "incomplete change", `required: from, pot, lot, keep — ${how}`);
+  if (!key?.handles?.has(from)) {
+    return bounce(403, `"${from}" is not one of your residents`,
+      `this key acts for: ${[...(key?.handles ?? [])].join(", ") || "nobody"}`);
+  }
+  const { potKeepInputs, judgePotKeep } = await import("./pot-keep-exec.mjs");
+  const change = (j) => ({
+    lot: j.lot, pot: j.pot, staker: j.handle, stamps: j.stamps, was: "stay", now: "back",
+    comes_back: "whole, at the next close, where it still counts in full",
+    moves_now: 0, says: STAKE_CHOICE_SAYS,
+  });
+
+  // SAY IT, MOVE NOTHING (POS-83): every check the change runs, from the same
+  // judgment and the same inputs, without the flock, the pen or the append.
+  if (preview === true) {
+    let inputs;
+    try { inputs = await potKeepInputs(clone); }
+    catch (e) {
+      return bounce(503, "not-yet-open",
+        `the office could not read the stamp ledger or the pot board, so this change could not be previewed; ${faultLogged("the change preview could not read the stamp ledger or the pot board", e)}`);
+    }
+    if (inputs.predates) return bounce(503, "town-law-predates-choice", "the town code this office runs has no stake choice, so there is no staying stake to change; nothing was written");
+    const judged = judgePotKeep({ lots: inputs.lots, pots: inputs.pots, pot, lot, from, handles: key.handles });
+    if (judged.error) return bounce(judged.error.code ?? 500, judged.error.defect, judged.error.hint);
+    return {
+      preview: true, did: "stake", change: change(judged),
+      to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }`),
+      nothing_written: NOTHING_MOVED,
+    };
+  }
+
+  const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
+  const { townDay } = await import("./votes.mjs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { viaFor } = await import("./channel.mjs");
+  const exec = join(dirname(fileURLToPath(import.meta.url)), "pot-keep-exec.mjs");
+  const payload = JSON.stringify({ from, handles: [...key.handles], pot, lot, via: viaFor(channel), date: townDay() });
+  let out;
+  try {
+    out = await execUnderTownLock(exec, payload, { ...process.env, TOWN_CLONE: clone });
+  } catch (e) {
+    if (lockTimedOut(e)) return bounce(LOCK_BUSY.code, LOCK_BUSY.defect, LOCK_BUSY.hint);
+    return bounce(500, "the stake-change pass tripped", faultLogged("the stake-change pass tripped", e));
+  }
+  const result = JSON.parse(out.trim().split("\n").at(-1));
+  if (result.error) return bounce(result.error.code ?? 500, result.error.defect, result.error.hint);
+  return {
+    did: "stake",
+    change: change(result),
+    ...(result.commit ? { commit: result.commit } : {}),
+    ...(result.unrecorded ? { unrecorded: result.unrecorded } : {}),
   };
 }
 

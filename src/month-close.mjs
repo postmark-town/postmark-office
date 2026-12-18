@@ -404,7 +404,9 @@ export function renderPlan({ ok, refusals, plan, fingerprint }) {
       if (p.report) {
         const r = p.report;
         L.push(`  beneficiary ${r.beneficiary}; ${r.elastic ? `elastic, floor $${r.closeFloor}` : `posted need $${r.potTarget}`}; dollars witnessed $${r.dollarsWitnessed} (funding $${r.dollarsFunding}) over ${r.receipts} receipt(s); funded ${(r.fundedFraction * 100).toFixed(1)}%`);
-        L.push(`  stakes open ${r.stakesOpen}, returned whole ${r.returned}; mass sizes ${r.fundingMintSized}; minted to givers ${r.fundingMint}; un-minted ${r.unmintedRemainder}`);
+        // POS-1305: from the dial's first choice epoch the close honours each stake's choice; the report says what stays, from the town's own report
+        const choice = r.choiceLaw ? `; staying in the pot by choice ${r.staying} (each stake's choice at stake: they still sized this close)` : "";
+        L.push(`  stakes open ${r.stakesOpen}, returned whole ${r.returned}${choice}; mass sizes ${r.fundingMintSized}; minted to givers ${r.fundingMint}; un-minted ${r.unmintedRemainder}`);
         for (const g of r.payers) L.push(`  giver ${g.handle}: $${g.usd}, mass ${g.massForPayer}, mint ${g.mint}, cap room ${g.roomLeft}`);
         L.push(`  rows (${p.lines.length}), real ledger only:`, ...p.lines.map((l) => `    ${l}`));
       }

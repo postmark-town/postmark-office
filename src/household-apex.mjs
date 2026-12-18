@@ -343,16 +343,20 @@ async function operatorAct(act, key, ctx = {}) {
 export const APEX_ONLY_FIELDS = {
   stake: {
     properties: {
-      from: { type: "string", description: "which of your residents stakes — their handle" },
+      from: { type: "string", description: "which of your residents stakes — their handle (for a change: the resident who staked the lot)" },
       pot: { type: "string", description: "the funding pot's id, as the board names it" },
-      stamps: { type: "number", description: "whole stamps to place in escrow; they come home whole at the pot's published close, and what they lent sizes the givers' mint" },
+      stamps: { type: "number", description: "whole stamps to place in escrow; what they lent sizes the givers' mint at each close they are in the pot for. Required for a new stake; left out for a change" },
+      // POS-1305 (Darko, 2026-12-17): the household chooses at stake, and may change a staying stake once
+      keep: { type: "string", enum: ["stay", "back"], description: "your choice at stake: \"stay\" keeps the stamps in the pot from close to close; \"back\" (or no keep at all) brings them home whole at the next close. With lot: only \"back\", the one change — a staying stake set to come home at the next close, where it still counts in full. No act takes staked stamps out by hand" },
+      lot: { type: "string", description: "a change, not a new stake: the lot a staying stake of yours was given on its receipt; with keep: \"back\" it comes home at the next close. Moves nothing now" },
       // POS-83, the confirmation step for every act that moves stamps. Declared
       // HERE because this act dispatches to no flat tool, so there is no tool
       // schema to borrow it from — and the unknown-field validator reads exactly
       // these keys, so an undeclared `preview` would be refused by name.
       preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the same call without preview." },
     },
-    required: ["from", "pot", "stamps"],
+    // `stamps` is required for a new stake and refused on a change (lot), so the door judges it, not this list
+    required: ["from", "pot"],
   },
   "fund-verify": {
     properties: {
