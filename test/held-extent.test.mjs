@@ -45,7 +45,9 @@ test("the form: extent rides a NAMED make; at and points are still refused; a co
   assert.equal(batch.code, 422);
   assert.match(batch.defect, /one named thing's own size/);
   assert.match(namedFormRefusal({ to: LB, kind: "candy", extent: { w: 1, h: 1 } }).defect, /one named thing's own size/, "kind without count is the batch form too");
-  assert.match(namedFormRefusal({ to: LB, count: 2, slug: "a", body: "b", extent: { w: 1, h: 1 } }).defect, /count makes that many alike/, "the mixed-form guard is not lost");
+  // slug, body and count are a numbered set (postmark#5580): each thing of it takes the size; a count with only a body is still refused
+  assert.equal(namedFormRefusal({ to: LB, count: 2, slug: "a", body: "b", extent: { w: 1, h: 1 } }), null, "a numbered set's things each take the size");
+  assert.match(namedFormRefusal({ to: LB, count: 2, body: "b", extent: { w: 1, h: 1 } }).defect, /count makes that many alike/, "the mixed-form guard is not lost");
 });
 
 test("no invalid extent is silently defaulted: each side a finite number above 0, else a 422 that writes nothing", () => {
@@ -249,4 +251,20 @@ test("the ground is asked at the SAME size the draft is written with: a 0.3×0.2
   assert.equal(terms.did, undefined, "the 1×1 reaches past the parcel's edge, so it is not free here: the answer is the terms, written nothing");
   assert.ok(terms.stake >= 1 || terms.terms, JSON.stringify(terms).slice(0, 300));
   assert.equal(await draftOf(`${WHO}/slab`), null, "terms recorded no draft");
+});
+
+// A NUMBERED SET through the real leave door (postmark#5580): slug, body and count make that many named alike in one act,
+// numbered by the town after the highest number the slug has carried; each carries the body, the maker and the size.
+test("a numbered set through the leave door: soup-1..3, then soup-4..5, each held and named, the size on every one", { skip }, async () => {
+  await seedWindow();
+  const first = await leaveMarkViaOffice(repo, { slug: "soup", body: "A bowl of soup.", count: 3, to: WHO, extent: { w: 0.2, h: 0.2 } }, KEY);
+  assert.ok(!first?.error, JSON.stringify(first).slice(0, 300));
+  assert.deepEqual(first.made, [1, 2, 3].map((k) => `${WHO}/soup-${k}`));
+  const again = await leaveMarkViaOffice(repo, { slug: "soup", body: "A bowl of soup.", count: 2, to: WHO }, KEY);
+  assert.deepEqual(again.made, [`${WHO}/soup-4`, `${WHO}/soup-5`], "a second set is numbered after the first");
+  const rows = await holdRows([1, 2, 3, 4, 5].map((k) => `${WHO}/soup-${k}`));
+  assert.deepEqual(rows.map((r) => r.action), Array(5).fill(MAKE_FACE));
+  assert.deepEqual(rows.slice(0, 3).map((r) => r.payload.made.extent), Array(3).fill({ w: 0.2, h: 0.2 }));
+  for (const r of rows) assert.deepEqual([r.payload.made.by, r.payload.made.body], [WHO, "A bowl of soup."]);
+  for (let k = 1; k <= 5; k++) assert.equal((await worldMarkById(`${WHO}/soup-${k}`)).mark?.held_by, WHO, `soup-${k} is held`);
 });

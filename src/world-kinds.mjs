@@ -22,7 +22,7 @@
 
 import { foldUnits, kindEdgesOf, totalOf, unitCount, refuseOverCarry, UNIT_ACTION } from "./world-stacks.mjs";
 import { holdingsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./world-hold.mjs";
-import { MAKE_FACE, CONSUME_FACE, WITHDRAW_FACE, madeWords, eatenWords, withdrawnWords, madeIdTaken } from "./named-making.mjs"; // POS-766: one named thing, made into a holder
+import { MAKE_FACE, CONSUME_FACE, WITHDRAW_FACE, madeWords, madeSetWords, eatenWords, withdrawnWords, madeIdTaken } from "./named-making.mjs"; // POS-766: one named thing, made into a holder
 import { liveHolders, weightOf, refuseNesting } from "./holder-tree.mjs"; // the walks, cycle-safe; counts confer up
 import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
 import { inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
@@ -303,47 +303,59 @@ async function makeInto({ args, key, actor, deps, view, via = "leave-mark" }) {
  * (POS-766/b), and laid into the world by the overlay (held.mjs § unplaceHeld).
  */
 async function makeNamed({ args, key, actor, deps, view }) {
-  const made = args.made;
-  const { kind } = makeableKind(made.kind, view, { named: true });
+  // A NUMBERED SET (postmark#5580): the leave door numbered the names, <slug>-1 … <slug>-N, each a whole named thing with
+  // the same body and maker; they are made in ONE act, all or none, judged as one make for room, reach and names.
+  const set = Array.isArray(args.madeSet) ? args.madeSet : [args.made];
+  const many = Array.isArray(args.madeSet);
+  const n = set.length;
+  const { kind } = makeableKind(set[0].kind, view, { named: true });
   const to = String(args.to);
+  const ids = set.map((m) => String(m.id));
   let mark = null, law;
   if (!isHolderId(to)) {
     if (to !== String(actor)) throw bounce(422, `make into ${to}? make it into yourself, then give`,
       "leave-mark { slug, body, to } makes into you or a holder at hand; a resident is handed things by a give. Nothing was made.");
     law = holderLawOf({ holder: to, view });
   } else {
-    if (to === made.id) throw bounce(422, "a holder cannot hold itself", "Nothing was made.");
+    if (ids.includes(to)) throw bounce(422, "a holder cannot hold itself", "Nothing was made.");
     ({ mark, law } = await holderOrThrow(deps, to, view));
     refuseIfClosed({ mark, id: to, law, actor, deps, verb: "make into" });
-    refuseIfNotAccepted({ id: to, law, thing: made.id });
+    for (const id of ids) refuseIfNotAccepted({ id: to, law, thing: id });
     await reachHolder(to, mark, actor, deps, { verb: "make" });
   }
   return holdTurn(async () => {
     const inFlight = law.resident ? await inFlightFor(to, deps) : 0; // BEFORE the rows (world-units § inFlightFor)
     const { units, attachments } = await deps.readRows();
     // A NAME A HOLD ROW HAS EVER CARRIED IS TAKEN (G2): a thing made in hand, eaten or not, or a published thing once held
-    if (rowsFor(attachments, made.id).length) { const t = madeIdTaken(made.id); throw bounce(t.code, t.defect, t.hint); }
+    for (const id of ids) if (rowsFor(attachments, id).length) { const t = madeIdTaken(id); throw bounce(t.code, t.defect, many ? `${t.hint} (one of the numbered names was taken a moment ago: make the set again and it is numbered after it)` : t.hint); }
     const fold = foldUnits(units);
-    if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: holdingsOf(attachments, to).length, adding: 1, cap: law.capacity });
+    if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: holdingsOf(attachments, to).length, adding: n, cap: law.capacity });
     let above = [];
     if (!law.resident) {
       const things = wholeLoadIn(attachments, fold, to);
-      refuseOverRoom({ n: 1, room: roomIn({ capacity: law.capacity, fold, holder: to, things }), name: `the ${law.className ?? "holder"} ${to}`,
+      refuseOverRoom({ n, room: roomIn({ capacity: law.capacity, fold, holder: to, things }), name: `the ${law.className ?? "holder"} ${to}`,
         capacity: law.capacity, holding: totalOf(fold, to) + things });
-      above = await refuseOverRoomAbove({ deps, view, fold, attachments, holder: to, n: 1, nothing: "Nothing was made." });
+      above = await refuseOverRoomAbove({ deps, view, fold, attachments, holder: to, n, nothing: "Nothing was made." });
     }
     refuseIfStolenNow(deps, () => kind);
-    const words = madeWords({ actor, id: made.id, to });
+    const words = many ? madeSetWords({ actor, ids, to }) : madeWords({ actor, id: ids[0], to });
     const live_note = law.resident ? "made into your hands, live and free: a resident is a holder, and what it holds stands with it"
       : "made into a published holder, live and free: a holder confers its state on what it holds";
     if (args.preview === true)
-      return { preview: true, would: { did: "make", made: made.id, kind, to, live: true, stamps: 0, live_note }, wrote: "nothing: this was a preview" };
-    const { entry, at } = await thingHoldingEntry(deps, key, actor, attachments, { did: MAKE_FACE, thing: made.id, holder: to, previous: null, madeBy: String(actor) });
-    entry.payload.made = { ...made, kind };
-    entry.effect = words;
-    const row = await deps.append(entry, law.resident ? {} : { guard: chestRoomGuard({ chest: to, capacity: law.capacity, adding: 1, above }) });
-    const after = [...attachments, { entity: to, target: made.id, policy: "cascade", born_at: at }];
-    return { did: "make", made: made.id, kind, to, seq: row?.actId ?? row?.seq ?? null, effect: words, live: true, stamps: 0, live_note,
+      return { preview: true, would: { did: "make", made: many ? ids : ids[0], ...(many ? { count: n } : {}), kind, to, live: true, stamps: 0, live_note }, wrote: "nothing: this was a preview" };
+    const stamp = many ? await deps.stamp(actor) : null; // one witness stamp for the one act
+    const entries = [];
+    const after = [...attachments];
+    for (const made of set) {
+      const { entry, at } = await thingHoldingEntry(deps, key, actor, attachments, { did: MAKE_FACE, thing: made.id, holder: to, previous: null, madeBy: String(actor) }, stamp);
+      entry.payload.made = { ...made, kind };
+      entry.effect = madeWords({ actor, id: made.id, to });
+      entries.push(entry);
+      after.push({ entity: to, target: made.id, policy: "cascade", born_at: at });
+    }
+    const [first, ...rest] = entries;
+    const row = await deps.append(first, { ...(rest.length ? { also: rest } : {}), ...(law.resident ? {} : { guard: chestRoomGuard({ chest: to, capacity: law.capacity, adding: n, above }) }) });
+    return { did: "make", made: many ? ids : ids[0], ...(many ? { count: n } : {}), kind, to, seq: row?.actId ?? row?.seq ?? null, effect: words, live: true, stamps: 0, live_note,
       holds: await shownIn(fold, to, after, view, deps) };
   });
 }
@@ -489,7 +501,7 @@ export async function callKinds(route, args, key, actor, deps) {
     case "make":
       if (args.to == null) throw bounce(422, "make into what?", "to: yourself, or a holder's id <by>/<slug>");
       // ONE NAMED THING (POS-766): the leave door built its mark; a count of a kind is the batch form
-      if (args.made != null) return makeNamed({ args, key, actor, deps, view });
+      if (args.made != null || args.madeSet != null) return makeNamed({ args, key, actor, deps, view }); // one named, or a numbered set
       return makeInto({ args, key, actor, deps, view });
     case "refill": {
       // NO GENERAL REFILL VERB (18:44 item 3): refill is a class's own afforded

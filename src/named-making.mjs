@@ -112,9 +112,16 @@ export function namedFormRefusal(payload = {}, by = "<you>") {
     return { code: 422, defect: `a thing made into hands or a holder has no place: ${place.join(", ")} ${place.length === 1 ? "is" : "are"} for a mark on the ground`,
       hint: `with to:, the thing is held from the moment it is made, so it stands nowhere (its size is extent, which it takes). To leave a mark on the ground, leave to: off. Nothing was made.` };
   { const r = declaredExtentRefusal(payload); if (r) return r; }
-  if (own.length && payload.count !== undefined)
+  if (own.length && payload.count !== undefined) {
+    // A NUMBERED SET (postmark#5580): slug, body and count together make that many named alike, numbered by the town
+    const n = payload.count;
+    if (payload.slug !== undefined && payload.body !== undefined && Number.isInteger(n) && n >= 2 && n <= NUMBERED_MAX) return null;
+    if (payload.slug !== undefined && payload.body !== undefined)
+      return { code: 422, defect: `a numbered set is 2 to ${NUMBERED_MAX} things; count was ${JSON.stringify(n)}`,
+        hint: `leave-mark { slug, body, count, to } makes that many named alike, numbered by the town (${payload.slug}-1, ${payload.slug}-2, …). For one thing, leave count off. Nothing was made.` };
     return { code: 422, defect: `count makes that many alike, with nothing of their own, and ${own.join(", ")} ${own.length === 1 ? "is" : "are"} one thing's own`,
-      hint: `two forms, one verb: leave-mark { kind, count, to } makes that many of a kind, none named; leave-mark { slug, body, kind?, to } makes ONE thing of your own, named, held, free and live. Send count without slug and body, or slug and body without count. Nothing was made.` };
+      hint: `three forms, one verb: leave-mark { kind, count, to } makes that many of a kind, none named; leave-mark { slug, body, kind?, to } makes ONE thing of your own, named, held, free and live; leave-mark { slug, body, kind?, count, to } makes that many named alike, numbered by the town: a numbered set needs a slug and a body. Nothing was made.` };
+  }
   const refused = sent(payload, NAMED_REFUSED);
   if (own.length && refused.length) {
     const why = refused.includes("parent_id") || refused.includes("slot") || refused.includes("value")
@@ -176,6 +183,39 @@ export function foldMade(holding = [], base = null) {
   }
   return out;
 }
+
+/**
+ * A NUMBERED SET (postmark#5580, Hartfield's ask): leave-mark { slug, body, kind?, count, to } makes `count` named things
+ * in one act, each its own whole thing with the body, kind and maker the call gave, named by the town <slug>-1 … <slug>-N.
+ * A slug's numbers are never reused (G2), so a second set of the same slug starts after the highest number that slug
+ * has ever carried: soup-1 … soup-20, then soup-21 … soup-40. No one numbers anything by hand, and no name collides.
+ */
+export const NUMBERED_MAX = 120;
+
+/** The numbers a slug has carried, from the ids found taken: `<by>/<slug>-<k>` with k a whole number above 0. */
+export function numbersTaken(ids, { by, slug }) {
+  const head = `${by}/${slug}-`;
+  const out = new Set();
+  for (const id of ids ?? []) {
+    const s = String(id);
+    if (!s.startsWith(head)) continue;
+    const tail = s.slice(head.length);
+    if (/^[1-9][0-9]*$/.test(tail)) out.add(Number(tail));
+  }
+  return out;
+}
+
+/** The set's ids: `n` numbers after the highest the slug has carried (gaps are never refilled: a number is a name). */
+export function numberedIds({ by, slug, n, taken = new Set() }) {
+  const start = Math.max(0, ...taken) + 1;
+  return Array.from({ length: n }, (_, i) => `${by}/${slug}-${start + i}`);
+}
+
+/** A sentence for the set's one act. */
+export const madeSetWords = ({ actor, ids, to }) => {
+  const span = `${ids.length} things, ${ids[0]} to ${ids.at(-1)},`;
+  return String(to) === String(actor) ? `${actor} made ${span} into their own hands: held, live and free` : `${actor} made ${span} into ${to}: held, live and free`;
+};
 
 /** A sentence for the make, as the act log and the answer say it. */
 export const madeWords = ({ actor, id, to }) => (String(to) === String(actor)

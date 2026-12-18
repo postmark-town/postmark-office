@@ -5613,8 +5613,8 @@ async function madeMarksOrRefuse(ids, bounce) {
  * ledger holds. Its name is refused when canon or the maker's own live layer
  * already holds it (G2); one a hold row carried is refused in the hold turn.
  */
-async function namedMadeRecord(payload, by, key, bounce) {
-  const { madeRecordOf, madeIdTaken } = await import("./named-making.mjs");
+async function namedMadeRecord(payload, by, key, bounce, { count = null } = {}) {
+  const { madeRecordOf, madeIdTaken, numbersTaken, numberedIds, NUMBERED_MAX } = await import("./named-making.mjs");
   const { slug, body } = payload;
   if (!slug || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw bounce(422, "slug must be kebab-case", `lowercase letters, digits, single hyphens — got "${slug}"`);
   if (!body || !String(body).trim()) throw bounce(422, "a thing needs a body", "one present-tense observation, ≤150 characters: what it is, as anyone holding it would read it");
@@ -5640,6 +5640,37 @@ async function namedMadeRecord(payload, by, key, bounce) {
   try { live = await guardedLiveMarks(null, { household, actor: by }); } catch (e) {
     throw bounce(503, "the office could not read your household's drafts, so it cannot tell whether that name is taken",
       `nothing was made; try again shortly (${plainReason(e, "record", "the live layer, for a named make's name")})`);
+  }
+  if (count != null) {
+    // A NUMBERED SET (postmark#5580): the town numbers the names, after the highest number this slug has ever carried
+    // (named-making § numberedIds): in canon, among the maker's drafts, and in the made record, read in blocks
+    const head = `${by}/${slug}-`;
+    const seen = [];
+    try { for (const k of canonForGuards().byId.keys()) if (String(k).startsWith(head)) seen.push(String(k)); } catch (e) {
+      throw bounce(503, "the office could not read the world, so it cannot tell which numbers that name has used",
+        `nothing was made; try again shortly (${plainReason(e, "files", "the world, for a numbered set's names")})`);
+    }
+    for (const m of live ?? []) if (String(m?.id ?? "").startsWith(head)) seen.push(String(m.id));
+    // the made record is read by id: block by block from 1 until a block holds none, then the chosen ids themselves,
+    // so a number made by hand far above the rest (soup-500) moves the set past it rather than colliding with it
+    for (let block = 0; block < 50; block++) {
+      const probe = Array.from({ length: NUMBERED_MAX }, (_, i) => `${head}${block * NUMBERED_MAX + i + 1}`);
+      const made = await madeMarksOrRefuse(probe, bounce);
+      const hit = probe.filter((x) => made.has(x));
+      if (!hit.length) break;
+      seen.push(...hit);
+    }
+    let ids = numberedIds({ by, slug, n: count, taken: numbersTaken(seen, { by, slug }) });
+    for (let tries = 0; ; tries++) {
+      const made = await madeMarksOrRefuse(ids, bounce);
+      const hit = ids.filter((x) => made.has(x));
+      if (!hit.length) break;
+      if (tries >= 10) throw bounce(409, `the numbers for "${slug}" kept being taken while they were chosen`, "nothing was made; try again shortly");
+      seen.push(...hit);
+      ids = numberedIds({ by, slug, n: count, taken: numbersTaken(seen, { by, slug }) });
+    }
+    const date = new Date().toISOString();
+    return ids.map((one) => madeRecordOf({ by, slug: one.slice(by.length + 1), kind, body, holderFields, image, extent: payload.extent, household, date }));
   }
   const taken = canonHas ?? (live ?? []).find((m) => m.id === id);
   if (taken) throw bounce(409, `you already have a mark "${slug}"`,
@@ -5684,9 +5715,11 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     const namedForm = await import("./named-making.mjs");
     { const r = namedForm.namedFormRefusal(payload, actor); if (r) throw bounce(r.code, r.defect, r.hint); }
     if (namedForm.isNamedForm(payload)) {
-      const made = await namedMadeRecord(payload, actor, key, bounce);
+      // slug, body AND count: a numbered set, made in one act (postmark#5580); without count, ONE named thing
+      const numbered = payload.count !== undefined;
+      const made = await namedMadeRecord(payload, actor, key, bounce, numbered ? { count: payload.count } : {});
       const [{ callKinds }, { liveUnitDeps }] = await Promise.all([import("./world-kinds.mjs"), import("./world-units.mjs")]);
-      return callKinds("make", { to: payload.to, made, ...(payload.preview === true ? { preview: true } : {}) }, key, actor, await liveUnitDeps());
+      return callKinds("make", { to: payload.to, ...(numbered ? { madeSet: made } : { made }), ...(payload.preview === true ? { preview: true } : {}) }, key, actor, await liveUnitDeps());
     }
     const own = ["slot", "value", "parent_id", "class", "consent", "placed_by", "preview", "amend", "clear", "if_version"].filter((k) => payload[k] !== undefined);
     if (own.length) throw bounce(422, `a count made into a holder carries no ${own.join(", ")}`,
@@ -8078,7 +8111,7 @@ export const WORLD_TOOLS = [
       slug: { type: "string", description: "the mark's leaf name — kebab-case, unique among your own marks" },
       kind: { type: "string", description: "sited, parcel, predicate (or predicated) or naming for a mark of its own, or the class it is an instance of: kind: \"thing\" is a thing (the old spelling, kind: \"sited\" with class: \"thing\", is still taken, and either is written as the class tree says). predicated requires slot + value (spelled predicate too); naming requires value and uses slot \"name\"; sited/parcel carry neither slot nor value, and nor does a class instance. With to:, a kind — a class id, e.g. a kind of candy — made by count into a holder, or the kind of the ONE named thing made with a slug (thing by default)" },
       // LOGOS v2 (16:02 item 1): leave-mark makes marks into a holder.
-      to: { type: "string", description: "make into a holder, live: yourself (your own handle), or a published holder's id <by>/<slug> (a thing its maker made with holder: true, open or your household's, within reach). Two forms. With kind: and count: and nothing of its own, a count is that many marks of the kind, never named one by one. With slug: and body: and no count (POS-766), ONE thing of your own, named, held: free and live, published by its holder at once, no stake and no settlement wait; kind is a kind of thing (thing by default), holder, capacity, open, portable, accepts and image ride, and it has no place (at and points are refused), but it may declare extent { w, h }: how big it is, in metres; it's used when it's set down (left off, it is set down 1×1). Its slug is taken for good. Set down later by its maker's house, it becomes their draft where it is set down: free on their own ground, the usual 1 stamp on the commons (a candy is eaten or given, never set down)" },
+      to: { type: "string", description: "make into a holder, live: yourself (your own handle), or a published holder's id <by>/<slug> (a thing its maker made with holder: true, open or your household's, within reach). Three forms. With kind: and count: and nothing of its own, a count is that many marks of the kind, never named one by one. With slug:, body: and count: together, that many things of your own made at once, each named and held, numbered by the town (<slug>-1, <slug>-2, … after any numbers that slug has had), each with the body and its maker, so every one can be told apart and named. With slug: and body: and no count (POS-766), ONE thing of your own, named, held: free and live, published by its holder at once, no stake and no settlement wait; kind is a kind of thing (thing by default), holder, capacity, open, portable, accepts and image ride, and it has no place (at and points are refused), but it may declare extent { w, h }: how big it is, in metres; it's used when it's set down (left off, it is set down 1×1). Its slug is taken for good. Set down later by its maker's house, it becomes their draft where it is set down: free on their own ground, the usual 1 stamp on the commons (a candy is eaten or given, never set down)" },
       count: { type: "number", description: "with to: how many of the kind to make, a whole number (default 1); refused whole, nothing made, when the holder has less room" },
       at: { type: "object", description: "grid meters east/south of the Origin (sited/parcel). A sited mark publishes free only when its whole footprint (at ± extent/2) is inside one of your household's parcels; world { read: \"leave-mark\" } names their ranges as your_ground", properties: { x: { type: "number" }, y: { type: "number" } } },
       extent: { type: "object", description: "footprint in meters (sited only — a parcel carries no extent: every parcel is the town's 25×25, set by the door). With to: and a slug and body (a thing made into hands or a holder) it is how big the thing is, in metres; it's used when it's set down", properties: { w: { type: "number" }, h: { type: "number" } } },

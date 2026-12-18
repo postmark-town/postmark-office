@@ -22,6 +22,7 @@ import { foldOwners, ownershipEvents, takeOwns } from "../src/ownership.mjs";
 import { holdRecordKeeper } from "../src/hold-record.mjs";
 import {
   isNamedForm, namedFormRefusal, madeRecordOf, foldMade, madeIdTaken, MAKE_FACE, CONSUME_FACE, SET_DOWN_FACE,
+  numberedIds, numbersTaken, NUMBERED_MAX,
   setDownNotByMaker, setDownCandy, setDownDraftOf, setDownWords, SET_DOWN_EXTENT,
 } from "../src/named-making.mjs";
 
@@ -91,9 +92,11 @@ test("the form: anything of its own with to: is the named form; a place, or a co
   assert.match(namedFormRefusal({ to: LB, kind: "candy", count: 2, at: { x: 1, y: 1 } }).defect, /has no place: at is for a mark on the ground/);
   assert.match(namedFormRefusal({ to: LB, slug: "a", body: "b", extent: { w: 1, h: 1 }, points: [] }).defect, /has no place: points is for a mark on the ground/, "POS-1155: a size is taken; the place (at, points) is not");
   assert.match(namedFormRefusal({ to: LB, slug: "a", body: "b", at: { x: 1, y: 1 }, points: [] }).defect, /at, points are for a mark on the ground/);
-  const both = namedFormRefusal({ to: LB, kind: "candy", count: 2, slug: "a", body: "b" });
-  assert.match(both.defect, /count makes that many alike, with nothing of their own, and slug, body are one thing's own/);
-  assert.match(both.hint, /leave-mark \{ kind, count, to \}.*leave-mark \{ slug, body, kind\?, to \}/);
+  // a count beside a thing's own: a slug AND a body make it a numbered set (postmark#5580); without both it is refused, as before
+  assert.equal(namedFormRefusal({ to: LB, kind: "candy", count: 2, slug: "a", body: "b" }), null, "slug, body and count: a numbered set");
+  const both = namedFormRefusal({ to: LB, kind: "candy", count: 2, body: "b" });
+  assert.match(both.defect, /count makes that many alike, with nothing of their own, and body is one thing's own/);
+  assert.match(both.hint, /leave-mark \{ kind, count, to \}.*leave-mark \{ slug, body, kind\?, to \}.*leave-mark \{ slug, body, kind\?, count, to \}/);
   assert.match(namedFormRefusal({ to: LB, slug: "a", body: "b", parent_id: "x/y" }).hint, /its own predicated mark/);
   assert.match(namedFormRefusal({ to: LB, slug: "a", body: "b", amend: true }).defect, /carries no amend/);
   assert.match(namedFormRefusal({ to: LB, slug: "a", body: "b", stamps: 1 }).defect, /costs nothing, so there is nothing to stake/);
@@ -404,4 +407,92 @@ test("#760 review 2 · a strand (set-down failed AND its draft not withdrawn) is
   assert.equal(r.last_strand_at, "2026-10-23T07:05:00.000Z");
   assert.match(lines[0], /^\[office\] ESCALATION set-down stranded: little-bird\/a .* both in hand and a draft/);
   assert.match(lines[0], /Recorded in /);
+});
+
+// ── A NUMBERED SET (postmark#5580) ───────────────────────────────────────────
+// leave-mark { slug, body, kind?, count, to }: that many named alike in one act, numbered by the town. Before, a count
+// beside a slug was refused, so a batch was either nameless (kind + count: "1 consumable", told apart by no one, eaten
+// by chance) or made one by one, numbered by hand.
+
+const setOf = (by, slug, body, n, { kind = "consumable", taken = new Set() } = {}) =>
+  numberedIds({ by, slug, n, taken }).map((id) => madeRecordOf({ by, slug: id.slice(by.length + 1), kind, body }));
+const makeSet = (o, actor, to, set, extra = {}) => callKinds("make", { to, madeSet: set, ...(extra.preview ? { preview: true } : {}) }, KEY(actor), actor, o.deps);
+
+test("a numbered set's form: slug, body and count 2 to 120; a count out of range, or with no slug, is refused by name", () => {
+  assert.equal(namedFormRefusal({ to: LB, slug: "soup", body: "Leek and potato.", count: 20 }), null);
+  assert.equal(namedFormRefusal({ to: LB, slug: "soup", body: "Leek and potato.", count: NUMBERED_MAX }), null);
+  for (const count of [1, 0, -2, 2.5, NUMBERED_MAX + 1, "3"]) {
+    const r = namedFormRefusal({ to: LB, slug: "soup", body: "Leek and potato.", count });
+    assert.match(r.defect, /a numbered set is 2 to 120 things/, `count ${JSON.stringify(count)}`);
+    assert.match(r.hint, /For one thing, leave count off\. Nothing was made\./);
+  }
+  assert.match(namedFormRefusal({ to: LB, slug: "soup", count: 3 }).defect, /one thing's own/, "a slug with no body is no set");
+});
+
+test("the numbers: 1 to N for a new slug; after the highest a slug has carried, never refilling a gap; only <slug>-<n> counts", () => {
+  assert.deepEqual(numberedIds({ by: LB, slug: "soup", n: 3 }), [`${LB}/soup-1`, `${LB}/soup-2`, `${LB}/soup-3`]);
+  const taken = numbersTaken([`${LB}/soup-1`, `${LB}/soup-2`, `${LB}/soup-7`, `${LB}/soup-07`, `${LB}/soup-x`, `${LB}/soup`, `${LB}/soupy-9`, `${FIVE}/soup-40`, `${LB}/soup-3-1`], { by: LB, slug: "soup" });
+  assert.deepEqual([...taken].sort((a, b) => a - b), [1, 2, 7]);
+  assert.deepEqual(numberedIds({ by: LB, slug: "soup", n: 2, taken }), [`${LB}/soup-8`, `${LB}/soup-9`]);
+});
+
+test("make a numbered set into your hands: N whole named things in ONE act, each with the body, kind and maker, each its own name", async () => {
+  const o = office();
+  const r = await makeSet(o, LB, LB, setOf(LB, "soup", "A bowl of leek and potato soup, plain and thick.", 5));
+  assert.deepEqual([r.did, r.count, r.kind, r.to, r.live, r.stamps], ["make", 5, "consumable", LB, true, 0]);
+  assert.deepEqual(r.made, [1, 2, 3, 4, 5].map((k) => `${LB}/soup-${k}`));
+  assert.match(r.effect, /little-bird made 5 things, little-bird\/soup-1 to little-bird\/soup-5, into their own hands/);
+  assert.equal(o.acts.length, 5, "one row per thing");
+  assert.equal(new Set(o.acts.map((a) => a.at)).size, 5);
+  for (const [i, a] of o.acts.entries()) {
+    assert.equal(a.action, MAKE_FACE);
+    assert.deepEqual([a.payload.made.id, a.payload.made.by, a.payload.made.kind, a.payload.made.body],
+      [`${LB}/soup-${i + 1}`, LB, "consumable", "A bowl of leek and potato soup, plain and thick."]);
+  }
+  // every one is held, named, and read by its name, as any thing made in hand
+  const held = o.world().marks.filter((m) => m[HELD_BY] === LB).map((m) => m.id).sort();
+  assert.deepEqual(held, r.made.slice().sort());
+});
+
+test("a numbered set is all or none: hands without room for all of it make none of it", async () => {
+  const o = office();
+  for (let i = 0; i < 22; i++) await make(o, LB, LB, `pebble-${i}`, "A pebble.");
+  const before = o.acts.length;
+  await assert.rejects(makeSet(o, LB, LB, setOf(LB, "soup", "Soup.", 3)), (e) => e.code === 409 || e.code === 422);
+  assert.equal(o.acts.length, before, "nothing was made");
+  await makeSet(o, LB, LB, setOf(LB, "soup", "Soup.", 2));
+  assert.equal(o.acts.length, before + 2, "a set that fits is made whole");
+});
+
+test("a numbered set refuses a name a hold row ever carried, writing none of the set", async () => {
+  const o = office();
+  await make(o, LB, LB, "soup-2", "A bowl made by hand.", { kind: "consumable" });
+  await callKinds("consume", { thing: `${LB}/soup-2` }, KEY(LB), LB, o.deps); // eaten: its name stays taken (G2)
+  const before = o.acts.length;
+  await assert.rejects(makeSet(o, LB, LB, setOf(LB, "soup", "Soup.", 3)), (e) => e.code === 409 && /make the set again/.test(e.hint));
+  assert.equal(o.acts.length, before, "nothing was made");
+  // numbered after what it has carried, the set is made
+  const r = await makeSet(o, LB, LB, setOf(LB, "soup", "Soup.", 3, { taken: new Set([2]) }));
+  assert.deepEqual(r.made, [`${LB}/soup-3`, `${LB}/soup-4`, `${LB}/soup-5`]);
+});
+
+test("a numbered set into a holder you're at: room is judged for the whole set, and a preview writes nothing", async () => {
+  const o = office();
+  await make(o, LB, LB, "pot", "A big soup pot.", { holder: { holder: true, capacity: 4 } });
+  const p = await makeSet(o, LB, `${LB}/pot`, setOf(LB, "soup", "Soup.", 3), { preview: true });
+  assert.deepEqual([p.preview, p.would.count, p.would.made.length], [true, 3, 3]);
+  const before = o.acts.length;
+  await assert.rejects(makeSet(o, LB, `${LB}/pot`, setOf(LB, "soup", "Soup.", 5)), (e) => e.code === 409 || e.code === 422);
+  assert.equal(o.acts.length, before);
+  const r = await makeSet(o, LB, `${LB}/pot`, setOf(LB, "soup", "Soup.", 4));
+  assert.equal(r.count, 4);
+});
+
+test("a numbered set's bowls are eaten one by one, by name, each its own; the set's other bowls stay", async () => {
+  const o = office();
+  const r = await makeSet(o, LB, LB, setOf(LB, "soup", "Soup.", 3));
+  const e = await callKinds("consume", { thing: r.made[1] }, KEY(LB), LB, o.deps);
+  assert.equal(e.thing, `${LB}/soup-2`);
+  const held = o.world().marks.filter((m) => m[HELD_BY] === LB).map((m) => m.id).sort();
+  assert.deepEqual(held, [`${LB}/soup-1`, `${LB}/soup-3`]);
 });
