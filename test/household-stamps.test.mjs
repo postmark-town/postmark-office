@@ -240,8 +240,10 @@ test("a pot whose word is `epoch` gets the contract stated, in the pot file's ow
   const ec2 = potIn(answer, "keeping-ec2");
   const pc = ec2.stakeable.published_close;
   assert.equal(pc.word, "epoch", "the door says the word the record speaks");
+  // POS-1305 (CORE-307): until 2026-12-18 this asserted the close-only sentence ("…every stake comes home whole, and the
+  // stakes size the reward: …"); the pot file's sentence at the Town the office pins (CORE-306's candidate) names the choice.
   assert.equal(pc.says,
-    "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
+    "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
     "and states the contract in the pot file's own sentence, never a paraphrase of it (amended 2026-09-14: nothing burns)");
   // and the warning for a silent record is GONE from this pot, which is the
   // whole of what the resident found

@@ -479,8 +479,11 @@ export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep
 //            truth. A pot that still names no word must still get this.
 //
 // The sentence is the pot file's, quoted: pot-keeping-ec2.json § source.
+// POS-1305 (CORE-307): the sentence as WHITE_PAGES/pot-keeping-ec2.json § source words it at the Town the office pins (CORE-306's
+// postmark#5584, 0b1ff596); until 2026-12-18 it read "At each month's close every stake comes home whole, and the stakes size the
+// reward: …". Town text, so it moves with the office's Town pin and needs no World clone-pin move.
 export const EPOCH_CLOSE_SAYS =
-  "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
+  "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
 
 export const CLOSE_UNSTATED =
   "this pot's file names no close word — nothing in the record says when a stake on it would come home";
