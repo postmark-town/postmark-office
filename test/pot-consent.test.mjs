@@ -366,6 +366,21 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
   assert.equal(again.reason, "closed, not open");
 });
 
+test("THE DOOR'S RETIRE SENTENCE names the present choice, \"set to stay\", on the real choice.says and change.says, and promises nothing for a lot changed to come back", async () => {
+  // LAW CORE-307/b (Darko, 2026-12-18): "stamps that stay return on retire". What retiring does with a lot already changed to
+  // come back is CALL CORE-307/c, unruled, so the door's sentence names the present choice, as World #527 at 678d9c61 does
+  // (Rivet's FIX on #1535 at ce8e6316). This asserts the wording only, never a retire outcome.
+  const t = await town();
+  const s = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  const ch = await act(t, { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, KEY("ana"));
+  assert.equal(ch.error, undefined, JSON.stringify(ch));
+  for (const [where, says] of [["choice.says", s.choice?.says], ["change.says", ch.change?.says]]) {
+    assert.ok(typeof says === "string" && says.length > 0, `${where} is on the real answer`);
+    assert.ok(says.includes("Retiring a pot is its own act, and it sends home the stakes set to stay in it."), `${where}: ${says}`);
+    assert.equal(/that stayed/.test(says), false, `${where} must not promise retirement to a lot that formerly stayed: ${says}`);
+  }
+});
+
 // ── the door's own checks ────────────────────────────────────────────────────
 
 test("an invalid choice is refused by name, at the preview and the act, and writes nothing", async () => {

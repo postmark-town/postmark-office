@@ -88,9 +88,11 @@ export const POT_RULE = Object.freeze({ mark: POT_STAKEABLE_SLOT, says: POT_STAK
 // there, and to no choice meaning it comes back). The office's own sentence about
 // its own fields, ridden beside the planted marks above rather than replacing
 // them: those are the World's words, quoted from the record the office pins, and
-// the World's rewording is its own piece (CORE-308).
+// the World's rewording is its own piece (CORE-308). The retire sentence is CORE-307/b's ("stamps that stay return on retire")
+// in the present choice, "set to stay", as World #527 at 678d9c61 words it: a lot already changed to come back is not named,
+// because what retiring does with it is CALL CORE-307/c, unruled (Rivet's FIX on #1535 at ce8e6316).
 export const STAKE_CHOICE_SAYS =
-  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home. Retiring a pot is its own act, and it sends home the stakes that stayed in it.';
+  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home. Retiring a pot is its own act, and it sends home the stakes set to stay in it.';
 
 /** When the town's law starts honouring the choice, in words (the dial's from_epoch). */
 const choiceFromSays = (from) => from
