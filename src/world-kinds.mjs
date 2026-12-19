@@ -658,7 +658,8 @@ export async function callKinds(route, args, key, actor, deps) {
         const { units, attachments } = await deps.readRows();
         const fold = foldUnits(units);
         const counted = kindEdgesOf(fold, actor).filter((e) => isEdible(e.kind));
-        // THE NAMED ONES IN HAND JOIN THE DRAW (POS-766/f): a kind counts its counted marks and its named ones
+        // WHICH KINDS ARE IN HAND: a kind counts its counted marks and its named ones, so a named-only kind is answered
+        // (below) rather than told it isn't held. Named things join no draw: a kind eats only counted ones (POS-1709/a)
         const mine = await madeHeldBy(actor, attachments, deps);
         const named = mine.filter((t) => isEdible(t.class));
         const edible = [...counted.map((e) => ({ ...e }))];
