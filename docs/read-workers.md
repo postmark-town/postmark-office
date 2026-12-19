@@ -51,6 +51,8 @@ counts the calls each worker answered (it is not in `disclose()`, which `/releas
 | Call | Asked by | Answered with |
 |---|---|---|
 | `act-look` | every world act (`world-apex.mjs § actLook`), before its law | `worldOrient(args, key, { roll, note: false })`, then `worldEyes(args, key, { lights: false })` unless orient refused: the same reads a worker answers as GET `/world/orient` and `/world/eyes`. The act's access line carries `act.look`: the worker slot it went to (known at the send, so a look that never answered still names it), `answered`, and once it answered `queue_ms`, `exec_ms`, `return_ms` and the worker's own pen `leases` for that look (a call runs under a timing context of its own on the worker, as a handed-over read does). The act waits at most `ACT_LOOK_WAIT_MS` (13 s, about the worker look's p99 on prod) and otherwise reads both itself; the call carries that `deadline`, and a worker that reaches it after the deadline reads nothing and answers null (it skips eyes too when the deadline passes during orient). The act (its law, its verb, its write) stays on the main thread |
+| `stake-exists` | the stake door's own gate (`world-stake.mjs § worldStakeViaOffice`'s `exists`; a stake carried with a leave-mark is `m_stake`) (POS-1221) | `markExists(mark, key)`: the published state at its ref (git, the JSON parsed and scanned) and the caller's sketchbook delta, as `{ known, exists, record }`, wrapped as `{ answered: true, value }` so an answer of null is told from no answer |
+| `stake-held` | `heldAtOffice(handle)`: the leave-mark door's empty-purse check, the stake door's before-held, an unstake's and the hold door's purse (POS-1221) | `heldFor(TOWN_CLONE, handle)`: the stamp ledger's tail (or whole file) parsed and folded, `{ liquid, staked }`, the same wrapping. Only the two READS are asked of a worker; the promotion, the ledger exec, the locks, the clip and the preview stay on the main thread, and a read no worker answered within `STAKE_WAIT_MS` (10 s) is read there, never a write re-run |
 
 ## MESSAGE
 
@@ -160,7 +162,11 @@ forecast), `m_journal` or `m_draft` (the write's road: the journal, or a draft t
 among), `m_parent` (the declared-parent guard), `m_ground` and `m_escrow` (the ground's minimum stake and the escrow behind it), `m_nest` (the nesting parent,
 against every mark), `m_relations` (overlaps and contains, against every mark), `m_witness` and `m_write` (the write itself); then `m_disclose` (the four
 disclosures, summed) and `m_stake` (a stake carried with the mark). Argument validation is not timed. A name that is absent did not run on this act; a name with
-`n` 0 never appears.
+`n` 0 never appears. The `m_*` names are not only a leave-mark's: they show on every act that reaches the leave handler or the journal road, so also a hold's set-down
+(`world-hold.mjs`: the amend it files and, from hand, the draft it leaves), units' leave (`world-units.mjs` `leave`, a dropped unit's mark) and an event's spark filing
+(`planSparkLeave` → `journalLeaveMark { plan }`, which runs the journal's own steps `m_live` … `m_witness` and stops before `m_write`, because a plan writes nothing).
+`m_stake`'s own reads (POS-1221: the world read and the ledger read it makes before anything moves) are asked of a read worker when one answers, and read on this thread when
+none does; the span is the act's whole wait for them either way.
 
     # where a slow enter or exit spent it: the segments of the ten slowest world acts today
     jq -s -c '[.[]|select(.timing.door=="world-act" and .call.do=="enter")]|sort_by(-.ms)|.[:10][]|{ms,admit:.timing.admit_ms,exec:.timing.exec_ms,seg:(.timing.act.seg|map_values(.sum_ms))}' access-$(date -u +%F).jsonl
