@@ -81,9 +81,25 @@ test("#5395: a room of 122 top circles is named on every page — each circle ex
     assert.deepEqual(s.read, { circle: s.circle }, "and still the call that opens it");
   }
   assert.ok(pages.length > 2, `a full room takes several pages (${pages.length})`);
-  assert.equal(pages.at(-1).circles.elsewhere_next, undefined, "the last page names no next");
+  assert.equal(pages.at(-1).circles.elsewhere_next, null, "the last page says plainly that none are left");
   assert.equal(pages.at(-1).circles.more_circles, undefined, "and leaves nothing bare");
   assert.equal(pages.at(-1).history, "complete", "the last page says the read is complete");
+});
+
+test("#5395 (Dom's brief): the count left goes down by exactly the stubs each page serves, to none; the bare ids ride on the first page only", () => {
+  const voices = fullRoom(122);
+  const pages = walk([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
+  let left = 122;
+  pages.forEach((p, i) => {
+    left -= p.circles.elsewhere.length;
+    const n = p.circles.elsewhere_next;
+    if (left > 0) assert.equal(n.remaining, left, `page ${i + 1} says ${left} are left`);
+    else assert.equal(n, null, "and the last says none are");
+    if (i === 0) assert.equal(p.circles.more_circles.length, left, "the first page still lists the rest by id, for an older reader");
+    else assert.equal(p.circles.more_circles, undefined, `page ${i + 1} lists no bare ids`);
+    if (i > 0 && n) assert.doesNotMatch(p.note, /more_circles/, "nor points at a list it does not carry");
+  });
+  assert.equal(left, 0);
 });
 
 test("#5395: every page stays inside the read's own target (the say door's 8,192 bytes), pointers included", () => {
@@ -172,7 +188,7 @@ test("#5395: a cursor the office did not issue is refused, plainly, with the way
   const last = read(clusters, room, tops.at(-1));
   assert.equal(last.refused, undefined);
   assert.deepEqual(last.circles.elsewhere, []);
-  assert.equal(last.circles.elsewhere_next, undefined);
+  assert.equal(last.circles.elsewhere_next, null);
   assert.equal(last.history, "complete");
 });
 
@@ -184,7 +200,10 @@ test("#5395: a room still talking never reshuffles a page already read — new c
     { id: 99002, handle: "guest-08", at: voices.at(-1).at + 61_000, text: "Answering the very first one.", x: 0, y: 0, reply_to: topIds(voices)[0] }];
   const clusters = [{ voices: later, latest: later.at(-1).at }];
   const again = read(clusters, room);
-  assert.deepEqual(again.circles.elsewhere.map((s) => s.circle), first.circles.elsewhere.map((s) => s.circle), "the first page names the same circles");
+  // the first page grows with the room (the ids it lists, the count left), so it may end one circle sooner; it is still the same run from the start
+  const firstIds = first.circles.elsewhere.map((s) => s.circle), againIds = again.circles.elsewhere.map((s) => s.circle);
+  assert.deepEqual(againIds, topIds(voices).slice(0, againIds.length), "the first page is still the run from the room's first circle");
+  assert.ok(againIds.length >= firstIds.length - 1, `at most one sooner (${firstIds.length} then ${againIds.length})`);
   const rest = walk(clusters, room).slice(1).flatMap((p) => p.circles.elsewhere.map((s) => s.circle));
   assert.deepEqual([...again.circles.elsewhere.map((s) => s.circle), ...rest], [...topIds(voices), 99001], "the new one is last, nothing skipped or doubled");
 });
@@ -194,7 +213,7 @@ test("#5395: a room whose circles all fit is the read it always was — no next,
   const r = read([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
   assert.equal(r.history, "complete");
   assert.equal(r.circles.elsewhere.length, 3);
-  assert.equal(r.circles.elsewhere_next, undefined);
+  assert.equal(r.circles.elsewhere_next, null, "the one additive field: it says plainly that none are left");
   assert.equal(r.circles.more_circles, undefined);
   assert.equal(r.note, undefined);
   assert.equal(r.after, undefined);

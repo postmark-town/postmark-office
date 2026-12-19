@@ -256,8 +256,9 @@ export function circleStub(index, id) {
  *
  * THE NAMED PAGES OF A ROOM (postmark#5395, Current's full room: 18 named and 104 bare ids). `pageElsewhere: { room, after? }` is the
  * keyless room's read (findConversation): the stubs are served as a PAGE, a contiguous run of top circles in the order they started,
- * as many as fit; when some are left, `elsewhere_next: { room, after }` names the call that serves the next page of them, NAMED (who
- * opened each and its first words), and `more_circles` still lists every one left by id, exactly as before. With `after` (a top circle
+ * as many as fit; when some are left, `elsewhere_next: { room, after, remaining }` names the call that serves the next page of them, NAMED
+ * (who opened each and its first words), and how many are left; when none are, `elsewhere_next: null` says so. On the FIRST page
+ * `more_circles` still lists every one left by id, exactly as before, so an older reader stays whole; later pages leave it off. With `after` (a top circle
  * a previous page's `elsewhere_next` gave), the page starts just after it and says so in `elsewhere_after`; such a page is stubs only
  * (the room's old timeline and broken parents ride on its first page). New circles only ever start later, so a page already read is
  * never reshuffled by a room that is still talking. Without `pageElsewhere` (the say door) the read is the one it always was.
@@ -330,8 +331,9 @@ export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES
     const settle = (n) => {
       view.elsewhere = ids.slice(from, from + n).map((id) => circleStub(index, id));
       more = ids.slice(from + n);
-      if (more.length) { view.more_circles = more; view.elsewhere_next = { room: String(pageElsewhere.room), after: ids[from + n - 1] }; }
-      else { delete view.more_circles; delete view.elsewhere_next; }
+      // the bare ids ride on the FIRST page only (older readers stay whole); every page says how many are left, and says plainly when none are
+      if (more.length && !continued) view.more_circles = more; else delete view.more_circles;
+      view.elsewhere_next = more.length ? { room: String(pageElsewhere.room), after: ids[from + n - 1], remaining: more.length } : null;
     };
     // always at least one stub (as the say door does), then one more at a time while the whole read fits: its pointers, and the counts and
     // budget blocks set below at their largest (`used` written as the target itself), so the page served is inside the target it reports
@@ -643,8 +645,8 @@ export function findConversation(clusters, { circle = null, room = null, after =
     const circles = circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...paged, source, room: header, circles: v }), pageElsewhere: { room: roomId, after: startAfter } });
     // a later page is stubs only: whether the read as a whole is complete is its first page's to say (the old timeline rides there)
     // (worked out only for a LAST later page: while circles are left, the page is folded whatever the first page holds)
-    const first = startAfter == null || circles.more_circles?.length ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
-    const folded = Boolean(circles.more_circles?.length || first.timeline_folded);
+    const first = startAfter == null || circles.elsewhere_next ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
+    const folded = Boolean(circles.more_circles?.length || circles.elsewhere_next || first.timeline_folded);
     // a parent this read does not hold is said on the FIRST page, beside the notes it names; a later page of stubs is never made unavailable by it
     const broken = startAfter == null && circles.broken;
     // POS-1232: the OPT-IN public voice page of this one room, beside (never instead of) the circles; omitted, the answer is byte-for-byte what it was
@@ -652,7 +654,7 @@ export function findConversation(clusters, { circle = null, room = null, after =
     return { ...paged, history: broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
       ...(broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
       ...(folded && !broken ? { note: circles.elsewhere_next
-        ? `more circles than fit: the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}; each id in circles.more_circles also opens on its own with ?circle=<id>`
+        ? `more circles than fit (${circles.elsewhere_next.remaining} left): the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}${startAfter == null ? "; each id in circles.more_circles also opens on its own with ?circle=<id>" : ""}`
         : "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
   }
   const page = circleRead(hit.voices, id, { after, budget, measure: (p) => measure({ ...asked, source, room: header, circle_read: p }) });
