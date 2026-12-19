@@ -838,17 +838,26 @@ export async function retractReplaced(client, { windowId, slug, claimant, except
  * for a stake on an already-public mark, and never an error. `window` is the
  * candle the claim joined, which is the key its retraction is written against.
  */
-export async function promoteDraftOnStake({ actor, householdName, key = null, slug, stamps = 0, guard = null }, env = process.env) {
+export async function promoteDraftOnStake({ actor, householdName, key = null, slug, stamps = 0, guard = null, hand = null }, env = process.env) {
   if (!candleEnabled(env)) return { promoted: false, claim: null, window: null };
   const p = await pool(env);
+  // THE ONE EXCEPTION (POS-1632; world-stake.mjs § worldStakeViaOffice): the hold door's attestation for the draft a set-down by the
+  // house that owns the thing filed in its MAKER's name. That draft lives in the maker's house, which the staker's session cannot see,
+  // so it is put forward under the house its claim was filed in (actHouseholdFor, the resolver that scoped it), for that slug and
+  // claimant only. Any other stake keeps the staker's house below, and the row policy keeps it off every other house's draft.
+  if (hand != null) {
+    const { isHandOwnerAttestation } = await import("./named-making.mjs");
+    if (!(hand.attested === true && isHandOwnerAttestation(hand, slug) && hand.maker === String(actor)))
+      throw Object.assign(new Error("a set-down's attestation reached the promotion for another draft"), { code: 500 });
+  }
   // THE STAKER'S HOUSE, from the staker's KEY (POS-457): its handles, then its
   // verified account, never a login label another house holds. The label alone
   // answered `solo:<login>`, whose session cannot see a draft the pen filed
   // under the slug, so the stake answered `promoted: false` on its own house's
   // draft. It is the staker's house and not the author's on purpose: the row
   // policy is what keeps a stranger's stake off a house's private draft.
-  const staker = key ? await keyHouseholdOf(p, key) : null;
-  const household = staker ? staker.household : await householdKeyFor(p, householdName ?? actor);
+  const staker = hand ? null : key ? await keyHouseholdOf(p, key) : null;
+  const household = hand ? await actHouseholdFor(p, { actor }) : staker ? staker.household : await householdKeyFor(p, householdName ?? actor);
   const also = staker?.households?.slice(1) ?? [];
 
   let windowId = null;
@@ -870,8 +879,8 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
     // forward — `promoted: false`, which is a lawful answer on this path.
     const { rows: [draft] } = await c.query(
       `SELECT id, data->'_deferred_act' AS held FROM claims
-        WHERE status = 'draft' AND claimant = $1 AND slug = $2 AND household = ANY($3)`,
-      [actor, slug, keys]);
+        WHERE status = 'draft' AND claimant = $1 AND slug = $2 AND household = ANY($3)${hand ? " AND data->>'owned_by' = $4" : ""}`,
+      hand ? [actor, slug, keys, hand.owner] : [actor, slug, keys]); // the attested draft is the one that records its owner (POS-1632)
     if (!draft) return null;
     // Put forward, it replaces the author's earlier pending claim on this mark
     // (ruling 1): the same rule the filing arm keeps.

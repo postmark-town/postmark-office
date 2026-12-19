@@ -24,6 +24,7 @@ import { sameHousehold } from "./world-hold.mjs";
 import { lineageOf, markClassOf } from "./world-grants.mjs";
 import { holderLawOf, roomIn, affordedActions, portableMark, isHolderMark, holdersCarriedOf, mayHold, RULED_HOLDERS } from "./kind-holding.mjs";
 import { liveHolders, wholeLoadOf } from "./holder-tree.mjs";
+import { ownershipOf } from "./ownership.mjs";
 
 /** The verbs this calculus decides; every other act keeps its own grant. */
 export const HOLD_VERBS = Object.freeze(["take", "give", "drop", "consume", "refill"]);
@@ -66,7 +67,7 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *   consume  a consumable kind in your hands
  *   refill   a holder whose class affords it, its maker you, within reach, with room
  */
-export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null }) {
+export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null }) {
   const me = String(actor);
   // THE HOLD ROWS, READ ONCE: the last row per thing decides who holds it
   // (world-hold.mjs § liveHolder)
@@ -106,10 +107,20 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     return Number.isFinite(Number(r.x)) ? withinArmsLength(here, { x: Number(r.x), y: Number(r.y) }).stands
       : Number.isFinite(Number(r.distance_m)) && Number(r.distance_m) <= EARSHOT_M;
   };
-  // a thing made in hand (POS-766, `made`: the hold record's made marks) is set down by its maker's house only, and a
-  // candy never (POS-766/e; the door's own refusals, world-hold § setDownMade); it is eaten by its own consume
+  // a thing made in hand (POS-766, `made`: the hold record's made marks) is set down by its maker, or by a resident of the house that
+  // OWNS it (POS-1632/a, Darko 2026-12-17: "Yes, as any thing"), and a candy never: the door's own rule, world-hold § setDownMade. The
+  // owner is the RECORDED one (`owners`, the hold record's ownership fold), never read off the holding or the maker id, and an unread
+  // record or household map offers no other house; it is eaten by its own consume
   const madeIn = (t) => made?.has?.(String(t)) === true;
-  const madeSetsDown = (t) => { const m = made.get(String(t)); return String(m?.by) === me && !lineageOf(String(m?.kind ?? "thing"), view.extendsOf).includes("candy"); };
+  const ownerHouseSetsDown = (t, maker) => {
+    if (!owners) return false;
+    const owner = String(ownershipOf(owners, String(t)).owner);
+    return owner !== maker && sameHousehold(owner, me, householdOf).same;
+  };
+  const madeSetsDown = (t) => {
+    const m = made.get(String(t)), maker = String(m?.by);
+    return (maker === me || ownerHouseSetsDown(t, maker)) && !lineageOf(String(m?.kind ?? "thing"), view.extendsOf).includes("candy");
+  };
   if (carriedThings.some((t) => movable(t) && (!madeIn(t) || madeSetsDown(t)))) add("drop", null);
   // consume: a consumable kind in your own hands (10:30's roster), counted or made in hand
   const edibleMade = carriedThings.some((t) => madeIn(t) && !taken(String(made.get(String(t))?.kind)) && lineageOf(String(made.get(String(t))?.kind ?? "thing"), view.extendsOf).includes("consumable"));

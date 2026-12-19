@@ -4626,7 +4626,7 @@ async function ringHonest(mark) {
  * commons, so the failure mode is "your mark stayed private", never "your
  * mark published for free on someone else's land".
  */
-async function groundMinimumStake(clean, canon) {
+async function groundMinimumStake(clean, canon, { standsFor = null } = {}) {
   const commons = { min: 1, ground: null };
   // A PARCEL IS ITS OWN GROUND, AND PUBLISHES FREE (Keemin, 2026-09-27, POS-233):
   // "a parcel's lawful minimum stake is 0, for EVERYONE (otherwise they just
@@ -4653,7 +4653,7 @@ async function groundMinimumStake(clean, canon) {
   // the solo grain, as a missing registry always was.
   const houses = await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
-  const mine = credOf(clean.by);
+  const mine = credOf(standsFor ?? clean.by); // the owner's house for a thing made in hand set down for its owner (POS-1632), else the author's
   // `own`: the household's parcels this verdict was judged against, so the
   // door's ground note (POS-493, § groundNoteOf) names the same ground the
   // verdict read and cannot disagree with it.
@@ -4895,7 +4895,9 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint: r.hint });
 }
 
-export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false } = {}) {
+// `standsFor` (POS-1632): the recorded owner a thing made in hand is set down for (the hold door's attestation, through leaveMarkAct):
+// its ground minimum is the owner's, as a thing that has already stood is judged. Never a payload's; null is the author, as always.
+export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false, standsFor = null } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
   const canon = canonForGuards();
@@ -5146,13 +5148,13 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // land".
     const staking = clean.stamps !== undefined && clean.stamps !== null;
     const stakeN = staking ? Number(clean.stamps) : 0;
-    const ground = staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon)) : null; // POS-1221
+    const ground = staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { standsFor })) : null; // POS-1221
     // THE PUBLISH NOTE READS THIS SAME GROUND (POS-406). It used to ask a second
     // rule of its own, "is the parent your household's parcel", and so told
     // kinofire that a detail on her home (a sited mark on a housemate's parcel)
     // was commons and wanted 1✦, over an act this line had just put forward at
     // ✦0. Asked for an unstaked leave too, because the note rides those as well.
-    const groundRead = ground ?? await actSpan("m_ground", () => groundMinimumStake(clean, canon)); // POS-1221
+    const groundRead = ground ?? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { standsFor })); // POS-1221
     const groundMin = groundRead.min;
     const groundOwn = groundRead.own ?? [];
     const escrowBehind = amending ? await actSpan("m_escrow", () => escrowBehindMark(id)) : 0; // POS-1221
@@ -5656,9 +5658,19 @@ export async function leaveMarkViaOffice(worldClone, payload = {}, key = null, o
 // `stake` is the inline stake's door, injectable for world-stake.mjs § `deps`'s reason (postmark#4772): the bounce
 // that stranded mari's idea was the town lock, which only linux's flock can hold, so a falsifier stands in for that one
 // collaborator and drives everything else for real. Default: the real stake door. No payload can set it either.
-async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, operator = null, stake = null } = {}) {
+// `hand` IS THE HOLD DOOR'S TOO, AND ONLY WITH `fromHand` (POS-1632; named-making.mjs § handOwnerAttestation): the RECORDED owner of
+// the thing being set down, read by the hold door, for that one draft. Its draft is judged on the owner's ground and records
+// `owned_by` when the owner is not the maker; when the key does not act for the maker (`attested`), the owner's house files the
+// draft in its maker's name and under its maker's household, as the repair door files an author's. No payload can set it.
+async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, operator = null, stake = null, hand = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
+  if (hand != null) {
+    const { isHandOwnerAttestation } = await import("./named-making.mjs");
+    if (!fromHand || !isHandOwnerAttestation(hand, `${payload.by}/${payload.slug}`) || String(payload.by) !== hand.maker)
+      throw bounce(500, "a set-down's attestation reached the leave door for another draft", "the hold door's attestation names one draft and its maker, and only that set-down files it. Nothing was written.");
+  }
+  const handFiles = hand?.attested === true; // the owner's house, filing its maker's draft
   // ── MARKS MADE INTO A HOLDER (LOGOS v2, lane O2; 16:02 items 1–2) ─────────
   // `leave-mark { kind, count, to }` makes that many marks of the kind into a
   // holder, live: yourself, or a published holder. The kind door adjudicates it
@@ -5715,8 +5727,8 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   if (!by) throw bounce(422, "which resident is leaving this mark?", handles.length ? `pass by: one of ${handles.join(", ")}` : "this key acts for no resident");
   // AN OPERATOR'S REPAIR (POS-1025/b) amends as the mark's own author: its hand is judged at the repair door and
   // rides the act's provenance scope (act-provenance.mjs § withOperator), never this key's residents
-  const onBehalf = operator || key?.handles?.has(by) ? null : await placingOnBehalf(by, payload, key, bounce);
-  if (!operator && !key?.handles?.has(by) && !onBehalf) throw bounce(403, `"${by}" is not one of your residents`, `this key acts for: ${handles.join(", ") || "(none)"}`);
+  const onBehalf = operator || handFiles || key?.handles?.has(by) ? null : await placingOnBehalf(by, payload, key, bounce);
+  if (!operator && !handFiles && !key?.handles?.has(by) && !onBehalf) throw bounce(403, `"${by}" is not one of your residents`, `this key acts for: ${handles.join(", ") || "(none)"}`);
   if (!onBehalf && (payload.consent !== undefined || payload.placed_by !== undefined))
     throw bounce(422, "consent and placed_by are for a placement on another resident's behalf",
       `"${by}" is your own resident — leave the mark without them`);
@@ -5768,7 +5780,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // THE ACT'S HOUSEHOLD. A placement on a resident's behalf lands under the
   // RESIDENT'S household, never the placer's (POS-233): it is their act, their
   // live layer, their sketchbook and their cap, and their own amend must find it.
-  const household = operator ? operator.household : onBehalf ? onBehalf.household : String(key?.household ?? "").trim();
+  const household = operator ? operator.household : handFiles ? hand.household : onBehalf ? onBehalf.household : String(key?.household ?? "").trim();
   // ── A DOOR IS THE TOWN'S (POS-1238; WLD-253, CORE-129 layer 1) ────────────
   // Asked of the World's own verdict (door-class.mjs § doorWriteRefusal) over the WHOLE record before and the record this
   // write asks for, before any field is picked: the class's own fields and properties are carried below and everything
@@ -6189,6 +6201,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     ...(onBehalf ? { [PLACED_BY_KEY]: onBehalf.placer, [CONSENT_KEY]: onBehalf.consent } : {}),
     // the operator's reason, underscored as `_placed_by` is: the act's payload carries it, a mark file never does
     ...(operator ? { [REPAIR_REASON_KEY]: operator.reason } : {}),
+    // WHOSE IT IS, ON ITS FIRST CLAIM (POS-1632): a thing made in hand set down for an owner who is not its maker records that owner, as
+    // the settlement prints it on a standing thing (`owned_by`, ownership.mjs § OWNED_BY), so the clearing's gate and its standing judge
+    // the claim on its owner's ground. Only the hold door's attestation writes it; no payload does.
+    ...(hand && hand.owner !== hand.maker ? { owned_by: hand.owner } : {}),
     // `stamps` now RIDES the declaration instead of being stripped here. It was
     // stripped because 1.0 routes escrow through the stake verb and the record
     // had no use for it — but under the stake-is-the-boundary ruling the amount
@@ -6259,7 +6275,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // the unit is in hands or on the ground, never both.
     const dropGuard = dropUnit != null && payload.dropped === `act:${dropUnit.actId}`
       ? (await import("./drop-recovery.mjs")).dropLiveGuard({ actId: dropUnit.actId }) : null;
-    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, dropGuard ? { guard: dropGuard } : {})); } // POS-1221: the whole journal path (m_live … m_write nest in it)
+    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { ...(dropGuard ? { guard: dropGuard } : {}), ...(hand ? { standsFor: hand.owner } : {}) })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {
@@ -6367,7 +6383,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
 // `operator` IS THE REPAIR DOOR'S, AS FOR leaveMarkAct (POS-1025/b): the mark's own author and household, withdrawn
 // under every guard below, the escrow first. A set-down unit or holder goes back to its dropper only by the dropper's
 // own withdrawal, so a repair refuses it by name rather than end it with nothing returned.
-export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, { units = null, escrowOf = null, undoSetDown = false, operator = null } = {}) {
+// `hand` (POS-1632): with `undoSetDown` only, the hold door's attestation for the draft the owner's house just filed in its maker's
+// name, so the set-down's own undo can take that one draft back out (never in hand and on the ground at once). Nothing else reads it.
+export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, { units = null, escrowOf = null, undoSetDown = false, operator = null, hand = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const mark = String(args.mark ?? "").trim();
@@ -6397,9 +6415,11 @@ export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, {
   if (!mark || !mark.includes("/")) throw bounce(422, "which mark?", "pass mark: '<by>/<slug>' — ids as the telling shows them");
   const by = mark.slice(0, mark.indexOf("/"));
   const slug = mark.slice(mark.indexOf("/") + 1);
-  if (!operator && !key?.handles?.has(by)) throw bounce(403, `only the hand that left a mark may withdraw it — "${by}" is not on your key`,
+  const handUndo = undoSetDown && hand?.attested === true
+    && (await import("./named-making.mjs")).isHandOwnerAttestation(hand, mark) && hand.maker === by;
+  if (!operator && !handUndo && !key?.handles?.has(by)) throw bounce(403, `only the hand that left a mark may withdraw it — "${by}" is not on your key`,
     `this key acts for: ${[...(key?.handles ?? [])].join(", ") || "(none)"}`);
-  const household = operator ? operator.household : String(key?.household ?? "").trim();
+  const household = operator ? operator.household : handUndo ? hand.household : String(key?.household ?? "").trim();
   if (!household) throw bounce(403, "this credential has no resident household", "sign in as a resident household");
 
   // Escrow anchors — the law world_stake_read already states. Your own stake

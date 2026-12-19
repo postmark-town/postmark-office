@@ -112,6 +112,26 @@ test("22 · give shows only while carrying with a receiver in reach that has a s
   assert.deepEqual(canVerbs(pairsOf({ ...kinds, marks: [bowl], units: [...kinds.units, make("ana/bowl", 30)] })), ["take"], "a full holder takes no give");
 });
 
+test("POS-1632 · a thing made in hand offers drop to its maker AND to the house that owns it, as the door admits; a borrower, an unread record and a candy are offered none", () => {
+  // Darko, 2026-12-17 (POS-1632/a): "Yes, as any thing". The door (world-hold § setDownMade) admits the maker's key or a resident of the
+  // RECORDED owner's house; `can` is exactly what is usable, so it offers what the door admits and nothing more. The owner is the hold
+  // record's fold (`owners`, as holdRecordNow hands it to usableAt), never the holding or the maker id.
+  const CHAIR = "leo/a-chair", SWEET = "leo/a-sweet";
+  const made = new Map([[CHAIR, { id: CHAIR, by: "leo", kind: "thing", body: "A chair." }], [SWEET, { id: SWEET, by: "leo", kind: "pocket-comet", body: "A sweet." }]]);
+  const ownedBy = (owner) => new Map([[CHAIR, { owner, outing: null }], [SWEET, { owner, outing: null }]]);
+  const sloop = (h) => (h === "will" || h === "wren" ? { key: "hh:sloop", house: "hh:sloop" } : { key: h, house: h });
+  const drops = (actor, { owners, householdOf = sloop, thing = CHAIR } = {}) => canVerbs(usablePairs({ actor, here: HERE, view: VIEW, householdOf,
+    fold: foldUnits([]), attachments: [held(thing, actor)], marks: [], residents: [], made, owners })).includes("drop");
+  assert.equal(drops("will", { owners: ownedBy("will") }), true, "will owns the chair leo made and gave him: drop is his to use");
+  assert.equal(drops("wren", { owners: ownedBy("will") }), true, "and his housemate's, by the household record");
+  assert.equal(drops("leo", { owners: ownedBy("will") }), true, "its maker still sets it down (the door's maker key, unchanged)");
+  assert.equal(drops("moss", { owners: ownedBy("leo") }), false, "a borrower: leo still owns it, and moss is neither its maker nor of its owner's house");
+  assert.equal(drops("moss", { owners: ownedBy("will") }), false, "a stranger to the owner's house holding it: none");
+  assert.equal(drops("will", { owners: null }), false, "an unread ownership record offers no other house (it fails closed, as the door does)");
+  assert.equal(drops("wren", { owners: ownedBy("will"), householdOf: null }), false, "an unread household map proves only handle identity");
+  assert.equal(drops("will", { owners: ownedBy("will"), thing: SWEET }), false, "a candy is never set down, by anyone");
+});
+
 test("22 · refill shows only at, or carrying, a holder you made whose class affords it, and with room", () => {
   const mine = mk("cy/bowl", { kind: "halloween-candy-bowl", portable: false });
   assert.deepEqual(canVerbs(pairsOf({ marks: [mine] })), ["refill"]);
