@@ -250,3 +250,18 @@ test("#5395: the office's memory read pages a full room the same way, from the f
   const bad = store.conversations({ find: { room: roomId, after: "12" } }).find;
   assert.ok(bad.refused, "a cursor it did not issue is refused (the route answers 422)");
 });
+
+test("#5395: a room with a reply whose parent this read does not hold says so on its FIRST page; its later pages are never made unavailable by it", () => {
+  const voices = fullRoom(60);
+  voices.push({ id: 99101, handle: "guest-03", at: voices.at(-1).at + 5_000, text: "Answering something older.", x: 0, y: 0, reply_to: 12345 });
+  const clusters = [{ voices, latest: voices.at(-1).at }];
+  const room = roomIdOf(voices);
+  const pages = walk(clusters, room);
+  assert.equal(pages[0].history, "unavailable", "the first page says it, as it always has");
+  assert.ok(pages[0].circles.broken?.length, "and names it");
+  for (const p of pages.slice(1)) {
+    assert.notEqual(p.history, "unavailable", "a later page of named stubs is never 'unavailable' for it");
+    assert.equal(p.circles.broken, undefined);
+  }
+  assert.deepEqual(pages.flatMap((p) => p.circles.elsewhere.map((s) => s.circle)), topIds(voices.filter((v) => v.id !== 99101)), "every circle still named once");
+});

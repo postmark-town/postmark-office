@@ -642,13 +642,16 @@ export function findConversation(clusters, { circle = null, room = null, after =
     const paged = { ...asked, ...(startAfter != null ? { after: startAfter } : {}) };
     const circles = circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...paged, source, room: header, circles: v }), pageElsewhere: { room: roomId, after: startAfter } });
     // a later page is stubs only: whether the read as a whole is complete is its first page's to say (the old timeline rides there)
-    const first = startAfter == null ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
+    // (worked out only for a LAST later page: while circles are left, the page is folded whatever the first page holds)
+    const first = startAfter == null || circles.more_circles?.length ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
     const folded = Boolean(circles.more_circles?.length || first.timeline_folded);
+    // a parent this read does not hold is said on the FIRST page, beside the notes it names; a later page of stubs is never made unavailable by it
+    const broken = startAfter == null && circles.broken;
     // POS-1232: the OPT-IN public voice page of this one room, beside (never instead of) the circles; omitted, the answer is byte-for-byte what it was
     const lines = room_voices && typeof roomLines === "function" ? (({ paged, cap, before }) => roomVoicesPage(paged, { cap, source, cluster: hit, before }))(roomLines(hit)) : null;
-    return { ...paged, history: first.broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
-      ...(first.broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
-      ...(folded && !first.broken ? { note: circles.elsewhere_next
+    return { ...paged, history: broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
+      ...(broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
+      ...(folded && !broken ? { note: circles.elsewhere_next
         ? `more circles than fit: the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}; each id in circles.more_circles also opens on its own with ?circle=<id>`
         : "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
   }
