@@ -28,7 +28,10 @@ const H = 3600_000;
 const iso = (ms) => new Date(ms).toISOString();
 // the settlements the invented world publishes, and the room: spoken after circles went live (CIRCLES_LIVE_AT), so every opener is a circle
 const S1 = Date.parse("2026-12-03T06:00:00.000Z"), S2 = S1 + 12 * H, S3 = S2 + 12 * H;
-const ROOM_AT = S3 + H;                       // whole seconds: the record rounds a say's instant to the second
+// whole seconds (the record rounds a say's instant to the second), and inside a SETTLED period, between S2 and S3: on the record office the
+// live list is the office's memory (empty here) and only a closed room is read from the record, so a room after the newest sweep
+// would be on neither list (CI, Dec 19: "the room holding 1 never appeared on the list"). pos-1232-room-voices-http places its room so too
+const ROOM_AT = S2 + H;
 const TOPS = 70;                              // past one page's 8,192 bytes, as Current's room was
 const PEOPLE = Array.from({ length: 23 }, (_, i) => `guest-${String(i + 1).padStart(2, "0")}`);
 const words = (n) => `Number ${n} here, and the soup by the window is still warm if anyone wants some of it now.`;   // no name in them: nothing links
