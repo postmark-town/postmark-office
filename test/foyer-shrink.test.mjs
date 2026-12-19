@@ -313,6 +313,17 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   assert.ok(existsSync(GOLDEN), `the golden is the receipt; without it this test proves nothing (${GOLDEN})`);
   assert.deepEqual(shapeOf(full), JSON.parse(readFileSync(GOLDEN, "utf8")),
     "a pane in the wild reads named keys off this answer. A key REMOVED or RETYPED is the break the shape rule names. A key ADDED reddens this too, and is meant to: additive growth is lawful but 'shape changes ship with a PSA' (founder, 2026-08-31), so the golden is regenerated deliberately, with the PSA, rather than drifting quietly — which is exactly what the old byte golden let the profile act do");
+  // ⚑ REGENERATED 2026-12-18 FOR CORE-307 (POS-1305, Darko 2026-12-17: "at stake, let a household decide whether they want to keep the
+  // stamp in that pot month to month versus take it back at the month's close"; "Agreed on both."): the act `stake` gained the optional
+  // fields `keep` (stay | back, the stake's choice) and `lot` (with keep "back", the one change a staying stake may take). The golden
+  // gained exactly `/acts/8/fields/keep/{type,enum/0,description}` and `/acts/8/fields/lot/{type,description}` (5 leaves) and lost
+  // exactly ONE: `/acts/8/fields/stamps/required`, the card's unconditional marker, removed on Rivet's resolved card stop (CORE-307)
+  // because the change form forbids stamps. That marker was never a missing-field check at dispatch, and the provider still requires
+  // stamps of a new stake, refused by name (test/pot-consent.test.mjs); `stamps` keeps its field and type. Read off this assertion's
+  // own diff and applied here by hand, not re-captured. PSA for the release notes: "household { do: \"stake\" } takes keep: \"stay\" to
+  // keep the stamps in the pot from close to close, or keep: \"back\" (or no keep) to bring them home at the next close; a staying
+  // stake may be changed once with { from, pot, lot, keep: \"back\" }, which moves nothing now. The card no longer marks stamps
+  // required, since the change takes none; a new stake still needs it."
   // ⚑ REGENERATED 2026-12-04 FOR postmark#5191 (the Burdock Beetle, cause and light brief approved 2026-12-04 01:35Z, tracking 1190/1191): the act
   // `rsvp` gained the optional field `withdraw`, an RSVP taken back. ADDITIVE and proven so: the golden gained exactly
   // `/acts/13/fields/withdraw/{type,description}` (2 leaves) and removed or retyped none, by hand, not re-captured. PSA for the release

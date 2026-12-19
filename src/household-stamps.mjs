@@ -80,6 +80,58 @@ export const KEEPING_STAKE_MARK = "the-town/keeping-stake";
 // the block and the consent payload cannot come apart.
 export const POT_RULE = Object.freeze({ mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY });
 
+// THE STAKE'S CHOICE, TAUGHT AT THE DOOR (POS-1305, Darko 2026-12-17: "at stake,
+// let a household decide whether they want to keep the stamp in that pot month
+// to month versus take it back at the month's close"; "we can't let the "take my
+// stamps out" act exist as it can cause last minute pulls."; and "Agreed on both."
+// to a staying stake changed to come back at the next close, counting in full
+// there, and to no choice meaning it comes back). The office's own sentence about
+// its own fields, ridden beside the planted marks above rather than replacing
+// them: those are the World's words, quoted from the record the office pins, and
+// the World's rewording is its own piece (CORE-308). The retire sentence is CORE-307/b's ("stamps that stay return on retire")
+// in the present choice, "set to stay", as World #527 at 678d9c61 words it (Rivet's FIX on #1535 at ce8e6316). CORE-307/c
+// (Darko, 18 December 2026): "retire happens at a close". A lot already changed to come back is not named here: it gets its
+// promised close and full count like any lot coming back (as Rivet reads CORE-307/c), which the sentence's earlier rule
+// already says.
+export const STAKE_CHOICE_SAYS =
+  'At stake you choose: keep: "stay" leaves the stamps in the pot from close to close; keep: "back", or no keep at all, brings them home whole at the next close. A staying stake may be changed once, naming its lot with keep: "back", to come home at the next close, where it still counts in full. No act takes staked stamps out of a pot by hand, nothing comes out in part, and a once-only pot\'s one close brings every stake home. Retiring a pot is its own act, and it sends home the stakes set to stay in it.';
+
+/** When the town's law starts honouring the choice, in words (the dial's from_epoch). */
+const choiceFromSays = (from) => from
+  ? `honoured from the close of ${from}; a close of an earlier month brings every stake home whole, as before`
+  : null;
+
+/**
+ * A change recorded on a pot that is not open (Rivet's ruling on the review of #1535, F1: "on a pot that is not open let no
+ * preview, receipt, explanation or repeat-refusal wording promise a close, counting or retirement outcome"). It says what
+ * happened and what did not, and nothing about what comes next.
+ */
+export const CHANGE_NOT_OPEN_SAYS = "the change is recorded and moves nothing now; this pot is not open, so this answer names no close for the lot, and it does not say what becomes of the pot's stakes";
+/** The same, in the preview's tense: nothing has been recorded yet (Rivet's read of #1535 at 627c0667). */
+export const CHANGE_NOT_OPEN_PREVIEW_SAYS = "the change would be recorded and would move nothing now; this pot is not open, so this answer names no close for the lot, and it does not say what becomes of the pot's stakes";
+
+/** A once-only pot's one close (the town's potTakesOnce; Jetto's queue instruction on POS-1305): every stake comes home there. */
+export const ONCE_COMES_BACK = "whole, at this pot's one close: a once-only pot brings every stake home there, whatever it chose";
+
+/**
+ * What a stake's choice means for this stake, for the preview and the receipt alike. `once` is the clip's own reading of
+ * the pot (pot-stake-exec.mjs § clipPotStake, the town's potTakesOnce): such a pot's one close returns every stake, so a
+ * staying stake there is never told it stays from close to close, and is offered no change (the review of #1535, F2).
+ */
+function choiceBlock({ keep, lot = null, choice_from = null, from, pot, once = false }) {
+  const stays = keep === "stay" && !once;
+  return {
+    keep: keep ?? null,
+    ...(lot ? { lot } : {}),
+    comes_back: once ? ONCE_COMES_BACK
+      : stays ? "not at a close until you change it: it stays in the pot from close to close, and counts at each one"
+        : "whole, at the next close",
+    ...(stays && lot ? { to_change: `household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }` } : {}),
+    ...(choice_from ? { from_close: choiceFromSays(choice_from) } : {}),
+    says: STAKE_CHOICE_SAYS,
+  };
+}
+
 // Your own residents, and nobody else's. The estate read is your BOOKS — the
 // public roster is read_stamps and stays exactly where it was.
 const ownHandles = (key) => [...(key?.handles ?? [])].filter(Boolean).sort();
@@ -98,12 +150,18 @@ const ownHandles = (key) => [...(key?.handles ?? [])].filter(Boolean).sort();
 // every call, from when the index keyed pot escrow by POT only; the per-handle
 // table has existed since, as the fold's own second key (POS-718). `total` stays
 // the index's authoritative figure — the split explains it, and never replaces it.
-export function escrowDetail({ total, byHandle, handle }) {
+export function escrowDetail({ total, byHandle, handle, lotsByHandle = null }) {
   const mine = byHandle?.get(handle) ?? new Map();
+  // POS-1305: the resident's open lots (the store's town_pot_lots, 107), each the stake's own choice. Only on a pot that
+  // holds one, and only where the store has the projection: `staked` is still the whole, lots and no-choice stamps together.
+  const lots = lotsByHandle?.get(handle) ?? [];
   const by_pot = [...mine.entries()]
     .filter(([, n]) => n > 0)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([pot, staked]) => ({ pot, staked }));
+    .map(([pot, staked]) => {
+      const here = lots.filter((l) => l.pot === pot).map(({ lot, staked: n, keep, changed }) => ({ lot, staked: n, keep, changed }));
+      return here.length ? { pot, staked, lots: here } : { pot, staked };
+    });
   const inPots = by_pot.reduce((n, r) => n + r.staked, 0);
   return {
     total,
@@ -134,6 +192,10 @@ export async function estateRead(key, { ix }) {
   let byHandle = new Map();
   try { byHandle = await ix.potStakes(handles); }
   catch (e) { if (unreachable(e)) throw e; byHandle = new Map(); }
+  // POS-1305: each resident's open lots, from the same store (null where 107 has not landed, or a reader without it)
+  let lotsByHandle = null;
+  try { lotsByHandle = typeof ix.potLots === "function" ? await ix.potLots(handles) : null; }
+  catch (e) { if (unreachable(e)) throw e; lotsByHandle = null; }
 
   const residents = [];
   for (const handle of handles) {
@@ -160,7 +222,7 @@ export async function estateRead(key, { ix }) {
       // founder's 2026-08-26 ruling — one register, not two.
       moved: detail.moved ?? null,
       quest_headroom: quests,
-      escrow: escrowDetail({ total: detail.staked ?? 0, byHandle, handle }),
+      escrow: escrowDetail({ total: detail.staked ?? 0, byHandle, handle, lotsByHandle }),
     });
   }
   // The roll-up sums only what sums. `ownership` is a derived READ (D1), so the
@@ -237,14 +299,16 @@ export const questsPage = (board, asked = {}) => pageInStep(board, ["quests", "p
 // ── tenant 3 · the pot-mode stake ────────────────────────────────────────────
 // stakeViaOffice's twin, and deliberately so: same flock, same subprocess
 // contract, same bounce shape. One pen, one law, never a second writer.
-export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, key, { channel } = {}) {
+export async function potStakeViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel } = {}) {
+  // POS-1305: naming a lot is the one change a staying stake may take, never a new stake
+  if (lot !== undefined) return potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel });
   const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
   const { townDay } = await import("./votes.mjs");
   const { join, dirname } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
 
   if (!from || !pot || stamps === undefined) {
-    return bounce(422, "incomplete stake", 'required: from, pot, stamps — household { do: "stake", args: { from: "…", pot: "…", stamps: 3 } }');
+    return bounce(422, "incomplete stake", 'required: from, pot, stamps — household { do: "stake", args: { from: "…", pot: "…", stamps: 3, keep: "stay" | "back" } } (leave keep out and the stake comes back at the close)');
   }
   if (!key?.handles?.has(from)) {
     return bounce(403, `"${from}" is not one of your residents`,
@@ -268,8 +332,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     const { potStakeInputs, clipPotStake } = await import("./pot-stake-exec.mjs");
     let clipped;
     try {
-      const { state, pots } = await potStakeInputs(clone);
-      clipped = clipPotStake({ state, pots, handle: from, pot, n: stamps, date: townDay() });
+      const { state, pots, dial, takesOnce } = await potStakeInputs(clone);
+      clipped = clipPotStake({ state, pots, dial, takesOnce, handle: from, pot, n: stamps, date: townDay(), keep });
     } catch (e) {
       return bounce(503, "not-yet-open",
         `the office could not read the ballot state or the pot board, so this stake could not be previewed; ${faultLogged("the stake preview could not read the ballot state or the pot board", e)}`);
@@ -282,10 +346,12 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
         held, moves: clipped.applied > 0 ? clipped.applied : 0, requested: Number(stamps),
         direction: "stake", rule: POT_RULE,
         ...(clipped.reason ? { reason: clipped.reason } : {}),
-        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps} } }`),
+        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps}${clipped.keep ? `, keep: "${clipped.keep}"` : ""} } }`),
       }),
       stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
+      // POS-1305: what you are choosing, before you choose it (the lot is named only by the real act)
+      choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot, once: clipped.once === true }),
       keeping_law: KEEPING_STAKE_MARK,
       why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
       nothing_written: NOTHING_MOVED,
@@ -297,7 +363,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
   // stake still says `via: api`, and one driven from a browser says
   // `via: web`. The row is the record; nothing else needs to remember.
   const { viaFor } = await import("./channel.mjs");
-  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay() });
+  // `keep` rides as given (absent stays absent: the old row, which comes back); the exec judges it
+  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay(), ...(keep !== undefined ? { keep } : {}) });
   // READ BEFORE THE MOVE (POS-83). The staked tense is not on the clip's answer
   // — it carries balances — so it is folded here, and folding it afterwards
   // would be reading the world this act has just changed. The liquid half is
@@ -314,9 +381,12 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
   }
   const result = JSON.parse(out.trim().split("\n").at(-1));
   if (result.error) return bounce(result.error.code ?? 500, result.error.defect, result.error.hint);
+  // `once` is the clip's internal reading of the pot, for the choice block's wording only: context metadata stays
+  // internal and never rides the public answer (Rivet's read of #1535 at 627c0667)
+  const { once: _once, ...shown } = result;
   return {
     did: "stake",
-    ...result,
+    ...shown,
     // THE SAME BLOCK THE PREVIEW SHOWS (POS-83) — the half that reaches every
     // existing caller without changing their flow: an agent that skipped the
     // preview still reads, right here, what it just did to its stamps.
@@ -331,10 +401,90 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     // paraphrased, because a paraphrase of a consent term is not the term.
     stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
     mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
+    // POS-1305: what this stake chose, with the actual signed lot when it chose
+    choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot, once: result?.once === true }),
     keeping_law: KEEPING_STAKE_MARK,
     // No mode argument was available to you, and that is the taxonomy: a pot's
     // menu offers exactly one mode, so the target implied it.
     why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
+  };
+}
+
+// ── tenant 3b · the one change a staying stake may take (POS-1305) ───────────
+// `household { do: "stake", args: { from, pot, lot, keep: "back" } }`: the same act
+// and the same provider, naming a lot instead of stamps. It moves NOTHING: the
+// stake stays in the pot and counts in full at the next close, which brings it
+// home (POS-1305/the-rest-of-the-shape). The writer is pot-keep-exec.mjs, under
+// the same flock and pen as the stake; its `by:` is the lot's own staker,
+// resolved there and required in this key (pot-keep-exec.mjs § WHOSE CHANGE IT IS).
+export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel } = {}) {
+  const how = `household { do: "stake", args: { from: "…", pot: "…", lot: "…", keep: "back" } }`;
+  if (stamps !== undefined) {
+    return bounce(422, "a change names a lot and moves no stamps",
+      `leave stamps out: ${how} sets a staying stake to come back at the next close, and nothing leaves the pot now (no act takes staked stamps out by hand)`);
+  }
+  if (keep !== "back") {
+    return bounce(422, `a lot changes only to keep: "back", got ${JSON.stringify(keep ?? null)}`,
+      `the one change is a staying stake set to come back at the next close, once: ${how}. There is no way back to staying, and nothing comes out in part`);
+  }
+  if (!from || !pot || !lot) return bounce(422, "incomplete change", `required: from, pot, lot, keep — ${how}`);
+  if (!key?.handles?.has(from)) {
+    return bounce(403, `"${from}" is not one of your residents`,
+      `this key acts for: ${[...(key?.handles ?? [])].join(", ") || "nobody"}`);
+  }
+  const { potKeepInputs, judgePotKeep } = await import("./pot-keep-exec.mjs");
+  // On a pot that is not open the answer names no close, no count and no retirement outcome (Rivet's ruling on the review of
+  // #1535, F1): neither "the next close" nor STAKE_CHOICE_SAYS, whose rules speak of the next close and of retiring.
+  // The preview speaks of what would happen and the act of what did (the not-open sentence only; the open pot's words are tenseless).
+  const change = (j, { preview: asPreview = false } = {}) => {
+    const notOpen = asPreview ? CHANGE_NOT_OPEN_PREVIEW_SAYS : CHANGE_NOT_OPEN_SAYS;
+    return {
+      lot: j.lot, pot: j.pot, staker: j.handle, stamps: j.stamps, was: "stay", now: "back",
+      comes_back: j.open === false ? notOpen : "whole, at the next close, where it still counts in full",
+      moves_now: 0, says: j.open === false ? notOpen : STAKE_CHOICE_SAYS,
+    };
+  };
+
+  // SAY IT, MOVE NOTHING (POS-83): every check the change runs, from the same
+  // judgment and the same inputs, without the flock, the pen or the append.
+  if (preview === true) {
+    let inputs;
+    try { inputs = await potKeepInputs(clone); }
+    catch (e) {
+      return bounce(503, "not-yet-open",
+        `the office could not read the stamp ledger or the pot board, so this change could not be previewed; ${faultLogged("the change preview could not read the stamp ledger or the pot board", e)}`);
+    }
+    if (inputs.predates) return bounce(503, "town-law-predates-choice", "the town code this office runs has no stake choice, so there is no staying stake to change; nothing was written");
+    const judged = judgePotKeep({ lots: inputs.lots, pots: inputs.pots, pot, lot, from, handles: key.handles });
+    if (judged.error) return bounce(judged.error.code ?? 500, judged.error.defect, judged.error.hint);
+    return {
+      preview: true, did: "stake", change: change(judged, { preview: true }),
+      to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", lot: "${lot}", keep: "back" } }`),
+      nothing_written: NOTHING_MOVED,
+    };
+  }
+
+  const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
+  const { townDay } = await import("./votes.mjs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { viaFor } = await import("./channel.mjs");
+  const exec = join(dirname(fileURLToPath(import.meta.url)), "pot-keep-exec.mjs");
+  const payload = JSON.stringify({ from, handles: [...key.handles], pot, lot, via: viaFor(channel), date: townDay() });
+  let out;
+  try {
+    out = await execUnderTownLock(exec, payload, { ...process.env, TOWN_CLONE: clone });
+  } catch (e) {
+    if (lockTimedOut(e)) return bounce(LOCK_BUSY.code, LOCK_BUSY.defect, LOCK_BUSY.hint);
+    return bounce(500, "the stake-change pass tripped", faultLogged("the stake-change pass tripped", e));
+  }
+  const result = JSON.parse(out.trim().split("\n").at(-1));
+  if (result.error) return bounce(result.error.code ?? 500, result.error.defect, result.error.hint);
+  return {
+    did: "stake",
+    change: change(result),
+    ...(result.commit ? { commit: result.commit } : {}),
+    ...(result.unrecorded ? { unrecorded: result.unrecorded } : {}),
   };
 }
 
@@ -360,8 +510,11 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
 //            truth. A pot that still names no word must still get this.
 //
 // The sentence is the pot file's, quoted: pot-keeping-ec2.json § source.
+// POS-1305 (CORE-307): the sentence as WHITE_PAGES/pot-keeping-ec2.json § source words it at the Town the office pins (CORE-306's
+// postmark#5584, 0b1ff596); until 2026-12-18 it read "At each month's close every stake comes home whole, and the stakes size the
+// reward: …". Town text, so it moves with the office's Town pin and needs no World clone-pin move.
 export const EPOCH_CLOSE_SAYS =
-  "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
+  "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)";
 
 export const CLOSE_UNSTATED =
   "this pot's file names no close word — nothing in the record says when a stake on it would come home";

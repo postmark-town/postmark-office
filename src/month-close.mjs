@@ -204,6 +204,26 @@ const tailDateOf = (entries) => entries.reduce((mx, e) => { const d = /^- (\d{4}
 
 /** The town engine's own words for a pot with nothing to close: no stakes and no unsettled receipts, an elastic roll under its floor, or an empty derived block. */
 const EMPTY_CLOSE = /has nothing to close|rolled \$\d+ of the \$\d+ its close needs|derives an empty close/;
+
+// ── THE RETIRE SEAM (POS-1305; CORE-307/b, Darko 2026-12-18) ───────────────
+// "I think "retire" should be its own thing that causes this, rather than flaky logic on sendings stamps on the last close.
+// so stamps by default return on close, stamps that stay return on retire". And CORE-307/c (Darko, 18 December 2026):
+// "retire happens at a close". Rivet's reading: retire stays its own act, effective in a real close; that close's
+// eligibility and counting stand, with no separate retirement calculation; a stake switched to come back gets its promised
+// close and full count, and the staying lots go home by retirement in the same printout. The retire act is NOT built here:
+// the pinned town (0b1ff596) has close semantics and no retire row, and the act is CORE-306's, in the Town. So this
+// command never approximates a retire with a close: a pot that is not open is still skipped, and it returns and counts
+// nothing. What it adds is the one honest line an operator needs: how many staked stamps chose to stay in such a pot and so
+// wait for the retire act. Read from the town's own lot fold; 0 or no fold says nothing.
+export function stayingIn(engine, entries, pot) {
+  if (typeof engine?.foldPotLots !== "function") return 0;
+  let n = 0;
+  for (const p of engine.foldPotLots(entries).values()) if (p.pot === pot) for (const l of p.lots) if (l.keep === "stay") n += l.n;
+  return n;
+}
+const retireNote = (n) => (n > 0
+  ? `; ${n} staked stamp(s) in it chose to stay and wait for the retire act (CORE-307/b), which is not built: nothing here returns or counts them (the act is the Town's to build, CORE-306)`
+  : "");
 const holoFor = (derived, ref) => derived.rows.find((r) => r.kind === "holo" && r.ref === ref);
 
 /**
@@ -234,7 +254,7 @@ export function derivePlan({ engine, town, month, date, attested, order = MONTH_
     const once = p.meta?.closes_at_fill === true || p.meta?.epoch_cadence === "once";
     // a once pot closes at fill, and a draft or closed pot takes no close: never this command's, and said so
     if (once) { pots.push({ pot: p.id, status: "skipped", code: "once", reason: "a once pot (closes at fill)" }); continue; }
-    if (p.meta?.status !== "open") { pots.push({ pot: p.id, status: "skipped", code: "not-open", reason: `${p.meta?.status ?? "no status"}, not open` }); continue; }
+    if (p.meta?.status !== "open") { pots.push({ pot: p.id, status: "skipped", code: "not-open", reason: `${p.meta?.status ?? "no status"}, not open${retireNote(stayingIn(engine, prefix, p.id))}` }); continue; }
     pots.push({ pot: p.id, status: "blocked", code: "unordered-pot", reason: p.meta?.epoch_cadence === "monthly"
       ? `an open monthly pot that is not in the reviewed order (${order.join(" → ")}): adding it is a ruling, and it is never closed in file order`
       : `an open pot whose cadence ${JSON.stringify(p.meta?.epoch_cadence ?? null)} is neither monthly nor once: this command cannot tell what it should do with it` });
@@ -260,7 +280,7 @@ export function derivePlan({ engine, town, month, date, attested, order = MONTH_
       pots.push({ ...row, status: "already-complete", reason: att ? `closed, and its provisional entry stands (${refOf(att)})` : "already closed", provisional_entry: entryAt[0] ?? null });
       continue;
     }
-    if (meta.status !== "open") { att ? pots.push({ ...row, status: "blocked", code: "attested-not-open", reason: `Starforge attests ${pot}, which is ${meta.status}, not open` }) : skip(`${meta.status}, not open`, "not-open"); continue; }
+    if (meta.status !== "open") { att ? pots.push({ ...row, status: "blocked", code: "attested-not-open", reason: `Starforge attests ${pot}, which is ${meta.status}, not open` }) : skip(`${meta.status}, not open${retireNote(stayingIn(engine, prefix, pot))}`, "not-open"); continue; }
 
     // an entry for a pot this run is about to close: only a matching attestation may find it, and then it is a reconciliation
     if (entryAt.length) { pots.push({ ...row, status: "blocked", code: "provisional-without-close", reason: `a provisional entry stands for ${pot} ${month} but the pot is not closed: an inconsistent pair is a reconciliation, never an append` }); continue; }
@@ -407,7 +427,9 @@ export function renderPlan({ ok, refusals, plan, fingerprint }) {
       if (p.report) {
         const r = p.report;
         L.push(`  beneficiary ${r.beneficiary}; ${r.elastic ? `elastic, floor $${r.closeFloor}` : `posted need $${r.potTarget}`}; dollars witnessed $${r.dollarsWitnessed} (funding $${r.dollarsFunding}) over ${r.receipts} receipt(s); funded ${(r.fundedFraction * 100).toFixed(1)}%`);
-        L.push(`  stakes open ${r.stakesOpen}, returned whole ${r.returned}; mass sizes ${r.fundingMintSized}; minted to givers ${r.fundingMint}; un-minted ${r.unmintedRemainder}`);
+        // POS-1305: from the dial's first choice epoch the close honours each stake's choice; the report says what stays, from the town's own report
+        const choice = r.choiceLaw ? `; staying in the pot by choice ${r.staying} (each stake's choice at stake: they still sized this close)` : "";
+        L.push(`  stakes open ${r.stakesOpen}, returned whole ${r.returned}${choice}; mass sizes ${r.fundingMintSized}; minted to givers ${r.fundingMint}; un-minted ${r.unmintedRemainder}`);
         for (const g of r.payers) L.push(`  giver ${g.handle}: $${g.usd}, mass ${g.massForPayer}, mint ${g.mint}, cap room ${g.roomLeft}`);
         L.push(`  rows (${p.lines.length}), real ledger only:`, ...p.lines.map((l) => `    ${l}`));
       }

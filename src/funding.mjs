@@ -9,8 +9,11 @@
 //
 //   - <date> · pot-receipt · pot:<pot> · rail: <stripe|usdc|paypal|grant> · usd: <n> · from: <payer> · ref: <ref>
 //   - <date> · <handle> → stake:pot/<pot> · <n> · via: <api|mail:letter-id>
+//   - <date> · <handle> → stake:pot/<pot> · <n> · via: <via> · keep: <stay|back> · lot: <lot>   (THE STAKE'S CHOICE, POS-1305, Darko 2026-12-17; the town's CORE-306: the household chose at stake, and the lot names this one stake on its pot, forever)
 //   - <date> · stake:pot/<pot> → <handle> · <n> · for: pot-return:<epoch>
-//   - <date> · stake:pot/<pot> → <handle> · <n> · for: unstake · via: <founder|api|web>   (a stake taken back BEFORE the close — the founder's word 2026-09-17; not a close, so it never marks an epoch closed)
+//   - <date> · stake:pot/<pot> → <handle> · <n> · for: pot-return:<epoch> · lot: <lot>   (a choice-law close returning ONE lot, whole)
+//   - <date> · pot-keep · pot:<pot> · lot: <lot> · by: <handle> · keep: back · via: <via>   (the one change: a household's own staying lot set to come back at the NEXT close; ARROW-FREE, it moves nothing now)
+//   - <date> · stake:pot/<pot> → <handle> · <n> · for: unstake · via: <founder|api|web>   (a stake taken back BEFORE the close — the founder's word 2026-09-17; not a close, so it never marks an epoch closed. NO LONGER WRITTEN: POS-1305/no-take-out-act, Darko 2026-12-17, "we can't let the "take my stamps out" act exist as it can cause last minute pulls."; the town's verifier refuses one dated from the stake choice's first epoch on, and the rows before it still read here)
 //   - <date> · stake:pot/<pot> → BURN · <n> · for: keeping:<epoch> · staker: <handle>
 //   - <date> · minted · <staker> · <n> · for: keeping:<pot> · epoch:<epoch>
 //   - <date> · holo · <payer> · <n> · pot:<pot> · epoch:<epoch> · ref: <ref>
@@ -158,7 +161,9 @@ import { join } from "node:path";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 // The town's kind strings (classifyEntry), in its own order.
-export const FUNDING_KINDS = ["pot-stake", "pot-return", "pot-unstake", "keeping-burn", "keeping-mint", "pot-receipt", "pot-correction", "holo"];
+// `pot-keep` (POS-1305) is the town's arrow-free change row: a funding kind,
+// because it names a pot and a lot, and the one kind here that moves nothing.
+export const FUNDING_KINDS = ["pot-stake", "pot-return", "pot-keep", "pot-unstake", "keeping-burn", "keeping-mint", "pot-receipt", "pot-correction", "holo"];
 // Claimed so they can be refused by name, never parsed as good — see the σ-leg
 // note above. A retired shape that reads as silence is indistinguishable from a
 // row the door failed to notice.
@@ -269,8 +274,21 @@ const POT_RECEIPT_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · pot-recei
 // (town main @ 7ca61113), and applied by foldFunding below with the town's own
 // rule from foldPotReceipts — the rule the close mints by.
 const POT_CORRECTION_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · pot-correction · ref: (\S+) · from (\S+) to (\S+) · (\S+) · by: (\S+)$`);
-const POT_STAKE_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · (\S+) → stake:pot\/(${POT_ID_CLASS}) · ([1-9]\d*) · via: (\S+)$`);
-const POT_RETURN_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · stake:pot\/(${POT_ID_CLASS}) → (\S+) · ([1-9]\d*) · for: pot-return:(${EPOCH_CLASS})$`);
+// THE STAKE'S CHOICE (POS-1305, Darko 2026-12-17; the town's CORE-306), byte for
+// byte from the town's tools/census-fold.mjs at the office's pin: a stake may
+// close on ` · keep: <stay|back> · lot: <lot>`, and a close's return of one lot on
+// ` · lot: <lot>`. Both tails are OPTIONAL and come after everything an old line
+// holds, so every line written before matches as it did and classifies to the
+// same object: `keep` and `lot` appear only on a line that carries them.
+const LOT_CLASS = String.raw`[a-z0-9][a-z0-9-]{0,63}`;
+const POT_STAKE_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · (\S+) → stake:pot\/(${POT_ID_CLASS}) · ([1-9]\d*) · via: (\S+)(?: · keep: (stay|back) · lot: (${LOT_CLASS}))?$`);
+const POT_RETURN_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · stake:pot\/(${POT_ID_CLASS}) → (\S+) · ([1-9]\d*) · for: pot-return:(${EPOCH_CLASS})(?: · lot: (${LOT_CLASS}))?$`);
+// THE ONE CHANGE A STAKE MAY TAKE (POS-1305/the-rest-of-the-shape, "Agreed on
+// both."), byte for byte from the town: a household's own staying lot set to come
+// back at the next close. ARROW-FREE: it speaks about a stake and moves nothing,
+// so the escrow fold below never counts it. `keep: back` is the only word it can
+// say; a reverse switch or a part of a lot cannot be written.
+const POT_KEEP_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · pot-keep · pot:(${POT_ID_CLASS}) · lot: (${LOT_CLASS}) · by: (\S+) · keep: back · via: (\S+)$`);
 // A stake taken back before the close (the town's `pot-unstake`, 2026-09-17):
 // the same movement shape as a return — escrow → the staker — but its reason
 // is `unstake` and it names how it arrived, exactly as a stake does. It is NOT
@@ -303,6 +321,9 @@ export function fundingKindOf(canonical) {
     if (/stake:pot\/\S* → /.test(canonical)) return "pot-return";
     return "pot-stake"; // arrow-free: a keeping stake that forgot it is a movement
   }
+  // the change row is arrow-free and names its pot as `pot:`, like the receipt
+  // (claimed behind an arrow too, so a movement-shaped change is refused by name rather than read as nothing)
+  if (/(?: · |→ )pot-keep( |·|$)/.test(canonical)) return "pot-keep";
   if (/ · pot-receipt( |·|$)/.test(canonical)) return "pot-receipt";
   if (/ · pot-correction( |·|$)/.test(canonical)) return "pot-correction";
   // ` · holo · ` (the row) and ` · holo-mint → ` (the shape holo must never
@@ -352,6 +373,7 @@ const isCount = (v) => v != null && /^[1-9]\d*$/.test(v);
 // not it mints, so 0 is a lawful amount there and nowhere else.
 const isHoloCount = (v) => v != null && /^\d+$/.test(v);
 const isHandle = (v) => v != null && /^\S+$/.test(v);
+const isLot = (v) => v != null && new RegExp(`^${LOT_CLASS}$`).test(v);
 
 const NO_DATE = "no leading YYYY-MM-DD date segment";
 const potReason = (kind) => `${kind} names no readable pot — the segment reads \`pot:<id>\` with NO space after the colon (id: lowercase letters, digits and hyphens)`;
@@ -382,7 +404,10 @@ function diagnose(kind, canonical) {
   // in the path (`stake:pot/<id>`) or the cause (`keeper-equity:<pot>/<epoch>`)
   // — so for those a stray one is evidence of the wrong shape, and the shape
   // checks below get to say so instead.
-  if (kind === "pot-receipt" || kind === "holo" || kind === "keeping-mint") {
+  // the change row moves nothing: an arrow would put it inside the movement folds
+  if (kind === "pot-keep" && /→/.test(canonical))
+    return "a pot-keep row is ARROW-FREE by design (POS-1305) — it changes when a staying lot comes back and moves nothing now, so an arrow would have the movement folds read stamps leaving a pot by hand, the act POS-1305/no-take-out-act rules out";
+  if (kind === "pot-receipt" || kind === "holo" || kind === "keeping-mint" || kind === "pot-keep") {
     const dialect = /(?:^|· )(pot|epoch): /.exec(canonical);
     if (dialect) return `${kind} writes \`${dialect[1]}: \` with a space after the colon; the landed grammar writes \`${dialect[1]}:<value>\` with NO space after the colon — a space there is why no reader can find the ${dialect[1]}`;
   }
@@ -411,6 +436,12 @@ function diagnose(kind, canonical) {
       if (!isPot(m[2])) return potReason("pot-stake");
       if (!isCount(L.segs[2])) return `pot-stake carries no positive whole amount, got ${JSON.stringify(L.segs[2] ?? null)}`;
       if (!isHandle(L.get("via"))) return "pot-stake carries no `via:` — a stake names how it arrived (api, or mail:<letter-id>)";
+      // POS-1305: the choice and the lot come together, after `via:`, or not at all
+      if (L.get("keep") != null || L.get("lot") != null) {
+        if (!["stay", "back"].includes(L.get("keep"))) return `pot-stake's choice must be \`keep: stay\` or \`keep: back\`, got ${JSON.stringify(L.get("keep"))} — a stake that chose nothing carries neither keep: nor lot:`;
+        if (!isLot(L.get("lot"))) return `pot-stake's lot must be [a-z0-9-], 1–64 characters, starting with a letter or digit, got ${JSON.stringify(L.get("lot"))} — a choice names its stake's lot, and a lot names one stake on its pot forever`;
+        return "pot-stake with a choice has every field but not the landed order: `- <date> · <handle> → stake:pot/<pot> · <n> · via: <via> · keep: <stay|back> · lot: <lot>`";
+      }
       return "pot-stake has every field but not the landed order: `- <date> · <handle> → stake:pot/<pot> · <n> · via: <via>`";
     }
     case "pot-return": {
@@ -448,6 +479,14 @@ function diagnose(kind, canonical) {
       if (!isEpoch(L.get("epoch"))) return epochReason("keeping mint");
       return "keeping mint has every field but not the landed order: `- <date> · minted · <staker> · <n> · for: keeping:<pot> · epoch:<epoch>`";
     }
+    case "pot-keep": {
+      if (!isPot(L.get("pot"))) return potReason("pot-keep");
+      if (!isLot(L.get("lot"))) return `pot-keep names no readable lot, got ${JSON.stringify(L.get("lot"))} — it changes exactly one stake, named by its lot ([a-z0-9-], 1–64)`;
+      if (!isHandle(L.get("by"))) return "pot-keep names no `by:` — a household changes only its own stake, and the row says whose";
+      if (L.get("keep") !== "back") return `pot-keep can say only \`keep: back\` (a staying stake set to come back at the next close), got ${JSON.stringify(L.get("keep"))} — there is no way back from coming back, and no part of a lot`;
+      if (!isHandle(L.get("via"))) return "pot-keep carries no `via:` — a change names how it arrived, exactly as the stake did";
+      return "pot-keep has every field but not the landed order: `- <date> · pot-keep · pot:<pot> · lot: <lot> · by: <handle> · keep: back · via: <via>`";
+    }
     case "pot-correction":
       return "pot-correction does not match the landed shape `- <date> · pot-correction · ref: <ref> · from <old-payer> to <new-payer> · <reason> · by: <who>` — arrow-free, no usd and no pot; only a hand-run `epoch-close.mjs --correct-hand` writes one";
     case "keeper-equity":
@@ -478,12 +517,18 @@ export function classifyFundingRow(canonical) {
 
   if (claimed === "pot-stake" && (m = POT_STAKE_RE.exec(canonical))) {
     if (m[3] === TREASURY_POT) return bad(`"${TREASURY_POT}" is the reserved direct-to-town pot; it takes direct-to-town receipts, never stakes`);
-    return { kind: "pot-stake", date: m[1], handle: m[2], pot: m[3], n: Number(m[4]), via: m[5] };
+    // the town's own object: `keep` and `lot` only on a line that carries them, so an old row reads exactly as it did
+    return { kind: "pot-stake", date: m[1], handle: m[2], pot: m[3], n: Number(m[4]), via: m[5], ...(m[6] ? { keep: m[6], lot: m[7] } : {}) };
   }
 
   if (claimed === "pot-return" && (m = POT_RETURN_RE.exec(canonical))) {
     if (m[2] === TREASURY_POT) return bad(`"${TREASURY_POT}" is the reserved direct-to-town pot; it never stakes, so nothing can return from it`);
-    return { kind: "pot-return", date: m[1], pot: m[2], handle: m[3], n: Number(m[4]), epoch: m[5] };
+    return { kind: "pot-return", date: m[1], pot: m[2], handle: m[3], n: Number(m[4]), epoch: m[5], ...(m[6] ? { lot: m[6] } : {}) };
+  }
+
+  if (claimed === "pot-keep" && (m = POT_KEEP_RE.exec(canonical))) {
+    if (m[2] === TREASURY_POT) return bad(`"${TREASURY_POT}" is the reserved direct-to-town pot; it never stakes, so it has no lot to change`);
+    return { kind: "pot-keep", date: m[1], pot: m[2], lot: m[3], handle: m[4], keep: "back", via: m[5] };
   }
 
   if (claimed === "pot-unstake" && (m = POT_UNSTAKE_RE.exec(canonical))) {
@@ -563,6 +608,9 @@ export function foldFunding(entries) {
       // a stake taken back before the close leaves the escrow the same way a
       // return does, and closes nothing
       case "pot-unstake": escrow(row.pot, -row.n, row.handle); break;
+      // POS-1305: the change row moves NOTHING now. A staying stake set to come
+      // back is still in the pot, and still counts, until a close returns it.
+      case "pot-keep": break;
       // the burn names its staker in `staker:`, which the classifier hands back
       // as the row's handle — so a burned stake leaves the right books
       case "keeping-burn": escrow(row.pot, -row.n, row.handle); break;
@@ -647,7 +695,57 @@ export function foldFunding(entries) {
     for (const [pot, v] of m) if (v === 0) m.delete(pot);
     if (m.size === 0) potEscrowByHandle.delete(h);
   }
-  return { holoByParty, keepingByParty, rollByParty, rollByPot, receiptsByPot, potEscrow, potEscrowByHandle, corrections, invalid };
+  return { holoByParty, keepingByParty, rollByParty, rollByPot, receiptsByPot, potEscrow, potEscrowByHandle, corrections, invalid,
+    // POS-1305: each open lot, the derived per-lot projection beside the aggregates above (never authoritative: a lot is
+    // canonically its signed rows, and this is rebuilt from them whole)
+    potLots: [...foldPotLotIndex(entries).values()].filter((l) => l.n > 0) };
+}
+
+// ── THE LOTS (POS-1305; the town's CORE-306) ────────────────────────────────
+// The town's own lot fold (tools/stamp-mint.mjs § potLotFold at the office's pin), restated over this module's classifier
+// in the same way the regexes above are copied, and held equal to the pinned copy by test/funding.test.mjs (the parity
+// arm). Per (pot, handle): `legacy`, the stamps staked with no choice, and the lots, each open stake that named one:
+//   { pot, lot, handle, n, keep: "stay" | "back", changed }
+// A lot's stamps leave only by a close's return naming it. A return, historical unstake or retired burn that names no lot
+// draws the legacy stamps first, then the lots in the order they were staked. A pot-keep turns an open staying lot of its
+// own staker into one that comes back at the next close, once; one that is not that applies nothing here (the town's
+// verifier names it). Pure. Every lot ever staked is in the index, a closed one at n 0.
+export function foldPotLotIndex(entries) {
+  const pairs = new Map();
+  const lots = new Map();
+  const pair = (pot, handle) => {
+    const k = `${pot}|${handle}`;
+    if (!pairs.has(k)) pairs.set(k, { legacy: 0, lots: [] });
+    return pairs.get(k);
+  };
+  for (const e of entries) {
+    const c = classifyFundingRow(e.canonical);
+    if (!c || c.kind === "invalid") continue;
+    if (c.kind === "pot-stake") {
+      const p = pair(c.pot, c.handle);
+      if (c.lot == null) { p.legacy += c.n; continue; }
+      if (lots.has(`${c.pot}|${c.lot}`)) continue; // a lot is one stake, ever (the verifier refuses the second)
+      const l = { pot: c.pot, lot: c.lot, handle: c.handle, n: c.n, keep: c.keep, changed: false };
+      p.lots.push(l); lots.set(`${c.pot}|${c.lot}`, l);
+    } else if (c.kind === "pot-return" && c.lot != null) {
+      const l = lots.get(`${c.pot}|${c.lot}`);
+      if (l && l.handle === c.handle) l.n = Math.max(0, l.n - c.n);
+    } else if (c.kind === "pot-return" || c.kind === "pot-unstake" || c.kind === "keeping-burn") {
+      const p = pair(c.pot, c.handle);
+      let left = c.n;
+      const fromLegacy = Math.min(p.legacy, left);
+      p.legacy -= fromLegacy; left -= fromLegacy;
+      for (const l of p.lots) {
+        if (left <= 0) break;
+        const take = Math.min(l.n, left);
+        l.n -= take; left -= take;
+      }
+    } else if (c.kind === "pot-keep") {
+      const l = lots.get(`${c.pot}|${c.lot}`);
+      if (l && l.handle === c.handle && l.n > 0 && l.keep === "stay") { l.keep = "back"; l.changed = true; }
+    }
+  }
+  return lots;
 }
 
 // ── pot files (the bounty files on the quest board) ─────────────────────────
