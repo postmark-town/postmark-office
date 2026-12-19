@@ -149,7 +149,9 @@ for (const office of ["memory", "record"]) {
     if (office === "record" && skip) return t.skip(skip);
     const ids = office === "memory" ? MEMORY_IDS : RECORD_IDS;
     const room = await roomOf(office, ids[0]);
-    for (const bad of ["abc", "7", String(ids[0] - 1)]) {
+    // not a number; one past every circle this room holds; one before its first. (Not a fixed small number: the record numbers its acts from 1,
+    // so "7" IS this room's seventh circle there, and the office rightly served the page after it; CI, Dec 19)
+    for (const bad of ["abc", String(ids.at(-1) + 1000), String(ids[0] - 1)]) {
       const r = await getJson(office, `/world/conversations?room=${encodeURIComponent(room)}&after=${bad}`);
       assert.equal(r.status, 422, `after=${bad}: ${JSON.stringify(r.body).slice(0, 200)}`);
       assert.match(r.body.defect, /does not start a conversation in room/);
