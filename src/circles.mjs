@@ -253,8 +253,16 @@ export function circleStub(index, id) {
  * other branch is added whole while the budget allows, the most recently active first; a branch that does not fit is FOLDED to a
  * stub under the line it hangs from, counted, with the call that opens it. Stubs that do not fit are listed by id in
  * `more_circles` (each id is its own call). If the kept path alone is over the budget, it is served whole and `budget.over` says so.
+ *
+ * THE NAMED PAGES OF A ROOM (postmark#5395, Current's full room: 18 named and 104 bare ids). `pageElsewhere: { room, after? }` is the
+ * keyless room's read (findConversation): the stubs are served as a PAGE, a contiguous run of top circles in the order they started,
+ * as many as fit; when some are left, `elsewhere_next: { room, after }` names the call that serves the next page of them, NAMED (who
+ * opened each and its first words), and `more_circles` still lists every one left by id, exactly as before. With `after` (a top circle
+ * a previous page's `elsewhere_next` gave), the page starts just after it and says so in `elsewhere_after`; such a page is stubs only
+ * (the room's old timeline and broken parents ride on its first page). New circles only ever start later, so a page already read is
+ * never reshuffled by a room that is still talking. Without `pageElsewhere` (the say door) the read is the one it always was.
  */
-export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES, decorate = null, measure = mcpBytes } = {}) {
+export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES, decorate = null, measure = mcpBytes, pageElsewhere = null } = {}) {
   const index = circleIndex(voices);
   const threaded = voices.filter((v) => sayIdOf(v.id) != null);
   const lineOf = (v, extra = {}) => ({ ...sayLine(v, index.rootOf(v)), ...extra, ...(decorate ? decorate(v) : {}) });
@@ -312,20 +320,44 @@ export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES
 
   // ── elsewhere in the room: every other top circle as a stub, in the order they started ──
   const others = index.tops.filter((t) => sayIdOf(t.id) !== yours);
-  const more = [];
-  for (const t of others) {
-    const stub = circleStub(index, sayIdOf(t.id));
-    view.elsewhere.push(stub);
-    if (measure(view) > budget && view.elsewhere.length > 1) { view.elsewhere.pop(); more.push(sayIdOf(t.id)); }
+  let more = [];
+  const continued = pageElsewhere && sayIdOf(pageElsewhere.after) != null;
+  if (pageElsewhere) {
+    // postmark#5395: a contiguous page in start order, the rest named by the call that serves them NAMED (and by id, as before)
+    const ids = others.map((t) => sayIdOf(t.id));
+    const from = continued ? ids.indexOf(sayIdOf(pageElsewhere.after)) + 1 : 0;
+    if (continued) view.elsewhere_after = sayIdOf(pageElsewhere.after);
+    const settle = (n) => {
+      view.elsewhere = ids.slice(from, from + n).map((id) => circleStub(index, id));
+      more = ids.slice(from + n);
+      if (more.length) { view.more_circles = more; view.elsewhere_next = { room: String(pageElsewhere.room), after: ids[from + n - 1] }; }
+      else { delete view.more_circles; delete view.elsewhere_next; }
+    };
+    // always at least one stub (as the say door does), then one more at a time while the whole read fits: its pointers, and the counts and
+    // budget blocks set below at their largest (`used` written as the target itself), so the page served is inside the target it reports
+    const tail = () => ({ ...view, counts: { lines: view.lines.length, folded_branches: view.folded.length, folded_says: 0, elsewhere: others.length }, budget: { bytes: budget, used: budget } });
+    let n = Math.min(1, ids.length - from);
+    settle(n);
+    while (from + n < ids.length) {
+      settle(n + 1);
+      if (measure(tail()) > budget) { settle(n); break; }
+      n += 1;
+    }
+  } else {
+    for (const t of others) {
+      const stub = circleStub(index, sayIdOf(t.id));
+      view.elsewhere.push(stub);
+      if (measure(view) > budget && view.elsewhere.length > 1) { view.elsewhere.pop(); more.push(sayIdOf(t.id)); }
+    }
+    if (more.length) view.more_circles = more;
   }
-  if (more.length) view.more_circles = more;
 
-  if (index.broken.length) view.broken = index.broken.map(brokenNote);
+  if (index.broken.length && !continued) view.broken = index.broken.map(brokenNote);
   // POS-1218: say plainly that some of the timeline's lines are identified speech from before circles (their ids ride on the lines;
   // none is a circle). Counted over the whole room, kept or folded; absent when the room holds none. Set before the timeline is
   // sized, so the budget measures it.
-  if (index.pre.size) view.pre_circles = { before: CIRCLES_LIVE_AT, says: index.pre.size, note: PRE_CIRCLES_NOTE };
-  if (index.timeline.length) {
+  if (index.pre.size && !continued) view.pre_circles = { before: CIRCLES_LIVE_AT, says: index.pre.size, note: PRE_CIRCLES_NOTE };
+  if (index.timeline.length && !continued) {
     // OLD TALK, a plain timeline (call 13): newest kept while the budget allows, the rest counted.
     const kept = [];
     for (let i = index.timeline.length - 1; i >= 0; i--) {
@@ -341,7 +373,7 @@ export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES
     lines: view.lines.length,
     folded_branches: view.folded.length,
     folded_says: foldedSays,
-    elsewhere: view.elsewhere.length + more.length,
+    elsewhere: pageElsewhere ? others.length : view.elsewhere.length + more.length, // every top circle but yours, on every page
     ...(view.timeline ? { timeline: index.timeline.length } : {}),
   };
   // YOUR OWN PATH, PAGED WHEN IT CANNOT FIT (Wright 17:38:11Z, settled): other branches have already folded; if the view is still
@@ -524,7 +556,8 @@ export function findOf(searchParams) {
   const get = (k) => { const v = searchParams?.get(k); return v == null || v === "" ? null : v; };
   if (get("circle") != null) return { circle: get("circle"), after: get("after"), ...(roomVoicesAsked(searchParams) ? { room_voices: true } : {}) };
   // POS-1232: `?room_voices=1` is the OPT-IN to the room's public voice lines (below); without it the read is the one it always was
-  if (get("room") != null) return { room: get("room"), ...(roomVoicesAsked(searchParams) ? { room_voices: true } : {}) };
+  // postmark#5395: `&after=` on a room is the next NAMED page of its circles, only ever the `after` a page's `circles.elsewhere_next` gave
+  if (get("room") != null) return { room: get("room"), ...(get("after") != null ? { after: get("after") } : {}), ...(roomVoicesAsked(searchParams) ? { room_voices: true } : {}) };
   return null;
 }
 
@@ -597,13 +630,27 @@ export function findConversation(clusters, { circle = null, room = null, after =
     // THE KEYLESS ROOM (CORE-82 read, Rivet 18:18Z): a spectator's view of the room from the same producer as `say {}` — no own
     // path (nobody is reading as a speaker), every top circle a stub in the order it started, old talk as its timeline, broken
     // parents named, and every circle opened by ?circle=<id> (paged by &after=). The browser never rebuilds a tree from a flat feed.
-    const circles = circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }) });
-    const folded = Boolean(circles.more_circles?.length || circles.timeline_folded);
+    // postmark#5395: the stubs come in NAMED pages; `after` (only ever a page's own `circles.elsewhere_next.after`) is where the next one starts
+    const roomId = roomOf(hit);
+    const startAfter = after == null ? null : sayIdOf(after);
+    if (after != null) {
+      const tops = circleIndex(hit.voices).tops.map((t) => sayIdOf(t.id));
+      if (startAfter == null || !tops.includes(startAfter))
+        return { ...asked, after: String(after), history: "unavailable", source,
+          refused: { defect: `"${after}" does not start a conversation in room ${roomId}`, hint: `page a room only by the \`after\` its own circles.elsewhere_next gave; read the room from its start with ?room=${roomId}` } };
+    }
+    const paged = { ...asked, ...(startAfter != null ? { after: startAfter } : {}) };
+    const circles = circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...paged, source, room: header, circles: v }), pageElsewhere: { room: roomId, after: startAfter } });
+    // a later page is stubs only: whether the read as a whole is complete is its first page's to say (the old timeline rides there)
+    const first = startAfter == null ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
+    const folded = Boolean(circles.more_circles?.length || first.timeline_folded);
     // POS-1232: the OPT-IN public voice page of this one room, beside (never instead of) the circles; omitted, the answer is byte-for-byte what it was
     const lines = room_voices && typeof roomLines === "function" ? (({ paged, cap, before }) => roomVoicesPage(paged, { cap, source, cluster: hit, before }))(roomLines(hit)) : null;
-    return { ...asked, history: circles.broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
-      ...(circles.broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
-      ...(folded && !circles.broken ? { note: "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
+    return { ...paged, history: first.broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
+      ...(first.broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
+      ...(folded && !first.broken ? { note: circles.elsewhere_next
+        ? `more circles than fit: the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}; each id in circles.more_circles also opens on its own with ?circle=<id>`
+        : "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
   }
   const page = circleRead(hit.voices, id, { after, budget, measure: (p) => measure({ ...asked, source, room: header, circle_read: p }) });
   if (page.refused) return { ...asked, history: "unavailable", source, refused: page.refused };
