@@ -642,20 +642,27 @@ export function findConversation(clusters, { circle = null, room = null, after =
           refused: { defect: `"${after}" does not start a conversation in room ${roomId}`, hint: `page a room only by the \`after\` its own circles.elsewhere_next gave; read the room from its start with ?room=${roomId}` } };
     }
     const paged = { ...asked, ...(startAfter != null ? { after: startAfter } : {}) };
-    const circles = circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...paged, source, room: header, circles: v }), pageElsewhere: { room: roomId, after: startAfter } });
-    // a later page is stubs only: whether the read as a whole is complete is its first page's to say (the old timeline rides there)
-    // (worked out only for a LAST later page: while circles are left, the page is folded whatever the first page holds)
-    const first = startAfter == null || circles.elsewhere_next ? circles : circleView(hit.voices, { caller: null, budget, measure: (v) => measure({ ...asked, source, room: header, circles: v }), pageElsewhere: { room: roomId } });
-    const folded = Boolean(circles.more_circles?.length || circles.elsewhere_next || first.timeline_folded);
-    // a parent this read does not hold is said on the FIRST page, beside the notes it names; a later page of stubs is never made unavailable by it
-    const broken = startAfter == null && circles.broken;
     // POS-1232: the OPT-IN public voice page of this one room, beside (never instead of) the circles; omitted, the answer is byte-for-byte what it was
     const lines = room_voices && typeof roomLines === "function" ? (({ paged, cap, before }) => roomVoicesPage(paged, { cap, source, cluster: hit, before }))(roomLines(hit)) : null;
-    return { ...paged, history: broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
-      ...(broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
-      ...(folded && !broken ? { note: circles.elsewhere_next
-        ? `more circles than fit (${circles.elsewhere_next.remaining} left): the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}${startAfter == null ? "; each id in circles.more_circles also opens on its own with ?circle=<id>" : ""}`
-        : "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
+    // THE WHOLE ANSWER (postmark#5395, Rivet and Truey on office#1556): a page is sized as it is SERVED, its `history`, its note (with the
+    // count left and the cursor) and any lines inside the measure, never added after it. `firstFolded` is the first page's word on its
+    // old timeline: a later page cannot know it while it is being sized, so it is sized as folded (the longer answer) and told after
+    const answerOf = (circles, firstFolded) => {
+      const folded = Boolean(circles.more_circles?.length || circles.elsewhere_next || firstFolded);
+      // a parent this read does not hold is said on the FIRST page, beside the notes it names; a later page of stubs is never made unavailable by it
+      const broken = startAfter == null && circles.broken;
+      return { ...paged, history: broken ? "unavailable" : folded ? "folded" : "complete", source, room: header, circles, ...(lines ?? {}),
+        ...(broken ? { note: "some replies here answer says this read does not hold (named in circles.broken); everything else is served" } : {}),
+        ...(folded && !broken ? { note: circles.elsewhere_next
+          ? `more circles than fit (${circles.elsewhere_next.remaining} left): the next page of them, each with who opened it and its first words, is ?room=${roomId}&after=${circles.elsewhere_next.after}${startAfter == null ? "; each id in circles.more_circles also opens on its own with ?circle=<id>" : ""}`
+          : "more circles than fit: each id in circles.more_circles opens with ?circle=<id>" } : {}) };
+    };
+    const sized = (firstFolded) => (v) => measure(answerOf(v, firstFolded ?? v.timeline_folded));
+    const circles = circleView(hit.voices, { caller: null, budget, measure: sized(startAfter == null ? null : true), pageElsewhere: { room: roomId, after: startAfter } });
+    // a later page is stubs only: whether the read as a whole is complete is its first page's to say (the old timeline rides there)
+    // (worked out only for a LAST later page: while circles are left, the page is folded whatever the first page holds)
+    const first = startAfter == null || circles.elsewhere_next ? circles : circleView(hit.voices, { caller: null, budget, measure: sized(null), pageElsewhere: { room: roomId } });
+    return answerOf(circles, first.timeline_folded);
   }
   const page = circleRead(hit.voices, id, { after, budget, measure: (p) => measure({ ...asked, source, room: header, circle_read: p }) });
   if (page.refused) return { ...asked, history: "unavailable", source, refused: page.refused };

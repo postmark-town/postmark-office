@@ -192,6 +192,31 @@ test("#5395: a cursor the office did not issue is refused, plainly, with the way
   assert.equal(last.history, "complete");
 });
 
+
+test("#5395 (Rivet and Truey, office#1556): every page is weighed as SERVED — the whole answer is never over 8,192 bytes unless it says so, and never weighs more than it reports", () => {
+  // the budget was measured before `history` and the note were added, so a page could serve 8,341 bytes while reporting 8,161 within 8,192
+  for (const tops of [40, 122, 300]) {
+    const voices = fullRoom(tops);
+    const pages = walk([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
+    pages.forEach((p, i) => {
+      const served = C.mcpBytes(p), { used, bytes, over } = p.circles.budget;
+      assert.ok(served <= used, `${tops} tops, page ${i + 1}: serves ${served} bytes but reports ${used}`);
+      assert.ok(served <= bytes || over, `${tops} tops, page ${i + 1}: serves ${served} bytes, over ${bytes}, without saying so`);
+    });
+    assert.ok(pages.length > 1, `${tops} tops is paged`);
+  }
+});
+
+test("#5395: the same holds for a room whose first page carries a broken parent and the long note it brings", () => {
+  const voices = fullRoom(122);
+  voices.splice(3, 0, { ...voices[3], id: 99901, at: voices[3].at + 1, text: "answering a say this read does not hold", reply_to: 98765 });
+  const pages = walk([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
+  for (const [i, p] of pages.entries()) {
+    const served = C.mcpBytes(p), { used, bytes, over } = p.circles.budget;
+    assert.ok(served <= used && (served <= bytes || over), `page ${i + 1}: served ${served}, reported ${used}, target ${bytes}`);
+  }
+});
+
 test("#5395: a room still talking never reshuffles a page already read — new circles join at the end", () => {
   const voices = fullRoom(60);
   const room = roomIdOf(voices);

@@ -141,7 +141,12 @@ for (const office of ["memory", "record"]) {
       assert.ok(p.after != null, "a later page says which page it is");
       assert.equal(p.circles.timeline, undefined);
     }
-    for (const p of pages) assert.ok(p.circles.budget.used <= p.circles.budget.bytes, `a page used ${p.circles.budget.used} of ${p.circles.budget.bytes}`);
+    // weighed as SERVED (Rivet and Truey, office#1556): the page this door hands out, not only the number it reports about itself
+    for (const p of pages) {
+      const served = Buffer.byteLength(JSON.stringify(p, null, 1), "utf8"), { used, bytes, over } = p.circles.budget;
+      assert.ok(served <= used, `a page serves ${served} bytes but reports ${used}`);
+      assert.ok(served <= bytes || over, `a page serves ${served} of ${bytes} without saying it is over`);
+    }
     assert.equal(pages.at(-1).history, "complete");
   });
 
