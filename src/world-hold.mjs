@@ -699,10 +699,12 @@ export async function dropStakeTerms({ thing, actor, stood, accept = false, owne
 }
 
 /** The accepted stake, made after the drop stands (leave-mark's order: a stake that bounces never unwrites the act). */
-export async function stakeTheDrop({ thing, actor, key, n = DROP_STAKE }, deps = {}) {
-  const stake = deps.stake ?? (async (a, k) => (await import("./world-stake.mjs")).callWorldStakeTool("world_stake", a, k));
+export async function stakeTheDrop({ thing, actor, key, n = DROP_STAKE, hand = null }, deps = {}) {
+  // `hand` (POS-1632): the hold door's attestation for the one draft the owner's house just filed in its maker's name, so the
+  // dropper's own stamp may back THAT draft through the ordinary stake door (world-stake.mjs § worldStakeViaOffice); never a request's
+  const stake = deps.stake ?? (async (a, k, o) => (await import("./world-stake.mjs")).callWorldStakeTool("world_stake", a, k, o));
   let r;
-  try { r = await stake({ mark: String(thing), stamps: n, handle: actor }, key); }
+  try { r = await stake({ mark: String(thing), stamps: n, handle: actor }, key, hand ? { hand } : {}); }
   catch (e) { (await import("./fault-words.mjs")).faultLogged("a drop's stake did not land", e); r = { error: true, defect: "the stake did not land" }; }
   if (r?.error) return { stake_bounce: { defect: r.defect ?? "the stake did not land",
     hint: `${thing} is set down, but no stamp stands behind it yet, so it leaves the world at the next settlement unless one does: world { do: "stake", args: { mark: "${thing}", stamps: ${n} } }` } };
@@ -1477,6 +1479,46 @@ async function ownerNow(thing) {
   } catch { return String(thing).split("/")[0]; }
 }
 
+/**
+ * THE OWNER'S LATER STAKE ON ITS OWN FIRST SET-DOWN, FROM THE DURABLE RECORD (POS-1632; review FIX 2, Rivet's bounded choice). A set-down
+ * stands even when its stake bounces ("a stake that bounces never unwrites the act"), and the answer's `stake_bounce` names the public
+ * stake as the way to back it. For a thing the owner's house set down, that draft is its MAKER's, under the maker's house, which the
+ * owner's key cannot see; so the stake door asks this, only after its own visibility gate found nothing, and only for the mark asked:
+ *   · the thing's LATEST hold act is a `set-down` of that exact draft by this very resident (nothing has moved it since);
+ *   · the RECORDED owner (the hold record's fold) is not its maker, and this resident is of the owner's house by the household record;
+ *   · the maker's household is known (the store's pins), the house the draft was filed under.
+ * Then, and only then, it mints the same attestation the set-down did, for that draft and that resident; the promotion is further bound
+ * to the draft that records that owner (world2-claims § promoteDraftOnStake). Null for anything else. Nothing a request carries is read.
+ */
+export async function setDownStakeAuthority(mark, actor) {
+  const thing = String(mark ?? ""), who = String(actor ?? "");
+  if (!thing.includes("/") || !who) return null;
+  let rows;
+  try { rows = await (await import("./world2-guards.mjs")).storeHoldingRows({ thing }); } catch { return null; }
+  const last = (rows ?? []).filter((r) => String(r.object ?? r.payload?.thing) === thing).at(-1);
+  if (!last || last.action !== "set-down" || String(last.actor) !== who || String(last.payload?.set_down?.draft ?? "") !== thing) return null;
+  const maker = String(last.payload?.made_by ?? thing.split("/")[0]);
+  const recorded = await recordedOwnerOf(thing);
+  if (!recorded.read || recorded.owner === maker) return null;
+  const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
+  if (!sameHousehold(recorded.owner, who, householdOf).same) return null;
+  const household = await (await import("./households.mjs")).pinnedLoginOf(maker).catch(() => null);
+  if (!household) return null;
+  return (await import("./named-making.mjs")).handOwnerAttestation({ draft: thing, maker, household, owner: recorded.owner, actor: who, attested: true });
+}
+
+/**
+ * The RECORDED owner (POS-1632): the hold record's ownership fold, and `read: false` when that record cannot answer. Unlike `ownerNow`
+ * it never falls back to the maker id, because who may set a thing down on another house's behalf is decided by it.
+ */
+async function recordedOwnerOf(thing) {
+  try {
+    const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
+    const rec = await holdRecordNow();
+    return rec?.owners ? { read: true, owner: String(ownershipOf(rec.owners, thing).owner) } : { read: false, owner: null };
+  } catch { return { read: false, owner: null }; }
+}
+
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
 /** The mark a thing made in hand was made as (POS-766), or null: not one, or the hold record could not be read. */
 async function madeThing(id) {
@@ -1505,7 +1547,23 @@ async function setDownMade({ made, args, key, actor }) {
   const nm = await import("./named-making.mjs");
   const id = String(made.id), maker = String(made.by);
   const refuse = (r) => bounce(r.code, r.defect, r.hint);
-  if (!key?.handles?.has(maker)) throw refuse(nm.setDownNotByMaker(id, maker));
+  // WHOSE IT IS (POS-1632/a, Darko 2026-12-17: "Yes, as any thing"): the RECORDED owner, read from the hold record's own fold, and
+  // never the maker id or the holding. The maker's key sets it down as before; any other key only for a resident of the house that
+  // owns it, by the town's household record (an unread record proves only handle identity, so it admits no other house).
+  const recorded = await recordedOwnerOf(id);
+  const owner = recorded.read ? recorded.owner : maker;
+  let attested = false, household = null;
+  if (!key?.handles?.has(maker)) {
+    const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
+    if (!recorded.read || owner === maker || !sameHousehold(owner, String(actor), householdOf).same) throw refuse(nm.setDownNotByMaker(id, maker, recorded.read ? owner : null));
+    // the draft is filed under its MAKER's house, as the repair door files an author's (mark-repair.mjs: the store's pins)
+    household = await (await import("./households.mjs")).pinnedLoginOf(maker).catch(() => null);
+    if (!household) throw bounce(503, `the office cannot tell which household ${maker} belongs to, so it cannot file ${id} in ${maker}'s name`,
+      `a thing made in hand is set down as its maker's own draft, under its maker's household, read from the store's pins; that read did not answer. Nothing was changed.`);
+    attested = true;
+  }
+  // one attestation for this one draft: the leave door, its undo and the dropper's stake read it, and nothing else does (named-making § handOwnerAttestation)
+  const hand = owner === maker && !attested ? null : nm.handOwnerAttestation({ draft: id, maker, household, owner, actor, attested });
   const { liveUnitDeps, thingHoldingEntry } = await import("./world-units.mjs");
   const deps = await liveUnitDeps();
   const { lineageOf } = await import("./world-grants.mjs");
@@ -1514,11 +1572,12 @@ async function setDownMade({ made, args, key, actor }) {
   const stood = await standpointOfActor(actor);
   if (!stood) throw bounce(409, "the record does not place you anywhere",
     `a thing is set down where you stand, and the walk ledger has no position for ${actor}: walk somewhere first. Nothing was changed.`);
-  const dropStake = await dropStakeTerms({ thing: id, actor, stood, accept: args.accept === true, owner: maker }, { extentOf: async () => nm.setDownExtentOf(made) });
+  // the OWNER's ground, as a thing that has already stood is judged (the drop below: ownerNow; POS-688 D-O2)
+  const dropStake = await dropStakeTerms({ thing: id, actor, stood, accept: args.accept === true, owner }, { extentOf: async () => nm.setDownExtentOf(made) });
   if (dropStake?.terms) return dropStake.terms;
   const { leaveMarkViaOffice } = await import("./world.mjs");
   const { WORLD_CLONE } = await import("./world-store.mjs");
-  const draft = await leaveMarkViaOffice(WORLD_CLONE, nm.setDownDraftOf(made, { at: stood, free: !dropStake?.stake }), key, { fromHand: true });
+  const draft = await leaveMarkViaOffice(WORLD_CLONE, nm.setDownDraftOf(made, { at: stood, free: !dropStake?.stake }), key, { fromHand: true, ...(hand ? { hand } : {}) });
   if (draft?.error) return draft;
   let holds = null;
   try {
@@ -1539,7 +1598,7 @@ async function setDownMade({ made, args, key, actor }) {
     // (its own pen, whichever files drafts here), and the refusal is the answer
     let undone = null;
     try {
-      const w = await (await import("./world.mjs")).withdrawMarkViaOffice(WORLD_CLONE, { mark: id }, key, { undoSetDown: true });
+      const w = await (await import("./world.mjs")).withdrawMarkViaOffice(WORLD_CLONE, { mark: id }, key, { undoSetDown: true, ...(hand ? { hand } : {}) });
       if (w?.error) undone = w;
     } catch (w) { undone = w; }
     if (undone) {
@@ -1551,7 +1610,7 @@ async function setDownMade({ made, args, key, actor }) {
     }
     throw e;
   }
-  const staked = dropStake?.stake ? await stakeTheDrop({ thing: id, actor, key, n: dropStake.stake }) : null;
+  const staked = dropStake?.stake ? await stakeTheDrop({ thing: id, actor, key, n: dropStake.stake, hand: attested ? hand : null }) : null;
   return { did: "set-down", thing: id, at: stood, draft: id, ...(staked ?? {}),
     stands_note: nm.setDownWords({ id, maker, stake: !dropStake?.stake ? "free" : staked?.stake_bounce ? "bounced" : "staked", holds }),
     leave: draft };

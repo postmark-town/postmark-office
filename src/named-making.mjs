@@ -131,7 +131,7 @@ export function namedFormRefusal(payload = {}, by = "<you>") {
   }
   if (own.length && Number(payload.stamps ?? 0) > 0)
     return { code: 422, defect: "a thing made into hands or a holder costs nothing, so there is nothing to stake",
-      hint: `it is published by its holder at once, free. Leave stamps off. Set down later by its maker's house, it costs the usual 1 stamp on the commons, free on your own ground. Nothing was made.` };
+      hint: `it is published by its holder at once, free. Leave stamps off. Set down later by its maker's house or the house that owns it, it costs the usual 1 stamp on the commons, free on its owner's own ground. Nothing was made.` };
   return null;
 }
 
@@ -197,14 +197,35 @@ export const SET_DOWN_EXTENT = Object.freeze({ w: 1, h: 1 });
 export const setDownExtentOf = (made) => ({ ...(declaredExtentOf(made?.extent) ?? SET_DOWN_EXTENT) });
 
 /**
- * P2-a: the maker's house sets it down, because the draft it becomes is its
- * maker's own, in its maker's live layer. The key that drops it must act for its
- * maker; anyone else holding it is told what they can do.
+ * P2-a, AS RULED (POS-1632/a, Darko 2026-12-17: "Yes, as any thing"): the maker's house sets it down, and so does the
+ * house that OWNS it, "wherever any thing may be set down … exactly as a thing that has already stood. The maker's name
+ * stays on it" (Jetto). The draft it becomes is still its maker's own, in its maker's name, words and house (only the
+ * maker amends or withdraws it); the owner's house files that one draft on the maker's behalf, attested by the hold door
+ * (§ handOwnerAttestation). Anyone else holding it (a borrower) is told what they can do. `owner` is the recorded owner,
+ * or null when the record could not say.
  */
-export function setDownNotByMaker(id, maker) {
-  return { code: 403, defect: `${id} was made by ${maker}, and a thing made in hand is set down only by its maker's house`,
-    hint: `it becomes ${maker}'s own draft where it is set down, so only ${maker}'s house files it. Give it back to its maker's house to set down, or keep, give or eat it (consume { thing: "${id}" }, if it is a consumable). Nothing was changed.` };
+export function setDownNotByMaker(id, maker, owner = null) {
+  const owned = owner != null && String(owner) !== String(maker);
+  return { code: 403, defect: `${id} was made by ${maker}${owned ? ` and is ${owner}'s` : ""}, and a thing made in hand is set down only by its maker's house or the house that owns it`,
+    hint: `it becomes ${maker}'s own draft where it is set down, kept in ${maker}'s name, so only ${maker}'s house${owned ? ` or ${owner}'s` : ""} files it. Give it back${owned ? ` to ${owner}` : ` to its maker's house`} to set down, or keep, give or eat it (consume { thing: "${id}" }, if it is a consumable). Nothing was changed.` };
 }
+
+/**
+ * THE HOLD DOOR'S ATTESTATION FOR ONE FIRST SET-DOWN (POS-1632). Minted only by world-hold.mjs § setDownMade, after it has
+ * read the RECORDED owner from the hold record (never the maker id, never the holding) and proved the acting resident's
+ * house is that owner's. It names the one draft (`draft`: the made id, unique forever), its maker and the maker's house
+ * (`household`: the store's pinned login, as the repair door files an author's), the owner and the acting resident, and it
+ * is frozen and branded: the leave door, its compensating withdrawal and the dropper's stake read it only through
+ * `isHandOwnerAttestation` and only for that draft. No payload, request or tool argument carries one. `attested` says the
+ * key does not act for the maker (the owner's house is filing on the maker's behalf); for the maker's own key it is false,
+ * and the attestation only carries the owner the draft is judged and recorded under.
+ */
+const HAND_OWNER = Symbol("hand-owner attestation");
+export function handOwnerAttestation({ draft, maker, household, owner, actor, attested }) {
+  return Object.freeze({ [HAND_OWNER]: true, draft: String(draft), maker: String(maker), household: household == null ? null : String(household),
+    owner: String(owner), actor: String(actor), attested: attested === true });
+}
+export const isHandOwnerAttestation = (a, draft = null) => !!a && a[HAND_OWNER] === true && Object.isFrozen(a) && (draft == null || a.draft === String(draft));
 
 /** A candy on the ground is a proved set-down unit's (POS-692, drop-provenance): a named candy is eaten or given, not set down. */
 export function setDownCandy(id, kind) {

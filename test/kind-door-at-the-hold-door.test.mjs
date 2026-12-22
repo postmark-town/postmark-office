@@ -139,7 +139,10 @@ test("POS-766 part 2 · SET DOWN: the maker's house sets a thing made in hand do
     assert.equal(hold[1].payload.policy, "detach");
     assert.equal((await worldMarkById(pebble)).mark, null, "set down: the overlay lets it go, and its draft is its maker's own");
     // (P2-d, "a holder is set down empty", gave way on WLD-138: a full holder is set down in the tests below)
-    // P2-a: another house holding it is told what it can do, and nothing is written
+    // P2-a, AS RULED (POS-1632/a, Darko 2026-12-17: "Yes, as any thing"): the house a thing was GIVEN to may set it down too, as its
+    // maker's draft, filed under the maker's household (the store's pins). The maker-only refusal is gone for sbx-dee, who owns it; this
+    // rig keeps no store pins, so the office cannot say which household sbx-cy's draft is filed under, says so by name, and writes
+    // nothing. The owner's set-down itself, with pins, is test/gift-first-set-down.test.mjs (Will's chair); a borrower is still refused.
     await leaveMarkViaOffice(repo, { slug: "a-gift-for-dee", body: "A paper boat.", to: "sbx-cy" }, KEY);
     await callHoldTool("world_hold", { thing: "sbx-cy/a-gift-for-dee", to: "sbx-dee" }, KEY);
     const DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
@@ -150,8 +153,9 @@ test("POS-766 part 2 · SET DOWN: the maker's house sets a thing made in hand do
     const draftsBefore = draftRefs();
     for (const args of [{ thing: gift }, { thing: gift, accept: true }]) {
       await assert.rejects(callHoldTool("world_hold", args, DEE, { verb: "drop" }), (e) => {
-        assert.equal(e.code, 403, `${e.defect} — ${e.hint}`);
-        assert.match(e.hint, /Give it back to its maker's house to set down, or keep, give or eat it/);
+        assert.equal(e.code, 503, `${e.defect} — ${e.hint}`);
+        assert.doesNotMatch(String(e.defect), /set down only by its maker's house/, "the owner is not refused by the maker rule");
+        assert.match(e.defect, /cannot tell which household sbx-cy belongs to/);
         return true;
       });
       assert.deepEqual(await giftActs(), before, "the refusal writes no act for the gift");
