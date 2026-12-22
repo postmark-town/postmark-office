@@ -54,14 +54,18 @@ import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 // `invited_by` (085, POS-576) is read the same way, for the same reason, and so is `likeness_state`
 // (092, POS-726 slice B): a store that has not taken 092 yet reads it as NULL. And so is `hearth` (093, POS-962): the id of the Hearth the
 // household chose, as text, NULL when it chose nothing or the store has not taken 093. And so is `human_profile` (101, POS-721): before
-// 101, every house reads "nothing set".
+// 101, every house reads "nothing set". And so are the donors' tree's three (107, CORE-342): before 107, every house reads "not asked"
+// (`tree_design` and `tree_asked_at` NULL, `tree_public` NULL, which the fold renders as its own false).
 const HOUSEHOLDS_SQL = `
   SELECT slug, ord, name, human, accounts, residents, since, member_of, declared_by, formerly,
          provisional, home_images, to_jsonb(households) -> 'likeness' AS likeness,
          to_jsonb(households) -> 'invited_by' AS invited_by,
          to_jsonb(households) -> 'likeness_state' AS likeness_state,
          to_jsonb(households) ->> 'hearth' AS hearth,
-         to_jsonb(households) -> 'human_profile' AS human_profile
+         to_jsonb(households) -> 'human_profile' AS human_profile,
+         to_jsonb(households) ->> 'tree_design' AS tree_design,
+         to_jsonb(households) -> 'tree_public' AS tree_public,
+         to_jsonb(households) ->> 'tree_asked_at' AS tree_asked_at
     FROM households
    ORDER BY ord`;
 
@@ -230,8 +234,9 @@ const COLUMNS = ["slug", "ord", "name", "human", "accounts", "residents", "since
 // of its own, `setHouseholdLikeness` below. `invited_by` (085, POS-576) too:
 // its one writer is `setHouseholdInvitedBy`, at the declaration. `likeness_state`
 // (092, POS-726 slice B) too: its one writer is `setLikenessRequest` (a request only), from the signed-in form. `hearth` (093, POS-962)
-// too: its one writer is `setHouseholdHearth`. And `human_profile` (101, POS-721): its one writer is `setHouseholdHumanProfile`.
-const SEED_COLUMNS = [...COLUMNS, "home_images", "likeness", "invited_by", "likeness_state", "hearth", "human_profile"];
+// too: its one writer is `setHouseholdHearth`. And `human_profile` (101, POS-721): its one writer is `setHouseholdHumanProfile`. And the donors'
+// tree's three (107, CORE-342): their one writer is `setHouseholdTree`.
+const SEED_COLUMNS = [...COLUMNS, "home_images", "likeness", "invited_by", "likeness_state", "hearth", "human_profile", "tree_design", "tree_public", "tree_asked_at"];
 const PIN_COLUMNS = ["handle", "login", "gh_id", "pinned", "renamed", "note", "retired", "renamed_to"];
 
 const placeholders = (n, offset = 0) => Array.from({ length: n }, (_, i) => `$${i + 1 + offset}`).join(", ");
@@ -249,7 +254,7 @@ const placeholders = (n, offset = 0) => Array.from({ length: n }, (_, i) => `$${
 // about the column writes the column's own default.
 const valuesOf = (row, cols) => cols.map((c) => {
   if (c === "accounts") return JSON.stringify(row[c] ?? []);
-  if (c === "provisional") return row[c] === true;
+  if (c === "provisional" || c === "tree_public") return row[c] === true;
   if (c === "home_images") return JSON.stringify(row[c] ?? {});
   if (c === "likeness" || c === "invited_by" || c === "likeness_state" || c === "human_profile") return row[c] == null ? null : JSON.stringify(row[c]);
   return row[c] ?? null;
@@ -549,6 +554,38 @@ export async function setHouseholdHearth({ slug, hearth, ghId }, env = process.e
   }
   if (r === null) return null;
   return { slug: r.length ? r[0].slug : null };
+}
+
+/**
+ * The donors' tree a household asked for, written onto its row (CORE-342, migration 107): its design's id, whether it is shown on the public
+ * Hearth, and when it first asked. `design: null` withdraws the tree, and with it the public switch and the asking time.
+ *
+ * The ONE store writer of `tree_design`, `tree_public` and `tree_asked_at`; `src/household-tree.mjs § chooseTree` is the one caller. ONE
+ * STATEMENT, bound like setHouseholdHearth: the row is found by its slug AND by the signed-in account being one of its `accounts`, so an account
+ * the record does not bind writes nothing. Whether the id is a registered design is the caller's check, made before this write. `tree_asked_at`
+ * is set by the store's own clock the first time a design is kept, and kept after that, so asking again or changing design does not move it.
+ *
+ * Returns `{ slug, tree_design, tree_public, tree_asked_at }` of the row written, `null` when the office is not pointed at the record,
+ * `{ slug: null }` when no row matched, or `{ missingColumn: true }` when the store has not taken 107.
+ */
+export async function setHouseholdTree({ slug, design, shown, ghId }, env = process.env) {
+  let r;
+  try {
+    r = await actsQuery(
+      `UPDATE households
+          SET tree_design = $2::text,
+              tree_public = CASE WHEN $2::text IS NULL THEN false ELSE $3::boolean END,
+              tree_asked_at = CASE WHEN $2::text IS NULL THEN NULL ELSE COALESCE(tree_asked_at, now()) END
+        WHERE slug = $1
+          AND accounts @> jsonb_build_array(jsonb_build_object('id', ($4)::bigint))
+    RETURNING slug, tree_design, tree_public, to_jsonb(tree_asked_at) #>> '{}' AS tree_asked_at`,
+      [slug, design ?? null, shown === true, ghId], env);
+  } catch (e) {
+    if (e?.code === "42703") return { missingColumn: true };   // undefined_column: 107 is not on this store yet
+    throw e;
+  }
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, tree_design: r[0].tree_design ?? null, tree_public: r[0].tree_public === true, tree_asked_at: r[0].tree_asked_at ?? null } : { slug: null };
 }
 
 /**

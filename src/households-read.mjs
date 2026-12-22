@@ -17,6 +17,7 @@
 //     registry: { schema_version, note, households: { <slug>: { … } } }   tools/households.json's shape
 //     pins:     { <handle>: { login, id, pinned?, … } }                  tools/github-ids.json's shape
 //     handles?: [a, b]                                                    present only when ?h= was asked
+//     trees?:   { <slug>: { months_given, stage, rings } }               present only when an answered house switched its tree on
 //     from: "the registry store"
 //   }
 //   503 { error, defect, hint }    the office could not read the store; nothing is guessed in its place
@@ -37,11 +38,20 @@
 // the same walk every office resolver uses. A handle no house holds and no pin
 // names contributes nothing; it is not an error. The registry's own top-level
 // keys (`schema_version`, `note`) always ride.
+//
+// `trees` (CORE-342, the donors' tree) is the ONE part of this answer the drain never prints, and it sits BESIDE `registry`, so
+// `registry` stays exactly the printout. A house that has switched its tree on carries `tree` (the design's id) in `registry` like
+// any public key (src/registry-public.mjs); its growth (months given, stage, rings) is folded fresh from the ledger's named receipts
+// at this read (src/household-tree.mjs), because a print would be stale by the next gift. Signed (CORE-284, Platform's plan): "The
+// public households read carries the tree only when the household has switched it on; otherwise it says nothing, not even that a tree
+// exists." So only switched-on houses among those answered are in it, never an amount, pot, rail or date, and with none it is absent.
+// When the receipts cannot be read it is absent too (the registry still answers; a reader draws no growth rather than a guessed one).
 
 import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { resolveHouse } from "./household-deriver.mjs";
 import { publicRegistry, publicPins } from "./registry-public.mjs";
+import { publicGrowth, loadReceiptMonths } from "./household-tree.mjs";
 
 const HANDLE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const MAX_HANDLES = 50;
@@ -77,7 +87,7 @@ export function parseHandles(raw) {
  * The read. `rows` is injectable for the suite; otherwise the store is asked.
  * Answers `{ status, body }`.
  */
-export async function householdsRead(query = {}, { rows: given } = {}) {
+export async function householdsRead(query = {}, { rows: given, months = null } = {}) {
   const asked = parseHandles(query.h);
   if (asked.bad) return { status: 422, body: { error: "bounce", defect: "a malformed h=", hint: asked.bad } };
   let rows;
@@ -91,5 +101,14 @@ export async function householdsRead(query = {}, { rows: given } = {}) {
   if (asked.handles) ({ registry, pins } = narrowTo(registry, pins, asked.handles));
   registry = publicRegistry(registry);
   pins = publicPins(pins);
-  return { status: 200, body: { read: "households", registry, pins, ...(asked.handles ? { handles: asked.handles } : {}), from: "the registry store" } };
+  const trees = await switchedOnTrees(registry, rows, months);
+  return { status: 200, body: { read: "households", registry, pins, ...(asked.handles ? { handles: asked.handles } : {}), ...(trees ? { trees } : {}), from: "the registry store" } };
+}
+
+/** CORE-342: the growth of the answered houses that switched their tree on, or null (none did, or the receipts could not be read). */
+async function switchedOnTrees(registry, rows, months) {
+  if (!Object.values(registry?.households ?? {}).some((rec) => typeof rec?.tree === "string")) return null;
+  let receipts;
+  try { receipts = await (months ?? loadReceiptMonths)({}); } catch { return null; }
+  return publicGrowth(registry, rows, receipts);
 }

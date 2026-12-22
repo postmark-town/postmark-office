@@ -24,14 +24,20 @@
 // left exactly as it was (an omitted `hearth` is not `hearth: null`, which means "back to the default"). No public door carries both settings in one write: the
 // bearer door cannot carry the likeness answer and the form carries nothing else. Were both ever sent, the Hearth (whose migration may not be on a store yet) is
 // written FIRST, so its refusal keeps nothing.
+//
+// THE THIRD SETTING, `tree` (CORE-342, the donors' tree; migration 107): `{ design?, public? }` or null, written by `household-tree.mjs § chooseTree`.
+// Its credential is EXACTLY the Hearth's (Emily and Jetto, CORE-284: "whoever can already save the household's Hearth, with no new rule"): the same bearer
+// door, the same binding, the same refusal of an agent's own key. It is judged with the rest before any write, and written FIRST (its migration is the newest,
+// so the likeliest to be missing on a store, and its refusal then keeps nothing), the Hearth after it. An omitted `tree` is left exactly as it was.
 
 import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows } from "./registry-rows.mjs";
 import { accountBinds, likenessOfHouse, likenessLink, judgeLikeness, setLikeness } from "./likeness.mjs";
 import { chooseHearth, judgeHearth, hearthOf, DEFAULT_HEARTH } from "./household-hearth.mjs";
+import { chooseTree, judgeTree, treeOf } from "./household-tree.mjs";
 
-/** The settings this door holds, in the order they are read and written. */
-export const SETTINGS = Object.freeze(["likeness", "hearth"]);
+/** The settings this door holds. Written tree first, then the Hearth, then the likeness answer. */
+export const SETTINGS = Object.freeze(["likeness", "hearth", "tree"]);
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 
@@ -39,6 +45,7 @@ const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, 
  * The household's settings as the record holds them, together. Pure.
  *   likeness  `answer` is "yes" | "no" | null (null: never answered), `effective` is what the town acts on ("given" | "not given": unanswered reads as not given)
  *   hearth    `choice` is the saved entry id or null (nothing chosen), `effective` is the entry the household's house is drawn with ("default" when nothing is chosen)
+ *   tree      `design` is the asked-for design or null (not asked), `public` whether it is shown on the public Hearth, `asked_at` when it was first asked (CORE-342)
  * Settings only: no consent audit (who answered, when, with which words) and no human's identity ride this value.
  */
 export function settingsOf(slug, rec) {
@@ -48,6 +55,7 @@ export function settingsOf(slug, rec) {
     household: slug,
     likeness: { answer: answer === "yes" || answer === "no" ? answer : null, effective: likenessOfHouse(rec) },
     hearth: { choice, effective: choice ?? DEFAULT_HEARTH },
+    tree: treeOf(rec),
   };
 }
 
@@ -80,24 +88,25 @@ const ALIAS_WORDS = Object.freeze({
 });
 
 /**
- * THE WRITE. `changes` is `{ likeness?: "yes" | "no", hearth?: "<registered id>" | null }`: only what is present changes. Judged whole, then written Hearth-first.
+ * THE WRITE. `changes` is `{ likeness?: "yes" | "no", hearth?: "<registered id>" | null, tree?: { design?, public? } | null }`: only what is present changes.
+ * Judged whole, then written tree first, the Hearth next, the likeness answer last.
  * Answers `{ household, settings, changed, registry, commit, parts }`; `settings` is the household's settings as they now stand, `parts` is each writer's own answer
  * (the alias doors answer in those shapes). `alias` ("hearth" | "likeness") keeps that old door's own words for the refusals raised before its writer is reached.
  * `browserSignIn` is true ONLY from the likeness form, whose GitHub sign-in just proved `ghId` in a browser; without it a submitted `likeness` is refused whole (D2).
  */
 export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
-  { clone = null, env = process.env, loadRows = loadRegistryRows, registered, writeHearth, writeLikeness, drain, now, alias = null, browserSignIn = false } = {}) {
+  { clone = null, env = process.env, loadRows = loadRegistryRows, registered, registeredTrees, writeHearth, writeTree, writeLikeness, drain, now, alias = null, browserSignIn = false } = {}) {
   const words = ALIAS_WORDS[alias] ?? null;
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "settings are changed for one household: PATCH /households/<slug>/settings");
   if (ghId == null) throw words?.noAccount() ?? bounce(403, "settings are changed by the household's human", "this credential carries no verified GitHub account; sign in on the site and change them there");
   if (changes === null || typeof changes !== "object" || Array.isArray(changes))
-    throw bounce(422, "say what to change", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null} — only what you send changes');
+    throw bounce(422, "say what to change", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null, "tree": {"design": "<registered design id>", "public": true | false} | null} — only what you send changes');
   const named = Object.keys(changes);
   const unknown = named.filter((k) => !SETTINGS.includes(k));
   if (unknown.length) throw bounce(422, `no setting called ${unknown.map((k) => `"${k}"`).join(", ")}`, `the settings are: ${SETTINGS.join(", ")}`);
   const submitted = SETTINGS.filter((k) => Object.hasOwn(changes, k));
-  if (!submitted.length) throw bounce(422, "say what to change", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null} — only what you send changes');
+  if (!submitted.length) throw bounce(422, "say what to change", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null, "tree": {"design": "<registered design id>", "public": true | false} | null} — only what you send changes');
 
   // 0. the likeness answer's own credential (D2): a browser sign-in, never a bearer. The WHOLE request is refused, before the record is read
   if (submitted.includes("likeness") && browserSignIn !== true)
@@ -116,11 +125,15 @@ export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
   if (!rec) throw words?.noHousehold(s) ?? bounce(404, `no household "${s}"`, "settings are changed for a household the town keeps");
   if (!accountBinds(rec, ghId)) throw words?.notBound(s) ?? bounce(403, `this account does not keep "${s}"`, "only an account the town's record binds to this household can change its settings");
 
-  // 3. every submitted value judged in full BEFORE the first write (the Hearth's must be a registered entry)
+  // 3. every submitted value judged in full BEFORE the first write (the Hearth's must be a registered entry, the tree's a registered design)
   if (submitted.includes("hearth")) judgeHearth(changes.hearth, { clone, ...(registered ? { registered } : {}) });
+  if (submitted.includes("tree")) judgeTree(changes.tree, treeOf(rec), { clone, ...(registeredTrees ? { registered: registeredTrees } : {}) });
 
   // 4. the writes, each the existing writer: the Hearth first (it can refuse for the store's own reasons), then the likeness answer
   const parts = {};
+  if (submitted.includes("tree"))
+    parts.tree = await chooseTree({ slug: s, tree: changes.tree, ghId },
+      { clone, env, loadRows, ...(registeredTrees ? { registered: registeredTrees } : {}), ...(writeTree ? { write: writeTree } : {}), ...(drain ? { drain } : {}) });
   if (submitted.includes("hearth"))
     parts.hearth = await chooseHearth({ slug: s, hearth: changes.hearth, ghId, ghLogin },
       { clone, env, ...(registered ? { registered } : {}), ...(writeHearth ? { write: writeHearth } : {}), ...(drain ? { drain } : {}) });
@@ -130,6 +143,7 @@ export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
 
   const after = { ...rec };
   if (parts.hearth) after.hearth = parts.hearth.hearth;
+  if (parts.tree) Object.assign(after, { tree_design: parts.tree.tree.design, tree_public: parts.tree.tree.public, tree_asked_at: parts.tree.tree.asked_at });
   if (parts.likeness) after.likeness = { answer: parts.likeness.likeness.answer };
   const written = Object.values(parts);
   const refused = written.map((p) => p.registry?.refused).find(Boolean);

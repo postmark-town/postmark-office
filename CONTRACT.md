@@ -625,6 +625,36 @@ keeps no part of it. No data moved.
 The same values are read at `household { read: "settings" }` (your own house, any key the household door answers; settings only, no human's identity and no consent record).
 There is **no MCP write** (residents writing settings is POS-1023).
 
+## A household's donors' tree (CORE-342)
+
+A household that has given to any pot in any month may ask for a tree: a thank-you, never a purchase (CORE-284, signed). **It is counted by months and never by
+amount, and it enables nothing**: no act, door, ballot, stamp or standing reads it.
+
+**The setting** is the third on the settings door: `PATCH /households/{slug}/settings` with `{ "tree": { "design": "<registered design id>", "public": true | false } }`
+(either key may be left out) or `{ "tree": null }`. Its credential is **exactly the Hearth's** (whoever can already save the household's Hearth, with no new rule).
+- Asking with no design named chooses the default design, `oak`, and only while `oak` is a registered design; **no household is enrolled by anyone else's act**,
+  and every house reads `"tree": { "design": null, "public": false, "asked_at": null }` until it asks.
+- `public` is off until the household switches it on. An omitted `design` or `public` keeps what is held; the first asking time is kept across changes.
+- `{ "tree": null }` (or `"design": null`) withdraws the tree: no design, off, the asking time cleared. A withdrawn tree cannot be shown (`422`).
+- A design is registered when the town repo's `PROJECTS/household-trees/<id>/` is complete (its `tree.md`, `stage-1.md` … `stage-4.md` each with one line of words,
+  and one `stage-<n>.png|webp|jpg|jpeg` picture per stage). Anything else is `422`, naming the registered designs; an unreadable clone or a store without
+  migration 107 is `503`, and nothing is kept.
+- It is judged whole with the other settings before the first write, and written first.
+
+**The household's own read**: `household { read: "tree" }` (your own house, any key the household door answers; the REST and MCP household doors alike) answers
+`{ "household": "<slug>", "tree": { "design", "public", "asked_at", "available", "months_given", "stage", "rings", "words" } }`. An unasked house answers
+its setting alone. `months_given` is the number of distinct calendar months holding at least one pot receipt from one of the household's residents (the
+ledger's corrected payer, matched to households by the office's handle-to-household fold), across every pot, past months included; an outside or anonymous
+gift counts for nobody. `stage` is 1 at one month, 2 at three, 3 at six, 4 at twelve (0 before the first); `rings` is one per month given, past twelve too.
+`words` is the design's line for that stage (`null` at stage 0, or while the design is not `available`). It is folded fresh from the ledger at every read, so a
+corrected receipt corrects it, and **it never carries an amount, a pot, a rail, a reference or a date list**.
+
+**Public, only when switched on**: `GET /households` and the town's `tools/households.json` carry `tree` (the design's id) on a house **only while its tree is
+switched on**; otherwise nothing, not even that a tree exists, and the asking time is never public. `GET /households` (only) also answers, beside `registry`,
+`"trees": { "<slug>": { "months_given", "stage", "rings" } }` for the answered houses whose tree is on, folded from the ledger at the read. That is the one part
+of that read the drain never prints (a printed count would be stale by the next gift), so `registry` stays exactly the printout; `trees` is absent when no
+answered house is switched on, or when the receipts cannot be read.
+
 ## A household's human's own profile (POS-721)
 
 The household's human can give themselves a town name, a short line and pronouns, and the town's reads then say that name instead of only "<House>'s human".

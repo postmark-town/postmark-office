@@ -68,6 +68,15 @@
 //     text; anything else under the key is no profile, and a profile left with
 //     nothing is no key. It never carries the private name, which is its own
 //     column (`human`, above) and is on no list here.
+//   - the donors' tree (107, CORE-342): its three columns (`tree_design`,
+//     `tree_public`, `tree_asked_at`) are on NO list, so all three are private.
+//     What the public answer carries is ONE derived key, `tree`: the design's id,
+//     present only while the household has switched its tree on (`tree_public`
+//     true) and the design is an id's own spelling. Off, there is no key at all,
+//     so a reader cannot tell a household with no tree from one whose tree is
+//     off. The months, stage and rings are never printed (they are folded from
+//     the ledger at a read, src/household-tree.mjs); GET /households adds them
+//     for switched-on houses only (src/households-read.mjs).
 // A pin is cut to its named keys, each holding a single value.
 //
 // A HOUSE OR A PIN THAT IS NOT AN OBJECT has no named shape, so nothing of it
@@ -89,6 +98,8 @@ const PUBLIC_HOUSE_KEYS = Object.freeze([
   "name", "accounts", "residents", "since", "member_of", "declared_by", "formerly",
   "provisional", "home_images", "likeness", "invited_by", "hearth", "human_profile",
 ]);
+// CORE-342: a design id's own spelling (household-tree.mjs § TREE_ID, migration 107's CHECK), restated here so this file imports no writer
+const TREE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PUBLIC_PIN_KEYS = Object.freeze(["login", "id", "pinned", "renamed", "note", "retired", "renamed_to"]);
 const PUBLIC_ACCOUNT_KEYS = Object.freeze(["login", "id"]);
 const PUBLIC_LIKENESS_KEYS = Object.freeze(["answer", "at", "by", "gh_id", "words"]);
@@ -163,6 +174,8 @@ export function publicHouse(rec) {
   }
   const official = officialUse(rec);
   if (official) out.likeness_official = Object.fromEntries(PUBLIC_OFFICIAL_KEYS.filter((k) => Object.hasOwn(official, k)).map((k) => [k, official[k]]));   // officialUse already holds it to its shape; `depicts` is a list of handles
+  // CORE-342: the donors' tree, only once the household switched it on, and then only which design (never when it asked)
+  if (rec.tree_public === true && typeof rec.tree_design === "string" && TREE_ID.test(rec.tree_design)) out.tree = rec.tree_design;
   return out;
 }
 

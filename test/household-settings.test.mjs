@@ -52,6 +52,8 @@ const REGISTRY = { schema_version: 1, note: "invented for WLD-28", households: {
 const PINS = { ash: { login: KEEPER.login, id: KEEPER.id }, birch: { login: KEEPER.login, id: KEEPER.id }, fern: { login: STRANGER.login, id: STRANGER.id } };
 const seed = () => rowsFromRegistry(structuredClone(REGISTRY), structuredClone(PINS));
 const AT = () => new Date("2026-11-13T15:00:00Z");
+// CORE-342: every house reads its tree "not asked" until it asks (test/household-tree.test.mjs is the tree's own suite)
+const NO_TREE = Object.freeze({ design: null, public: false, asked_at: null });
 
 function hearthClone(ids = ["default", "ledger", "orchard"], name = "clone") {
   const clone = join(TMP, `${name}-${Math.random().toString(36).slice(2, 8)}`);
@@ -80,13 +82,13 @@ const rowOf = (pool, slug = "ember-lane") => pool.state.households.find((r) => r
 // ── § 1 the read ────────────────────────────────────────────────────────────
 
 test("§ 1 the settings read: both effective values together; unanswered reads as not given and nothing chosen as the default; settings only, no audit", async () => {
-  assert.deepEqual([...SETTINGS], ["likeness", "hearth"]);
+  assert.deepEqual([...SETTINGS], ["likeness", "hearth", "tree"], "CORE-342: the donors' tree is the third setting");
   await withStore(async (pool) => {
     assert.deepEqual(await readSettings({ slug: "ember-lane" }), {
-      household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: null, effective: "default" } });
+      household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: null, effective: "default" }, tree: NO_TREE });
     await change({ likeness: "yes", hearth: "ledger" });
     const now = await readSettings({ slug: "ember-lane" });
-    assert.deepEqual(now, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" } });
+    assert.deepEqual(now, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" }, tree: NO_TREE });
     // settings only: not who answered, when, with which words, or any account id
     assert.doesNotMatch(JSON.stringify(now), /8101|ember-gh|"at"|"by"|gh_id|words/);
     assert.equal(rowOf(pool).likeness.gh_id, 8101, "(the record itself keeps its audit, untouched, where it always was)");
@@ -94,7 +96,7 @@ test("§ 1 the settings read: both effective values together; unanswered reads a
     await assert.rejects(readSettings({ slug: "ember-lane" }, { loadRows: async () => null }), (e) => e.code === 409);
   });
   assert.deepEqual(settingsOf("x", { likeness: { answer: "no" }, hearth: "Not An Id" }),
-    { household: "x", likeness: { answer: "no", effective: "not given" }, hearth: { choice: null, effective: "default" } }, "a spelling that is no id reads as nothing chosen");
+    { household: "x", likeness: { answer: "no", effective: "not given" }, hearth: { choice: null, effective: "default" }, tree: NO_TREE }, "a spelling that is no id reads as nothing chosen");
 });
 
 // ── § 2 the write ───────────────────────────────────────────────────────────
@@ -104,7 +106,7 @@ test("§ 2 both settings together: the consent record is the likeness writer's (
     const seen = [];
     const done = await change({ likeness: "yes", hearth: "ledger" }, KEEPER, "ember-lane", { seen });
     assert.deepEqual(done.changed, ["likeness", "hearth"]);
-    assert.deepEqual(done.settings, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" } });
+    assert.deepEqual(done.settings, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" }, tree: NO_TREE });
     assert.deepEqual(done.registry, { rendered: true });
     assert.equal(done.commit, "c0ffee");
     assert.equal(rowOf(pool).hearth, "ledger");
@@ -296,7 +298,7 @@ test("§ 4 the routes: GET/PATCH /households/<slug>/settings for the human; the 
     .then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
   const patch = (path, key, body) => call("PATCH", path, key, body);
   const S = "/households/ember-lane/settings";
-  const fresh = { household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: null, effective: "default" } };
+  const fresh = { household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: null, effective: "default" }, tree: NO_TREE };
 
   // the read: the signed-in human only
   assert.equal((await call("GET", S, null)).status, 401, "no credential");
@@ -334,7 +336,7 @@ test("§ 4 the routes: GET/PATCH /households/<slug>/settings for the human; the 
   // the write: the human's Hearth, through this door, with either bearer, as the Hearth door always took it
   const hearthOnly = await patch(S, KEYS.HUMAN, { hearth: "ledger" });
   assert.equal(hearthOnly.status, 200, JSON.stringify(hearthOnly.body));
-  assert.deepEqual(hearthOnly.body.settings, { household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: "ledger", effective: "ledger" } });
+  assert.deepEqual(hearthOnly.body.settings, { household: "ember-lane", likeness: { answer: null, effective: "not given" }, hearth: { choice: "ledger", effective: "ledger" }, tree: NO_TREE });
   assert.deepEqual(hearthOnly.body.changed, ["hearth"]);
   assert.equal(hearthOnly.body.parts, undefined, "the canonical answer carries the settings, not the writers' own shapes");
   assert.equal(onFile().hearth, "ledger");
@@ -353,7 +355,7 @@ test("§ 4 the routes: GET/PATCH /households/<slug>/settings for the human; the 
   assert.match(await answered.text(), /Your answer is <strong>yes<\/strong>/);
   assert.equal(onFile().likeness.answer, "yes"); assert.equal(onFile().likeness.by, KEEPER.login);
   assert.equal(onFile().hearth, "ledger", "the form's answer left the Hearth alone");
-  assert.deepEqual((await call("GET", S, KEYS.HUMAN)).body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" } },
+  assert.deepEqual((await call("GET", S, KEYS.HUMAN)).body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "ledger", effective: "ledger" }, tree: NO_TREE },
     "the canonical read sees what the form saved");
   assert.equal((await patch(S, KEYS.HUMAN, { likeness: "no" })).status, 403, "and a key still cannot take it back: that too is the form's");
   assert.equal(onFile().likeness.answer, "yes");
@@ -363,7 +365,7 @@ test("§ 4 the routes: GET/PATCH /households/<slug>/settings for the human; the 
   assert.equal(old.status, 200, JSON.stringify(old.body));
   assert.deepEqual(Object.keys(old.body).sort(), ["commit", "hearth", "household", "registry"], "the Hearth route still answers in its own shape");
   assert.equal(old.body.hearth, "orchard");
-  assert.deepEqual((await call("GET", S, KEYS.HUMAN)).body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "orchard", effective: "orchard" } },
+  assert.deepEqual((await call("GET", S, KEYS.HUMAN)).body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "orchard", effective: "orchard" }, tree: NO_TREE },
     "the canonical read sees what the alias saved, and the alias did not touch the answer");
   assert.equal((await patch("/households/ember-lane/hearth", KEYS.AGENT, { hearth: "ledger" })).status, 403, "the alias still refuses an agent's key");
   assert.match((await patch("/households/ember-lane/hearth", KEYS.AGENT, { hearth: "ledger" })).body.defect, /a Hearth is chosen by the household's human/, "in its own words");
@@ -374,7 +376,7 @@ test("§ 4 the routes: GET/PATCH /households/<slug>/settings for the human; the 
   // the MCP/household read: the agent's own house, the values only, and no write rides it
   const agentRead = await call("GET", "/household?read=settings", KEYS.AGENT);
   assert.equal(agentRead.status, 200, JSON.stringify(agentRead.body));
-  assert.deepEqual(agentRead.body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "orchard", effective: "orchard" } });
+  assert.deepEqual(agentRead.body, { household: "ember-lane", likeness: { answer: "yes", effective: "given" }, hearth: { choice: "orchard", effective: "orchard" }, tree: NO_TREE });
   assert.doesNotMatch(JSON.stringify(agentRead.body), /8101|ember-gh|gh_id|"at"|"by"|words/, "no human's identity and no consent audit");
   const agentWrite = await call("POST", "/household", KEYS.AGENT, { do: "settings", args: { likeness: "no" } });
   assert.notEqual(agentWrite.status, 200, "there is no settings act");
