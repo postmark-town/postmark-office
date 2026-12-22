@@ -129,7 +129,9 @@ export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
   if (submitted.includes("hearth")) judgeHearth(changes.hearth, { clone, ...(registered ? { registered } : {}) });
   if (submitted.includes("tree")) judgeTree(changes.tree, treeOf(rec), { clone, ...(registeredTrees ? { registered: registeredTrees } : {}) });
 
-  // 4. the writes, each the existing writer: the Hearth first (it can refuse for the store's own reasons), then the likeness answer
+  // 4. the writes, each the existing writer: the tree first (107 is the newest migration, so the likeliest to refuse for the store's own reasons), then the
+  //    Hearth, then the likeness answer. Judged whole above, but not one transaction: a transient store or pen failure after the tree is kept can answer an
+  //    error with the tree saved (a retry is idempotent)
   const parts = {};
   if (submitted.includes("tree"))
     parts.tree = await chooseTree({ slug: s, tree: changes.tree, ghId },

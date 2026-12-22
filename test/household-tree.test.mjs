@@ -13,6 +13,9 @@
 //   § 6  the answer's bounds: months, stage, rings, words; never an amount, pot, rail, reference or date list
 //   § 7  the public boundary: off says nothing, on carries the design (and GET /households its growth); the printout round-trips
 //   § 8  it enables nothing: no act, ballot, stamp or door outside the tree's own reads and its writer reads the choice or the count
+//   § 9  (fix, F1) the drain's PUBLIC commit message names a tree only while it is shown, through the real drain, an unrelated pending change included
+//   § 10 (fix, F2) a kept design can always be switched off, registered or not, its design and asking time kept; new draws still need registration
+//   § 11 (fix, S3) the own read is for a house the key HOLDS: both houses of a two-house key, a member newer than any build; another house refused
 //
 //   node --test test/household-tree.test.mjs
 
@@ -31,7 +34,10 @@ import { fundingRows } from "../src/town-index.mjs";
 import { receiptMonths } from "../src/town-index-store.mjs";
 import {
   TREE_ID, DEFAULT_TREE, STAGE_AT, ANSWER_FIELDS, growthOf, monthsGiven, monthOf, registeredTrees, treeOf, judgeTree, treeAnswer, readTree, publicGrowth, wordsOf,
+  readHeldTree, treeNote,
 } from "../src/household-tree.mjs";
+import { drainRegistry } from "../tools/registry-drain.mjs";
+import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { changeSettings, readSettings } from "../src/household-settings.mjs";
 import { householdsRead } from "../src/households-read.mjs";
 import { HOUSEHOLD_READS, HOUSEHOLD_READ_FIELDS } from "../src/household-apex.mjs";
@@ -283,11 +289,12 @@ test("§ 6 THE ANSWER: months given, the stage, the rings and the stage's words;
   await assert.rejects(readTree({ slug: "ember-lane" }, { loadRows: async () => null }), (e) => e.code === 409);
 });
 
-test("§ 6 the household's own read is declared at the household door, read-only, for the caller's own house (no household field)", () => {
+test("§ 6 the household's own read is declared at the household door, read-only; its one field names a house the key must hold (§ 11 proves the hold)", () => {
   assert.ok(Object.hasOwn(HOUSEHOLD_READS, "tree"));
-  assert.deepEqual(HOUSEHOLD_READ_FIELDS.tree, {}, "it takes no field: the caller's own house, never another's");
+  assert.deepEqual(Object.keys(HOUSEHOLD_READ_FIELDS.tree), ["household"], "the page names its house; nothing else is taken");
   const src = readFileSync(join(ROOT, "src", "household-apex.mjs"), "utf8");
-  assert.match(src, /if \(what === "tree"\) \{\s+const \{ houseMembers \} = await import\("\.\/house-bundle\.mjs"\);\s+const mine = await houseMembers\(\{ household: null, key, clone \}\);/);
+  assert.match(src, /if \(what === "tree"\) \{\s+const \{ readHeldTree \} = await import\("\.\/household-tree\.mjs"\);\s+try \{ return await readHeldTree\(\{ household: f\.household \?\? null, key \}/,
+    "the door reads only through the held-house check");
 });
 
 // ── § 7 the public boundary ─────────────────────────────────────────────────
@@ -353,4 +360,95 @@ test("§ 8 IT ENABLES NOTHING: only the tree's own reads, its writer and the rec
   assert.deepEqual(touches.filter((f) => !allowed.has(f)), [], "a new reader of the tree is a new use of it: name it here only if it draws or reads the tree, never if it decides anything");
   const server = readFileSync(join(src, "server.mjs"), "utf8");
   assert.doesNotMatch(server, /household-tree\.mjs|tree_design|growthOf|monthsGiven/, "the server only routes the settings door; it reads no tree itself");
+});
+
+// ── § 9 (fix, F1) the drain's public words ──────────────────────────────────
+
+/** A clone whose printed files are exactly what the store renders now (so the drain's shrink guard passes), with the invented designs beside them. */
+function printedClone(rows) {
+  const clone = designClone();
+  const printed = renderPublicRegistry(rows);
+  mkdirSync(join(clone, "tools"), { recursive: true });
+  writeFileSync(join(clone, REGISTRY_PATH), printed.households);
+  writeFileSync(join(clone, PINS_PATH), printed.pins);
+  return clone;
+}
+
+test("§ 9 THE PUBLIC COMMIT MESSAGE, through the real drain: a shown tree names its design; a private ask, a switch-off and a withdrawal name neither the design nor a tree, an unrelated pending change included", async () => {
+  await withStore(async (pool) => {
+    const clone = printedClone({ meta: pool.state.meta, households: pool.state.households, pins: pool.state.pins });
+    const messages = [];
+    const drain = (opts) => drainRegistry({ ...opts, commit: (_clone, _paths, message) => { messages.push(message); return "c0ffee"; } });
+    const ask = (tree) => changeSettings({ slug: "ember-lane", changes: { tree }, ghId: KEEPER.id, ghLogin: KEEPER.login }, { clone, drain });
+    const leaks = (m) => /test-sapling|\btree\b/i.test(m);
+
+    await ask({ design: "test-sapling" });
+    assert.deepEqual(messages, [], "a private ask changes no printed byte, so no commit is made");
+    // AN UNRELATED PENDING PRINT CHANGE (another house's name, in the store and not yet printed): the private change's drain commits it
+    pool.state.households.find((h) => h.slug === "frost-hall").name = "Frost Hall, renamed (invented)";
+    await ask({ design: "oak" });
+    assert.equal(messages.length, 1, "the pending change is committed by this drain");
+    assert.equal(leaks(messages[0]), false, `a private change's note rides the commit and names no tree: ${JSON.stringify(messages[0])}`);
+    assert.match(messages[0], /ember-lane: a household setting changed/);
+
+    await ask({ public: true });
+    assert.match(messages.at(-1), /ember-lane: the household's tree, oak, shown on its public Hearth/, "shown, the design is already public in the print it commits");
+    await ask({ public: false });
+    assert.equal(leaks(messages.at(-1)), false, `switching it off names neither the design nor that a tree exists: ${JSON.stringify(messages.at(-1))}`);
+    await ask({ public: true });
+    await ask(null);
+    assert.equal(leaks(messages.at(-1)), false, "a withdrawal of a shown tree says only that a setting changed");
+    assert.equal(treeNote("x", { design: "oak", public: false }), "x: a household setting changed");
+  });
+});
+
+// ── § 10 (fix, F2) switching off never needs the registry ───────────────────
+
+test("§ 10 A KEPT DESIGN CAN ALWAYS BE SWITCHED OFF, even unregistered or with the list unreadable, its design and asking time kept; new draws still need registration", async () => {
+  const rows = seed();
+  Object.assign(rows.households[0], { tree_design: "gone-design", tree_public: true, tree_asked_at: "2026-12-01T10:00:00+00:00" });
+  await withStore(async (pool) => {
+    const empty = designClone([]);
+    let done = await change({ tree: { public: false } }, KEEPER, "ember-lane", { clone: empty });
+    assert.deepEqual(done.settings.tree, { design: "gone-design", public: false, asked_at: "2026-12-01T10:00:00+00:00" });
+    rowOf(pool).tree_public = true;
+    done = await change({ tree: { design: "gone-design", public: false } }, KEEPER, "ember-lane", { clone: empty, registeredTrees: () => { throw new Error("unreadable"); } });
+    assert.equal(done.settings.tree.public, false, "the same design named, switched off: no registry asked");
+    await assert.rejects(change({ tree: { public: true } }, KEEPER, "ember-lane", { clone: empty }), (e) => e.code === 422, "switching an unregistered design ON is a new draw: refused");
+    await assert.rejects(change({ tree: { design: "another-gone" } }, KEEPER, "ember-lane", { clone: empty }), (e) => e.code === 422, "a change of design needs registration");
+    await assert.rejects(change({ tree: { public: true } }, KEEPER, "ember-lane", { clone: empty, registeredTrees: () => { throw new Error("unreadable"); } }), (e) => e.code === 503);
+    done = await change({ tree: null }, KEEPER, "ember-lane", { clone: empty, registeredTrees: () => { throw new Error("unreadable"); } });
+    assert.deepEqual(done.settings.tree, NO_TREE, "withdrawal never needs the registry either");
+  }, makePool(rows));
+  assert.throws(() => judgeTree({ public: false }, NO_TREE, { clone: designClone(["test-sapling"]) }), (e) => e.code === 422,
+    "F3 kept as documented: an object asks; with nothing held the default (oak) must be registered");
+});
+
+// ── § 11 (fix, S3) a held house, by name ────────────────────────────────────
+
+test("§ 11 THE OWN READ IS FOR A HOUSE THE KEY HOLDS: both houses of a two-house key by name, a member newer than any build; a third house is refused with nothing of its tree", async () => {
+  const rows = rowsFromRegistry({ ...structuredClone(REGISTRY), households: { ...structuredClone(REGISTRY).households,
+    "moss-row": { name: "Moss Row", since: "2026-08-05", declared_by: "moss", accounts: [{ login: "moss-gh", id: 8107 }], residents: ["moss"] } } },
+    { ...structuredClone(PINS), moss: { login: "moss-gh", id: 8107 } });
+  for (const [slug, design, months] of [["ember-lane", "oak", 0], ["frost-hall", "test-sapling", 0], ["moss-row", "oak", 0]])
+    Object.assign(rows.households.find((h) => h.slug === slug), { tree_design: design, tree_asked_at: "2026-12-01T10:00:00+00:00", tree_public: months > 0 });
+  rows.households.find((h) => h.slug === "ember-lane").residents.push("wren");   // joined after any build was made: the registry holds wren
+  const clone = designClone();
+  const months = async () => [{ payer: "ash", month: "2026-08" }, { payer: "fern", month: "2026-09" }, { payer: "fern", month: "2026-10" }, { payer: "moss", month: "2026-11" }, { payer: "wren", month: "2026-12" }];
+  await withStore(async () => {
+    const two = { handles: new Set(["ash", "fern"]) };
+    const a = await readHeldTree({ household: "ember-lane", key: two }, { clone, months });
+    const b = await readHeldTree({ household: "frost-hall", key: two }, { clone, months });
+    assert.deepEqual([a.household, a.tree.design, a.tree.months_given], ["ember-lane", "oak", 2], "the first house, by name (ash and wren's months)");
+    assert.deepEqual([b.household, b.tree.design, b.tree.months_given], ["frost-hall", "test-sapling", 2], "the second house, by name: not the key's first house");
+    const first = await readHeldTree({ key: two }, { clone, months });
+    assert.equal(first.household, "ember-lane", "no name: the first house the key holds, as before");
+    const newer = await readHeldTree({ household: "ember-lane", key: { handles: new Set(["wren"]) } }, { clone, months });
+    assert.equal(newer.tree.months_given, 2, "a member newer than any build reads its own house's tree");
+    let refused;
+    await assert.rejects(readHeldTree({ household: "moss-row", key: two }, { clone, months }), (e) => { refused = e; return e.code === 403; });
+    assert.doesNotMatch(JSON.stringify({ defect: refused.defect, hint: refused.hint }), /oak|months|stage|rings|2026-11|moss-gh/, "the refusal carries nothing of that house's tree");
+    await assert.rejects(readHeldTree({ household: "no-such-house", key: two }, { clone, months }), (e) => e.code === 404);
+    await assert.rejects(readHeldTree({ household: "ember-lane", key: { handles: new Set() } }, { clone, months }), (e) => e.code === 401);
+  }, makePool(rows));
 });

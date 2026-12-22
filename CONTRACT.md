@@ -636,12 +636,14 @@ amount, and it enables nothing**: no act, door, ballot, stamp or standing reads 
   and every house reads `"tree": { "design": null, "public": false, "asked_at": null }` until it asks.
 - `public` is off until the household switches it on. An omitted `design` or `public` keeps what is held; the first asking time is kept across changes.
 - `{ "tree": null }` (or `"design": null`) withdraws the tree: no design, off, the asking time cleared. A withdrawn tree cannot be shown (`422`).
+- **Switching off never needs the design list**: keeping the design the house already holds, switched off, is always accepted (its design and asking time kept), even when that design has left the town's list or the list cannot be read. A new ask, a change of design and switching on need a registered design.
+- **The record's history stays private too**: the town record's commit for a tree change names the design only while the tree is shown; a private ask, a switch-off and a withdrawal are written as a plain household setting change, naming no design and no tree.
 - A design is registered when the town repo's `PROJECTS/household-trees/<id>/` is complete (its `tree.md`, `stage-1.md` … `stage-4.md` each with one line of words,
   and one `stage-<n>.png|webp|jpg|jpeg` picture per stage). Anything else is `422`, naming the registered designs; an unreadable clone or a store without
   migration 107 is `503`, and nothing is kept.
-- It is judged whole with the other settings before the first write, and written first.
+- It is judged whole with the other settings before the first write, and written first. The writes are not one transaction: a transient store or pen failure after the tree is kept can answer an error with the tree saved (a retry is idempotent).
 
-**The household's own read**: `household { read: "tree" }` (your own house, any key the household door answers; the REST and MCP household doors alike) answers
+**The household's own read**: `household { read: "tree", household: "<slug>" }` (the REST and MCP household doors alike) reads a house **your key holds**: the named house is resolved, then the key must hold one of its residents by the current registry, or the read is refused (`403`, with nothing of that house's tree). Without `household`, the first house the key holds. It answers
 `{ "household": "<slug>", "tree": { "design", "public", "asked_at", "available", "months_given", "stage", "rings", "words" } }`. An unasked house answers
 its setting alone. `months_given` is the number of distinct calendar months holding at least one pot receipt from one of the household's residents (the
 ledger's corrected payer, matched to households by the office's handle-to-household fold), across every pot, past months included; an outside or anonymous

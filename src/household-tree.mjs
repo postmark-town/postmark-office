@@ -147,6 +147,9 @@ export function growthOf(months) {
  *   { design?, public? }         ask (or change): an omitted design keeps the current one, or the default (oak) when none is held yet;
  *                                an omitted `public` keeps the current switch (off for a house that had not asked). `design: null`
  *                                withdraws and cannot be switched on.
+ * THE REGISTRY IS ASKED ONLY FOR WHAT WILL BE DRAWN ANEW (CORE-342 fix, F2): a new ask, a change of design, or a tree switched on must name a
+ * registered design; keeping the design the house already holds, switched OFF, asks nothing of the registry, so a household can always make its
+ * tree private again (its design and its asking time kept) even when that design has since left the town's list or the list cannot be read.
  */
 export function judgeTree(tree, current = treeOf(null), { clone = null, registered = registeredTrees } = {}) {
   const shapeHint = '{"tree": {"design": "<registered design id>", "public": true | false}} — either key may be left out; {"tree": null} withdraws the tree';
@@ -162,10 +165,11 @@ export function judgeTree(tree, current = treeOf(null), { clone = null, register
   }
   const design = Object.hasOwn(tree, "design") ? tree.design : (current?.design ?? DEFAULT_TREE);
   if (!TREE_ID.test(design)) throw bounce(422, "that is not a design id", "a design id is lowercase letters, digits and hyphens, at most 40: the name of its folder in PROJECTS/household-trees");
+  const shown = Object.hasOwn(tree, "public") ? tree.public : current?.public === true;
+  if (!shown && current?.design && design === current.design) return { design, shown: false };   // F2: kept, and private: nothing new is drawn
   let known;
   try { known = registered(clone); } catch { throw bounce(503, "the town's tree designs cannot be read right now", "nothing was kept; try again shortly"); }
   if (!known.has(design)) throw bounce(422, `"${design}" is not a registered tree design`, `choose one of: ${[...known].sort().join(", ") || "(none yet)"}`);
-  const shown = Object.hasOwn(tree, "public") ? tree.public : current?.public === true;
   return { design, shown };
 }
 
@@ -193,9 +197,36 @@ export async function chooseTree({ slug, tree, ghId } = {},
   if (!written.slug) throw bounce(403, `this account does not keep "${s}"`, "the household's record no longer binds this account: nothing was kept");
 
   const saved = treeOf(written);
-  const said = saved.design === null ? "withdrawn" : `${saved.design}, ${saved.public ? "shown" : "not shown"} on its public Hearth`;
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the household's tree ${said} (CORE-342)` }));
+  const drained = await penTransaction(clone, () => drain({ clone, env, note: treeNote(s, saved) }));
   return { household: s, tree: saved, registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) }, commit: drained?.commit ?? null };
+}
+
+/**
+ * THE DRAIN'S WORDS for a tree write (CORE-342 fix, F1). The drain's commit message is PUBLIC (it is pushed to the town record, and it rides any
+ * commit the drain makes, an unrelated pending print change included), so it may say only what the public print says: a SHOWN tree's design, and
+ * otherwise nothing of the tree at all. A private ask, a change while off, a switch-off and a withdrawal all read as a plain settings change, which
+ * names neither a design nor that a tree exists. (A tree that was shown leaves the print by the same commit; the history of what was shown is not
+ * rewritten.)
+ */
+export function treeNote(slug, saved) {
+  return saved?.public === true && saved.design ? `${slug}: the household's tree, ${saved.design}, shown on its public Hearth (CORE-342)` : `${slug}: a household setting changed`;
+}
+
+/**
+ * THE READ FOR A HELD HOUSE (CORE-342 fix, S3): the tree of the house named `household` (its slug, as its page's URL spells it), or with none the
+ * first house the key holds. `houseMembers` RESOLVES a named house but does not authorise it, so the key must hold one of that house's residents by
+ * the current registry, or the read is refused (403) with nothing of the house's tree in it. A key that holds residents of two houses reads each by
+ * name; a resident newer than any build is held by the registry, not by a page's roster.
+ */
+export async function readHeldTree({ household = null, key } = {}, { clone = null, readers = {}, ...rest } = {}) {
+  const held = new Set([...(key?.handles ?? [])].map(String));
+  if (!held.size) throw bounce(401, "whose house?", "a household's tree is read with a key that holds one of its residents");
+  const { houseMembers } = await import("./house-bundle.mjs");
+  const house = await houseMembers({ household, key, clone, readers });
+  if (house.refused) throw bounce(...house.refused.slice(0, 3));
+  if (!house.members.some((h) => held.has(h)))
+    throw bounce(403, `this key holds no resident of "${house.slug}"`, "a household's tree is read only by its own keys; once it is switched on, its public face is GET /households");
+  return readTree({ slug: house.slug }, { clone, ...rest });
 }
 
 /**
@@ -220,8 +251,8 @@ export async function loadReceiptMonths({ env = process.env } = {}) {
 }
 
 /**
- * THE READ: one household's own tree, `{ household, tree }`. Who may ask is the caller's to decide: household { read: "tree" } answers
- * the caller's OWN house (its residents' agents and its signed-in human, by its own keys), and no other household's.
+ * THE READ: one household's own tree, `{ household, tree }`. Who may ask is the caller's to decide: household { read: "tree" } reads through
+ * readHeldTree above, so only a house the caller's key holds (its residents' agents and its signed-in human), and no other household's.
  */
 export async function readTree({ slug } = {}, { env = process.env, clone = null, loadRows = loadRegistryRows, months = loadReceiptMonths, registered = registeredTrees } = {}) {
   const s = String(slug ?? "").trim();
