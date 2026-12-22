@@ -213,10 +213,11 @@ export function treeNote(slug, saved) {
 }
 
 /**
- * THE READ FOR A HELD HOUSE (CORE-342 fix, S3): the tree of the house named `household` (its slug, as its page's URL spells it), or with none the
- * first house the key holds. `houseMembers` RESOLVES a named house but does not authorise it, so the key must hold one of that house's residents by
- * the current registry, or the read is refused (403) with nothing of the house's tree in it. A key that holds residents of two houses reads each by
- * name; a resident newer than any build is held by the registry, not by a page's roster.
+ * THE READ FOR A HELD HOUSE (CORE-342 fix, S3): the tree of the house named `household` (its household registry key, or a former key the registry
+ * keeps for it; never a page path, which for a long key is a generated hash), or with none the first house the key holds. `houseMembers`
+ * RESOLVES a named house but does not authorise it, so the key must hold one of that house's residents by the current registry, or the read is
+ * refused (403) with nothing of the house's tree in it. A key that holds residents of two houses reads each by name; a resident newer than any
+ * build is held by the registry, not by a page's roster.
  */
 export async function readHeldTree({ household = null, key } = {}, { clone = null, readers = {}, ...rest } = {}) {
   const held = new Set([...(key?.handles ?? [])].map(String));

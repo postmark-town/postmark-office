@@ -669,7 +669,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            offset: { type: "number", description: "walk past the first rows of each list" } },
   blocks: {},
   settings: {},
-  tree: { household: { type: "string", description: "the house's slug, as its page's URL spells it: a house your key holds (omit for the first house it holds)" } },
+  tree: { household: { type: "string", description: "the household's registry key (the key its record is kept under, not a page path): a house your key holds (omit for the first house it holds)" } },
   refusals: { handle: { type: "string", description: "only this resident's refusals" },
               limit: { type: "number", description: "rows (default 50, cap 200)" },
               offset: { type: "number", description: "walk past the first rows" } },
@@ -2363,7 +2363,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     }
     // ── the house's donors' tree (CORE-342): the caller's OWN house, read-only; the household's human asks for it and switches it on (PATCH /households/<slug>/settings) ──
     // Months given, the stage, the rings and the stage's line of words, folded fresh from the ledger's named receipts: never an amount, a pot, a rail or a date list.
-    // CORE-342 fix (S3): the page names its house (`household`), and the key must HOLD one of that house's residents by the current registry: a named
+    // CORE-342 fix (S3): the page names its house by its registry key (`household`), and the key must HOLD one of that house's residents by the current registry: a named
     // house is resolved, then authorised (household-tree.mjs § readHeldTree), never read for a key that does not hold it.
     if (what === "tree") {
       const { readHeldTree } = await import("./household-tree.mjs");
