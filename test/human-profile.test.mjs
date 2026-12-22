@@ -71,7 +71,7 @@ const seed = () => rowsFromRegistry(structuredClone(REGISTRY), structuredClone(P
 const FULL = { town_name: "DARKO", short_line: "builds lanterns", pronouns: "he/him" };
 
 test("§ 1 human_profile is the tail column; nothing set renders no key, a set profile renders in template order and folds back", () => {
-  assert.equal(HOUSEHOLD_KEYS.at(-1), "human_profile");
+  assert.equal(HOUSEHOLD_KEYS.at(-4), "human_profile", "the tail column when it landed; 107's donors' tree (CORE-342) came after it");
   assert.deepEqual(HUMAN_PROFILE_KEYS, ["town_name", "short_line", "pronouns"]);
   const rows = seed();
   assert.ok(!renderRegistry(rows).households.includes("human_profile"), "no house has one: the file carries no key, so the first crossing rewrites nothing");

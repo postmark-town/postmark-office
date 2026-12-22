@@ -177,6 +177,8 @@ export const LANDED = {
   "105_berth_invite_receipt.sql": { probe: col("oauth_berths", "invite_receipt") },
   // 106 (POS-1451, carrying #1311): the event_rsvps view answers standing RSVPs only, so a withdrawn one is no guest to the earpiece (the file's only statement).
   "106_event_rsvps_standing.sql": { probe: `${rel("event_rsvps")} AND pg_get_viewdef(to_regclass('public.event_rsvps')) LIKE '%state = ''standing''%'` },
+  // 107 (CORE-342): the donors' tree a household asked for, three fields on its row (tree_asked_at is the file's last column).
+  "107_household_tree.sql": { probe: `${col("households", "tree_design")} AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'households_tree_design_id') AND ${col("households", "tree_public")} AND ${col("households", "tree_asked_at")}` },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */

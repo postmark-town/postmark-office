@@ -93,12 +93,13 @@ import { STATE_KEYS as LIKENESS_STATE_KEYS } from "./household-likeness-state.mj
 // reaches the PRIVATE render, and the public printout and GET /households
 // carry it only once src/registry-public.mjs names it (POS-726).
 //
-// THE TAIL OF THIS TEMPLATE IS EIGHT COLUMNS, and they are appended in the order
+// THE TAIL OF THIS TEMPLATE IS ELEVEN COLUMNS, and they are appended in the order
 // their migrations landed so that no standing key ever moves: `formerly`
 // (POS-158, migration 020) after `declared_by`, then `provisional` (POS-159,
 // migration 021) after that, then `home_images`, `likeness`, `invited_by`,
 // `likeness_state`, `hearth` and `human_profile` (each described beside
-// NESTED_KEYS below, `hearth` in migration 093). The first two usually render
+// NESTED_KEYS below, `hearth` in migration 093), then the donors' tree's three
+// (migration 107, described just below). The first two usually render
 // nothing: 0/118 live rows carried either — measured on the town's own files,
 // twice, a day apart, when they landed.
 //
@@ -110,15 +111,24 @@ import { STATE_KEYS as LIKENESS_STATE_KEYS } from "./household-likeness-state.mj
 // `provisional` ("this house's key was chosen"). Both render as no key at all,
 // exactly as a NULL `name` does — see the two narrow predicates below.
 // `human_profile` (POS-721, migration 101) is the eighth tail column, appended
-// last so no standing key moves (described beside NESTED_KEYS below).
+// last so no standing key moves (described beside NESTED_KEYS below). The donors'
+// tree's three (CORE-342, migration 107) follow it, in that order: `tree_design`
+// (a design's id, NULL until asked), `tree_public` (false until switched on, and
+// a false renders as no key, as `provisional`'s does) and `tree_asked_at`. All
+// three are PRIVATE (src/registry-public.mjs names none of them) and NULL/false on
+// every house until it asks, so the private render moves on no house either.
 export const HOUSEHOLD_KEYS = Object.freeze([
   "name", "human", "accounts", "residents", "since", "member_of", "declared_by", "formerly",
   "provisional", "home_images", "likeness", "invited_by", "likeness_state", "hearth", "human_profile",
+  "tree_design", "tree_public", "tree_asked_at",
 ]);
 // `likeness_official` (POS-726 slice B) is the one key a PRINTED file may carry that is no column of its own: the public official-use
 // projection of `likeness_state.official` (src/registry-public.mjs § publicHouse prints it, and only while the answer is yes). It is folded
 // back into `likeness_state` when a file is read, so the drain's law — renderPublicRegistry(rowsFromRegistry(the files)) === the files — holds.
-const FILE_ONLY_KEYS = Object.freeze(["likeness_official"]);
+// `tree` (CORE-342) is the second: the public projection of the donors' tree, the design's id, printed only while `tree_public` is true
+// (registry-public.mjs § publicHouse). Read back, it is `tree_design` with `tree_public` true, and nothing else (the asking time is private).
+// A PRIVATE render never carries it (it is no column), so a private file folds back with its switch exactly as it was.
+const FILE_ONLY_KEYS = Object.freeze(["likeness_official", "tree"]);
 export const PIN_KEYS = Object.freeze([
   "login", "id", "pinned", "renamed", "note", "retired", "renamed_to",
 ]);
@@ -225,7 +235,9 @@ const EMPTY_LIST_KEYS = new Set(["formerly"]);
 // you squint at them through JavaScript's truthiness, and a `rendersAsAbsent`
 // that dropped every falsy value would also silence `"since": ""` and a pin id
 // of 0. Named narrowly, it can only ever do this one thing.
-const FALSE_IS_ABSENT_KEYS = new Set(["provisional"]);
+// `tree_public` (migration 107, CORE-342) is the second `boolean NOT NULL DEFAULT false` column, false on every house until it switches
+// its tree on, and it takes the same rule for the same reason.
+const FALSE_IS_ABSENT_KEYS = new Set(["provisional", "tree_public"]);
 
 // THE FOURTH ABSENCE (migration 050, POS-219). `home_images` is `jsonb NOT NULL
 // DEFAULT '{}'`, and a house whose residents have uploaded no picture holds
@@ -330,6 +342,11 @@ export function rowsFromRegistry(householdsJson, pinsJson) {
       hearth: rec?.hearth ?? null,
       // And `human_profile` (101, POS-721): no key folds to NULL, "nothing set".
       human_profile: rec?.human_profile ?? null,
+      // And the donors' tree (107, CORE-342): no key folds to "not asked" (NULL, false, NULL). A PRINTED file carries only the public
+      // projection `tree` (the design's id, present only while switched on); read back, it is the design with its switch on.
+      tree_design: rec?.tree_design ?? (typeof rec?.tree === "string" ? rec.tree : null),
+      tree_public: rec?.tree_public === true || (rec?.tree_public === undefined && typeof rec?.tree === "string"),
+      tree_asked_at: rec?.tree_asked_at ?? null,
     });
   }
 

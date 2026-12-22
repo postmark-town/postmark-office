@@ -2564,7 +2564,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     // Each setting keeps its own ruled credential (Wright, 2026-11-13 15:40Z): the Hearth takes what its door below (now an alias of this one) always took, the
     // same human, the same binding and the same refusal of an agent's own key; the LIKENESS answer is never a bearer's (D2: "the human answers through a GitHub
     // sign-in, never through a key"), so a request here that submits it, from a household key or an access token, is refused whole and pointed at the signed-in
-    // form. household-settings.mjs § changeSettings is the whole law.
+    // form. household-settings.mjs § changeSettings is the whole law. CORE-342: the donors' tree, { "tree": { "design"?, "public"? } | null }, is the third
+    // setting, and its credential is exactly the Hearth's (whoever can already save the household's Hearth, with no new rule).
     const settingsDoor = req.method === "PATCH" ? /^\/households\/([a-z0-9-]+)\/settings$/.exec(path) : null;
     if (settingsDoor) {
       if (agentHeld(key))
@@ -2575,7 +2576,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return j(res, 200, await changeSettings({ slug: settingsDoor[1], changes: JSON.parse(raw || "{}"), ghId: key.ghId, ghLogin: key.ghLogin }, { clone: TOWN_CLONE }).then(({ parts, ...done }) => done));
         } catch (e) {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
-          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null}');
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"likeness": "yes" | "no", "hearth": "<registered entry id>" | null, "tree": {"design": "<registered design id>", "public": true | false} | null}');
           return bounceFault(res, "the office tripped", e);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));

@@ -565,6 +565,8 @@ export const HOUSEHOLD_READS = Object.freeze({
   blocks: "your house's mail blocks, private to it",
   // WLD-28: read-only; the household's human changes them (the Hearth at PATCH /households/<slug>/settings, the likeness answer only at its signed-in form)
   settings: "likeness and Hearth, read-only",
+  // CORE-342: private to your house; the donors' tree it asked for, folded from the ledger's named receipts by months, never by amount
+  tree: "your house's tree: months given, stage, rings, words",
   // POS-1003: private to your house; the acts a door refused, 90 days
   refusals: "acts refused to your house, 90 days",
 });
@@ -667,6 +669,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            offset: { type: "number", description: "walk past the first rows of each list" } },
   blocks: {},
   settings: {},
+  tree: { household: { type: "string", description: "the household's registry key (the key its record is kept under, not a page path): a house your key holds (omit for the first house it holds)" } },
   refusals: { handle: { type: "string", description: "only this resident's refusals" },
               limit: { type: "number", description: "rows (default 50, cap 200)" },
               offset: { type: "number", description: "walk past the first rows" } },
@@ -2356,6 +2359,15 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       if (mine.refused) return bounce(...mine.refused);
       const { readSettings } = await import("./household-settings.mjs");
       try { return await readSettings({ slug: mine.slug }); }
+      catch (e) { if (e?.code && e?.defect) return bounce(e.code, e.defect, e.hint); throw e; }
+    }
+    // ── the house's donors' tree (CORE-342): the caller's OWN house, read-only; the household's human asks for it and switches it on (PATCH /households/<slug>/settings) ──
+    // Months given, the stage, the rings and the stage's line of words, folded fresh from the ledger's named receipts: never an amount, a pot, a rail or a date list.
+    // CORE-342 fix (S3): the page names its house by its registry key (`household`), and the key must HOLD one of that house's residents by the current registry: a named
+    // house is resolved, then authorised (household-tree.mjs § readHeldTree), never read for a key that does not hold it.
+    if (what === "tree") {
+      const { readHeldTree } = await import("./household-tree.mjs");
+      try { return await readHeldTree({ household: f.household ?? null, key }, { clone, ...(ctx.readers ? { readers: ctx.readers } : {}) }); }
       catch (e) { if (e?.code && e?.defect) return bounce(e.code, e.defect, e.hint); throw e; }
     }
     // ── the house's mail blocks (POS-666): its own, and nobody else's ──────

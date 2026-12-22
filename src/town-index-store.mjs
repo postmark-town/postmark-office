@@ -258,6 +258,15 @@ export async function potStakes(q, handles = []) {
   return out;
 }
 
+/**
+ * CORE-342, the donors' tree: who gave in which calendar month. Each pot receipt's payer (the ledger's corrected `from:`, as foldFunding
+ * leaves it) and its date's YYYY-MM, distinct, so a month given twice is one row. NEVER the amount, the pot, the rail or the reference:
+ * the tree is counted by months and never by amount, so the read that feeds it cannot carry one (src/household-tree.mjs folds these).
+ */
+export async function receiptMonths(q) {
+  return (await q.query(`SELECT DISTINCT payer, substr(date, 1, 7) AS month FROM town_pot_receipts ORDER BY payer COLLATE "C", month COLLATE "C"`)).rows;
+}
+
 /** The pot board (queries.mjs § potBoardOf) over potBoardRows. */
 export async function potBoard(q, extraInvalid = []) {
   return potBoardOf(await potBoardRows(q), extraInvalid);
@@ -418,6 +427,8 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     lettersAround: via((c, handles, sinceDay, opts) => lettersAround(c, handles, sinceDay, opts)),
     // the Hearth's public reads (POS-1027): a pair's letters, bodies by id, the town's newest deliveries, a resident's day, an actor's acts, the roster
     letterBounceState: via((c, id) => letterBounceState(c, id)),
+    // the donors' tree's months (CORE-342): payer and month only, never an amount (household-tree.mjs folds them to households)
+    receiptMonths: via((c) => receiptMonths(c)),
     lettersBetween: via((c, a, b) => lettersBetween(c, a, b)),
     letterBodies: via((c, ids) => letterBodies(c, ids)),
     lettersDeliveredFeed: via((c, opts) => lettersDeliveredFeed(c, opts)),

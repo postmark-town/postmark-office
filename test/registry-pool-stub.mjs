@@ -161,6 +161,10 @@ export function makePool(seed) {
         row.likeness_state = params.length > 14 ? (params[14] == null ? null : JSON.parse(params[14])) : (at >= 0 ? state.households[at].likeness_state ?? null : null);
         // `hearth` (093) rides only the seed's insert too, as its sixteenth column (after 092's, as SEED_COLUMNS orders them).
         row.hearth = params.length > 15 ? (params[15] ?? null) : (at >= 0 ? state.households[at].hearth ?? null : null);
+        // the donors' tree's three (107, CORE-342) ride only the seed's insert too, after 101's human_profile (the seventeenth).
+        row.tree_design = params.length > 17 ? (params[17] ?? null) : (at >= 0 ? state.households[at].tree_design ?? null : null);
+        row.tree_public = params.length > 18 ? params[18] === true : (at >= 0 ? state.households[at].tree_public === true : false);
+        row.tree_asked_at = params.length > 19 ? (params[19] ?? null) : (at >= 0 ? state.households[at].tree_asked_at ?? null : null);
         if (at >= 0) state.households[at] = row; else state.households.push(row);
         return { rows: [] };
       }
@@ -224,6 +228,18 @@ export function makePool(seed) {
         if (!row) return { rows: [] };
         row.hearth = hearth ?? null;
         return { rows: [{ slug: row.slug }] };
+      }
+      // THE HOUSEHOLD'S TREE (CORE-342, 107): design, switch and first asking, on the row whose slug is named AND whose accounts hold the
+      // signed-in id — or on none. A null design withdraws: off, and the asking time cleared. The asking time is kept once set.
+      if (/^\s*UPDATE households\s+SET tree_design = /.test(text)) {
+        state.writes.households++;
+        const [slug, design, shown, ghId] = params;
+        const row = state.households.find((r) => r.slug === slug && (r.accounts ?? []).some((a) => Number(a.id) === Number(ghId)));
+        if (!row) return { rows: [] };
+        row.tree_design = design ?? null;
+        row.tree_public = design == null ? false : shown === true;
+        row.tree_asked_at = design == null ? null : row.tree_asked_at ?? state.now?.() ?? "2026-12-22T12:00:00+00:00";
+        return { rows: [{ slug: row.slug, tree_design: row.tree_design, tree_public: row.tree_public, tree_asked_at: row.tree_asked_at }] };
       }
       // THE INVITATION CREDIT (POS-576, 085): written on the named row only while
       // it holds none — or on no row at all.
