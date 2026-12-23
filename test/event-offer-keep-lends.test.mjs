@@ -13,7 +13,7 @@
 //      answers ✦0 applied (the own-parcel case the stake door itself keeps) — and each time the offer is back on the list as a draft,
 //      with the keep's edits and its `event`, told the offer's rule; no stamp moved.
 //   3. THE CONTROL: the same late refusal on a spark that is not the offer's leaves it put forward, as the ordinary road always has.
-//   4. TAKEN BACK, NOT FILED AGAIN (the record refuses the new act): the answer says off the docket and off the list, never "waiting"
+//   4. TAKEN BACK, NOT FILED AGAIN (the record refuses the mark's new claim): the answer says off the docket and off the list, never "waiting"
 //      or "withdraw it", and hands back the whole edited declaration as an unstaked world_leave_mark call, which, sent, files it again.
 // Test 2's answers are held to the truth too: the keep's public amend act named (taken_back), no promotion field left over, and the
 // stake door's money answer kept without its docket sentence.
@@ -188,12 +188,21 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
   await setup();
   const slug = "late-lost";
   assert.equal((await leave(spark(slug, here(), CHOSEN))).put_forward, false, "the offer's draft, made");
-  // the stake lends nothing, and the record will not take a new act until the test puts it back: the retraction (claims only)
-  // succeeds, the filing again (an act and its claim, one transaction) does not
-  const away = async () => { await owner.query("ALTER TABLE acts RENAME TO acts_pos1808_away"); return { error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" }; };
+  // the stake lends nothing, and the record will not take a NEW claim for this mark until the test lets it: the retraction (an
+  // UPDATE of the pending row) succeeds, the filing again (a draft's claim is an INSERT, its act private inside it) does not.
+  // (Renaming `acts` could not do this: a draft writes no act row, so the filing went through — suite 51456663949.)
+  const id = `${HOST}/${slug}`;
+  const away = async () => {
+    await owner.query("CREATE OR REPLACE FUNCTION pos1808_refuse_refile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'pos1808 test: the record refuses this claim'; END $$");
+    await owner.query(`CREATE TRIGGER pos1808_refuse_refile BEFORE INSERT ON claims FOR EACH ROW WHEN (NEW.slug = '${id}') EXECUTE FUNCTION pos1808_refuse_refile()`);
+    return { error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" };
+  };
   let out;
   try { out = await leave(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, lost" }), { stake: away }); }
-  finally { await owner.query("ALTER TABLE IF EXISTS acts_pos1808_away RENAME TO acts"); }
+  finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1808_refuse_refile ON claims");
+    await owner.query("DROP FUNCTION IF EXISTS pos1808_refuse_refile()");
+  }
   assert.equal(out.put_forward, false, `off the docket: ${JSON.stringify(out)}`);
   assert.equal(out.kept_waiting, undefined, "never said to be waiting");
   assert.match(out.offer_not_restored ?? "", /taken back off the docket, but it could not be filed again as your draft/);
