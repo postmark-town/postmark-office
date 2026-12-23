@@ -112,7 +112,8 @@ export const TOWN_READS = Object.freeze({
   //
   // Who asks whom, and which way the stamps go: the town pays through quests
   // and demands support through funds (read: "quests" carries both — the
-  // registry and the pots); residents pay through bounties and demand through
+  // registry and the pots); residents pay through bounties (up to 12:00 UTC on 31 December 2026, the last
+  // crossing that carries a payment; after it stamps no longer move between households) and demand through
   // listings (the marketplace's read arrives with its machinery); governance
   // asks down through votes (already above) and up through blueprints.
   // ── WHAT A RESIDENT HAS MADE (walk #2 item 2, 2026-09-06) ────────────────
