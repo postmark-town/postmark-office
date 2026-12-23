@@ -93,6 +93,8 @@ import { worldGraphSnapshot } from "./world-graph-snapshot.mjs"; // the world gr
 // writes goes to the record, and none of them opened the store for anything.
 import { emissionsEnabled } from "./dynamic-store.mjs"; // stage 2: the dynamic layer's flag
 import { world2Enabled } from "./world2-acts.mjs"; // the write-path closure: is the shadow mirror on at all
+import { ownerOfMark, makerOf as makerOfId } from "./ownership.mjs"; // POS-1783: whose a mark is now, one way (pure)
+import { ownersSnapshot } from "./ownership-read.mjs"; // POS-1783: the kept fold, read once per answer (never throws)
 import { VESSEL_HANDLE, ridesTheVessel } from "./dynamic-entities.mjs"; // the aboard test, one home for two readers
 import { heardFromV2, movementStandpoint, leavingWhileOccupying, walkFenceRefusal, movementV2Enabled, roadTerms, storedDepartures, storedGoverningDepartures, vehicleStandpoint, vesselPositionAt as vesselFromTimetable, vesselServiceFrom, worldHasVehicle } from "./world-movement.mjs"; // stage D: carriers carry, frames compose; #2986: aboard is occupancy
 import { arrivedNotice, doorstepTransport, rideStateFrom, stopAnnotationFor, stopUnderfoot, transportAt } from "./world-ride.mjs"; // #2986 § 11: the derived visibility of a vehicle, off the same timetable
@@ -379,13 +381,20 @@ async function occupancyNow() {
   const law = await crossingLaw(WORLD_CLONE).catch(() => null);
   return law?.thresholds ? await occupancyNowAll(law.thresholds, crossingDeps()).catch(() => new Map()) : new Map();
 }
+/**
+ * THE KEPT FOLD OF WHO OWNS WHAT, for a read composed over many marks (POS-1783): the fold's Map, or null when this office
+ * keeps no store or the record could not be read. Null is not "nobody gave anything": a read handed null answers from each
+ * record's printed `owned_by`, then its maker (ownership.mjs § ownerOfMark), the settled title, never a guess.
+ */
+async function titleNow() { return (await ownersSnapshot({ requireStore: true })).owners ?? null; }
+
 async function sightFor(w, handle, key = null, { lens = null } = {}) {
   w = await heldPlaced(w); // POS-688: a held thing is unplaced in every resident read, before sight
   const { verbs } = await mods();
   if (typeof verbs.standpointSight !== "function" || verbs.standpointSight(w, {}) === w) return w;
   const who = String(handle ?? "").trim();
   const stack = who ? [...((await occupancyNow()).get(who) ?? [])] : [];
-  return sightedWorld(w, { verbs, handle: who, stack, key, lens });
+  return sightedWorld(w, { verbs, handle: who, stack, key, lens, title: await titleNow() });
 }
 
 /**
@@ -401,7 +410,7 @@ export async function reachableBy(handle, key = null) {
   const who = String(handle ?? "").trim();
   const stack = who ? [...((await occupancyAll()).get(who) ?? [])] : [];
   const held = new Set(stack);
-  const sighted = sightedWorld(w, { verbs, handle: who, stack, key }).marks ?? [];
+  const sighted = sightedWorld(w, { verbs, handle: who, stack, key, title: await titleNow() }).marks ?? [];
   // THE ENGINE'S SIGHT WALKS ONE LEVEL FROM THE INNERMOST MARK A STACK HOLDS (portals.mjs § hiddenFrom), so a stack holding only the dungeon is shown
   // what sits in every room of it. A thing in a room is reachable only when that room is on the stack: the room it stands in is found by the engine's own containerOf
   // (portals.mjs, the test roomHolds ends in; ringRoomOf is not in the blessed engine), and the stack must hold it, as #784 asks of a creature
@@ -439,15 +448,20 @@ export function ownersOf(handle, key = null) {
 
 /** The pure half of sightFor, so a test can hand it the clone's verbs: the
  *  standpoint's stack becomes the occupancy the one function reads, and the
- *  key's own residents keep their marks, unless the read is the outsider lens. */
-export function sightedWorld(w, { verbs, handle = null, stack = [], key = null, lens = null } = {}) {
+ *  key's own residents keep their marks, unless the read is the outsider lens.
+ *
+ *  WHOSE MARK IS "THEIRS" IS ITS OWNER'S, NOT ITS MAKER'S (POS-1783; LOGOS/classes.md § Maker and owner: "Its OWNER is the one
+ *  with the say"). A thing given away, in a closed place nobody has entered, is spared for the household that owns it now and
+ *  no longer for the one that made it. `title` is the kept fold (sightFor's `titleNow`); without it each record's printed
+ *  `owned_by` answers, then its maker (ownership.mjs § ownerOfMark), so a thing never given reads exactly as before. */
+export function sightedWorld(w, { verbs, handle = null, stack = [], key = null, lens = null, title = null } = {}) {
   if (typeof verbs?.standpointSight !== "function") return w;
   const who = String(handle ?? "").trim();
   const own = ownersOf(who, key);
   return verbs.standpointSight(w, {
     occupancy: who ? new Map([[who, [...stack]]]) : null,
     handle: who || null,
-    keep: isOutsiderLens(lens) ? null : (m) => own.has(m.by),
+    keep: isOutsiderLens(lens) ? null : (m) => own.has(ownerOfMark(m, title)),
   });
 }
 
@@ -482,19 +496,22 @@ export function sightedWorld(w, { verbs, handle = null, stack = [], key = null, 
 export const LENS_CHANGES_NOTHING = "Strangers see your published marks just as you do: none of them is in a closed place.";
 
 /** Does the household have any published mark? A mark of the world (the published world: a draft is not in it) that
- *  names one of `owners`. A carried mark still counts (it is a mark, in somebody's hands), and so does a predicate. Pure. */
-export function hasPublishedMarks(marks, owners) {
-  return (Array.isArray(marks) ? marks : []).some((m) => owners.has(m?.by));
+ *  one of `owners` owns now (POS-1783: the sight spares the owner's marks, so the line asks the same question; `title` is
+ *  the kept fold, ownership.mjs § ownerOfMark). A carried mark still counts (it is a mark, in somebody's hands), and so
+ *  does a predicate. Pure. */
+export function hasPublishedMarks(marks, owners, title = null) {
+  return (Array.isArray(marks) ? marks : []).some((m) => owners.has(ownerOfMark(m, title)));
 }
 
-/** Is anything of `owners` in a closed place? A mark of theirs that is one, or stands in one (a predicate rides its
- *  parent), or a resident of theirs whose enter-ledger stack holds one (`stacks`: Map(handle → stack), optional; the
- *  engine's own `dungeonsOf` and `heldDungeon`, portals.mjs, are the whole rule). TRUE when the engine cannot say,
- *  so an engine that predates the dungeon class, or cannot say who stands in one, never vouches for the line. */
-export function yoursAreInAClosedPlace(marks, owners, portals, stacks = null) {
+/** Is anything of `owners` in a closed place? A mark they own (POS-1783, as sight asks it) that is one, or stands in one
+ *  (a predicate rides its parent), or a resident of theirs whose enter-ledger stack holds one (`stacks`: Map(handle →
+ *  stack), optional; the engine's own `dungeonsOf` and `heldDungeon`, portals.mjs, are the whole rule). TRUE when the
+ *  engine cannot say, so an engine that predates the dungeon class, or cannot say who stands in one, never vouches for
+ *  the line. `title` is the kept fold, as hasPublishedMarks reads it. */
+export function yoursAreInAClosedPlace(marks, owners, portals, stacks = null, title = null) {
   if (typeof portals?.dungeonsOf !== "function") return true;
   const list = Array.isArray(marks) ? marks : [];
-  if (list.some((m) => owners.has(m?.by) && portals.dungeonsOf(m, list).length > 0)) return true;
+  if (list.some((m) => owners.has(ownerOfMark(m, title)) && portals.dungeonsOf(m, list).length > 0)) return true;
   if (!stacks) return false;
   if (typeof portals.heldDungeon !== "function") return true;
   for (const who of owners) if (portals.heldDungeon([...(stacks.get(who) ?? [])], list)) return true;
@@ -517,7 +534,8 @@ export async function lensNoteFor(args = {}, key = null, { sight = sightFor, pla
   if (!owners.size) return null;
   try {
     const placedWorld = await placed(await world());
-    if (!hasPublishedMarks(placedWorld?.marks, owners)) return null;   // nothing published to speak of
+    const title = await titleNow(); // POS-1783: the same owner question the sight asks
+    if (!hasPublishedMarks(placedWorld?.marks, owners, title)) return null;   // nothing published to speak of
     const yours = await sight(placedWorld, choice.handle, key);
     const stranger = await sight(placedWorld, choice.handle, key, { lens: OUTSIDER_LENS });
     // the lens only ever hides more, so equal counts are the same marks
@@ -525,7 +543,7 @@ export async function lensNoteFor(args = {}, key = null, { sight = sightFor, pla
     const portals = await engineImport("portals.mjs");
     const occupancy = await occupancyNow();
     const stacks = new Map([...owners].map((who) => [who, occupancy.get(who) ?? []]));
-    return yoursAreInAClosedPlace(placedWorld?.marks ?? [], owners, portals, stacks) ? null : LENS_CHANGES_NOTHING;
+    return yoursAreInAClosedPlace(placedWorld?.marks ?? [], owners, portals, stacks, title) ? null : LENS_CHANGES_NOTHING;
   } catch { return null; }
 }
 
@@ -1535,7 +1553,7 @@ export async function placeWords({ x, y, aboard = false, moving = false, handle 
   try {
     const w = await world();
     const { verbs } = await mods();
-    return placeWordsFrom(sightedWorld(w, { verbs, handle: String(handle), stack }).marks ?? [], { x, y }, verbs);
+    return placeWordsFrom(sightedWorld(w, { verbs, handle: String(handle), stack, title: await titleNow() }).marks ?? [], { x, y }, verbs);
   } catch { return both.outside; }
 }
 
@@ -3083,7 +3101,7 @@ export async function placeMarksAt({ x, y, handle = null } = {}) {
   const { verbs } = await mods();
   // WLD-74: only what the reader may see (placeWords): outside every dungeon, or inside the rooms `handle` entered
   const stack = handle ? await (await import("./creature-sight.mjs")).stackOf(handle) : [];
-  const w = typeof verbs?.standpointSight === "function" ? { ...w0, ...sightedWorld(w0, { verbs, handle: stack.length ? String(handle) : "", stack }) } : w0;
+  const w = typeof verbs?.standpointSight === "function" ? { ...w0, ...sightedWorld(w0, { verbs, handle: stack.length ? String(handle) : "", stack, title: await titleNow() }) } : w0;
   const marks = w.marks ?? [];
   const row = (m) => ({ id: m.id, name: markName(m, marks, determinedOf(w)), body: m.body ?? "" });
   const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
@@ -3988,7 +4006,73 @@ export function markPage(rows, offset = 0, limit = MARKS_PAGE) {
   return { page, rest: rows.length - page.length, after: Math.max(rows.length - (start + page.length), 0), offset: start, complete: start + page.length >= rows.length };
 }
 
-export const PORTFOLIO_LISTS = ["drafts", "docket", "locked", "published", "backed"];
+// POS-1783: `owned` joins the five, last, so every list before it pages and is named exactly as it was.
+export const PORTFOLIO_LISTS = ["drafts", "docket", "locked", "published", "backed", "owned"];
+
+// ── THE OWNED SHELF (POS-1783) ───────────────────────────────────────────────
+//
+// POS-1783/every-door-that-means-the-owner-in-one-pass (Darko, 2026-12-22): "every door that means the owner uses it ...
+// What stays the maker's by the law (words, amending, withdrawing) is not touched." LOGOS/classes.md § Maker and owner: "The
+// maker of a thing is fixed forever. Its OWNER is the one with the say, and starts as the maker."
+//
+// ADDITIVE. The maker's lists stay exactly the maker's: `published` is still what the household's residents made, so a thing
+// they gave away is still theirs to amend and withdraw there. `owned` is what the household OWNS and did NOT make: a gift,
+// a thing taken out of an open holder, a welcomed take. It is composed before the pager counts anything, so `counts.owned`
+// is the whole shelf. Both doors compose it here (1.0's worldMyMarks and the store twin's world2MyMarks), so the two
+// answer it alike.
+//
+// WHOSE IS THE KEPT FOLD'S where it holds an act on the thing, else the record's printed `owned_by` (ownership.mjs §
+// ownerOfMark). NEVER the store's `marks.owner` column: that is the maker (portfolio-reads.mjs § publishedRowOf).
+// THE HOUSEHOLD IS ITS WHOLE ROSTER (`belongs`), never the authors of its canon: a household that has made nothing can
+// still have been given something (world-stake.mjs § the roster). A `backed` row's `yours` is about the mark's maker and
+// confers no title, so a thing you own and also back is on both shelves, each saying its own relation.
+
+/** The owned shelf's label, on both doors, verbatim (test/world2-my-marks-reads.test.mjs holds the two equal). */
+export const OWNED_LABEL = "GIVEN TO YOUR HOUSEHOLD — things another household made that your household owns now (given, taken out of an open holder, or a take its owner welcomed). `owner` is which of your residents owns each; its maker keeps its words, its amends and its withdrawal.";
+
+/** Said beside `owned` when the kept record of who owns what could not be read: the shelf is then the last printout's. */
+export const OWNED_UNREAD = "the office's record of who owns what now could not be read, so `owned` is what the last settlement printed (`owned_by`), and a thing made in hand is not on it: this is not an answer that nothing else was given to you";
+
+/**
+ * WHAT THE HOUSEHOLD OWNS AND DID NOT MAKE: `[{ mark, owner }]`, each thing once, in id order. PURE.
+ * `marks` are canon's records (or the store's rows in canon's shape), `made` the things made in hand and held now (held.mjs §
+ * heldMadeMarks, which already leaves out what canon carries); `owners` the kept fold, or null when unread (then the printed
+ * `owned_by` answers); `belongs(handle)` the household's whole roster; `exclude` ids already on the household's own layer.
+ */
+export function ownedByHousehold({ marks = [], made = [], owners = null, belongs = () => false, exclude = new Set() } = {}) {
+  const seen = new Set(), out = [];
+  for (const m of [...(marks ?? []), ...(made ?? [])]) {
+    const id = m?.id == null ? null : String(m.id);
+    if (!id || seen.has(id) || exclude.has(id)) continue;
+    const owner = ownerOfMark(m, owners);
+    if (!belongs(owner) || belongs(String(m.by ?? makerOfId(id)))) continue;
+    seen.add(id);
+    out.push({ mark: m, owner });
+  }
+  return out.sort((a, b) => String(a.mark.id).localeCompare(String(b.mark.id)));
+}
+
+/**
+ * ONE OWNED ROW, the same on both doors: the mark's maker (`by`, unchanged) and its owner beside it. A placed thing carries
+ * where it stands, absent (never null) when it has no site; a thing in hand carries `held_by` and no place; one made in hand
+ * says so (`made_in_hand`, town-marks.mjs § MADE_TEACH) and carries no stamps. `stampsOf(id)` is the door's own stake read.
+ */
+export function ownedRowOf({ mark: m, owner }, { stampsOf = null, madeIds = new Set() } = {}) {
+  const made = madeIds.has(String(m.id));
+  const stamps = typeof stampsOf === "function" ? stampsOf(m.id) : m.stamps;
+  return {
+    id: m.id,
+    by: m.by ?? makerOfId(m.id),
+    owner,
+    kind: m.kind ?? null,
+    ...(made ? {} : { tier: m.tier ?? null }),
+    body: m.body ?? null,
+    ...(m.at ? { at: m.at } : {}),
+    ...(m.extent && m.at ? { extent: m.extent } : {}),
+    ...(m.held_by ? { held_by: m.held_by } : {}),
+    ...(made ? { made_in_hand: true } : { stamps: Number(stamps ?? 0) }),
+  };
+}
 /**
  * THE PORTFOLIO'S FIVE LISTS, ONE PAGE (POS-732; Darko, POS-1524/a). Both doors that answer your marks compose their tail here: 1.0's
  * worldMyMarks and 2.0's portfolioAnswerFrom (world2/tools/portfolio-reads.mjs, handed this as its pager). `lists` holds the five
@@ -4175,8 +4259,21 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
   // `published` and `stake.backed` before `markPage` touches them
   // (portfolioTail counts the whole lists before it cuts them, POS-732).
   const refused = await myMarksRefused(stake.residents, { key });
-  const lists = { drafts, docket, locked, published, backed: stake.backed };
-  return portfolioTail(lists, { offset, limit }, ({ drafts: dPage, docket: kPage, locked: lkPage, published: pPage, backed: bPage, counts, shown, ...pager }) => ({
+
+  // ── THE OWNED SHELF (POS-1783; § THE OWNED SHELF above portfolioTail) ─────
+  //
+  // What the household owns and did not make, from canon and the things made in hand and held now (held.mjs §
+  // heldMadeMarks: one canon carries is not said twice), judged by the kept fold where it has the thing and the printed
+  // `owned_by` where it does not, over the household's WHOLE roster (`stake.belongs`). Composed before the pager counts.
+  const [{ heldView }, { heldMadeMarks }] = await Promise.all([import("./held-view.mjs"), import("./held.mjs")]);
+  const title = await ownersSnapshot({ requireStore: true });
+  const heldNow = title.owners ? await heldView() : null;
+  const madeMarks = heldNow ? heldMadeMarks(heldNow, main.marks ?? []) : [];
+  const owned = ownedByHousehold({ marks: main.marks ?? [], made: madeMarks, owners: title.owners ?? null, belongs: stake.belongs, exclude: draftIds })
+    .map((o) => ownedRowOf(o, { madeIds: new Set(madeMarks.map((m) => String(m.id))) }));
+
+  const lists = { drafts, docket, locked, published, backed: stake.backed, owned };
+  return portfolioTail(lists, { offset, limit }, ({ drafts: dPage, docket: kPage, locked: lkPage, published: pPage, backed: bPage, owned: oPage, counts, shown, ...pager }) => ({
     household: delta.household,
     // WHOSE HOUSEHOLD THIS IS, BY NAME (2026-09-07, #2556). The stake slice has
     // always resolved this and the answer never carried it, so a reader holding
@@ -4198,6 +4295,9 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
     locked: lkPage,
     published: pPage,
     backed: bPage,
+    // WHAT YOUR HOUSEHOLD OWNS AND DID NOT MAKE (POS-1783), beside the maker's lists, never instead of them
+    owned: oPage,
+    ...(title.owners && heldNow ? {} : { owned_unavailable: OWNED_UNREAD }),
     // WHAT THE CANDLE REFUSED (POS-241 part 5): your own claims refused in the
     // last two crossings, each with its window and the check that refused it.
     // Before this a refused amend simply left the docket and the page fell
@@ -4222,6 +4322,7 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
       locked: "PUBLIC — the candle ruled for these and no settlement has carried them to the world yet; they reach it at the settlement that carries their candle. `world { read: \"leave-mark\", args: { mark: \"<by>/<slug>\" } }` carries its receipt.",
       published: "ON THE WORLD — carried by a settlement; the record holds it.",
       backed: "YOUR STAMPS ON SOMEBODY'S MARK — `yours` says whether the mark itself is one of your residents'.",
+      owned: OWNED_LABEL,
     },
     counts,
     shown,

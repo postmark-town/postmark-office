@@ -525,7 +525,9 @@ export async function worldPortfolioStakeSlice(key, marks = [], { also = [] } = 
     .filter((row) => onRoster(row.holder))
     .map((row) => backedRow(row, { mark: byId.get(row.mark), belongs: onRoster }))
     .sort((a, b) => a.id.localeCompare(b.id) || a.holder.localeCompare(b.holder));
-  return { household, residents, backed };
+  // `belongs` is the roster itself (POS-1783): every handle of the household, not only those with a published mark, so the
+  // portfolio's `owned` shelf finds a gift to a resident who has made nothing (`residents` is authors only)
+  return { household, residents, backed, belongs: onRoster };
 }
 
 /**

@@ -222,6 +222,37 @@ export const ownershipOf = (owners, thing) => {
   return st ? { owner: st.owner, outing: st.outing } : { owner: makerOf(thing), outing: null };
 };
 
+// ── WHOSE A THING IS NOW, ASKED ONE WAY (POS-1783) ───────────────────────────
+//
+// POS-1783/every-door-that-means-the-owner-in-one-pass (Darko, 2026-12-22): "One shared way to ask whose a thing is now,
+// every door that means the owner uses it". The acquisition (reading the kept fold, and saying when it could not) is
+// ownership-read.mjs's; the three answers below are PURE, so a door that already holds a snapshot asks here.
+
+/**
+ * ONE THING IN A SNAPSHOT: `{ thing, maker, owner, outing, recorded, given }`. `owner` and `outing` are `ownershipOf`'s
+ * (the maker and no outing when the record holds no act on the thing; `recorded` says which), `maker` the id's (fixed
+ * forever), and `given` whether the owner is not the maker. PURE.
+ */
+export function ownerIn(owners, thing) {
+  const id = String(thing);
+  const { owner, outing } = ownershipOf(owners, id);
+  const maker = makerOf(id);
+  return { thing: id, maker, owner, outing, recorded: owners?.get?.(id) != null, given: owner != null && String(owner) !== maker };
+}
+
+/** The owner a record PRINTS (D-O1: `owned_by` only when the owner is not the maker), else its maker. PURE. */
+export const printedOwnerOf = (m, id = m?.id) => ownedBy(m) ?? String(m?.by ?? makerOf(id));
+
+/**
+ * WHOSE A MARK IS, for a read composed over many marks (POS-1783: sight, the lens's line, the portfolio's `owned` shelf).
+ * The kept fold where it holds an act on the thing; where it holds none, or no fold could be read (`owners` null), the
+ * record's own printed owner (the settlement's `owned_by`), then its maker. PURE.
+ */
+export function ownerOfMark(m, owners = null) {
+  const st = m?.id != null ? owners?.get?.(String(m.id)) : null;
+  return st?.owner != null ? String(st.owner) : printedOwnerOf(m);
+}
+
 /** The transfers that left a welcome behind (§ THE TRANSFER'S WELCOME): `Map(thing → { from, to, word, act, drop, at, giverHouse, takerHouse })`. */
 export function transferSeeds(owners) {
   const out = new Map();

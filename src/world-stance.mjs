@@ -1536,10 +1536,11 @@ export function readNeverPerforms(fields) {
 export async function ownershipFor(thing, deps = {}) {
   try {
     if (deps.ownership) return await deps.ownership(String(thing));
-    const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    if (!rec?.owners) return { unreadable: "the holding record is not kept by this office" };
-    return ownershipOf(rec.owners, thing);
+    // the one lookup (POS-1783, ownership-read.mjs § ownerLookup); this door's contract is unchanged: `{ owner, outing }`, or
+    // `{ unreadable }` in its own words (a record not kept says so; a read that threw is told plainly, as before)
+    const r = await (await import("./ownership-read.mjs")).ownerLookup(thing);
+    if (r.unreadable != null) return { unreadable: r.cause ? plainReason(r.cause, "record", "a thing's owner") : r.unreadable };
+    return { owner: r.owner, outing: r.outing };
   } catch (e) {
     return { unreadable: plainReason(e, "record", "a thing's owner") };
   }
@@ -1558,13 +1559,16 @@ async function householdsForWords(deps = {}) {
  */
 export async function ownerHouseLookup(householdOf, deps = {}) {
   try {
-    if (!deps.record && !(await import("./world2-acts.mjs")).world2Enabled()) return null;
-    const rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow();
-    const owners = rec?.owners;
+    // the one acquisition (POS-1783, ownership-read.mjs § ownersSnapshot); this door's contract is unchanged: no store, no
+    // record, an unread one or an empty fold is null (the maker owns everything, as it always did)
+    const snap = await (await import("./ownership-read.mjs")).ownersSnapshot({ record: deps.record ?? null, requireStore: true });
+    const owners = snap.owners;
     if (!owners?.size) return null;
+    const { ownerIn } = await import("./ownership.mjs");
     return (m) => {
-      const owner = owners.get(m?.id)?.owner;
-      return owner == null || owner === m?.by ? null : houseOf(householdOf, String(owner));
+      if (m?.id == null) return null;
+      const o = ownerIn(owners, m.id);
+      return !o.recorded || o.owner == null || o.owner === m?.by ? null : houseOf(householdOf, String(o.owner));
     };
   } catch { return null; }
 }

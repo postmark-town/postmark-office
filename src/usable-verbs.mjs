@@ -24,7 +24,7 @@ import { sameHousehold } from "./world-hold.mjs";
 import { lineageOf, markClassOf } from "./world-grants.mjs";
 import { holderLawOf, roomIn, affordedActions, portableMark, isHolderMark, holdersCarriedOf, mayHold, RULED_HOLDERS } from "./kind-holding.mjs";
 import { liveHolders, wholeLoadOf } from "./holder-tree.mjs";
-import { ownershipOf } from "./ownership.mjs";
+import { ownerIn, printedOwnerOf } from "./ownership.mjs"; // POS-1783: the one way to ask whose a thing is, in a snapshot
 
 /** The verbs this calculus decides; every other act keeps its own grant. */
 export const HOLD_VERBS = Object.freeze(["take", "give", "drop", "consume", "refill"]);
@@ -138,8 +138,9 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     // a holder whose own capacity is refused, or unread, takes and gives nothing until it is set (the door refuses alike)
     if (!law.holder || law.capacity_refused || !Number.isInteger(law.capacity)) continue;
     // a holder that is not open is its OWNER's household's to use, as the door judges it (world-kinds § refuseIfClosed):
-    // the hold record's owner, or the printed one where no record was handed in
-    const owner = owners ? ownershipOf(owners, m.id).owner : m.owned_by ?? m.by ?? m.id.split("/")[0];
+    // the hold record's owner, or the printed one where no record was handed in (ownership.mjs § ownerIn, § printedOwnerOf:
+    // the same two answers the door's own reader gives, POS-1783)
+    const owner = owners ? ownerIn(owners, m.id).owner : printedOwnerOf(m, m.id);
     const mine = sameHousehold(String(owner), me, householdOf).same;
     const welcome = law.open !== false || mine;
     const wholeInside = inside.get(m.id) ?? [];
@@ -152,10 +153,13 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     }
     // give into it: something in your hands besides the holder itself
     if (welcome && toIt && room > 0 && (carryingKinds || carriedThings.some((t) => t !== m.id && movable(t)))) add("give", m.id);
-    // its class's own afforded actions (the Candy Bowl's refill): its maker, within reach, with room
+    // its class's own afforded actions (the Candy Bowl's refill): its maker, within reach, with room, and only where the
+    // holder lets them in (POS-1783): refill is a make into the holder, and the door refuses a closed one to any household
+    // but its owner's (world-kinds § makeInto → refuseIfClosed). WHO may refill stays the class's (`who: "maker"`): a
+    // closed bowl given away is not offered to its maker, and its owner is not offered a refill it has no right to
     if (isThing) for (const a of affordedActions(className, view))
       // refill is a make: at it or carrying it, never into another's hands (the lead's settlement)
-      if (a.action === "refill" && (a.who !== "maker" || String(m.by ?? "") === me) && atIt && room > 0) add("refill", m.id);
+      if (a.action === "refill" && welcome && (a.who !== "maker" || String(m.by ?? "") === me) && atIt && room > 0) add("refill", m.id);
   }
   if (carryingKinds || carriedThings.some(movable))
     for (const r of residents) {

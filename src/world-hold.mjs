@@ -1482,12 +1482,15 @@ export function setDownNote(setDown) {
   return `${lead}; the next settlement prints it here.`;
 }
 
-/** Who owns a thing now (POS-688): the kept record's fold, or its maker when the record cannot say. */
-async function ownerNow(thing) {
+/**
+ * Who owns a thing now (POS-688), for the drop's owner's-ground stake: the kept record's fold, or its maker when the record
+ * cannot say. That silent maker fallback is this door's own contract (POS-1783 keeps it): asked through the one lookup
+ * (ownership-read.mjs § ownerLookup), whose `opts` (`owners`, `record`) stand in for the kept record in a falsifier.
+ */
+export async function ownerNow(thing, opts = {}) {
   try {
-    const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    return rec?.owners ? ownershipOf(rec.owners, thing).owner : String(thing).split("/")[0];
+    const r = await (await import("./ownership-read.mjs")).ownerLookup(thing, opts);
+    return r.unreadable != null ? r.maker : r.owner;
   } catch { return String(thing).split("/")[0]; }
 }
 

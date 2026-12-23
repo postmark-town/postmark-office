@@ -99,7 +99,7 @@ import { stakesFromStore } from "../world2/tools/fold-input.mjs";
 // The CANDLE'S OWN escrow reader, not a second one — § THE DOCKET ROW says why.
 import { escrowPresenceAt } from "../world2/tools/escrow-presence.mjs";
 import { blessedRef, materializeAtRef } from "./world-branches.mjs";
-import { WORLD_CLONE, placeWordsFrom, portfolioTail, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
+import { WORLD_CLONE, placeWordsFrom, portfolioTail, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced, ownedByHousehold, ownedRowOf, OWNED_UNREAD } from "./world.mjs";
 import { hearable, roomOpen, ROOM_GRACE_MS } from "./hearing-window.mjs";
 import { storedRoomFor, storedClosedRooms, storedRoomOfActs, storedSaysOfRooms } from "./durable-rooms.mjs"; // POS-1203: a closed room is a fixed record, looked up and listed
 import { HEARING_WINDOW } from "./voices.mjs";
@@ -344,8 +344,24 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   // (`carriedGone`) says it left after it was ruled.
   const lockedBlock = await lockedReader([...handles], { key, facts, canonIds: new Set(carriedRows.map((m) => m.id)) });
 
+  // ── THE OWNED SHELF (POS-1783; world.mjs § THE OWNED SHELF) ──────────────────
+  //
+  // What this household owns and did not make, by 1.0's one decision (`ownedByHousehold`) and 1.0's row (`ownedRowOf`),
+  // read from THIS store: its own hold record folded by the one rule (held-view.mjs § heldViewFrom, `owners`), the rows the
+  // store prints as owned by one of the household's handles or that fold names (`PORTFOLIO_OWNED_SQL`, never `marks.owner`,
+  // which is the maker), and the things made in hand and held now. Carried rows only, as `published` is; the whole roster.
+  const [{ heldViewFrom }, { heldMadeMarks }] = await Promise.all([import("./held-view.mjs"), import("./held.mjs")]);
+  const heldNow = await heldViewFrom(p, { markRows, owners: true });
+  const title = heldNow?.owners instanceof Map ? heldNow.owners : null;
+  const foldOwned = title ? [...title].filter(([, st]) => st?.owner != null && belongs(String(st.owner))).map(([slug]) => slug) : [];
+  const { rows: ownedRows } = await p.query(portfolio.PORTFOLIO_OWNED_SQL, [[...handles], foldOwned]);
+  const ownedCanon = (ownedRows ?? []).filter((r) => !notYetCarried(r) && !heldFiling(facts, r.slug, r.locked_window)).map(portfolio.canonShapeOf);
+  const madeMarks = heldNow ? heldMadeMarks(heldNow, [...canonRows, ...ownedCanon]) : [];
+  const owned = ownedByHousehold({ marks: ownedCanon, made: madeMarks, owners: title, belongs, exclude: draftIds })
+    .map((o) => ownedRowOf(o, { stampsOf, madeIds: new Set(madeMarks.map((m) => String(m.id))) }));
+
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the five lists in step
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, owned, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the lists in step
   });
 
   return {
@@ -361,6 +377,8 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
     // An unread docket is not an empty shelf — 1.0's own disclosure, on the
     // failing path only (world.mjs § worldMyMarks `locked_unavailable`).
     ...(lockedBlock.unavailable || !windowKnown ? { locked_unavailable: [lockedBlock.unavailable, windowKnown ? null : CARRIAGE_UNKNOWN].filter(Boolean).join(" ") } : {}),
+    // 1.0's own disclosure (world.mjs § OWNED_UNREAD), on the failing path only: an unread hold record is not an empty shelf
+    ...(title ? {} : { owned_unavailable: OWNED_UNREAD }),
     // NAMED, NOT SILENT — and `backed` says which absence it is, because a
     // refusal and an empty ledger are different facts.
     ...(stakeRows == null ? { backed_unavailable:

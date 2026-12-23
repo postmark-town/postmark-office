@@ -530,3 +530,57 @@ test("UNKNOWN IS NOT ESTABLISHED: with no settled window to read, the marks stay
   assert.match(both.locked_unavailable, /docket store could not be read/);
   assert.match(both.locked_unavailable, /cannot be told/);
 });
+
+// ── THE OWNED SHELF (POS-1783) ─────────────────────────────────────────────────
+//
+// POS-1783/every-door-that-means-the-owner-in-one-pass (Darko, 2026-12-22): "every door that means the owner uses it ...
+// What stays the maker's by the law (words, amending, withdrawing) is not touched." LOGOS/classes.md: "The maker of a thing
+// is fixed forever. Its OWNER is the one with the say, and starts as the maker." The twin composes the shelf by 1.0's one
+// decision (world.mjs § ownedByHousehold) from rows the STORE prints as owned (`data.owned_by`), never `marks.owner` (the
+// maker), over the household's whole roster.
+
+const GIFT = "stranger/a-given-lamp";
+const giftRow = (owned_by = "pos104-wright") => ({ ...markRow({ slug: GIFT, owner: "stranger", kind: "thing", body: "a lamp stranger made", at: { x: 7, y: 7 } }), data: { tier: "market", owned_by } });
+
+test("POS-1783 · a gift the store prints as this household's is on its `owned` shelf, with its maker beside its owner, and on no maker's list of ours", async () => {
+  const body = await mine({ pool: { marks: [...PUBLISHED_ROWS, giftRow()] } });
+  const row = body.owned.find((m) => m.id === GIFT);
+  assert.ok(row, "the household owns the lamp stranger made: it is on `owned`");
+  assert.equal(row.by, "stranger", "LOGOS: the maker is fixed forever");
+  assert.equal(row.owner, "pos104-wright", "and the owner is told beside it");
+  assert.deepEqual(row.at, { x: 7, y: 7 });
+  assert.ok(!body.published.some((m) => m.id === GIFT), "`published` stays the household's own making");
+  assert.equal(body.counts.owned, 1, "counted before the pager cuts, with the rest");
+  assert.ok(!body.owned.some((m) => m.by === "pos104-wright"), "nothing this household made is on its owned shelf");
+  assert.ok(!("owned_unavailable" in body), "the store's hold record was read, so nothing is disclosed");
+});
+
+test("POS-1783 · `marks.owner` is the maker, never the title: a stranger's mark printed as nobody's gift is on no shelf of ours", async () => {
+  const body = await mine({ pool: { marks: [...PUBLISHED_ROWS, giftRow("someone-else")] } });
+  assert.deepEqual(body.owned, [], "printed as someone else's: not ours");
+  assert.equal(body.counts.owned, 0);
+});
+
+test("POS-1783 · the maker keeps its own list after the gift: a thing this household MADE and gave away is still on its `published`", async () => {
+  const GAVE = "pos104-wright/a-given-stool";
+  const gave = { ...markRow({ slug: GAVE, kind: "thing", body: "a stool this household made and gave", at: { x: 8, y: 8 } }), data: { tier: "market", owned_by: "stranger" } };
+  const body = await mine({ pool: { marks: [...PUBLISHED_ROWS, gave] } });
+  assert.ok(body.published.some((m) => m.id === GAVE), "its maker's list still holds it, where its maker amends and withdraws it");
+  assert.ok(!body.owned.some((m) => m.id === GAVE), "and it is not on the maker's owned shelf: the maker does not own it now");
+});
+
+test("POS-1783 · the twin's `owned` label is 1.0's, verbatim, and says amends and withdrawal stay the maker's", async () => {
+  const { OWNED_LABEL } = await import("../src/world.mjs");
+  assert.equal(PORTFOLIO_LABELS.owned, OWNED_LABEL);
+  assert.match(OWNED_LABEL, /its maker keeps its words, its amends and its withdrawal/);
+});
+
+test("POS-1783 · the composer counts `owned` with the rest and pages it in step", () => {
+  const owned = Array.from({ length: 25 }, (_, i) => ({ id: `x/g${String(i).padStart(2, "0")}`, by: "x", owner: "wright" }));
+  const body = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], published: [], backed: [], owned, pager: portfolioTail });
+  assert.equal(body.counts.owned, 25, "the count is the whole shelf");
+  assert.equal(body.shown.owned, body.owned.length);
+  assert.equal(body.withheld, 25 - body.shown.owned, "what the page holds back is counted");
+  const next = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], published: [], backed: [], owned, offset: body.next_offset, pager: portfolioTail });
+  assert.deepEqual([...body.owned, ...next.owned].map((m) => m.id), owned.map((m) => m.id), "the walk reaches every owned thing once");
+});
