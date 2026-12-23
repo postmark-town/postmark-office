@@ -157,6 +157,10 @@ CHANGED["MCP household {}"].push(
 // AND THE HOUSEHOLD'S REFUSALS READ (POS-1003): `refusals` joins the reads after settings; nothing else in the answer moves.
 CHANGED["MCP household {}"].push(
   [`"settings":"likeness and Hearth, read-only"`, `"settings":"likeness and Hearth, read-only","refusals":"acts refused to your house, 90 days"`]);
+// AND THE HOUSEHOLD'S DONORS' TREE READ (CORE-342): `tree` joins the reads after settings, before refusals (household-apex.mjs § HOUSEHOLD_READS order);
+// nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  [`"settings":"likeness and Hearth, read-only","refusals"`, `"settings":"likeness and Hearth, read-only","tree":"your house's tree: months given, stage, rings, words","refusals"`]);
 // AND PARCEL ROOM BOUGHT AHEAD (POS-762/e, Darko 2026-10-23): the act joins the index after unblock.
 CHANGED["MCP household {}"].push(
   [`{"act":"unblock","teaches":"Lift a block.","fields":{"household":{"required":true}}}]`,
