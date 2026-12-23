@@ -648,7 +648,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            doorstep: { type: "boolean", description: "true adds one `doorstep` field: the house's doorstep projection the Hearth's quests, votes, nearby, here and doorstep parts read (public town facts once; Needs-you, unread, quest progress and each held resident's own place, nearby and happenings only for the residents your credential holds). Without it the answer is unchanged" },
            full: { type: "boolean", description: "true answers the whole house as it was before POS-720: every resident's doorstep segments and the town-wide blocks, each declared member's public outbox and quest board, and each resident's holdings and own waiting-stance count" } },
   "needs-you": { household: { type: "string", description: "the house's slug — omit for the house your key holds" },
-                 part: { type: "string", description: "connector only: one part of a paged answer: set_downs_awaiting | takes_awaiting | unplaced_bounces | key_asks | likeness_question | stakes_at_risk | alerts | recountings_awaiting" },
+                 part: { type: "string", description: "connector only: one part of a paged answer: set_downs_awaiting | takes_awaiting | unplaced_bounces | key_asks | likeness_question | stakes_at_risk | alerts | recountings_awaiting | sparks_to_choose" },
                  cursor: { type: "string", description: "connector only, with part: walk it from where the last page ended" } },
   posts: { limit: { type: "number", description: "how many posts each list (put_up, taking_part) carries (default 20, at most 200)" },
            offset: { type: "number", description: "walk past the first posts of each list: the `next_offset` a cut list handed you" } },

@@ -641,7 +641,9 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
     const got = readers.sparksToChoose
       ? await readers.sparksToChoose(mine)
       : await (await import("./event-sparks.mjs")).sparksToChooseAtOffice(mine);
-    toChoose = { rows: got?.rows ?? [], ...(got?.not_shown ? { not_shown: got.not_shown } : {}) };
+    const rows = got?.rows ?? [];
+    // its own totals, true ones: every event with sparks to choose from, the ones past the list's line counted (never `count`'s)
+    toChoose = { total: rows.length + (Number(got?.not_shown) || 0), shown: rows.length, ...(got?.not_shown ? { not_shown: got.not_shown } : {}), rows };
   } catch { toChoose = { rows: [], unavailable: "the house's ended events could not be read, so whether sparks wait for you to choose from is unknown, not none" }; }
 
   const atRisk = (stakes.rows ?? []).filter((r) => r.at_risk === true).map((r) => ({
