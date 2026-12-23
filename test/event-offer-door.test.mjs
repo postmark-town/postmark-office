@@ -122,9 +122,10 @@ test("1 · ON THE HOST'S OWN PARCEL: an edit without stamps and a keep with an e
   assert.equal(broke.stake_bounce.hint, door.EVENT_OFFER_WAITS, "with the offer's rule, not 'on your own household's ground it goes forward'");
   assert.deepEqual([(await claimOf(`${HOST}/offer-a`))?.status], ["draft"]);
 
-  // A KEEP WITH A STAMP TO LEND goes forward: the preview reads no purse, so stamps: 1 is the stamp lent
+  // A KEEP THAT ASKS A STAMP is ruled forward (the preview reads no purse and moves nothing: it shows the verdict only). That the
+  // keep then stands only on a stamp ACTUALLY lent is test/event-offer-keep-lends.test.mjs's (a scratch town's real ledger)
   const lent = await leave(spark(HOST, "offer-a", here, CHOSEN, { amend: true, stamps: 1, preview: true }));
-  assert.equal(lent.put_forward, true, `a stamp lent keeps it: ${JSON.stringify(lent)}`);
+  assert.equal(lent.put_forward, true, `a keep asking a stamp is ruled forward: ${JSON.stringify(lent)}`);
 
   // THE CONTROLS, same ground, same edit: the ordinary road is unchanged for every draft that is not the offer's
   for (const [slug, eventId, why] of [["kept-all-a", KEPT_ALL, "a keep-all completion's draft"], ["plain-a", null, "a spark naming no event"]]) {
@@ -182,7 +183,8 @@ test("4 · the verdict (§ eventOfferVerdict): an offer's draft goes forward onl
     const v = putForwardVerdict(c);
     assert.deepEqual(eventOfferVerdict(v, { offerDraft: false, staking: c.staking, stamps: c.stamps }), v, "not the offer's: unchanged");
     const o = eventOfferVerdict(v, { offerDraft: true, staking: c.staking, stamps: c.stamps });
-    if (c.staking && c.stamps >= 1) { assert.deepEqual(o, v, "a stamp lent: the ordinary verdict"); lent++; }
+    // a stamp asked: the ordinary verdict, marked as the offer's keep so the door holds it to the stamp actually lent (FIX 6)
+    if (c.staking && c.stamps >= 1) { assert.deepEqual(o, { ...v, event_offer: true, event_offer_keep: true }, "a stamp lent: the ordinary verdict, marked"); lent++; }
     else { assert.deepEqual([o.put_forward, o.carried_by, o.event_offer, o.backed_by], [false, null, true, undefined], JSON.stringify(c)); held++; }
   }
   assert.ok(held > 0 && lent > 0, "both sides exercised");

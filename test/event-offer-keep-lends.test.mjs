@@ -1,0 +1,167 @@
+// event-offer-keep-lends.test.mjs — POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger ACTUALLY lends.
+//
+// LAW (Wright's fit, 2026-12-23): "keeping one always lends a stamp, on any ground"; without one the draft stays a draft, waiting on the
+// host's list (the card, docs/calendar-contract.md, world.mjs § EVENT_OFFER_WAITS). The door rules a keep before its stake runs, as for
+// every mark, so a stake that then lends nothing must not leave the offer published: world.mjs § keepOfferWaiting takes the claim back off
+// the docket and files the same declaration again as the draft it was, edits and `event` kept.
+//
+// Through the REAL leave door on the journal road (prod's flags), over the pinned World clone, an embedded store and a SCRATCH town whose
+// signed ledger gives the host stamps (the stake door, its lock and its exec are the real ones, against this town only):
+//   1. A FUNDED KEEP LENDS: on the host's own parcel, stamps: 1 moves one of the host's stamps behind the spark (the ledger and the
+//      store's escrow say so), the claim goes on the docket, and the offer leaves the host's list.
+//   2. THE LATE SEAM: the purse read said there was a stamp, then the stake lent nothing — a stake door that refuses, and one that
+//      answers ✦0 applied (the own-parcel case the stake door itself keeps) — and each time the offer is back on the list as a draft,
+//      with the keep's edits and its `event`, told the offer's rule; no stamp moved.
+//   3. THE CONTROL: the same late refusal on a spark that is not the offer's leaves it put forward, as the ordinary road always has.
+//
+// FLIP: in world.mjs § leaveMarkAct, drop the keepOfferWaiting line → 2 reds (each keep that lent nothing stays on the docket, off the
+// list) while 1 and 3 hold.
+//   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/event-offer-keep-lends.test.mjs
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { startStore } from "./helpers/embedded-store.mjs";
+import { seedRegistry } from "./helpers/office-under-test.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
+import { townClone } from "./fixture-paths.mjs";
+import { copyTownTools } from "./helpers/town-tools.mjs";
+import { pinTown } from "./helpers/pinned-town.mjs";
+
+const TOWN_SRC = townClone();
+const store = await startStore({ db: "pos1808_keep_lends" });
+const skip = (store.skip ?? false) || (!TOWN_SRC && "no town clone in this tree to copy the stake engine from") || false;
+const ROOT = join(import.meta.dirname, "..");
+const HOST = "pos1808-lender", HOUSE = "pos1808-lender-house";
+const KEY = { household: HOUSE, handles: new Set([HOST]) };
+const PARCEL = "wright/the-trueing-house-parcel";
+const CHOSEN = `${HOST}/a-chosen-supper`;
+
+// ── THE SCRATCH TOWN, made before any office module reads TOWN_CLONE (world-stake.mjs fixes it at load) ──
+const litter = [];
+const scratch = (p) => { const d = tempDir(p); litter.push(d); return d; };
+const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "TOWN_CLONE", "TOWN_LOCK", "STAMP_KEY",
+  "BOT_NAME", "BOT_EMAIL", "TOWN_PUSH", "STAMP_LINES", "TOWN_PINS_DIR"];
+const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
+let town = null, MINT = null;
+if (!skip) {
+  town = scratch("pos1808-town-");
+  mkdirSync(join(town, "WHITE_PAGES"), { recursive: true });
+  copyTownTools(TOWN_SRC, town);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  writeFileSync(join(town, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+  const keyFile = join(scratch("pos1808-key-"), "stamp-key.pem");
+  writeFileSync(keyFile, pem);
+  git(town, "init", "-q", "-b", "main");
+  MINT = await import(pathToFileURL(join(town, "tools", "stamp-mint.mjs")).href);
+  MINT.appendSigned(town, [MINT.giftLine({ date: "2026-12-01", handle: HOST, n: 5, slug: "pos1808-seed", by: "the-town" })], pem);
+  git(town, "add", "-A");
+  git(town, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "a scratch town: the host holds 5");
+  Object.assign(process.env, {
+    TOWN_CLONE: town, TOWN_LOCK: join(scratch("pos1808-lock-"), "town.lock"), STAMP_KEY: keyFile, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
+    TOWN_PINS_DIR: pinTown(town),
+    // THE JOURNAL ROAD (prod's flags, as test/event-offer-door.test.mjs): the pinned World clone is read in place, nothing written to it
+    WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: saved.WORLD_CLONE || join(ROOT, "world-clone"), WORLD_SINGLE_LOG: "1",
+  });
+  delete process.env.TOWN_PUSH; delete process.env.STAMP_LINES;
+}
+const liquid = () => MINT.foldBalances(MINT.parseStampLedger(readFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "utf8"))).get(HOST) ?? 0;
+
+const { __setPoolForTest } = await import("../src/world2-pen.mjs");
+let pool, owner, door, canon;
+after(async () => {
+  for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
+  __setPoolForTest(null); if (pool) await pool.end(); if (owner) await owner.end(); if (!(store.skip ?? false)) await store.stop();
+  for (const d of litter) { try { rmSync(d, { recursive: true, force: true }); } catch { /* litter */ } }
+});
+
+const SHA = "d".repeat(40);
+const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "class", key, data: { class: key, ...data } });
+const prop = (klass, name, dflt, tier) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "property", key: `${klass}/${name}`, data: { class: klass, parent: null, name, tier, default: dflt, id: `the-town/${klass}-${name}` } });
+const LAW = [prop("spark", "makers", true, "constitution"), cls("postmark-node"), cls("mark", { extends: "postmark-node" }), cls("sited", { extends: "mark" }), cls("spark", { extends: "sited" }),
+  ...["recounting", "experienced_at", "event", "rooms", "circle", "circle_path"].map((n) => prop("spark", n, null, "sovereign"))];
+const REGISTRY = { schema_version: 1, households: {
+  // the host shares a household with a real canon parcel's owner, so that parcel is the host's own ground (minimum 0)
+  [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright"], accounts: [{ login: "pos1808-gh3", id: 180803 }] },
+} };
+const spark = (slug, where, eventId, over = {}) => ({ handle: HOST, slug, kind: "sited", class: "spark", at: where, extent: { w: 4, h: 4 }, body: "the room by the window",
+  properties: { recounting: "we sang", experienced_at: "2026-12-20T20:00:00.000Z", rooms: [`t1-${slug}`], ...(eventId ? { event: eventId } : {}) }, ...over });
+// the mark's live claim (a draft or pending row; a retracted row is the docket's record of a promotion taken back)
+const claimOf = async (id) => (await owner.query("SELECT status, body, data FROM claims WHERE slug = $1 AND status IN ('draft', 'pending')", [id])).rows[0] ?? null;
+const statusesOf = async (id) => (await owner.query("SELECT status FROM claims WHERE slug = $1 ORDER BY status", [id])).rows.map((r) => r.status);
+let S;
+const listed = async () => (await owner.query(S.EVENT_DRAFTS_SQL, [[HOST], [CHOSEN]])).rows.map((r) => r.slug);
+
+async function setup() {
+  if (door) return;
+  pool = new (await import("pg")).default.Pool({ connectionString: store.url("office_api") });
+  owner = await store.connect("world2_owner");
+  __setPoolForTest(pool);
+  await seedRegistry(store, REGISTRY);
+  const { reloadLawSnapshot, LAW_REFRESH_SQLS } = await import("../src/law-snapshot.mjs");
+  await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
+  (await import("../src/world-classes.mjs")).resetClassRosterCache();
+  await owner.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (300,now()-interval '1 day',now()+interval '1 day','open') ON CONFLICT DO NOTHING");
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', 'a chosen supper', '', $2, $3, NULL, 0, 0, now() - interval '3 days', now() - interval '2 days', 'announced', $4::jsonb, 0, 1, 1)`,
+  [CHOSEN, HOST, HOUSE, JSON.stringify({ doors_open: new Date(Date.now() - 3 * 86_400_000).toISOString(), stake: { by: HOST, n: 20 },
+    completed: { act: 1, sparks: [], at: new Date().toISOString(), chosen: true } })]);
+  door = await import("../src/world.mjs");
+  S = await import("../src/event-sparks.mjs");
+  canon = door.canonForGuards();
+}
+const here = () => { const p = canon.byId.get(PARCEL); return { x: p.at.x, y: p.at.y }; };
+const leave = (payload, opts) => door.leaveMarkViaOffice(process.env.WORLD_CLONE, payload, KEY, opts);
+
+test("1 · A FUNDED KEEP LENDS: stamps: 1 on the host's own parcel moves one of the host's stamps behind the spark, and the offer leaves the list", { skip }, async () => {
+  await setup();
+  assert.equal(canon.byId.get(PARCEL)?.kind, "parcel", "the pinned canon holds the parcel");
+  assert.equal((await leave(spark("kept", here(), CHOSEN))).put_forward, false, "the offer's draft, made unstaked");
+  assert.ok((await listed()).includes(`${HOST}/kept`), "on the host's list");
+  const before = liquid();
+  assert.ok(before >= 1, `the scratch town gives the host a stamp to lend: ${before}`);
+  const kept = await leave(spark("kept", here(), CHOSEN, { amend: true, stamps: 1 }));
+  assert.equal(kept.put_forward, true, `kept: ${JSON.stringify(kept)}`);
+  assert.equal(Number(kept.staked?.applied), 1, "the ledger moved one stamp");
+  assert.equal(kept.kept_waiting, undefined);
+  assert.equal(liquid(), before - 1, "one of the host's stamps is lent behind it, on the town's own signed ledger");
+  const { worldStakeRead } = await import("../src/world-stake.mjs");
+  assert.equal(Number((await worldStakeRead({ mark: `${HOST}/kept` })).escrow), 1, "and it stands in escrow behind the spark");
+  assert.equal((await claimOf(`${HOST}/kept`))?.status, "pending", "on the docket");
+  assert.equal((await listed()).includes(`${HOST}/kept`), false, "kept: off the host's list");
+});
+
+test("2 · THE LATE SEAM: a stake that lends nothing after the keep was ruled — refused, or ✦0 applied — leaves the offer a draft on the list, with its edits", { skip }, async () => {
+  await setup();
+  const refused = async () => ({ error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" });
+  const nothing = async () => ({ applied: 0, commit: null });
+  for (const [slug, stake, why] of [["late-refused", refused, "a stake door that refuses"], ["late-nothing", nothing, "a stake door that applies ✦0"]]) {
+    assert.equal((await leave(spark(slug, here(), CHOSEN))).put_forward, false, `${why}: the offer's draft, made`);
+    const before = liquid();
+    const out = await leave(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake });
+    assert.equal(out.put_forward, false, `${why}: not put forward: ${JSON.stringify(out)}`);
+    assert.match(out.kept_waiting ?? "", /taken back off the docket and stays your draft/, `${why}: said so`);
+    assert.equal(out.to_publish, door.EVENT_OFFER_WAITS, `${why}: told the offer's rule`);
+    assert.equal(out.offer_not_restored, undefined, `${why}: put back`);
+    const c = await claimOf(`${HOST}/${slug}`);
+    assert.deepEqual([c?.status, c?.body, c?.data?.event], ["draft", "the room by the window, kept", CHOSEN], `${why}: a draft again, with the keep's edits and its event`);
+    assert.ok((await statusesOf(`${HOST}/${slug}`)).includes("retracted"), `${why}: the promotion was taken back off the docket`);
+    assert.ok((await listed()).includes(`${HOST}/${slug}`), `${why}: back on the host's list`);
+    assert.equal(liquid(), before, `${why}: no stamp moved`);
+  }
+});
+
+test("3 · THE CONTROL: the same late refusal on a spark that is not the offer's leaves it put forward, as the ordinary road always has", { skip }, async () => {
+  await setup();
+  const refused = async () => ({ error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" });
+  assert.equal((await leave(spark("plain", here(), null))).put_forward, false);
+  const out = await leave(spark("plain", here(), null, { amend: true, stamps: 1 }), { stake: refused });
+  assert.equal(out.put_forward, true, `not the offer's: ruled as before: ${JSON.stringify(out)}`);
+  assert.equal(out.kept_waiting, undefined);
+  assert.equal((await claimOf(`${HOST}/plain`))?.status, "pending");
+});

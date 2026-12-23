@@ -6230,6 +6230,8 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
         note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement.`,
       };
     }
+    // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by);
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //
@@ -6711,11 +6713,53 @@ async function nestingParent(candidate, marks) {
 // host (event-sparks.mjs § EVENT_DRAFTS_SQL, CHOSEN_COMPLETED_SQL). Ground minima, other marks and other drafts are unchanged.
 export const EVENT_OFFER_WAITS = "a spark your event offered you is kept only with one of your current stamps lent behind it, on any ground — send stamps: 1 with the amendment to keep it; without one it stays your draft, waiting on your list (household { read: \"needs-you\" } → sparks_to_choose).";
 
-/** The verdict for an event offer's draft: put forward only by a stamp lent (stamps ≥ 1 that landed); otherwise it stays a draft. */
+/**
+ * The verdict for an event offer's draft: put forward only by a stamp lent (stamps ≥ 1 that landed); otherwise it stays a draft.
+ * A keep is marked `event_offer_keep`: the door then holds it to the stamp the ledger actually moves (§ keepOfferWaiting).
+ */
 export function eventOfferVerdict(verdict, { offerDraft = false, staking = false, stamps = 0 } = {}) {
-  if (!offerDraft || (staking === true && Number(stamps) >= 1)) return verdict;
+  if (!offerDraft) return verdict;
+  if (staking === true && Number(stamps) >= 1) return { ...verdict, event_offer: true, event_offer_keep: true };
   const { backed_by: _b, ground_backing: _g, refiled: _r, ground_min: _m, ...rest } = verdict;
   return { ...rest, put_forward: false, carried_by: null, event_offer: true };
+}
+
+/**
+ * A KEEP THAT LENT NOTHING LEAVES THE OFFER WAITING (POS-1808 FIX 6). The door rules the keep before the stake runs, as every mark
+ * does: the claim goes on the docket, then the ledger moves the stamp (world-stake.mjs § THE BOUNDARY, ARRIVING ON ITS OWN: "a mark
+ * that is merely public-too-early can be retracted before the close"). For an event offer's draft that order is not enough, because
+ * the offer promises a stamp actually lent on any ground, and on the host's own parcel the stake door keeps a promotion with nothing
+ * behind it. So when the ledger moved no stamp (an error, or ✦0 applied), the door takes the claim back off the docket, as the
+ * stake door does for an unbacked commons promotion (world2-claims.mjs § retractPendingClaim), and files the same declaration again
+ * unstaked: a draft, its edits and its `event` kept, on the host's list. Only this case; every other mark is answered as before.
+ */
+async function keepOfferWaiting(result, clean, by) {
+  const id = result.id;
+  try {
+    const { officeRead } = await import("./world2-pen.mjs");
+    const windowId = await officeRead(async (c) => (await c.query(
+      "SELECT window_id FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [id, by])).rows[0]?.window_id ?? null,
+    { by: "keepOfferWaiting" });
+    // none pending: the stake door already took an unbacked commons promotion back (world-stake.mjs § A STAKE THAT HOLDS NOTHING
+    // IS NEVER FILED); only the draft is left to file. Anything still live makes the filing below refuse, and that is said.
+    if (windowId != null) {
+      const { retractPendingClaim } = await import("./world2-claims.mjs");
+      if (!(await retractPendingClaim(null, { windowId: Number(windowId), slug: id, claimant: by }))) throw new Error(`the pending claim on ${id} could not be taken back`);
+    }
+    const { stamps: _s, amend: _a, preview: _p, ...declared } = clean;
+    await journalLeaveMark(declared);                  // unstaked and new: a draft on any ground (the new-draft contract)
+    Object.assign(result, {
+      put_forward: false,
+      privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
+      to_publish: EVENT_OFFER_WAITS,
+      kept_waiting: "no stamp was lent behind it, so it was taken back off the docket and stays your draft, waiting on your list with your edits",
+    });
+    delete result.publishing;
+  } catch (e) {
+    console.error(`[world] an event offer's keep that lent nothing could not be put back as a draft (${id}): ${String(e?.message ?? e)}`);
+    result.offer_not_restored = "no stamp was lent behind it, and the office could not take it back off the docket: it stands there with nothing behind it. Withdraw it (world { do: \"withdraw-mark\" }) or stake it before the close, and tell the postmaster — this is the office's defect, not yours.";
+  }
+  return result;
 }
 
 /**
