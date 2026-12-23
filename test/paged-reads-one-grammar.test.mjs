@@ -167,6 +167,7 @@ const HOUSEHOLD_CLASSES = {
   marks: ["list"],
   blocks: ["debt", "a house's mail blocks, one row each, uncapped"],
   settings: ["bounded", "a fixed set of the house's settings"],
+  tree: ["bounded", "one held house's tree: a fixed set of fields, its rings a count, never a list (CORE-342)"],
   refusals: ["list"],
 };
 const TOWN_CLASSES = {
