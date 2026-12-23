@@ -241,7 +241,9 @@ test("NO RECORD: a read that fails refuses whole; a write that fails refuses who
       return { ...(await refusedBy(() => updateAddressFields({ handle: "luna", household: "The Tower", note: "n" }, LUNA_KEY(), null, dir))), pool, before };
     });
     assert.equal(err?.refusal, HOUSEHOLD_LINE_REFUSALS.NO_RECORD, `${what}: ${err?.message}`);
-    assert.match(err.detail, /connection terminated unexpectedly/, `${what}: the store's own words ride the refusal`);
+    // the store's own words go to the log, never into the answer (fault-words.mjs § faultLogged; test/error-text-census.test.mjs)
+    assert.doesNotMatch(JSON.stringify({ defect: err.defect, hint: err.hint, detail: err.detail ?? null }), /connection terminated/,
+      `${what}: the store's error text does not reach the answer`);
     assert.deepEqual(rowsOf(pool), before, `${what}: the record is unchanged`);
     assert.deepEqual(snapshot(dir), files, `${what}: the card and every town file are unchanged`);
     assert.equal(git(dir, "rev-parse", "HEAD"), head, `${what}: no commit`);

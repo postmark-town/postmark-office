@@ -492,14 +492,16 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
     throw bounce(422, "household must be a string", `send text, or "" to clear it back to "${CLEARED}"`);
   const value = String(fields.household ?? "").trim() || CLEARED;
-  const [{ loadRegistryRows, amendHouseholdName }, { registryFromRows, pinsFromRows }, deriver, { REFUSALS, refuse }, { isHouseholdName }] =
+  const [{ loadRegistryRows, amendHouseholdName }, { registryFromRows, pinsFromRows }, deriver, { REFUSALS, refuse }, { isHouseholdName }, { faultLogged }] =
     await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./household-deriver.mjs"),
-      import("./ceremony.mjs"), import("./declare.mjs")]);
+      import("./ceremony.mjs"), import("./declare.mjs"), import("./fault-words.mjs")]);
   const { resolveHouse, slugFromName, VIA, __clearHouseCache } = deriver;
+  // a store's own error goes to the log, never into the answer (fault-words.mjs § faultLogged, POS-578)
+  const noRecord = (e) => { faultLogged(`address-fields ${handle}: the household record`, e); return lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD); };
 
   // ── the record, read first: `null` (not pointed at it) and a failed read both refuse
   let rows = null;
-  try { rows = await loadRegistryRows(); } catch (e) { throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD, String(e?.message ?? e).split("\n")[0]); }
+  try { rows = await loadRegistryRows(); } catch (e) { throw noRecord(e); }
   if (rows === null) throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD);
   const registry = registryFromRows(rows);
   const pins = pinsFromRows(rows);
@@ -535,7 +537,7 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
   // ── the record's name: one column, the key and everything else untouched
   let moved = null;
   try { moved = await amendHouseholdName({ slug: own, name: value }); }
-  catch (e) { __clearHouseCache(); throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD, String(e?.message ?? e).split("\n")[0]); }
+  catch (e) { __clearHouseCache(); throw noRecord(e); }
   __clearHouseCache();
   if (moved === null) throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD, `the record holds no household ${own} to name`);
 
@@ -567,7 +569,8 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
   } catch (e) {
     try { await amendHouseholdName({ slug: own, name: was }); }
     catch (back) {
-      const said = `the household's name was written to the record and could NOT be put back ("${was ?? ""}" is still owed): ${String(back?.message ?? back).split("\n")[0]}`;
+      faultLogged(`address-fields ${handle}: putting back household ${own}'s name "${was ?? ""}"`, back);
+      const said = `the household's name was written to the record and could NOT be put back ("${was ?? ""}" is still owed); the office has logged why`;
       if (typeof e?.hint === "string") e.hint = `${e.hint} — ${said}`; else Object.assign(e, { hint: said });
     }
     finally { __clearHouseCache(); }
