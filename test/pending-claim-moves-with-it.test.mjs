@@ -34,8 +34,9 @@
 //   `resiting`'s floor dropped from journalLeaveMark's verdict (a set-down draft
 //     judged on the walk's minimum) → E4 and E5 red: it publishes on the free
 //     ground it was set down on (her own parcel; the town's own mark on the Centre)
-//   the unread forecast not carried into the draft's answer → E6 and U4b red: the
-//     receipt no longer says what could not be read
+//   the unread forecast not carried into the draft's answer → E6 red; the
+//     receipt's unread sentence taken out → U4b and E6 red: the receipt no
+//     longer says what could not be read
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
