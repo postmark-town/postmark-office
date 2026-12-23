@@ -240,7 +240,8 @@ test("CONTROL: a draft files under drafts and a pending claim under docket, the 
   assert.deepEqual(shelvesHolding(answer, STAKED), ["docket"], "a pending claim files under docket");
   assert.equal(answer.counts.drafts, 1);
   assert.equal(answer.counts.docket, 1);
-  assert.deepEqual(Object.keys(answer.counts).sort(), ["backed", "docket", "drafts", "locked", "published"], "`locked` joined counts (RULED)");
+  // POS-1783 (Darko, 2026-12-22): until 2026-12-23 this asserted five lists; the additive `owned` shelf joined them, last
+  assert.deepEqual(Object.keys(answer.counts).sort(), ["backed", "docket", "drafts", "locked", "owned", "published"], "`locked` joined counts (RULED), and `owned` (POS-1783)");
   assert.ok(!("locked_unavailable" in answer), "and a docket that was read says nothing of being unread");
   // RULED: "LIVE_STATUSES and the overlay reader stay as they are" — the write-path guards read the same constant.
   assert.ok(fake.claimsAsked.length > 0, "the overlay never asked the store for claims — the harness read nothing, and every absence below would mean nothing");
@@ -297,7 +298,8 @@ test("KOGANE'S SHAPE (acceptance): a claim the candle locked, not yet carried, i
   assert.ok(fake.effectsAsked.length > 0, "the claim effects were never read — the harness proved nothing about the shelf");
   assert.deepEqual(shelvesHolding(answer, BOWL), ["locked"],
     `${BOWL} must stand on the \`locked\` shelf and on no other; shelves: ${JSON.stringify(shelvesOf(answer))}; counts: ${JSON.stringify(answer.counts)}`);
-  assert.deepEqual(answer.counts, { drafts: 1, docket: 0, locked: 1, published: 0, backed: 0 }, "the report's counts, and the bowl in them");
+  // POS-1783: until 2026-12-23 this held five counts; the additive `owned` shelf is counted too (empty for this household)
+  assert.deepEqual(answer.counts, { drafts: 1, docket: 0, locked: 1, published: 0, backed: 0, owned: 0 }, "the report's counts, and the bowl in them");
   assert.equal(answer.refused.count, 0, "and `refused` is as the report had it");
   assert.equal(answer.shown.locked, 1);
   assert.equal(answer.complete, true);

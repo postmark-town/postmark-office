@@ -555,6 +555,15 @@ test("POS-1783 · a gift the store prints as this household's is on its `owned` 
   assert.ok(!("owned_unavailable" in body), "the store's hold record was read, so nothing is disclosed");
 });
 
+test("POS-1783 · an unread hold record is said beside `owned`, and the shelf is then the store's printout, never an empty claim", async () => {
+  const p = fixturePool({ marks: [...PUBLISHED_ROWS, giftRow()] });
+  const asked = p.query;
+  p.query = async (sql, params) => { if (/^SELECT handle, household FROM identities$/.test(String(sql).trim())) throw new Error("roster unreadable"); return asked(sql, params); };
+  const body = await world2MyMarks(KEY, { p, lockedReader: noLocked });
+  assert.match(body.owned_unavailable ?? "", /could not be read/, "the disclosure rides, on the failing path only");
+  assert.ok(body.owned.some((m) => m.id === GIFT), "and what the store printed as ours is still on the shelf");
+});
+
 test("POS-1783 · `marks.owner` is the maker, never the title: a stranger's mark printed as nobody's gift is on no shelf of ours", async () => {
   const body = await mine({ pool: { marks: [...PUBLISHED_ROWS, giftRow("someone-else")] } });
   assert.deepEqual(body.owned, [], "printed as someone else's: not ours");
