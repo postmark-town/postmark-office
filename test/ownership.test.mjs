@@ -122,6 +122,49 @@ test("9. the events: units and frozen-era rows are not ownership; a stance with 
   assert.equal(answeredAct({ answers: "take", act: { act_id: 7, by: "x" } }).act_id, "7");
 });
 
+// ── POS-1783: ONE WAY TO ASK WHOSE A THING IS NOW ──────────────────────────────
+// POS-1783/every-door-that-means-the-owner-in-one-pass (Darko, 2026-12-22): "One shared way to ask whose a thing is now,
+// every door that means the owner uses it". LOGOS/classes.md: "The maker of a thing is fixed forever. Its OWNER is the one
+// with the say, and starts as the maker."
+
+test("POS-1783 · ownerIn tells the maker, the owner, the outing and whether the record holds the thing at all", async () => {
+  const { ownerIn } = await import("../src/ownership.mjs");
+  const owners = foldOwners(ownershipEvents([give("berthillon", "sb-ash")], []), { houseOf });
+  assert.deepEqual(ownerIn(owners, CONE), { thing: CONE, maker: "berthillon", owner: "sb-ash", outing: null, recorded: true, given: true }, "given: the maker stays, the owner moved");
+  assert.deepEqual(ownerIn(owners, "berthillon/another"), { thing: "berthillon/another", maker: "berthillon", owner: "berthillon", outing: null, recorded: false, given: false },
+    "a thing the record holds no act on is its maker's, and says so (recorded: false)");
+  const lent = foldOwners(ownershipEvents([take("sb-ash")], []), { houseOf });
+  const o = ownerIn(lent, CONE);
+  assert.equal(o.owner, "berthillon", "LOGOS: a take moves the holding, never the ownership");
+  assert.equal(o.given, false);
+  assert.equal(o.outing.acts.length, 1, "and the outing it opened is told");
+});
+
+test("POS-1783 · ownerOfMark: the kept fold where it holds the thing, else the printed owned_by, else the maker", async () => {
+  const { ownerOfMark, printedOwnerOf } = await import("../src/ownership.mjs");
+  const printed = { id: CONE, by: "berthillon", owned_by: "sb-cleo" };
+  assert.equal(ownerOfMark({ id: CONE, by: "berthillon" }), "berthillon", "never given: its maker");
+  assert.equal(ownerOfMark(printed), "sb-cleo", "no fold: the settlement's printed owner");
+  assert.equal(ownerOfMark(printed, new Map([[CONE, { owner: "sb-ash" }]])), "sb-ash", "the fold wins where it holds an act on the thing");
+  assert.equal(ownerOfMark(printed, new Map([["x/y", { owner: "sb-ash" }]])), "sb-cleo", "and the printout stands where the fold has nothing on it");
+  assert.equal(printedOwnerOf({ id: CONE, owned_by: "  " }), "berthillon", "a blank owned_by is no owner: the maker, from the id");
+});
+
+test("POS-1783 · the acquisition says unread, and never answers it as \"no transfer\"", async () => {
+  const { ownersSnapshot, ownerLookup, OWNERS_NOT_KEPT, OWNERS_UNREAD } = await import("../src/ownership-read.mjs");
+  const owners = foldOwners(ownershipEvents([give("berthillon", "sb-ash")], []), { houseOf });
+  assert.equal((await ownersSnapshot({ owners })).owners, owners, "a snapshot already read is used as it is (bulk callers)");
+  assert.equal((await ownerLookup(CONE, { record: async () => ({ owners }) })).owner, "sb-ash", "the kept record's fold answers");
+  const notKept = await ownerLookup(CONE, { record: async () => ({}) });
+  assert.deepEqual(notKept, { thing: CONE, maker: "berthillon", unreadable: OWNERS_NOT_KEPT }, "no owners kept: unread, with the maker beside it, and NO owner");
+  const threw = await ownerLookup(CONE, { record: async () => { throw new Error("store down"); } });
+  assert.equal(threw.unreadable, OWNERS_UNREAD, "fixed words, never the error's own text (error-text-census)");
+  assert.equal(threw.cause?.message, "store down", "the cause rides along, for a door that words it");
+  assert.ok(!("owner" in threw), "an unread record names no owner: the caller decides");
+  const offStore = await ownersSnapshot({ requireStore: true });
+  if (process.env.WORLD2_PG !== "1") assert.deepEqual(offStore, { unreadable: OWNERS_NOT_KEPT }, "with no store, requireStore never opens the keeper");
+});
+
 test("10. folding in two parts lands where one read does (the kept base and its window)", () => {
   const t = take("sb-ash"), d = drop("sb-ash"), t2 = take("sb-cleo");
   const all = ownershipEvents([t, d, t2], [word("berthillon", "opposed", t)]);

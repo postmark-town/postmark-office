@@ -60,6 +60,43 @@ test("with lens: \"outsider\" the owner sees exactly what a stranger sees: the c
   assert.ok(ids(other).includes("mason/hall"));
 });
 
+// LOGOS/classes.md § Maker and owner: "The maker of a thing is fixed forever. Its OWNER is the one with the say, and starts as
+// the maker." POS-1783 (Darko, 2026-12-22): "every door that means the owner uses it". The sight's own rule ("a household's
+// own marks are always its own to see") is about whose a mark is, so a thing given away is spared for its owner's household.
+test("POS-1783 · a thing given away, in a closed place nobody has entered, is spared for its OWNER's household and no longer for its maker's", { skip: SKIP }, async () => {
+  const { sightedWorld } = await import("../src/world.mjs");
+  const verbs = await verbsOf();
+  const given = () => marks().map((m) => (m.id === "mason/lamp" ? { ...m, owned_by: "cy" } : m));
+  const sees = (handle, opts = {}) => ids(sightedWorld({ marks: opts.marks ?? given() }, { verbs, handle, stack: [], key: key(handle), ...opts }));
+  // the control: never given, the maker's own, the stranger's nothing (the rule is unchanged for every thing not given)
+  assert.ok(sees("mason", { marks: marks() }).includes("mason/lamp"), "never given: its maker's household sees it, as before");
+  assert.ok(!sees("cy", { marks: marks() }).includes("mason/lamp"), "and a stranger does not");
+  // given (the settlement printed `owned_by: cy`), and no kept fold handed in: the printed owner answers
+  assert.ok(sees("cy").includes("mason/lamp"), "LOGOS: \"Its OWNER is the one with the say\" — the household it was given to sees it");
+  assert.ok(!sees("mason").includes("mason/lamp"), "and the household that made it and gave it away no longer does");
+  assert.ok(sees("mason").includes("mason/hall"), "while every thing it still owns stays its own to see");
+  // the kept fold wins over the printout where it holds an act on the thing (given since the last settlement, or given back)
+  const fold = (owner) => new Map([["mason/lamp", { owner, outing: null }]]);
+  assert.ok(sees("dee", { title: fold("dee") }).includes("mason/lamp"), "given on since the printout: the fold's owner sees it");
+  assert.ok(!sees("cy", { title: fold("dee") }).includes("mason/lamp"), "and the printed owner it has passed from does not");
+  assert.ok(sees("mason", { title: fold("mason") }).includes("mason/lamp"), "given back home: its maker owns it again, and sees it");
+  // the lens still switches the whole rule off: the owner reads as a stranger
+  assert.ok(!sees("cy", { lens: "outsider" }).includes("mason/lamp"), "with the outsider lens the owner sees what a stranger sees");
+});
+
+test("POS-1783 · the lens's line asks the same owner question the sight asks", async () => {
+  const { hasPublishedMarks, yoursAreInAClosedPlace } = await import("../src/world.mjs");
+  const world = [{ id: "mason/tower", by: "mason", class: "dungeon" }, { id: "mason/lamp", by: "mason", owned_by: "cy" }];
+  const portals = { dungeonsOf: (m) => (m.id === "mason/lamp" ? [{ id: "mason/tower" }] : m.id === "mason/tower" ? [m] : []) };
+  assert.equal(hasPublishedMarks(world, new Set(["cy"])), true, "cy owns a published mark (the lamp it was given)");
+  assert.equal(hasPublishedMarks([world[1]], new Set(["mason"])), false, "mason made the lamp and owns nothing published there");
+  assert.equal(yoursAreInAClosedPlace(world, new Set(["cy"]), portals), true, "what cy owns stands in a closed place");
+  assert.equal(yoursAreInAClosedPlace([world[1]], new Set(["mason"]), portals), false, "what mason made and gave away is not mason's");
+  const fold = new Map([["mason/lamp", { owner: "mason", outing: null }]]);
+  assert.equal(hasPublishedMarks([world[1]], new Set(["mason"]), fold), true, "the kept fold wins: given back, it is mason's again");
+  assert.equal(yoursAreInAClosedPlace([world[1]], new Set(["cy"]), portals, null, fold), false, "and no longer cy's");
+});
+
 test("the focuses carry the lens only when it was asked, so a read without it is byte-identical", async () => {
   const { focusArgs, findFocusArgs } = await import("../src/world-apex.mjs");
   assert.deepEqual(focusArgs({ mark: "a/b" }), { mark: "a/b" });
@@ -118,7 +155,9 @@ test("[pin] the four resident reads pass the lens to sightFor, and sightFor to t
     const start = src.indexOf(`export async function ${fn}(`);
     assert.match(src.slice(start, start + 900), /const w = await sightFor\(await world\(\), [^\n]*, key, \{ lens: args\.lens \}\);/, `${fn} carries the lens`);
   }
-  assert.match(src, /keep: isOutsiderLens\(lens\) \? null : \(m\) => own\.has\(m\.by\),/, "one switch on the owner rule");
+  // POS-1783 (Darko, 2026-12-22, "every door that means the owner uses it"): until 2026-12-23 this pin asserted the rule
+  // as `own.has(m.by)`, the maker; the rule now asks the owner (ownership.mjs § ownerOfMark), and stays one switch
+  assert.match(src, /keep: isOutsiderLens\(lens\) \? null : \(m\) => own\.has\(ownerOfMark\(m, title\)\),/, "one switch on the owner rule");
   const apex = readFileSync(new URL("../src/world-apex.mjs", import.meta.url), "utf8");
   assert.match(apex, /if \(isOutsiderLens\(args\.lens\) && answer && !answer\.error\) answer = \{ \.\.\.answer, lens: OUTSIDER_LENS \};/, "the answer says it is the outsider's");
 });

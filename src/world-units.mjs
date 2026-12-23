@@ -206,12 +206,12 @@ export async function liveUnitDeps() {
     onActs: () => pen.laneFlipped("hold"),
     // the things made straight into hands or a holder (POS-766): `Map(id → its mark)`, every make ever, from the kept record
     made: async () => (await (await import("./world-kinds.mjs")).holdRecordNow())?.made ?? new Map(),
-    // who owns a mark now, off the same record (POS-688). A record that cannot answer throws, and the door that asked says so
+    // who owns a mark now, off the same record (POS-688), through the one lookup (POS-1783, ownership-read.mjs § ownerLookup).
+    // A record that cannot answer throws, and the door that asked says so (world-kinds.mjs § refuseIfClosed: a 503, never a guess)
     ownerOf: async (id) => {
-      const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-      const owners = (await holdRecordNow())?.owners;
-      if (!owners) throw new Error("the hold record carries no owners");
-      return ownershipOf(owners, String(id)).owner;
+      const r = await (await import("./ownership-read.mjs")).ownerLookup(String(id));
+      if (r.unreadable != null) throw r.cause ?? new Error("the hold record carries no owners");
+      return r.owner;
     },
   };
 }

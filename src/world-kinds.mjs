@@ -28,7 +28,7 @@ import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
 import { inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
 import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
-import { ownedBy } from "./ownership.mjs"; // the printed `owned_by`, null when the maker owns it (pure, no I/O)
+import { printedOwnerOf } from "./ownership.mjs"; // the printed `owned_by`, else the maker (pure, no I/O; POS-1783)
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
   oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder,
@@ -44,10 +44,11 @@ const isHolderId = (h) => typeof h === "string" && h.includes("/");
 const makerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
 /**
  * Whose a holder is NOW. "Its OWNER is the one with the say, and starts as the maker" (LOGOS/classes.md § Maker and
- * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold;
- * without that reader (a hand-built record) the printed `owned_by` answers, then the maker.
+ * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold (the
+ * live door's is world-units.mjs § liveUnitDeps, through the one lookup, POS-1783); without that reader (a hand-built
+ * record) the printed `owned_by` answers, then the maker (ownership.mjs § printedOwnerOf).
  */
-const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : ownedBy(mark) ?? makerOf(mark, id));
+const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : printedOwnerOf(mark, id));
 
 /**
  * Which kind act this hold call is, or null when it is another door's: a
@@ -464,12 +465,14 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
  */
 async function takeOwnsNow(thing, from, actor, law) {
   try {
-    const [{ ownershipOf, takeOwns }, { householdLookup }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs")]);
-    const rec = await holdRecordNow();
-    const st = rec?.owners?.get(String(thing));
+    // A DIFFERENT QUESTION from whose a thing is (POS-1783 keeps it apart): does THIS take pass title? It shares the one
+    // acquisition (ownership-read.mjs § ownersSnapshot) and answers its own way: false when the record cannot say
+    const [{ ownershipOf, takeOwns }, { householdLookup }, { ownersSnapshot }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs"), import("./ownership-read.mjs")]);
+    const { owners } = await ownersSnapshot();
+    const st = owners?.get(String(thing));
     if (!st) return false;
     const look = await householdLookup().catch(() => null);
-    return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look?.(h)?.key ?? `solo:${h}` });
+    return takeOwns({ ...ownershipOf(owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look?.(h)?.key ?? `solo:${h}` });
   } catch { return false; }
 }
 
@@ -797,10 +800,8 @@ async function keeper() {
     readAttachments: ({ afterId = null } = {}) => guards.storeAttachmentRows(afterId != null ? { afterId } : {}),
     // the owner's words (POS-688), and the household map they are folded by
     readWords: async ({ afterId = null } = {}) => (await actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]).catch(() => null)) ?? [],
-    houses: async () => {
-      const look = await (await import("./households.mjs")).householdLookup().catch(() => null);
-      return (h) => look?.(h)?.key ?? `solo:${h}`;
-    },
+    // the one resolver every fold of the rule uses (POS-1783, ownership-read.mjs § ownerHouseKeys): the twin folds by it too
+    houses: async () => (await import("./ownership-read.mjs")).ownerHouseKeys(),
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();

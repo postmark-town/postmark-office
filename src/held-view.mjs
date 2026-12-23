@@ -58,12 +58,20 @@ export async function heldView() {
  * office's own store. The twin answers from the pool it is handed, and the
  * hold record is part of that answer. `null` when the store cannot say.
  */
-export async function heldViewFrom(p, { markRows = null } = {}) {
+export async function heldViewFrom(p, { markRows = null, owners: wantOwners = false } = {}) {
   if (!p) return null;
   try {
     const [port, { composeAnchor }, { placedCentreOfRow }, { foldMade }] = await Promise.all([
       import("../world2/tools/guard-reads.mjs"), import("./world-journal.mjs"), import("./held.mjs"), import("./named-making.mjs"),
     ]);
+    // WHO OWNS WHAT, from THIS store, when the caller asks (POS-1783: the twin's portfolio): its owner's words, folded by the
+    // one rule (ownership.mjs § foldOwners) over the same holding rows read below, never the office's record, and by the SAME
+    // household key the office's keeper folds by (ownership-read.mjs § ownerHouseKeys), read from this store's registry
+    const ownerReads = wantOwners ? Promise.all([
+      import("./hold-record.mjs").then(({ OWNER_WORDS_SQL }) => p.query(OWNER_WORDS_SQL, [null])).then((r) => r.rows ?? r),
+      import("./ownership-read.mjs").then(({ ownerHouseKeys }) => ownerHouseKeys({ via: p })),
+      import("./ownership.mjs"),
+    ]).catch(() => null) : null; // unread is no fold (`view.owners` absent), never a rejection left unhandled
     const client = { query: (text, args) => p.query(text, args) };
     const [atts, holding, cut, rows] = await Promise.all([
       port.pgAttachmentsFor(client, {}), port.pgHoldingRows(client, {}),
@@ -82,7 +90,13 @@ export async function heldViewFrom(p, { markRows = null } = {}) {
     const placed = new Map([...bySlug].map(([s, r]) => [s, (typeof r.data === "string" ? JSON.parse(r.data) : r.data)?.[PLACED]]).filter(([, v]) => v));
     const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // the things made in hand (POS-766/d): the twin lays them in from its own store, as the office does
-    return viewOf({ record: { attachments: atts.rows ?? [], drops, places, made: foldMade(holding) }, from: num(cut?.[0]?.from), through: num(cut?.[0]?.through), placed });
+    const view = viewOf({ record: { attachments: atts.rows ?? [], drops, places, made: foldMade(holding) }, from: num(cut?.[0]?.from), through: num(cut?.[0]?.through), placed });
+    const got = ownerReads ? await ownerReads : null;
+    if (got) {
+      const [words, houseOf, { foldOwners, ownershipEvents }] = got;
+      view.owners = foldOwners(ownershipEvents(holding, words ?? []), { houseOf });
+    }
+    return view;
   } catch { return null; }
 }
 

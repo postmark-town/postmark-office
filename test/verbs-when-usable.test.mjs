@@ -133,6 +133,29 @@ test("22 · refill shows only at, or carrying, a holder you made whose class aff
   assert.ok(canVerbs(pairsOf({ marks: [carried], attachments: [held("cy/bowl", "cy")] })).includes("refill"), "carrying it is at it");
 });
 
+// POS-1783: refill is a make into the holder, and the door refuses a closed holder to every household but its OWNER's
+// (world-kinds § makeInto → refuseIfClosed). The candy bowl's class says WHO may refill: "Its maker may refill it"
+// (`who: "maker"`), so the welcome is a condition on the advertising, never a new right for the owner.
+test("22 · POS-1783: refill is advertised only where the closed holder's welcome holds, and only to its maker", async () => {
+  const bowl = (over = {}) => mk("cy/bowl", { kind: "halloween-candy-bowl", portable: false, ...over });
+  const can = (actor, { mark = bowl(), owners = null } = {}) => canOn(usablePairs({ actor, here: HERE, view: VIEW, householdOf: house, owners,
+    fold: foldUnits([]), attachments: [], marks: [mark], residents: [] }), mark.id);
+  const ownedBy = (owner) => new Map([["cy/bowl", { owner, outing: null }]]);
+  assert.ok(can("cy", { mark: bowl({ open: false }) }).includes("refill"), "a closed bowl its maker still owns: refill is offered, as before");
+  assert.ok(can("cy", { mark: bowl(), owners: ownedBy("ana") }).includes("refill"), "an open bowl given away still lets its maker in: refill is offered");
+  assert.ok(!can("cy", { mark: bowl({ open: false }), owners: ownedBy("ana") }).includes("refill"),
+    "a CLOSED bowl given away shuts its maker out, so refill is not advertised to them (the door would refuse it)");
+  assert.ok(!can("cy", { mark: bowl({ open: false, owned_by: "ana" }) }).includes("refill"), "the printed owner answers when no record is handed in");
+  // WHO MAY REFILL STAYS THE CLASS'S: the owner of a bowl another made is offered no refill, open or closed
+  assert.ok(!can("ana", { mark: bowl({ open: false }), owners: ownedBy("ana") }).includes("refill"), "its owner is not its maker: no refill");
+  assert.ok(!can("ana", { mark: bowl(), owners: ownedBy("ana") }).includes("refill"), "open or closed");
+  // and the matrix says what the door does: the maker of a closed bowl given away is refused at the refill door
+  const room = { marks: [bowl({ open: false })], units: [], attachments: [], residents: [] };
+  const deps = { ...doorsOf(room), ownerOf: async () => "ana" };
+  await assert.rejects(callKinds("refill", { act: "refill", thing: "cy/bowl", kind: "pocket-comet", count: 1 }, KEY, "cy", deps),
+    (e) => e.code === 403 && /not open to other households/.test(e.defect), "the door refuses the maker of a closed bowl given away");
+});
+
 test("22 · consume shows only with a consumable kind in your own hands", () => {
   assert.ok(canVerbs(pairsOf({ units: [make("cy", 1, "pocket-comet")] })).includes("consume"));
   assert.ok(!canVerbs(pairsOf({ units: [make("cy", 1, "thing")] })).includes("consume"), "a thing that is not a consumable");

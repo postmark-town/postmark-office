@@ -93,7 +93,32 @@ export const PORTFOLIO_LABELS = Object.freeze({
   locked: "PUBLIC — the candle ruled for these and no settlement has carried them to the world yet; they reach it at the settlement that carries their candle. `world { read: \"leave-mark\", args: { mark: \"<by>/<slug>\" } }` carries its receipt.",
   published: "ON THE WORLD — carried by a settlement; the record holds it.",
   backed: "YOUR STAMPS ON SOMEBODY'S MARK — `yours` says whether the mark itself is one of your residents'.",
+  // POS-1783: 1.0's words (world.mjs § OWNED_LABEL), verbatim; test/world2-my-marks-reads holds the two equal.
+  owned: "GIVEN TO YOUR HOUSEHOLD — things another household made that your household owns now (given, taken out of an open holder, or a take its owner welcomed). `owner` is which of your residents owns each; its maker keeps its words, its amends and its withdrawal.",
 });
+
+/**
+ * THE OWNED SHELF'S CANDIDATES (POS-1783): standing rows the store PRINTS as owned by one of these handles
+ * (`data.owned_by`, the settlement's D-O1 field), or that the kept hold record names (`$2`, the fold's slugs). NOT
+ * `marks.owner`: that column is the maker. Which of them the household owns now, and did not make, is world.mjs §
+ * ownedByHousehold's, the one decision both doors call.
+ */
+export const PORTFOLIO_OWNED_SQL = `
+  SELECT slug, kind, owner, household, body, geometry, data, locked_window
+    FROM marks WHERE status = 'standing' AND (data->>'owned_by' = ANY($1) OR slug = ANY($2)) ORDER BY slug`;
+
+/** A `marks` row in canon's record shape (`by` the maker, the printed `owned_by` and `held_by`), for the one owner rule. PURE. */
+export function canonShapeOf(row = {}) {
+  const at = row?.geometry?.at ?? null;
+  const extent = row?.geometry?.extent ?? null;
+  const data = row?.data ?? {};
+  return {
+    id: row.slug, by: row.owner, kind: row.kind, tier: data.tier ?? null, body: row.body,
+    ...(at ? { at } : {}), ...(extent ? { extent } : {}),
+    ...(typeof data.owned_by === "string" && data.owned_by ? { owned_by: data.owned_by } : {}),
+    ...(typeof data.held_by === "string" && data.held_by ? { held_by: data.held_by } : {}),
+  };
+}
 
 /** The fields of 1.0's answer this tier does not carry, and why. Served ON the answer. */
 export const PORTFOLIO_TREE_ONLY = Object.freeze({
@@ -166,13 +191,14 @@ export function splitLive(live = []) {
  * `src/` and the falsifier can hold the port to the ORIGINAL function rather
  * than to a copy of it.
  */
-export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], offset = 0, limit = null, pager }) {
+export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], owned = [], offset = 0, limit = null, pager }) {
   if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's portfolioTail as `pager` — a second pager is a second page bound");
   const { drafts, docket } = splitLive(live);
   // COUNT FIRST, SLICE AFTER — 1.0's own ordering, and its reason: "a bound and
   // its count are one change, never two" (the pager counts the whole lists before it cuts them).
-  return pager({ drafts, docket, locked, published, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
-    const { drafts: d, docket: k, locked: lk, published: p, backed: b, ...pages } = rest;
-    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
+  // `owned` (POS-1783) is composed before this, by world.mjs § ownedByHousehold, and counted with the rest.
+  return pager({ drafts, docket, locked, published, backed, owned }, { offset, limit }, ({ counts, shown, ...rest }) => {
+    const { drafts: d, docket: k, locked: lk, published: p, backed: b, owned: o, ...pages } = rest;
+    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, owned: o, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
   });
 }

@@ -102,6 +102,43 @@ test("FALSIFIER — every placed row the door lists carries its mark's own posit
     `only ${placed} placed rows — this test cannot tell a door that carries positions from one that does not`);
 });
 
+// POS-1783 (Darko, 2026-12-22: "every door that means the owner uses it ... What stays the maker's by the law (words,
+// amending, withdrawing) is not touched"). LOGOS/classes.md: "The maker of a thing is fixed forever. Its OWNER is the one
+// with the say". Read against the pinned record: every mark the world PRINTS as owned apart from its maker (`owned_by`).
+test("POS-1783 · the door's `owned` shelf holds what the household owns and did not make, and its maker's list still holds it", async (t) => {
+  if (!HAVE) return t.skip(WHY_NOT);
+  const fold = JSON.parse(readFileSync(join(WORLD_CLONE, "WORLD", "world-state.json"), "utf8"));
+  const given = (fold.marks ?? []).filter((m) => typeof m.owned_by === "string" && m.owned_by && m.owned_by !== m.by);
+  assert.ok(given.length > 0, "the pinned world prints no gift — this falsifier would be vacuous");
+  const g = given[0];
+  const walk = async (who, list) => {
+    const out = [];
+    for (let page = await worldMyMarks({ handles: new Set([who]), household: who }), n = 0; page && n < 40; n++) {
+      assert.ok(!page.error, `the door bounced: ${JSON.stringify(page.defect ?? page)}`);
+      out.push(...(page[list] ?? []));
+      if (!Number.isInteger(page.next_offset)) break;
+      page = await worldMyMarks({ handles: new Set([who]), household: who }, { offset: page.next_offset });
+    }
+    return out;
+  };
+  const owned = await walk(g.owned_by, "owned");
+  const row = owned.find((r) => r.id === g.id);
+  assert.ok(row, `${g.owned_by} owns ${g.id} (made by ${g.by}), so it is on ${g.owned_by}'s owned shelf`);
+  assert.equal(row.by, g.by, "the maker is fixed forever");
+  assert.equal(row.owner, g.owned_by);
+  assert.ok(owned.every((r) => r.by !== g.owned_by), "nothing the household made is on its owned shelf");
+  // a stake of the maker's own on it files it under `backed` with `yours: true` instead (the lists never double-count)
+  const made = [...await walk(g.by, "published"), ...(await walk(g.by, "backed")).filter((r) => r.yours)];
+  assert.ok(made.some((r) => r.id === g.id), `and ${g.by}, who made it, still has it on its own lists, where its maker amends and withdraws it`);
+  // THE ROSTER, NOT THE AUTHORS (world-stake.mjs:519–522's trap; the review's B2): a receiver who has made nothing on the
+  // world has no place among canon's authors, and still owns what it was given
+  const authors = new Set((fold.marks ?? []).map((m) => m.by));
+  const bare = given.find((m) => !authors.has(m.owned_by));
+  assert.ok(bare, "the pinned world prints no gift to a household that has made nothing — this leg would be vacuous");
+  const bareOwned = await walk(bare.owned_by, "owned");
+  assert.ok(bareOwned.some((r) => r.id === bare.id), `${bare.owned_by} has made nothing and owns ${bare.id}: it is on ${bare.owned_by}'s owned shelf`);
+});
+
 test("the door's other lists and its bound are untouched by the addition", async (t) => {
   if (!HAVE) return t.skip(WHY_NOT);
   const answer = await worldMyMarks({ handles: new Set(["wright"]), household: "keeminlee" });
