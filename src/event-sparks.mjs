@@ -47,7 +47,7 @@ export function hostingStakeNote(n, by, keepAll = false) {
   const held = `${n} of ${by}'s stamps are held while this event runs, and all ${n} come home when it ends (or if it is cancelled). `;
   return held + (keepAll
     ? `keep_all_sparks is on: when it ends, each room's spark (up to ${EVENT_SPARKS_MAX}) is kept for you, one of your stamps lent behind each, home again if you take that spark back. Amend keep_all_sparks: false before it ends to choose them yourself.`
-    : `When it ends, you choose which of its rooms' sparks to keep (up to ${EVENT_SPARKS_MAX}, offered as your private drafts): each one you keep has one of your stamps lent behind it, home again if you take that spark back. Or amend keep_all_sparks: true before it ends to have them all kept for you.`);
+    : `When it ends, you choose which of its rooms' sparks to keep (up to ${EVENT_SPARKS_MAX}, offered as your drafts, not the town's canon): each one you keep has one of your stamps lent behind it — keeping one always lends a stamp, on any ground — home again if you take that spark back. Or amend keep_all_sparks: true before it ends to have them all kept for you.`);
 }
 
 /**
@@ -907,10 +907,10 @@ export function sparksOffer(r) {
   const over = Number(r.rooms_not_offered) || 0;
   return {
     event: r.id, title: r.title ?? null, host: r.host, completed_at: r.completed_at, drafts,
-    cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your private drafts, one per room. Keep the ones you want, let go of any you don't; leaving them as they are is fine too`
+    cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your drafts, one per room — not the town's canon: they live only in your own reading of the world. Keep the ones you want, let go of any you don't; leaving them as they are, or editing them, is fine too`
       + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : ""),
-    keep: `world_leave_mark { slug: "${leaf(drafts[0])}", amend: true, … , stamps: 1 } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment replaces the whole draft, so a field left out is deleted. One of your current stamps is lent behind it, and it comes home if you take the spark back; with no stamp to lend, it stays your draft`,
-    let_go: `world_withdraw_mark { slug: "${leaf(drafts[0])}" } — lets that draft go: it leaves your drafts and this list`,
+    keep: `world_leave_mark { slug: "${leaf(drafts[0])}", amend: true, … , stamps: 1 } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment replaces the whole draft, so a field left out is deleted. One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
+    let_go: `world_withdraw_mark { mark: "${drafts[0]}" } — lets that draft go: it leaves your drafts and this list`,
     ...(over ? { rooms_not_offered: over } : {}),
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
@@ -1298,9 +1298,11 @@ async function completeChosen(row, { clone, keyPem, env, now, date, via, planLea
   for (let i = 0; i < k; i++) {
     const { room, ...d } = decl.sparks[i];
     const which = room ? `its offer for room ${room}` : "its offer";
-    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d, stamps: 0 });
+    // stamps OMITTED, never 0: the leave door's new-draft contract. An explicit 0 is a stake, and on ground whose minimum is 0 (the
+    // host's own parcel) it puts the spark forward, which held the whole completion with its 20 stamps (POS-1808 FIX 1)
+    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d });
     if (leave?.refused) return held(`${which} would not be made: ${leave.refused.defect}`, { hint: leave.refused.hint });
-    if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay the host's private draft`);
+    if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay the host's draft`);
     const p = await journal.prepareActFlipped(leave.entry);
     if (!p.draft) return held(`${which} would be written as a public act, not a draft — nothing was made`);
     prepared.push(p);
@@ -1374,7 +1376,8 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   for (let i = 0; i < k; i++) {
     const { room, ...d } = decl.sparks[i];
     const which = room ? `its draft for room ${room}` : "its draft";
-    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d, stamps: 0 });
+    // stamps omitted, never 0 (the new-draft contract; an explicit 0 puts a spark on its host's own parcel forward: POS-1808 FIX 1)
+    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d });
     if (leave?.refused) return held(`${which} would not be made: ${leave.refused.defect}`, { hint: leave.refused.hint });
     if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay a draft`);
     const p = await journal.prepareActFlipped(leave.entry);

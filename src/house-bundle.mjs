@@ -685,7 +685,7 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
     ...(recountings.rows.length || recountings.unavailable ? { recountings_awaiting: recountings } : {}),
     // said only when there are some or the read failed (POS-1808), as recountings_awaiting is; never counted in `count`
     ...(toChoose.rows.length || toChoose.unavailable ? { sparks_to_choose: {
-      note: "sparks from your ended events, offered as your private drafts: keep any you want (one of your stamps lent behind each), let go of any you don't, or leave them — they are not counted as waiting on you, and there is no deadline",
+      note: "sparks from your ended events, offered as your drafts (not the town's canon): keep any you want (one of your stamps lent behind each, on any ground), let go of any you don't, or leave or edit them — they are not counted as waiting on you, and there is no deadline",
       ...toChoose } } : {}),
     ...(count === 0 && !stances.unavailable && !stakes.unavailable && !alerted.unread?.length && !keyAsksUnavailable && !likeness.unavailable && !recountings.unavailable && !toChoose.unavailable
       ? { note: toChoose.rows.length

@@ -723,6 +723,7 @@ test("legacy: an event scheduled before this shipped (stored with no stake) stay
 // spark's act and claim on the candle, its mark lock, the event's receipt FOR UPDATE, and the ledger's landing in the bottle.
 
 const { completeEvent, landedCompletionOf } = await import("../src/event-sparks.mjs");
+const { putForwardVerdict } = await import("../src/world.mjs");
 const { eventRowAtOffice } = await import("../src/events-store.mjs");
 const { penTransaction } = await import("../src/write.mjs");
 const { townDay } = await import("../src/votes.mjs");
@@ -732,8 +733,11 @@ const plannerCalls = [];
 const planLeave = async ({ by, household, slug, body, at, extent, properties, stamps }) => {
   plannerCalls.push({ by, slug, body, at, extent, properties, stamps });
   const id = `${by}/${slug}`;
-  // as the mark road answers: staked goes forward, unstaked stays the household's private draft
-  const forward = stamps > 0;
+  // as the mark road answers, by its own verdict (world.mjs § putForwardVerdict) and its own `staking` (an explicit number, 0
+  // included, is a stake; omitted is the new-draft contract), on ground whose minimum is 0 — the host's own parcel, where an
+  // explicit 0 goes forward (POS-1808 FIX 1: a planner that answered `stamps > 0` here hid exactly that)
+  const staking = stamps !== undefined && stamps !== null;
+  const forward = putForwardVerdict({ staking, stamps: staking ? Number(stamps) : 0, groundMin: 0 }).put_forward;
   return { planned: true, id, put_forward: forward, ground_min: 0, entry: {
     actor: by, household, action: "leave-mark", object: id, cls: "mark",
     payload: { slug, kind: "spark", by, household, body, at, extent, ...properties, stamps, put_forward: forward } } };
@@ -955,7 +959,7 @@ test("A FREE EVENT (Darko 23:15/23:17 EST): each room's spark is made as its hos
   assert.equal(out.completed, true, JSON.stringify(out));
   assert.equal(out.free, true);
   assert.deepEqual(out.drafts, ["wright/free-supper", "wright/free-supper-2"], "one per room");
-  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [0, 0], "unstaked: the mark road keeps them drafts");
+  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [undefined, undefined], "stamps omitted, never 0 (the new-draft contract): the mark road keeps them drafts on any ground");
   assert.equal(ledgerText(dir), lines, "no line: nothing charged, nothing backs them");
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
   // the drafts are the household's own: invisible to a public read of the claims (007's row policy), visible under its keys
@@ -1575,8 +1579,8 @@ test("POS-1327 · the pass: --prepare writes only its plan; --plan with no plan,
 });
 
 // ── POS-1808 · THE HOST CHOOSES; KEEP-ALL IS OPT-IN (Darko, 2026-12-23: "yes"; Wright's four additions) ──
-// A staked event whose host left keep_all_sparks off ends with all 20 home and its rooms' sparks offered as the host's private,
-// unstaked drafts, on the same real store and bottle as the completions above. THE FALSIFIER: put the automatic road back for an
+// A staked event whose host left keep_all_sparks off ends with all 20 home and its rooms' sparks offered as the host's unstaked
+// drafts (not the town's canon; read only under the host's own keys), on the same real store and bottle as the completions above. THE FALSIFIER: put the automatic road back for an
 // omitted field, and the first test below fails.
 
 const { amendAtTown } = await import("../src/events-store.mjs");
@@ -1593,7 +1597,7 @@ async function chosenEvent(dir, title, ground) {
 const draftsOf = async (id) => (await owner.query("SELECT slug, status, class, claimant FROM claims WHERE slug LIKE $1 ORDER BY length(slug), slug", [`${id}%`])).rows;
 const offerFor = async (handle, id) => (await S.sparksToChooseAtOffice([handle], { env: ENV })).rows.find((r) => r.event === id) ?? null;
 
-test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no spark is made or backed, each room's spark waits as the host's PRIVATE draft — and no public receipt or read names one", async () => {
+test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no spark is made or backed, each room's spark waits as the host's DRAFT — and no public receipt or read names one", async () => {
   const dir = townInABottle();
   const { row, after: now, edges } = await chosenEvent(dir, "Sorbet, chosen", { x: 2700, y: 2700 });
   assert.equal(row.fields.keep_all_sparks, undefined, "posted with the field left off");
@@ -1606,7 +1610,7 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   assert.deepEqual(out.stake, { returned: 20, to: "wright", backing: 0, home: 20 });
   assert.equal("drafts" in out || "sparks" in out, false, "the keep tick prints this answer: it names no draft");
   assert.doesNotMatch(JSON.stringify(out), new RegExp(`${row.id}-2`), "no draft id anywhere in the tick's answer");
-  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [0, 0], "unstaked: the mark road keeps each one a draft");
+  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [undefined, undefined], "stamps omitted, never 0 (POS-1808 FIX 1): the mark road keeps each one a draft on any ground");
 
   // the money: the whole return, nothing backing, the verifier green, all 20 home
   const slug = row.id.split("/").slice(1).join("/");
@@ -1618,7 +1622,7 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   assert.equal(verifies(dir).status, 0, `${verifies(dir).stdout}${verifies(dir).stderr}`);
   assert.deepEqual((await storeVerifies(dir)).problems, []);
 
-  // the offers: one private draft per room, under the host's own household
+  // the offers: one draft per room, under the host's own household
   const drafts = await draftsOf(row.id);
   assert.deepEqual(drafts.map((d) => [d.slug, d.status, d.class, d.claimant]),
     [[row.id, "draft", "spark", "wright"], [`${row.id}-2`, "draft", "spark", "wright"]]);
@@ -1646,10 +1650,11 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   // the host's own list: both drafts as they stand, both roads named, nothing owed; another house sees none of it
   const offer = await offerFor("wright", row.id);
   assert.deepEqual(offer?.drafts, [row.id, `${row.id}-2`]);
-  assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your private drafts, one per room/);
-  assert.match(offer.cause, /leaving them as they are is fine too/);
-  assert.match(offer.keep, /world_leave_mark .* stamps: 1 .* lent behind it, and it comes home if you take the spark back; with no stamp to lend, it stays your draft/);
-  assert.match(offer.let_go, /^world_withdraw_mark \{ slug: ".+" \} — lets that draft go: it leaves your drafts and this list$/);
+  assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your drafts, one per room — not the town's canon/);
+  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too/);
+  assert.match(offer.keep, /world_leave_mark .* stamps: 1 .* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
+  // POS-1808 FIX 3: the withdraw door takes the mark's full id (world.mjs § withdrawMarkViaOffice reads args.mark alone)
+  assert.equal(offer.let_go, `world_withdraw_mark { mark: "${row.id}" } — lets that draft go: it leaves your drafts and this list`);
   assert.equal(offer.as_it_stands.length, 2, "each draft handed back as it stands, to send back whole");
   assert.doesNotMatch(JSON.stringify(offer), /\bowed\b|\blate\b|\boverdue\b/i, "told, not nagged");
   assert.equal(await offerFor("ada", row.id), null, "another household's list holds none of it");

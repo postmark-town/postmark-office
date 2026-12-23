@@ -5067,17 +5067,23 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // draft whenever the escrow behind it did not clear that ground, and the claim at the old place would stand
     // and be judged there; the new ground's refusal is the settlement's to make, with the stamps the claim has.
     const refiling = amending && clean._set_down != null && priorLive?.claim_status === "pending" && !priorCanon;
-    const verdict = putForwardVerdict({
-      staking, stamps: stakeN, amending, escrowBehind, groundMin: ground?.min ?? 1, backedBy, groundBacking, refiling });
+    // POS-1808 (Wright's fit, 2026-12-23): an event offer's own draft is kept only with a current stamp lent behind it, on any
+    // ground, and an amendment without one leaves it waiting on its host's list (§ eventOfferVerdict). Asked of an amended
+    // draft only; every other mark, and every ground's minimum, is judged as before.
+    const offerDraft = amending && await isEventOfferDraft(priorLive, priorCanon, clean.by);
+    const verdict = eventOfferVerdict(putForwardVerdict({
+      staking, stamps: stakeN, amending, escrowBehind, groundMin: ground?.min ?? 1, backedBy, groundBacking, refiling }), { offerDraft, staking, stamps: stakeN });
     const putForward = verdict.put_forward;
 
     // The refusal is a refusal to PUBLISH, never a refusal to save: the
     // declaration stands as the author's own private draft either way, and they
     // are told which law held it back and what would carry it over. Refusing
     // the whole act would throw away work over a number they can simply change.
-    const groundRefusal = staking && !putForward
-      ? `a commons mark publishes only with escrow behind it — ✦0 leaves it standing as your draft. It stands on ground that is not your household's, so stake at least ✦1 to put it forward; on your own ground ✦0 would have been enough.`
-      : null;
+    const groundRefusal = offerDraft && !putForward
+      ? EVENT_OFFER_WAITS
+      : staking && !putForward
+        ? `a commons mark publishes only with escrow behind it — ✦0 leaves it standing as your draft. It stands on ground that is not your household's, so stake at least ✦1 to put it forward; on your own ground ✦0 would have been enough.`
+        : null;
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
     const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
@@ -5243,7 +5249,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
         to_publish: groundRefusal
           ?? "staking it is what puts it forward: world_stake { mark, stamps } — or pass stamps: with the declaration to do both in one act. On your own household's ground, stamps: 0 is enough and is a deliberate putting-forward.",
-        ...(groundRefusal ? { refused_the_stake: true } : {}),
+        ...(groundRefusal && staking ? { refused_the_stake: true } : {}),
       }),
     };
   }
@@ -6199,7 +6205,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // charging for a publication that did not happen. And ✦0 on your own ground is
   // a real putting-forward with nothing to move: the promotion already happened
   // in the docket pen, and there is no escrow row for zero stamps.
-  if (stakeBounce) result.stake_bounce = { defect: stakeBounce.defect, hint: stakeBounce.hint };
+  // POS-1808: an event offer's draft never goes forward at ✦0, so the empty purse's "on your own household's ground it goes forward"
+  // is not this mark's answer: it says the offer's own rule instead (§ EVENT_OFFER_WAITS)
+  if (stakeBounce) result.stake_bounce = { defect: stakeBounce.defect, hint: verdictSeen?.event_offer === true && stakeBounce.held === 0 ? EVENT_OFFER_WAITS : stakeBounce.hint };
   if (stakeLands >= 1 && result?.put_forward === true && result?.preview !== true) {
     const stakeArgs = { mark: result.id, stamps: stakeN, handle: by };
     const staked = await actSpan("m_stake", () => (stake ? stake(stakeArgs, key) : callWorldStakeTool("world_stake", stakeArgs, key))); // POS-1221
@@ -6645,6 +6653,9 @@ async function disclosePublishing(result, by) {
       // disagree with.
       const note = amendmentPublishNote(carried);
       if (note) { result.publishing = { note }; return; }
+      // POS-1808: an event offer's draft that stayed a draft is told the offer's own rule (to_publish, § EVENT_OFFER_WAITS), never
+      // the ground's "✦0 is enough here"
+      if (carried.event_offer === true) return;
     } else if (result.amended) {
       // THE 1.0 GIT PATH, unchanged on purpose. It rules no verdict and writes
       // no claim — an amendment there publishes at the drain, so the old
@@ -6690,6 +6701,34 @@ async function nestingParent(candidate, marks) {
   if (typeof engine.placementParent === "function")
     return candidate._parentMarkId ?? engine.placementParent(candidate, all) ?? engine.worldRootOf?.(all)?.id ?? null;
   return null;
+}
+
+// ── AN EVENT OFFER'S OWN DRAFT (POS-1808; Wright's fit, 2026-12-23: "keeping one always lends a stamp, on any ground") ──
+// The offer (event-sparks.mjs § sparksOffer, needs-you's sparks_to_choose) promises that keeping one of its drafts lends one current
+// stamp behind it, and that editing one leaves it waiting. The ordinary road would put such a draft forward with no stamp on its
+// host's own parcel (minimum 0) or the Town Centre (POS-952's backing), so for these drafts alone the verdict asks for a stamp
+// actually lent. The drafts are the offer list's own: a draft spark claim whose `event` is a completion its host chose, filed by that
+// host (event-sparks.mjs § EVENT_DRAFTS_SQL, CHOSEN_COMPLETED_SQL). Ground minima, other marks and other drafts are unchanged.
+export const EVENT_OFFER_WAITS = "a spark your event offered you is kept only with one of your current stamps lent behind it, on any ground — send stamps: 1 with the amendment to keep it; without one it stays your draft, waiting on your list (household { read: \"needs-you\" } → sparks_to_choose).";
+
+/** The verdict for an event offer's draft: put forward only by a stamp lent (stamps ≥ 1 that landed); otherwise it stays a draft. */
+export function eventOfferVerdict(verdict, { offerDraft = false, staking = false, stamps = 0 } = {}) {
+  if (!offerDraft || (staking === true && Number(stamps) >= 1)) return verdict;
+  const { backed_by: _b, ground_backing: _g, refiled: _r, ground_min: _m, ...rest } = verdict;
+  return { ...rest, put_forward: false, carried_by: null, event_offer: true };
+}
+
+/**
+ * Is this amended mark one of an event offer's own drafts? Read from the live claim the guards already hold (its status, class,
+ * `event` and claimant) and the event's record. A record that cannot be read answers yes for such a draft: the safe direction is
+ * the one this file always takes, the draft stays a draft, never "published for free".
+ */
+async function isEventOfferDraft(prior, priorCanon, by) {
+  if (!prior || priorCanon || prior.claim_status !== "draft") return false;
+  if ((prior.class ?? prior.kind) !== "spark" || typeof prior.event !== "string" || !prior.event) return false;
+  let row;
+  try { row = await (await import("./events-store.mjs")).eventRowAtOffice(prior.event); } catch { return true; }
+  return row?.fields?.completed?.chosen === true && row.fields?.stake?.by === String(by);
 }
 
 // POS-1204: a spark's `event` must name an event the office's record holds (any phase, an ended or cancelled one included). Three outcomes, never conflated:

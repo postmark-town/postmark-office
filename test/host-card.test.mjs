@@ -14,7 +14,9 @@ test("the household host card discloses the creation stake before any write (#56
   rmdirSync(dir);
   const index = capabilityIndex().find(({ act }) => act === "host");
   assert.equal(card.blurb, card.teaches);
-  assert.equal(index.teaches, card.teaches);
+  // POS-1808/keep-the-limit-shorter-line (Darko): the slim bare index carries his exact host line; the whole card stays at read: "host"
+  assert.equal(index.teaches, `Put an event on the calendar: a title, a place (a standing mark, or a point), a start and an end. ${EVENT_STAKE} of your own stamps are held until it ends, then all come home. You choose which sparks to keep, one stamp lent behind each, or switch on keep_all_sparks. With event: "<id>" it amends one you host. The whole card: read: "host".`);
+  assert.ok(card.teaches.includes(HOSTING_CARD), "the whole card, not the index line");
   // POS-1808 (Wright's addition 4): the card, in his order — what is held and that all of it comes home; at the end the host
   // chooses; each kept spark has one stamp LENT behind it, home if it is taken back; or keep_all_sparks does it for them
   assert.ok(card.blurb.startsWith(`Hosting a new event: ${EVENT_STAKE} of your own stamps are held while the event runs, and all ${EVENT_STAKE} come home when it ends (or if it is cancelled).`));
@@ -25,6 +27,8 @@ test("the household host card discloses the creation stake before any write (#56
   assert.ok(order.every((at) => at >= 0), `every part of the card is there: ${order}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in Wright's order");
   assert.doesNotMatch(card.teaches, /\bspent\b|\bspend\b/, "a kept spark's stamp is lent, never spent");
+  assert.match(card.teaches, /keeping one always lends a stamp, on any ground/, "Wright's fitted clause (POS-1808 FIX 2)");
+  assert.doesNotMatch(card.teaches, /private/i, "a draft is not called private (POS-752)");
   assert.match(card.teaches, /event: "<id>".*without a new stake/);
   assert.deepEqual(Object.keys(card.fields).sort(), ["doors_open", "ends", "event", "handle", "invitation", "keep_all_sparks", "place", "starts", "title"]);
 });

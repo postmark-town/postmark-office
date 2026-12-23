@@ -171,7 +171,10 @@ const ACTS = {
   // teaches with the office's own sentence until one is drawn (Rei's blueprint,
   // events-as-first-class-town-objects, "Which class and verb define an event").
   // `tool: null` because these acts exist only at this door, like `stake`.
+  // POS-1808: `index` is the slim bare index's line (Darko's ruled words, POS-1808/keep-the-limit-shorter-line: the 10,000-byte
+  // ceiling stays); `inline` stays the whole card, at read: "host" and wherever the act answers (§ capabilityIndex, § actCard).
   host: { tool: null, residue: null,
+    index: `Put an event on the calendar: a title, a place (a standing mark, or a point), a start and an end. 20 of your own stamps are held until it ends, then all come home. You choose which sparks to keep, one stamp lent behind each, or switch on keep_all_sparks. With event: "<id>" it amends one you host. The whole card: read: "host".`,
     inline: `Hosting a new event: ${HOSTING_CARD} Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: "<id>" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: "calendar" }.` },
   "cancel-event": { tool: null, residue: null,
     inline: "Cancel an event you host — it stays on the calendar marked cancelled, and its id is not reused." },
@@ -803,7 +806,9 @@ export const READING_LAW =
  *
  * The line is the office's own teaching sentence — the same string the full
  * card carries as `teaches`, so the index is a projection of the card and can
- * never say something the card does not.
+ * never say something the card does not. One act carries a shorter `index`
+ * line of its own: `host` (POS-1808, Darko's ruled words under this answer's
+ * 10,000-byte ceiling), which names its whole card at read: "host".
  *
  * ── `fields` IS NAMES, NOT SCHEMAS, AND THE SHAPE IS LOAD-BEARING ──────────
  *
@@ -875,7 +880,7 @@ export const capabilityIndex = (ctx = {}) =>
       if (OFF_INDEX[act]?.has(name)) continue;
       fields[name] = spec?.required === true ? { required: true } : {};
     }
-    return { act, teaches: ACTS[act].inline, fields };
+    return { act, teaches: ACTS[act].index ?? ACTS[act].inline, fields };
   });
 
 /** The flat verb a household act is CHARGED as at the door's bouncer. */

@@ -385,8 +385,8 @@ export const KEEP_ALL_SPARKS_HINT = "true keeps every room's spark for you at th
  * holds the two equal. Wright reads the final words before merge.
  */
 export const HOSTING_CARD = "20 of your own stamps are held while the event runs, and all 20 come home when it ends (or if it is cancelled). "
-  + "When it ends, you choose which of its sparks to keep — one per room its talk formed, up to 20, offered to you as private drafts; if you choose none, none is kept. "
-  + "Each spark you keep has one of your stamps lent behind it, and that stamp comes home if you take the spark back. "
+  + "When it ends, you choose which of its sparks to keep — one per room its talk formed, up to 20, offered to you as drafts, not the town's canon; if you choose none, none is kept. "
+  + "Each spark you keep has one of your stamps lent behind it — keeping one always lends a stamp, on any ground — and that stamp comes home if you take the spark back. "
   + "Or switch on keep_all_sparks (when you post, or by amending before it ends) and every spark is kept for you that way.";
 
 /** Does this event keep all its sparks for its host? Only when the host switched it on: left off, or never sent, the host chooses. */
