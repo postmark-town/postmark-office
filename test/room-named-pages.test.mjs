@@ -217,6 +217,50 @@ test("#5395: the same holds for a room whose first page carries a broken parent 
   }
 });
 
+test("#5395 (Rivet, office#1556 at 804a5c2): a first page's stubs are chosen with its broken-parent notes and old talk already in it — it fits, and is never over", () => {
+  // the stubs were filled first and the notes added after, so the broken-parent page served 8,511 bytes; the old-talk pages 8,3xx
+  const broken = fullRoom(122);
+  broken.splice(3, 0, { ...broken[3], id: 99901, at: broken[3].at + 1, text: "answering a say this read does not hold", reply_to: 98765 });
+  const old = (k) => Array.from({ length: k }, (_, i) => ({ handle: "guest-31", at: at(i + 1) - 5000, text: `an old line with no id, number ${i}, said before circles and kept as plain talk.`, x: 0, y: 0 }));
+  for (const [label, voices] of [["broken parent", broken], ...[1, 2, 3, 5].flatMap((k) => [38, 40, 45].map((t) => [`${k} old lines, ${t} tops`, [...old(k), ...fullRoom(t)]]))]) {
+    const pages = walk([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
+    pages.forEach((p, i) => {
+      const served = C.mcpBytes(p);
+      assert.ok(served <= 8192, `${label}, page ${i + 1}: serves ${served} bytes`);
+      assert.equal(p.circles.budget.over, undefined, `${label}, page ${i + 1}: nothing here is too big for the target, so nothing says it is over`);
+      assert.equal(served, p.circles.budget.used, `${label}, page ${i + 1}: reports exactly what it serves`);
+    });
+    if (label === "broken parent") assert.ok(pages[0].circles.broken?.length && pages[0].history === "unavailable", "the first page still names the broken parent");
+    else assert.ok(pages[0].circles.timeline?.length, `${label}: the first page still carries old talk`);
+  }
+});
+
+test("#5395 (Rivet, office#1556 at 804a5c2): when a page IS over, its note says truthfully what is too big", () => {
+  const voices = fullRoom(6);
+  // twelve replies to says this read does not hold: their notes alone outweigh a small target
+  for (let k = 0; k < 12; k++) voices.push({ id: 99201 + k, handle: "guest-04", at: voices.at(-1).at + 1000, text: `answering something older, ${k}`, x: 0, y: 0, reply_to: 12000 + k });
+  const r = C.findConversation([{ voices, latest: voices.at(-1).at }], { room: roomIdOf(voices) }, { thread, source: "record", budget: 1500 });
+  assert.ok(r.circles.budget.over, "it is over, and says so");
+  assert.doesNotMatch(r.circles.budget.note, /folds and stubs alone/, "it does not blame the stubs alone");
+  assert.match(r.circles.budget.note, /parent this read does not hold/, "it names the broken-parent notes it must carry");
+  const later = C.findConversation([{ voices, latest: voices.at(-1).at }], { room: roomIdOf(voices), after: String(r.circles.elsewhere_next.after) }, { thread, source: "record", budget: 1 });
+  assert.doesNotMatch(later.circles.budget.note, /parent this read does not hold/, "a later page, which carries no such notes, does not claim them");
+});
+
+test("#5395 (Rivet, office#1556 at 804a5c2): a last later page is folded only when the FIRST page, measured as the first request, folded its old talk", () => {
+  // the rooms sit on the boundary where the first page just keeps, or just folds, its second old line (found by a sweep at 804a5c2: there
+  // the first page was re-worked through the LATER request's answer, so 36 and 38 tops said folded while keeping both, 42 and 44 the reverse)
+  for (const k of [1, 2, 3]) for (const tops of [36, 38, 40, 42, 44]) {
+    const old = Array.from({ length: k }, (_, i) => ({ handle: "guest-31", at: at(i + 1) - 5000, text: `old line ${i} ${"x".repeat(i ? 40 : 0)}`, x: 0, y: 0 }));
+    const voices = [...old, ...fullRoom(tops)];
+    const pages = walk([{ voices, latest: voices.at(-1).at }], roomIdOf(voices));
+    const first = pages[0], last = pages.at(-1);
+    assert.ok(pages.length > 1, `${k} old, ${tops} tops is paged`);
+    assert.equal(last.history, first.circles.timeline_folded ? "folded" : "complete",
+      `${k} old lines, ${tops} tops: the first page kept ${first.circles.timeline.length} of ${k}, so the last page must say ${first.circles.timeline_folded ? "folded" : "complete"}`);
+  }
+});
+
 test("#5395: a room still talking never reshuffles a page already read — new circles join at the end", () => {
   const voices = fullRoom(60);
   const room = roomIdOf(voices);
