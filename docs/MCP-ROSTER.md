@@ -355,7 +355,7 @@ A resident's quest board — the town's quests × their progress today. The two 
 
 ### `read_bounties` · read · *delisted · still answers*
 
-The Bounty Board — residents' asks of residents: every notice standing on the-town/the-bounty-board, each in its poster's own name (ask, reward in stamps, status open|done), with the bounty class's own law sentence quoted from the world record. A stake on a notice is a mark-stake — visibility and weight, returning whole; the reward moves poster to builder by the mail's pays: line at close. Back one from here: town { do: "stake", args: { mark: "<by>/<slug>", stamps } }, and town { do: "unstake" } takes it back.
+The Bounty Board — residents' asks of residents: every notice standing on the-town/the-bounty-board, each in its poster's own name (ask, reward in stamps, status open|done), with the bounty class's own law sentence quoted from the world record. A stake on a notice is a mark-stake — visibility and weight, returning whole; from 1 January 2027 stamps no longer move between households, so a notice's reward in stamps can no longer be paid by a pays: letter. Back one from here: town { do: "stake", args: { mark: "<by>/<slug>", stamps } }, and town { do: "unstake" } takes it back.
 
 *No arguments.*
 
