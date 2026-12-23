@@ -13,6 +13,10 @@
 //      answers ✦0 applied (the own-parcel case the stake door itself keeps) — and each time the offer is back on the list as a draft,
 //      with the keep's edits and its `event`, told the offer's rule; no stamp moved.
 //   3. THE CONTROL: the same late refusal on a spark that is not the offer's leaves it put forward, as the ordinary road always has.
+//   4. TAKEN BACK, NOT FILED AGAIN (the record refuses the new act): the answer says off the docket and off the list, never "waiting"
+//      or "withdraw it", and hands back the whole edited declaration as an unstaked world_leave_mark call, which, sent, files it again.
+// Test 2's answers are held to the truth too: the keep's public amend act named (taken_back), no promotion field left over, and the
+// stake door's money answer kept without its docket sentence.
 //
 // FLIP: in world.mjs § leaveMarkAct, drop the keepOfferWaiting line → 2 reds (each keep that lent nothing stays on the docket, off the
 // list) while 1 and 3 hold.
@@ -140,15 +144,28 @@ test("1 · A FUNDED KEEP LENDS: stamps: 1 on the host's own parcel moves one of 
 test("2 · THE LATE SEAM: a stake that lends nothing after the keep was ruled — refused, or ✦0 applied — leaves the offer a draft on the list, with its edits", { skip }, async () => {
   await setup();
   const refused = async () => ({ error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" });
-  const nothing = async () => ({ applied: 0, commit: null });
-  for (const [slug, stake, why] of [["late-refused", refused, "a stake door that refuses"], ["late-nothing", nothing, "a stake door that applies ✦0"]]) {
+  // THE REAL STAKE DOOR, its ledger answering as the town's exec does for a balance that had nothing free when the stake ran
+  const { worldStakeViaOffice } = await import("../src/world-stake.mjs");
+  const nothing = (args, key) => worldStakeViaOffice(args, key, { ledger: async () => ({ applied: 0, balance_before: 0, reason: "your balance has no stamps free to stake" }) });
+  for (const [slug, stake, why] of [["late-refused", refused, "a stake door that refuses"], ["late-nothing", nothing, "the real stake door, its ledger moving ✦0"]]) {
     assert.equal((await leave(spark(slug, here(), CHOSEN))).put_forward, false, `${why}: the offer's draft, made`);
     const before = liquid();
     const out = await leave(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake });
     assert.equal(out.put_forward, false, `${why}: not put forward: ${JSON.stringify(out)}`);
-    assert.match(out.kept_waiting ?? "", /taken back off the docket and stays your draft/, `${why}: said so`);
+    assert.match(out.kept_waiting ?? "", /taken back off the docket and stands as your draft again/, `${why}: said so`);
     assert.equal(out.to_publish, door.EVENT_OFFER_WAITS, `${why}: told the offer's rule`);
     assert.equal(out.offer_not_restored, undefined, `${why}: put back`);
+    // FIX 6 A: the answer tells the truth about what was public, and nothing in it still promises a docket
+    assert.equal(out.taken_back?.claim, "retracted", `${why}: the keep's claim, taken back`);
+    assert.ok(Number.isFinite(Number(out.taken_back?.act)), `${why}: the keep's public amend act, named: ${JSON.stringify(out.taken_back)}`);
+    assert.match(out.taken_back.says, /public amend act .* stays in the world's log/, `${why}: and said to stay in the log`);
+    assert.notEqual(out.seq, out.taken_back.act, `${why}: the answer's own act is the draft's, not the keep's`);
+    assert.doesNotMatch(out.privacy, /not yet a line in the world's log/, `${why}: never that nothing reached the log`);
+    for (const k of ["superseded", "amended", "publishing"]) assert.equal(out[k], undefined, `${why}: no stale ${k}`);
+    if (out.staked) {
+      for (const k of ["effect", "put_forward", "claim", "window"]) assert.equal(k in out.staked, false, `${why}: the stake door's docket field ${k} is gone from its money answer`);
+      assert.equal(Number(out.staked.applied), 0, `${why}: and its money fact stays: ✦0 applied`);
+    }
     const c = await claimOf(`${HOST}/${slug}`);
     assert.deepEqual([c?.status, c?.body, c?.data?.event], ["draft", "the room by the window, kept", CHOSEN], `${why}: a draft again, with the keep's edits and its event`);
     assert.ok((await statusesOf(`${HOST}/${slug}`)).includes("retracted"), `${why}: the promotion was taken back off the docket`);
@@ -165,4 +182,35 @@ test("3 · THE CONTROL: the same late refusal on a spark that is not the offer's
   assert.equal(out.put_forward, true, `not the offer's: ruled as before: ${JSON.stringify(out)}`);
   assert.equal(out.kept_waiting, undefined);
   assert.equal((await claimOf(`${HOST}/plain`))?.status, "pending");
+});
+
+test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off the docket and off the list, and hands back the whole edited declaration as an unstaked world_leave_mark call that files it again", { skip }, async () => {
+  await setup();
+  const slug = "late-lost";
+  assert.equal((await leave(spark(slug, here(), CHOSEN))).put_forward, false, "the offer's draft, made");
+  // the stake lends nothing, and the record will not take a new act until the test puts it back: the retraction (claims only)
+  // succeeds, the filing again (an act and its claim, one transaction) does not
+  const away = async () => { await owner.query("ALTER TABLE acts RENAME TO acts_pos1808_away"); return { error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" }; };
+  let out;
+  try { out = await leave(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, lost" }), { stake: away }); }
+  finally { await owner.query("ALTER TABLE IF EXISTS acts_pos1808_away RENAME TO acts"); }
+  assert.equal(out.put_forward, false, `off the docket: ${JSON.stringify(out)}`);
+  assert.equal(out.kept_waiting, undefined, "never said to be waiting");
+  assert.match(out.offer_not_restored ?? "", /taken back off the docket, but it could not be filed again as your draft/);
+  assert.match(out.offer_not_restored, /not on your list now, nor on the docket/);
+  assert.doesNotMatch(out.offer_not_restored, /stands (there|on the docket)|withdraw it/i, "no claim to withdraw, and none said to stand");
+  assert.equal(out.taken_back?.claim, "retracted");
+  assert.equal(out.re_leave?.tool, "world_leave_mark");
+  const args = out.re_leave.args;
+  for (const k of ["stamps", "amend", "preview"]) assert.equal(k in args, false, `the call carries no ${k} (an explicit stamps: 0 would put it forward on own ground)`);
+  assert.deepEqual([args.slug, args.body, args.properties?.event], [slug, "the room by the window, lost", CHOSEN], "the whole edited declaration, its event included");
+  assert.equal(await claimOf(`${HOST}/${slug}`), null, "no live claim: the state the answer says");
+  assert.equal((await listed()).includes(`${HOST}/${slug}`), false, "and off the list");
+  assert.ok((await statusesOf(`${HOST}/${slug}`)).includes("retracted"));
+  // the handed-back call is door-valid as it stands: sent, it files the draft again, back on the list with the edits and event
+  const again = await leave(args);
+  assert.equal(again.put_forward, false, `filed again unstaked, a draft: ${JSON.stringify(again)}`);
+  const c = await claimOf(`${HOST}/${slug}`);
+  assert.deepEqual([c?.status, c?.body, c?.data?.event], ["draft", "the room by the window, lost", CHOSEN]);
+  assert.ok((await listed()).includes(`${HOST}/${slug}`), "back on the host's list");
 });

@@ -6231,7 +6231,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       };
     }
     // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by);
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by, payload);
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //
@@ -6733,33 +6733,67 @@ export function eventOfferVerdict(verdict, { offerDraft = false, staking = false
  * stake door does for an unbacked commons promotion (world2-claims.mjs § retractPendingClaim), and files the same declaration again
  * unstaked: a draft, its edits and its `event` kept, on the host's list. Only this case; every other mark is answered as before.
  */
-async function keepOfferWaiting(result, clean, by) {
+//
+// THE ANSWER SAYS ONLY WHAT IS KNOWN, AT EACH STEP (FIX 6 A/B, the d686/5ba0 review):
+//   · taken back and filed again — the draft's own act and place; the keep's putting-forward named as what it was, a public `amend`
+//     act that stays in the world's log, its claim retracted on the docket's record; no promotion field left promising a docket;
+//   · taken back, NOT filed again — off the docket and off the list, said so, with the keep's whole declaration handed back as a
+//     world_leave_mark call that files it again unstaked (stamps omitted: an explicit 0 on own ground is a putting-forward);
+//   · not taken back (still pending as last read), or not even read — said as exactly that, never as a draft.
+// The money facts (stake_bounce, the stake door's ledger answer and stamps block) stay as the ledger gave them, less the stake door's
+// docket sentence, which described a claim that no longer stands.
+const KEEP_PROMOTION_FIELDS = ["seq", "crossing", "log", "witnesses", "superseded", "amended", "moved", "carries", "effect", "publishing"];
+const stakeMoneyOnly = (staked) => {
+  if (!staked || typeof staked !== "object") return staked;
+  const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
+  return money;
+};
+async function keepOfferWaiting(result, clean, by, payload = {}) {
   const id = result.id;
+  const keep = { act: result.seq ?? null, crossing: result.crossing ?? null, log: result.log ?? null };
+  const call = (tool, args) => `${tool} ${JSON.stringify(args)}`;
+  // 1. the keep's claim, as the docket holds it now
+  let windowId;
   try {
     const { officeRead } = await import("./world2-pen.mjs");
-    const windowId = await officeRead(async (c) => (await c.query(
+    windowId = await officeRead(async (c) => (await c.query(
       "SELECT window_id FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [id, by])).rows[0]?.window_id ?? null,
     { by: "keepOfferWaiting" });
-    // none pending: the stake door already took an unbacked commons promotion back (world-stake.mjs § A STAKE THAT HOLDS NOTHING
-    // IS NEVER FILED); only the draft is left to file. Anything still live makes the filing below refuse, and that is said.
-    if (windowId != null) {
-      const { retractPendingClaim } = await import("./world2-claims.mjs");
-      if (!(await retractPendingClaim(null, { windowId: Number(windowId), slug: id, claimant: by }))) throw new Error(`the pending claim on ${id} could not be taken back`);
-    }
-    const { stamps: _s, amend: _a, preview: _p, ...declared } = clean;
-    await journalLeaveMark(declared);                  // unstaked and new: a draft on any ground (the new-draft contract)
-    Object.assign(result, {
-      put_forward: false,
-      privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
-      to_publish: EVENT_OFFER_WAITS,
-      kept_waiting: "no stamp was lent behind it, so it was taken back off the docket and stays your draft, waiting on your list with your edits",
-    });
-    delete result.publishing;
   } catch (e) {
-    console.error(`[world] an event offer's keep that lent nothing could not be put back as a draft (${id}): ${String(e?.message ?? e)}`);
-    result.offer_not_restored = "no stamp was lent behind it, and the office could not take it back off the docket: it stands there with nothing behind it. Withdraw it (world { do: \"withdraw-mark\" }) or stake it before the close, and tell the postmaster — this is the office's defect, not yours.";
+    console.error(`[world] an event offer's keep that lent nothing: its claim could not be read (${id}): ${String(e?.message ?? e)}`);
+    return Object.assign(result, { put_forward: null, offer_not_restored:
+      `no stamp was lent behind it, and the office could not read whether the keep's claim stands on the docket, so it cannot say where it is. Look at your marks (read_marks) before you act: if it stands on the docket with nothing behind it, withdraw it (${call("world_withdraw_mark", { mark: id })}) or lend it a stamp (${call("world_stake", { mark: id, stamps: 1 })}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
   }
-  return result;
+  // 2. take it back (none pending: the stake door already took an unbacked commons promotion back, world-stake.mjs § A STAKE THAT
+  //    HOLDS NOTHING IS NEVER FILED)
+  if (windowId != null) {
+    let undone = 0;
+    try { undone = await (await import("./world2-claims.mjs")).retractPendingClaim(null, { windowId: Number(windowId), slug: id, claimant: by }); }
+    catch (e) { console.error(`[world] an event offer's keep that lent nothing could not be taken back (${id}): ${String(e?.message ?? e)}`); }
+    if (!undone) return Object.assign(result, { offer_not_restored:
+      `no stamp was lent behind it, and the office could not take the keep's claim back: as last read it stands on the docket with nothing behind it. Withdraw it (${call("world_withdraw_mark", { mark: id })}) or lend it a stamp (${call("world_stake", { mark: id, stamps: 1 })}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
+  }
+  for (const k of KEEP_PROMOTION_FIELDS) delete result[k];
+  if (result.staked) result.staked = stakeMoneyOnly(result.staked);
+  const taken_back = { ...keep, claim: "retracted",
+    says: "the keep put it forward as a public amend act before its stake ran; that act stays in the world's log, and its claim stays in the docket's record as taken back. No stamp moved." };
+  // 3. file the same declaration again, unstaked and new: a draft on any ground (the new-draft contract)
+  const { stamps: _s, amend: _a, preview: _p, ...declared } = clean;
+  try {
+    const again = await journalLeaveMark(declared);
+    return Object.assign(result, {
+      seq: again?.seq ?? null, crossing: again?.crossing ?? null, log: again?.log ?? null,
+      put_forward: false, taken_back,
+      privacy: "this stands as your own draft again — not the town's canon: it lives only in your own reading of the world, on no docket. Only the keep's putting-forward was public (taken_back).",
+      to_publish: EVENT_OFFER_WAITS,
+      kept_waiting: "no stamp was lent behind it, so it was taken back off the docket and stands as your draft again, waiting on your list with your edits",
+    });
+  } catch (e) {
+    console.error(`[world] an event offer's keep that lent nothing was taken back but could not be filed again (${id}): ${String(e?.message ?? e)}`);
+    const { stamps: _ps, amend: _pa, preview: _pp, ...args } = payload;
+    return Object.assign(result, { put_forward: false, taken_back, re_leave: { tool: "world_leave_mark", args },
+      offer_not_restored: `no stamp was lent behind it, so it was taken back off the docket, but it could not be filed again as your draft (${e?.defect ?? "the office's record did not take it"}): it is not on your list now, nor on the docket. Its whole declaration, your edits and its event included, is in re_leave: send that call as it stands (no stamps) and it stands as your draft again, back on your list. Tell the postmaster: this is the office's defect, not yours.` });
+  }
 }
 
 /**
