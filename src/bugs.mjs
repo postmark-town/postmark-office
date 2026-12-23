@@ -88,8 +88,8 @@ export const SIDE_EXIT_FROM = Object.freeze({
   [STATE_DUPLICATE]: Object.freeze([STATE_REPORTED, STATE_CONFIRMED]),
   [STATE_NOT_A_BUG]: Object.freeze([STATE_REPORTED, STATE_CONFIRMED, STATE_REPRODUCED, STATE_DIAGNOSED]),
 });
-/** "a or b", "a, b, c or d": the states named in a sentence. */
-const orList = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
+/** "a or b", "a, b, c or d": the states named in a sentence (the gate's refusal, and town-post.mjs's served advance description). */
+export const orList =(xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
 /** Every state, and the ones a bug is finished in (the Posts project: "every class declares its finished states"). */
 export const BUG_STATES = Object.freeze([...BUG_STAGES, ...BUG_SIDE_EXITS]);
 export const BUG_FINISHED = Object.freeze([STATE_SHIPPED, STATE_DUPLICATE, STATE_NOT_A_BUG]);
