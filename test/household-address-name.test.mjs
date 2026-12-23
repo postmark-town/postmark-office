@@ -145,6 +145,22 @@ test("THE OWN KEY: the line renames the record in the same act, the key stable; 
     still_say_old_name: ["HARBOR/berths/luna.md", "WHITE_PAGES/nox/ADDRESS.md", "HARBOR/berths/nox.md"], printed: { rendered: true } });
 });
 
+test("A LABEL THAT CANNOT BE READ is disclosed, never thrown: the act lands, and the record keeps the name its landed commit carries", async () => {
+  const dir = town();
+  // a third resident whose card cannot be read: a directory stands where the file would
+  mkdirSync(join(dir, "WHITE_PAGES", "vex", "ADDRESS.md"), { recursive: true });
+  const { out, err, pool } = await withRecordFrom(dir, async (pool) => {
+    rowOf(pool, "lunanoir").residents.push("vex");
+    return { ...(await refusedBy(() => updateAddressFields({ handle: "luna", household: "The Tower" }, LUNA_KEY(), null, dir))), pool };
+  });
+  assert.equal(err, undefined, err?.message);
+  assert.equal(rowOf(pool, "lunanoir").name, "The Tower", "the record was not rolled back under a landed commit");
+  assert.equal(out.commit, git(dir, "rev-parse", "HEAD"));
+  assert.match(git(dir, "log", "-1", "--format=%B"), /named "The Tower"/);
+  assert.deepEqual(out.household_record.unread, ["WHITE_PAGES/vex/ADDRESS.md"]);
+  assert.deepEqual(out.household_record.still_say_old_name, ["HARBOR/berths/luna.md", "WHITE_PAGES/nox/ADDRESS.md", "HARBOR/berths/nox.md"]);
+});
+
 test("THE OWN KEY, the drift healed: a card that already says the new name brings the record to it", async () => {
   const dir = town();
   writeFileSync(join(dir, "WHITE_PAGES/luna/ADDRESS.md"), card("luna", "The Tower"));
@@ -286,51 +302,79 @@ const compareAndSet = (pool) => {
   };
 };
 
-test("A FAILED ACT NEVER UNDOES A LATER SUCCESS: A names the house Alpha and pauses at its printout; B names it Beta and lands; A's commit fails; Beta stands", async () => {
+// THE SCHEDULE (Rivet's review of #1604, and his same-name counterexample): A names the house "Alpha"
+// and pauses at its printout's read of the record. B, a housemate, sends the line while A is paused.
+// Then A's commit is refused. B sends "Beta" in one case, and in the other the SAME "Alpha", which
+// would land card-only (the record already said it) and which no compare-and-set can tell from A's
+// own write. Either way B's accepted name must stand, and B must not land inside A's act.
+for (const bName of ["Beta", "Alpha"]) {
+  test(`A FAILED ACT NEVER UNDOES ANOTHER'S SUCCESS: A names the house Alpha and pauses; B sends "${bName}"; A's commit fails; "${bName}" stands, B having waited for A`, async () => {
+    const dir = town();
+    // a real origin, so B's commit is LANDED as on the box (the pen's undo leaves a landed commit alone)
+    const origin = tempDir("hh-address-origin-");
+    dirs.push(origin);
+    git(origin, "init", "-q", "--bare", "-b", "main");
+    git(dir, "remote", "add", "origin", origin);
+    git(dir, "push", "-q", "-u", "origin", "main");
+    // A's commit is refused by git: its message is luna's (`luna: address fields updated …`); B's is nox's
+    writeFileSync(join(dir, ".git", "hooks", "commit-msg"), "#!/bin/sh\nif head -1 \"$1\" | grep -q '^luna:'; then echo refused by the test >&2; exit 1; fi\n", { mode: 0o755 });
+    const NOX_KEY = () => ({ household: "luna-gh", handles: new Set(["nox"]), ghId: 4101, ghLogin: "luna-gh" });
+
+    const push = process.env.TOWN_PUSH;
+    process.env.TOWN_PUSH = "1";
+    let a, b, pool, landedInsideA = null;
+    try {
+      ({ a, b, pool } = await withRecordFrom(dir, async (pool) => {
+        compareAndSet(pool);
+        // A's second read of the households is its printout's (the first is its judgement). A is held
+        // there while B is sent; B is given 1.5 s, far longer than its whole act takes, to land inside A's.
+        const real = pool.query.bind(pool);
+        let reads = 0, bDone = null;
+        pool.query = async (text, params) => {
+          if (/FROM households/.test(text) && ++reads === 2) {
+            assert.equal(rowOf(pool, "lunanoir").name, "Alpha", "A has named the record when B is sent");
+            bDone = refusedBy(() => updateAddressFields({ handle: "nox", household: bName }, NOX_KEY(), null, dir));
+            landedInsideA = await Promise.race([bDone.then(() => true), new Promise((r) => setTimeout(() => r(false), 1500))]);
+          }
+          return real(text, params);
+        };
+        const a = await refusedBy(() => updateAddressFields({ handle: "luna", household: "Alpha" }, LUNA_KEY(), null, dir));
+        return { a, b: await bDone, pool };
+      }));
+    } finally {
+      if (push === undefined) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = push;
+    }
+
+    assert.ok(a.err, "A is refused: its commit could not land");
+    assert.equal(b?.err, undefined, `B landed: ${b?.err?.message}`);
+    assert.equal(rowOf(pool, "lunanoir").name, bName, `A's failure did not undo B's accepted "${bName}"`);
+    assert.equal(JSON.parse(readFileSync(join(dir, REGISTRY_PATH), "utf8")).households.lunanoir.name, bName, "the printout is B's");
+    assert.equal(git(origin, "rev-parse", "main"), b.out.commit, "B's commit is the town's");
+    assert.equal(lineOf(dir, "WHITE_PAGES/nox/ADDRESS.md"), bName, "B's card stands");
+    assert.equal(readFileSync(join(dir, "WHITE_PAGES/luna/ADDRESS.md"), "utf8"), CARDS["WHITE_PAGES/luna/ADDRESS.md"], "A's card was put back");
+    assert.equal(git(dir, "rev-parse", "HEAD"), b.out.commit);
+    assert.equal(git(dir, "status", "--porcelain"), "");
+    assert.equal(landedInsideA, false, "B waited for A's act to finish: nothing landed between A's name write and its put-back");
+  });
+}
+
+test("A FAILED ACT NEVER UNDOES A WRITER OUTSIDE THIS OFFICE: A names the house Alpha and pauses; another process names it Gamma; A's commit fails; Gamma stands", async () => {
   const dir = town();
-  // a real origin, so B's commit is LANDED as on the box (the pen's undo leaves a landed commit alone)
-  const origin = tempDir("hh-address-origin-");
-  dirs.push(origin);
-  git(origin, "init", "-q", "--bare", "-b", "main");
-  git(dir, "remote", "add", "origin", origin);
-  git(dir, "push", "-q", "-u", "origin", "main");
-  // A's commit is refused by git (its message says `named "Alpha"`); B's (`named "Beta" (was "Alpha")`) is not
-  writeFileSync(join(dir, ".git", "hooks", "commit-msg"), "#!/bin/sh\nif grep -q 'named \"Alpha\"' \"$1\"; then echo refused by the test >&2; exit 1; fi\n", { mode: 0o755 });
-  const NOX_KEY = () => ({ household: "luna-gh", handles: new Set(["nox"]), ghId: 4101, ghLogin: "luna-gh" });
-
-  const push = process.env.TOWN_PUSH;
-  process.env.TOWN_PUSH = "1";
-  let a, b, pool;
-  try {
-    ({ a, b, pool } = await withRecordFrom(dir, async (pool) => {
-      compareAndSet(pool);
-      // THE INTERLEAVE, deterministic: A's second read of the households is its printout's
-      // (the first is its judgement); A waits there while B's whole act runs and lands.
-      const real = pool.query.bind(pool);
-      let reads = 0, b = null;
-      pool.query = async (text, params) => {
-        if (/FROM households/.test(text) && ++reads === 2) {
-          assert.equal(rowOf(pool, "lunanoir").name, "Alpha", "A has named the record when B begins");
-          b = await refusedBy(() => updateAddressFields({ handle: "nox", household: "Beta" }, NOX_KEY(), null, dir));
-        }
-        return real(text, params);
-      };
-      const a = await refusedBy(() => updateAddressFields({ handle: "luna", household: "Alpha" }, LUNA_KEY(), null, dir));
-      return { a, b, pool };
-    }));
-  } finally {
-    if (push === undefined) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = push;
-  }
-
-  assert.equal(b?.err, undefined, `B landed: ${b?.err?.message}`);
-  assert.equal(git(origin, "rev-parse", "main"), b.out.commit, "B's commit is the town's");
+  writeFileSync(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho refused by the test >&2\nexit 1\n", { mode: 0o755 });
+  const { a, pool } = await withRecordFrom(dir, async (pool) => {
+    compareAndSet(pool);
+    // the chain orders this office's own acts; a writer in another process (the operator's name
+    // amend, CORE-300) is outside it, and writes the row while A is paused at its printout's read
+    const real = pool.query.bind(pool);
+    let reads = 0;
+    pool.query = async (text, params) => {
+      if (/FROM households/.test(text) && ++reads === 2) rowOf(pool, "lunanoir").name = "Gamma";
+      return real(text, params);
+    };
+    return { a: await refusedBy(() => updateAddressFields({ handle: "luna", household: "Alpha" }, LUNA_KEY(), null, dir)), pool };
+  });
   assert.ok(a.err, "A is refused: its commit could not land");
-  assert.equal(rowOf(pool, "lunanoir").name, "Beta", "A's failure did not put the old name back over B's success");
-  assert.equal(JSON.parse(readFileSync(join(dir, REGISTRY_PATH), "utf8")).households.lunanoir.name, "Beta", "the printout is B's");
-  assert.equal(lineOf(dir, "WHITE_PAGES/nox/ADDRESS.md"), "Beta", "B's card stands");
-  assert.equal(readFileSync(join(dir, "WHITE_PAGES/luna/ADDRESS.md"), "utf8"), CARDS["WHITE_PAGES/luna/ADDRESS.md"], "A's card was put back");
-  assert.equal(git(dir, "rev-parse", "HEAD"), b.out.commit);
-  assert.equal(git(dir, "status", "--porcelain"), "");
+  assert.equal(rowOf(pool, "lunanoir").name, "Gamma", "the put-back is a compare-and-set: it does not write over a name A did not write");
 });
 
 // ── the field contract the line keeps ───────────────────────────────────────

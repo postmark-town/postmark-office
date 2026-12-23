@@ -472,9 +472,11 @@ function landAddressCard(clone, handle, key, { file, src, next, set }, { defer =
 // store is the drift this act exists to end, and the next registry drain would
 // print the old name back over a landed card. If anything after the record's
 // write throws (the commit, a push that cannot land), the pen puts the files
-// back and this puts the name back — unless another act has named the house
-// since (§ restoreHouseholdName), so a refused edit leaves neither half and
-// never undoes a later success; a put-back that itself fails says so.
+// back and this puts the name back, so a refused edit leaves neither half; a
+// put-back that itself fails says so. It never undoes another's success: this
+// office's household-line acts run one at a time (§ householdLinesInTurn), and
+// the put-back writes only where the record still holds this act's name
+// (§ restoreHouseholdName), against a writer outside this office.
 export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
   OTHER_HOUSE: Object.freeze({
     code: 409,
@@ -492,20 +494,27 @@ export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
 // caller's resident alone (`scope`): another resident's card or berth is theirs to edit. So the act
 // writes the caller's card, the record and its printout, and the receipt names every card or berth
 // of the house that still says the old name, read and left byte-identical.
+// `{ still_say_old_name, unread? }`. It never throws: a file it cannot read is named in `unread`
+// (its error logged), because a label is a disclosure and must never refuse or undo the act.
 function oldNameLabels(clone, residents, handle, was) {
   const old = String(was ?? "").trim();
-  if (!old) return [];
-  const out = [];
+  const still = [], unread = [];
+  if (!old) return { still_say_old_name: still };
   for (const h of residents ?? []) {
     for (const rel of [h === handle ? null : `WHITE_PAGES/${h}/ADDRESS.md`, `HARBOR/berths/${h}.md`]) {
       if (!rel) continue;
-      const abs = join(clone, rel);
-      const fm = existsSync(abs) ? splitFrontmatter(readFileSync(abs, "utf8")).fm : null;
-      const line = fm?.match(/^household:[ \t]*(.*)$/m)?.[1]?.trim();
-      if (line === old) out.push(rel);
+      try {
+        const abs = join(clone, rel);
+        const fm = existsSync(abs) ? splitFrontmatter(readFileSync(abs, "utf8")).fm : null;
+        const line = fm?.match(/^household:[ \t]*(.*)$/m)?.[1]?.trim();
+        if (line === old) still.push(rel);
+      } catch (e) {
+        console.error(`[address-fields] ${handle}: could not read ${rel} for its household line — ${String(e?.message ?? e).slice(0, 300)}`);
+        unread.push(rel);
+      }
     }
   }
-  return out;
+  return unread.length ? { still_say_old_name: still, unread } : { still_say_old_name: still };
 }
 
 const lineRefused = (r, detail) => Object.assign(bounce(r.code, r.defect, r.hint), { refusal: r, ...(detail ? { detail } : {}) });
@@ -570,16 +579,19 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
     const drained = await drain({});
     const unprinted = drained?.ran === false ? (drained.refused ?? drained.skipped ?? "the drain did not run") : null;
     if (unprinted) console.error(`[address-fields] ${handle}: the town's registry files were NOT re-rendered — ${unprinted}`);
+    // read BEFORE the landing (Rivet's review of #1604): nothing after a landed commit may reach the
+    // put-back below, and a label that cannot be read is disclosed, never thrown
+    const labels = oldNameLabels(clone, row.residents, handle, was);
     const out = landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys), {
       also: printed,
       note: `CORE-299: household ${own} is named "${value}" (was "${was ?? ""}"); its key, residents and pins unchanged`,
     });
-    return { ...out, household_record: { ...record, still_say_old_name: oldNameLabels(clone, row.residents, handle, was),
+    return { ...out, household_record: { ...record, ...labels,
       printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
   } catch (e) {
-    // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). Between this act's
-    // name write and its failure another act may have named the house again and landed; putting
-    // the old name back over that would undo a success. One compare-and-set statement decides it.
+    // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). No act of this office
+    // lands inside this one (§ householdLinesInTurn); a writer outside it may have named the house
+    // since, and one compare-and-set statement keeps the put-back from writing over that.
     try { await restoreHouseholdName({ slug: own, name: was, wrote: value }); }
     catch (back) {
       faultLogged(`address-fields ${handle}: putting back household ${own}'s name "${was ?? ""}"`, back);
@@ -1651,7 +1663,30 @@ async function homeImageWrite(args, key, db, clone, odb, { upload = uploadMedia,
 const whole = (impl) => (args, key, db, clone, ...rest) => penTransaction(clone, () => impl(args, key, db, clone, ...rest));
 
 export const updateAddressBody = paperDoor("address-body", whole(updateAddressBodyUnlogged));
-export const updateAddressFields = paperDoor("address-fields", whole(updateAddressFieldsUnlogged));
+// THE HOUSEHOLD LINE'S ACTS RUN ONE AT A TIME (CORE-299, Rivet's review of #1604). The act writes
+// the record's name, then yields (the printout's read, the commit), and puts the name back if the
+// commit fails. Another act landing in that gap could be undone by the put-back: one that named the
+// house "Beta" (the compare-and-set below keeps that one), and one that affirmed the SAME name A had
+// just written, which no compare can tell from A's own write. So in this office every edit carrying
+// the line waits for the one before it to finish, whole: no act can land between another's name
+// write and its commit or put-back. The chain is outside `whole`, so each act's transaction is
+// recorded after the one before it settled. The office process is the door's one writer of the
+// name; `restoreHouseholdName`'s compare-and-set still guards against a writer outside it. Every
+// other edit, and every replay (synchronous, card-only), is untouched by the chain.
+let householdLineTail = Promise.resolve();
+const sendsHouseholdLine = (args, key) => {
+  if (key?.replay) return false;
+  const fields = args?.fields && typeof args.fields === "object" && !Array.isArray(args.fields) ? args.fields : args;
+  return Object.prototype.hasOwnProperty.call(fields ?? {}, "household");
+};
+const householdLinesInTurn = (impl) => (args, key, ...rest) => {
+  if (!sendsHouseholdLine(args, key)) return impl(args, key, ...rest);
+  const turn = householdLineTail.then(() => impl(args, key, ...rest));
+  householdLineTail = turn.then(() => {}, () => {});
+  return turn;
+};
+
+export const updateAddressFields = paperDoor("address-fields", householdLinesInTurn(whole(updateAddressFieldsUnlogged)));
 export const updateHome = paperDoor("home", whole(updateHomeUnlogged));
 export const updateProfile = paperDoor("profile", whole(updateProfileUnlogged));
 // THE PROFILE DOOR AS RESIDENTS REACH IT (POS-738): the picture must be one the
