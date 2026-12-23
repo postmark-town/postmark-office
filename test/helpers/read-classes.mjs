@@ -133,7 +133,7 @@ export const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ
 // instead of the five fields' single number, so their size tests read the five through a `view` (test/helpers/scale-walk.mjs):
 export const SHOWN_EXEMPTIONS = {
   "town search": "its per-bucket counts (letters and residents) stay its own names (Rivet's Settled, 2026-12-10: \"Search keeps its fields under a named exemption\"; queries.mjs § searchHeld)",
-  "world leave-mark": "`shown` (and `counts`) were a per-shelf object before POS-732 and stay one; `total` is the five shelves' sum (Rivet, 2026-12-11, on truey-2's review; world.mjs § portfolioTail)",
+  "world leave-mark": "`shown` (and `counts`) were a per-shelf object before POS-732 and stay one; `total` is the shelves' sum, six since POS-1783 added `owned` (Rivet, 2026-12-11, on truey-2's review; world.mjs § portfolioTail)",
 };
 
 // THE DEBT HOLDS ONLY WHAT A STOP STANDS ON (POS-732's acceptance). Every read still in debt is named here with the STOP that holds it; a read

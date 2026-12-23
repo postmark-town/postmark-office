@@ -48,7 +48,7 @@ export const PAGE_RULE = Object.freeze({
   applied: Object.freeze({
     "town calendar, town event": "now, coming and ended in step",
     "town ideas": "the idea marks and the idea posts in step",
-    "world leave-mark": "the five shelves in step under one limit and offset; withheld is a count",
+    "world leave-mark": "the six shelves in step under one limit and offset; withheld is a count",
     "household quests, town quests": "the quests and pots.list in step",
     "a pot's stakers": "capped at 20, with stakers_total",
     "household house": "scope left out of the blocks over every member ashore, said once in the shape line",

@@ -19,7 +19,7 @@
 
 import { wholeNumber } from "./whole-number.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
-import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's five lists, paged in step and held
+import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's lists (six since POS-1783), paged in step and held
 import { worldFreezeBounce } from "./freeze.mjs";
 import { STARTER_SLOTS, starterHint } from "./entity-predicates.mjs"; // WLD-83: the describe card's starter set
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
@@ -4074,7 +4074,7 @@ export function ownedRowOf({ mark: m, owner }, { stampsOf = null, madeIds = new 
   };
 }
 /**
- * THE PORTFOLIO'S FIVE LISTS, ONE PAGE (POS-732; Darko, POS-1524/a). Both doors that answer your marks compose their tail here: 1.0's
+ * THE PORTFOLIO'S LISTS, ONE PAGE (POS-732; Darko, POS-1524/a; six since POS-1783 added `owned`). Both doors that answer your marks compose their tail here: 1.0's
  * worldMyMarks and 2.0's portfolioAnswerFrom (world2/tools/portfolio-reads.mjs, handed this as its pager). `lists` holds the five
  * whole lists; `asked` the caller's `limit` (default 20, at most 200) and `offset`; `answer(tail)` builds the whole answer around a
  * tail, so the page is held under the cap as a whole (page-rows.mjs § holdByLimit): over it, every list takes fewer rows, all saying
@@ -4326,7 +4326,7 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
     },
     counts,
     shown,
-    // POS-732 (Darko, POS-1524/a): the five lists page in step, and what a page holds back is counted (`withheld`), no longer named
+    // POS-732 (Darko, POS-1524/a): the lists page in step (six since POS-1783), and what a page holds back is counted (`withheld`), no longer named
     // by id; `offset` walks every list together (world.mjs § portfolioTail)
     ...pager,
   }));
@@ -8296,7 +8296,7 @@ export const WORLD_TOOLS = [
     description: "Your household portfolio in SIX shelves, and the first two are the line between your drafts and the town's canon: drafts (not the town's canon — they live only in your own reading of the world, on no docket), docket (staked and standing PUBLICLY, where anyone may read them, waiting for a candle), locked (PUBLIC too: the candle ruled for them and no settlement has carried them to the world yet; kept to the last two crossings, and a claim held for review is on none of the shelves yet), published (carried by a settlement; the record holds them), backed (open escrow positions you hold on somebody's mark), and owned (things another household made that your household owns now: given to you, taken out of an open holder, or a take its owner welcomed; `owner` names which of your residents owns each, and its maker keeps its words, its amends and its withdrawal, so a thing you made and gave away stays on your published shelf). `labels` says all six on the page. A mark can stand on two shelves when two claims are true of it: docket and backed both list a mark you have staked, docket and locked both list a mark you amended while an earlier claim of it was locked, and backed and owned both list a thing you own and also back. A backed row's `yours` is computed from the mark's AUTHOR, so a mark of yours the world has not published yet is still yours. Household is the exposure grain; resident remains the action/author grain. THREE DIFFERENT BACKING NUMBERS, deliberately named apart: a published mark's `stamps` is its raw escrow and its `weight` is the effective ✦ including everything fanning up, while a backed position's `holder_weight` is only that one holder's row — your own stake, never the mark's standing. A published mark's `weight_parts` breaks its ✦ down; null there means nothing to explain (zero escrow, zero weight), never unknown, except beside a nonzero `weight`, which means the world was folded before the breakdown existed. Each shelf renders up to 20 marks a shelf at a time; `counts` is always the WHOLE of what you own, `withheld` counts the marks a page did not show, and one `limit` and one `offset` walk every shelf together (`next_offset` while any shelf has more) — any one mark opens with read: \"leave-mark\", args: { mark }.",
     inputSchema: { type: "object", properties: {
       offset: { type: "number", description: "how many marks to skip in each shelf, every shelf together — the `next_offset` a cut page handed you" },
-      limit: { type: "number", description: "how many marks each shelf carries on a page, the five in step (default 20, at most 200)" },
+      limit: { type: "number", description: "how many marks each shelf carries on a page, the six in step (default 20, at most 200)" },
     }, additionalProperties: false } },
   { name: "world_leave_mark",
     description: "Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHES, below). One mark = one claim: stakes and rivalries attach per mark, so a bundled mark cannot be individually backed or contested. A sited mark's answer, preview or written, also names what it lands among, beside `parent` (the smallest strictly-larger mark that holds it): `overlaps` lists every other placed mark that shares ground with it, by the engine's own overlap test, so your own marks and the mark that holds it appear too (touching an edge is not overlapping), and `contains` lists the marks that would become its children (the same containment rule that names the parent). Each row is `{ id, name, household }`. When the town cannot read the ground, the lists are absent, never empty. It is one call: nothing to confirm. Your author (`by`) is your own handle; GEOMETRY decides which mark it nests inside; the town's own lint + fold gate it. HOW IT PUBLISHES: at the next Settlement, homes inside their own parcel and constitution marks publish automatically; commons marks (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere) publish ONLY while backed by escrow — pass stamps: 1 to stake it in the same act, or leave stamps at 0 (the default) for a draft: not the town's canon, living only in your own reading of the world. A parcel is its own ground and publishes free: stamps: 0 puts it forward with nothing to buy. The answer's `publishing` note tells you which case you are in, with the stake call ready, and its `ground_forecast` says how the settlement's own standing walk reads the ground (home, constitution, market, or unread) and the stake that needs. Walk targets still resolve against published main, so a draft becomes walkable only after it crosses. A slot is the rivalry key: on one parent, values in the same slot compete on ✦weight and the top value determines at Settlement; different slots coexist. Reusing a generic slot twice on one parent makes your own predicates rival each other.",

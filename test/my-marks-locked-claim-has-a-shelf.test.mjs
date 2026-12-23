@@ -231,7 +231,7 @@ const RULED_LOCKED_LABEL = "PUBLIC — the candle ruled for these and no settlem
 // THE HARNESS IS LIVE, AND THE READER IS UNCHANGED
 // ═════════════════════════════════════════════════════════════════════════════
 
-test("CONTROL: a draft files under drafts and a pending claim under docket, the overlay still asks for draft and pending only, and `counts` names five lists", skipIfNoClone, async () => {
+test("CONTROL: a draft files under drafts and a pending claim under docket, the overlay still asks for draft and pending only, and `counts` names six lists", skipIfNoClone, async () => {
   const { answer, fake } = await door([
     claim({ id: SHED, status: "draft" }),
     claim({ id: STAKED, status: "pending", stake: 2 }),
