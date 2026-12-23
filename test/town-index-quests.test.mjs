@@ -236,7 +236,11 @@ test("household { read: stamps | quests | fund } answers through the store as it
       if (a.read === "fund") {
         const paged = unpaged(label, live(label, steady(got)));
         assert.ok(paged.found, `${label}: the live fund carries no paging envelope, so this strip is stale`);
-        assert.equal(paged.out, unpaged(label, expectedFor(label)).out, label);
+        // CORE-311: each pot row quotes the World's pot-stake marks, which World #527 (9c7be1ce) made longer, so the first page is held
+        // to fewer pots under the page cap (page-rows.mjs § pageWindow, PAGE_BYTES) and names the rest with next_offset. Until
+        // 2026-12-23 the first page held every pot and was compared alone; now the pots are read over every page and compared whole.
+        const whole = norm(await readAllInStep((page) => householdApex({ ...a, args: page }, KEY, CTX), ["pots"]));
+        assert.equal(unpaged(label, live(label, steady(whole))).out, unpaged(label, expectedFor(label)).out, label);
       } else eq(label, got);
     }
     // the store gone: a pool whose every connect fails
