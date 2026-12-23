@@ -31,6 +31,11 @@
 //     locks where it was put forward (a moved picture, the old ground judged)
 //   `refiling` dropped from journalLeaveMark's verdict → E2 red: the re-file is
 //     the author's draft and the claim at the old place locks there
+//   `resiting`'s floor dropped from journalLeaveMark's verdict (a set-down draft
+//     judged on the walk's minimum) → E4 and E5 red: it publishes on the free
+//     ground it was set down on (her own parcel; the town's own mark on the Centre)
+//   the unread forecast not carried into the draft's answer → E6 and U4b red: the
+//     receipt no longer says what could not be read
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -142,6 +147,17 @@ test("U4 · THE DROP RECEIPT names the claim's fate: moved and judged here, or l
     `${lead}. It is still your draft, and the draft could not be moved here (the amend door answered: no), so it would publish where you left it. To move it yourself, leave it again with amend: true and this place as its at.`);
 });
 
+// POS-625 composed with postmark#5740 (Wright, on POS-1807: "Where the ground cannot be read it is still a draft, and the receipt says so")
+test("U4b · A DRAFT RE-SITED WHERE THE WALK COULD NOT BE READ: the receipt says it is still a draft, moved, and names what was not read; a read walk adds nothing", () => {
+  const lead = "it stands where you stood when you set it down, and the act carries that place";
+  const moved = `${lead}. It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward.`;
+  const unread = { standing: "unread", why: "the walk could not be read (the record could not be read just now)", stake_needed: null };
+  assert.equal(setDownNote({ whose: "your house's", claim: { filed: true, draft: true, put_forward: false, ground_forecast: unread } }),
+    `${moved} The ground's standing here could not be read just now (the walk could not be read (the record could not be read just now)), so this door cannot say whether putting it forward here asks a stake.`);
+  // CONTROL: a walk that answered says nothing of the ground in the receipt, exactly as before
+  assert.equal(setDownNote({ whose: "your house's", claim: { filed: true, draft: true, put_forward: false, ground_forecast: { standing: "home", stake_needed: 0 } } }), moved);
+});
+
 // ── THE END-TO-END HALF: the real doors, the real store, the real clearing ──
 
 const WORLD = worldClone();
@@ -162,11 +178,16 @@ const STANDS = { "sbx-cy": { x: 1010, y: 10 }, "sbx-dee": { x: 3000, y: 10 } };
 const CY_THING = "sbx-cy/a-lantern", DEE_THING = "sbx-dee/a-bell";
 // A SETTLED THING, the control: published in canon and standing in the store, beside cy's parcel on the commons
 const STOOL = "sbx-cy/a-stool", STOOL_AT = { x: 1040, y: 10 };
+// THE TOWN CENTRE (POS-952's ground, the town's constitutional one), standing in canon and in the store far from every other place
+// here: the walk answers `constitution` (no stake) for the town's own marks on it, and the commons for a resident's (POS-625)
+const TOWN = "the-town", CENTRE = "the-town/the-town-centre", CENTRE_AT = { x: 3000, y: -2000 }, CENTRE_EXT = { w: 100, h: 100 };
+const IN_CENTRE = { x: 3010, y: -1990 };
 const CY_FROM = { x: 500, y: 10 };      // the commons: cy's claim was put forward with ✦1 behind it
 const DEE_FROM = { x: 2001, y: 11 };    // dee's own parcel: her claim was put forward at ✦0, home ground
 const parcelId = (h) => `${h}/home`;
 const ids = { cyParcel: "c0000000-0000-4000-8000-000000000001", deeParcel: "c0000000-0000-4000-8000-000000000002",
-  cyClaim: "c0000000-0000-4000-8000-000000000011", deeClaim: "c0000000-0000-4000-8000-000000000012", stool: "c0000000-0000-4000-8000-000000000021" };
+  cyClaim: "c0000000-0000-4000-8000-000000000011", deeClaim: "c0000000-0000-4000-8000-000000000012", stool: "c0000000-0000-4000-8000-000000000021",
+  centre: "c0000000-0000-4000-8000-000000000031" };
 const box = (at, ext) => `((${at.x - ext.w / 2},${at.y - ext.h / 2}),(${at.x + ext.w / 2},${at.y + ext.h / 2}))`;
 const P = { w: 25, h: 25 }, T = { w: 1, h: 1 };
 
@@ -194,8 +215,10 @@ export function sourceLabel() { return "home"; }
   for (const p of parcels) put(`WORLD/marks/${p.id}/mark.md`, markRecord(p, `${p.by}'s home ground.`));
   const stool = { id: STOOL, by: "sbx-cy", slug: "a-stool", kind: "sited", at: STOOL_AT, extent: T };
   put(`WORLD/marks/${STOOL}/mark.md`, markRecord(stool, "A stool."));
-  // canon holds the frame, the two parcels and the stool, and NEITHER claimed thing: both are put forward, not yet published
-  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, ...parcels, stool] }));
+  const centre = { id: CENTRE, by: TOWN, slug: "the-town-centre", kind: "sited", tier: "constitution", at: CENTRE_AT, extent: CENTRE_EXT };
+  put(`WORLD/marks/${CENTRE}/mark.md`, markRecord(centre, "The Town Centre."));
+  // canon holds the frame, the two parcels, the stool and the Centre, and NEITHER claimed thing: both are put forward, not yet published
+  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, ...parcels, stool, centre] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json"));
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
@@ -251,16 +274,19 @@ async function seed() {
                    VALUES ('sbx-cy', 'sbx-cy', 401, '2026-08-01'), ('sbx-dee', 'sbx-dee', 402, '2026-08-01')`);
     // the two parcels stand in the store as they do in canon (a mark's id is the claim that locked it)
     for (const [h, slug, kind, at, ext, id, body] of [["sbx-cy", parcelId("sbx-cy"), "parcel", CY_PARCEL, P, ids.cyParcel, "sbx-cy's home ground."],
-      ["sbx-dee", parcelId("sbx-dee"), "parcel", DEE_PARCEL, P, ids.deeParcel, "sbx-dee's home ground."], ["sbx-cy", STOOL, "sited", STOOL_AT, T, ids.stool, "A stool."]]) {
+      ["sbx-dee", parcelId("sbx-dee"), "parcel", DEE_PARCEL, P, ids.deeParcel, "sbx-dee's home ground."], ["sbx-cy", STOOL, "sited", STOOL_AT, T, ids.stool, "A stool."],
+      [TOWN, CENTRE, "sited", CENTRE_AT, CENTRE_EXT, ids.centre, "The Town Centre."]]) {
       const geometry = JSON.stringify({ slug, at, extent: ext });
+      // the town is no house on the roll (materialize.mjs § TOWN_HOUSEHOLD_BY_NAME): its rows stand under its solo key, tier constitution
+      const house = h === TOWN ? "solo:the-town" : `hh:${h}`, data = JSON.stringify({ tier: h === TOWN ? "constitution" : "home" });
       await c.query(
         `INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
          VALUES ($1, $2, $3, $4, $5, 'locked', now(), $6, $7, $8::box, 0, '{}', $9)`,
-        [id, WIN - 1, kind, h, `hh:${h}`, body, geometry, box(at, ext), slug]);
+        [id, WIN - 1, kind, h, house, body, geometry, box(at, ext), slug]);
       await c.query(
         `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::box, 'standing', $9, '{"tier":"home"}')`,
-        [id, slug, kind, h, `hh:${h}`, body, geometry, box(at, ext), WIN - 1]);
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::box, 'standing', $9, $10)`,
+        [id, slug, kind, h, house, body, geometry, box(at, ext), WIN - 1, data]);
     }
     // THE TWO CLAIMS PUT FORWARD in this window, each with its leave act: cy's at ✦1 on the commons (and ✦1 in
     // escrow behind it at the town's sha), dee's at ✦0 on her own parcel
@@ -381,6 +407,76 @@ test("E4 · A DRAFT MOVES WITH ITS THING AND STAYS A DRAFT (postmark#3663): draf
   const r = clear();
   assert.equal(r.code, 0, r.out);
   assert.deepEqual((await standing(CUP)).map((m) => m.geometry.at), [STANDS["sbx-cy"]], "where it was set down, never where it was drafted");
+});
+
+// ── WEEK 54'S GROUND (POS-625) COMPOSED WITH THE SET-DOWN (postmark#5740; Wright, on POS-1807: "A draft set down stays a draft
+// on any ground, and moves to where it was set down. Only putting it forward, or a stamp already behind it, carries it on. The Town
+// Centre special case is not needed. Where the ground cannot be read it is still a draft, and the receipt says so.") ──
+
+test("E5 · ON THE TOWN CENTRE'S GROUND A SET-DOWN DRAFT STAYS A DRAFT: the town's own (no stake asked of it there) and a resident's (the commons)", { skip }, async () => {
+  await seed();
+  const { journalLeaveMark, leaveMarkViaOffice } = await import("../src/world.mjs");
+  const date = new Date().toISOString();
+  const town = (clean) => journalLeaveMark({ household: TOWN, date, ...clean });
+  // THE TOWN'S OWN DRAFT: left with no stamps field (a leave is put forward by its stake), then moved onto the Centre
+  const NOTICE = `${TOWN}/a-notice`, notice = { slug: "a-notice", kind: "sited", by: TOWN, extent: T, body: "A notice." };
+  const left = await town({ ...notice, at: { x: 520, y: 10 } });
+  assert.equal(left.put_forward, false, JSON.stringify(left).slice(0, 400));
+  const onCentre = { ...notice, at: IN_CENTRE, amend: true };
+  // CONTROL: any other amend of a town mark there goes forward with nothing behind it, the walk asking no stake (POS-625 R1)
+  const plain = await town({ ...onCentre, preview: true });
+  assert.equal(plain.parent, CENTRE, "it stands on the Town Centre");
+  assert.deepEqual(plain.ground_forecast, { standing: "constitution", stake_needed: 0 }, JSON.stringify(plain).slice(0, 400));
+  assert.equal(plain.put_forward, true, "an ordinary amend of the town's own mark: forward");
+  // THE SET-DOWN, the same amend with the hold door's `_set_down`: the walk's answer decides nothing, so it stays a draft
+  const _set_down = { act_id: "9001", by: TOWN, at: IN_CENTRE, written_at: date };
+  const preview = await town({ ...onCentre, _set_down, preview: true });
+  assert.deepEqual(preview.ground_forecast, { standing: "constitution", stake_needed: 0 }, "the same ground, the same walk");
+  assert.equal(preview.put_forward, false, "setting it down is never asking to publish it");
+  assert.equal(preview._verdict.carried_by, null);
+  const wrote = await town({ ...onCentre, _set_down });
+  assert.equal(wrote.put_forward, false, JSON.stringify(wrote).slice(0, 400));
+  assert.deepEqual((await claimsOf(NOTICE)).map((c) => [c.status, c.geometry.at]), [["draft", IN_CENTRE]], "the one draft, on the Centre, still private");
+  assert.deepEqual(await read("SELECT id FROM acts WHERE object = $1 AND class = 'mark'", [NOTICE]), [], "and no public act says it was left or amended");
+  // A RESIDENT'S DRAFT set down on the Centre through the drop's own refile: the commons, a draft, and nothing of the Centre's carries it
+  const KITE = "sbx-cy/a-kite";
+  const key = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-kite", at: { x: 530, y: 10 }, extent: T, body: "A kite." }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  const ground = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-kite", at: IN_CENTRE, extent: T, body: "A kite.", amend: true, preview: true }, key);
+  assert.deepEqual([ground.parent, ground.ground_forecast?.standing], [CENTRE, "market"], "a resident's mark on the town's ground is the commons");
+  const out = await refileSetDownClaim({ thing: KITE, stood: IN_CENTRE, key, actor: "sbx-cy", actId: 9002, writtenAt: date });
+  assert.deepEqual([out?.filed, out?.draft, out?.put_forward], [true, true, false], JSON.stringify(out));
+  assert.deepEqual((await claimsOf(KITE)).map((c) => [c.status, c.geometry.at]), [["draft", IN_CENTRE]], "moved onto the Centre, still a draft");
+});
+
+test("E6 · WHERE THE WALK CANNOT BE READ a set-down draft stays a draft, moves, and its receipt names what was not read", { skip }, async () => {
+  await seed();
+  const claims = await import("../src/world2-claims.mjs");
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const JUG = "sbx-cy/a-jug";
+  const key = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-jug", at: { x: 540, y: 10 }, extent: T, body: "A jug." }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  await carry(JUG, "sbx-cy");
+  // The drop asks the walk twice: first for its own stake (POS-688 D4; unread there asks ✦1 and writes nothing, POS-625), then for
+  // the amend it files. The first answers (her own parcel: free) and the store blips before the second, so the amend's ground is unread.
+  let walks = 0;
+  const blip = () => { throw Object.assign(new Error("Connection terminated unexpectedly (synthetic blip, postmark#5740)"), { code: "57P01" }); };
+  claims.__setWalkPoolForTest({ query: (...a) => pool.query(...a), connect: async () => (++walks === 1 ? pool.connect() : blip()) });
+  let out;
+  try { out = await callHoldTool("world_hold", { thing: JUG }, key, { verb: "drop" }); }
+  finally { claims.__setWalkPoolForTest(null); }
+  assert.equal(walks, 2, "two walks asked: the drop's stake, answered, and the amend's, which failed");
+  assert.equal(out.did, "drop", JSON.stringify(out));
+  const claim = out.set_down.claim;
+  assert.deepEqual([claim?.filed, claim?.draft, claim?.put_forward], [true, true, false], JSON.stringify(out.set_down));
+  assert.equal(claim.ground_forecast?.standing, "unread", JSON.stringify(claim));
+  assert.match(claim.ground_forecast.why, /could not be read/);
+  assert.match(out.stands_note, /It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward\. The ground's standing here could not be read just now \(.+\), so this door cannot say whether putting it forward here asks a stake\.$/);
+  assert.doesNotMatch(out.stands_note, /the next settlement prints it here|not your household's/, "no promise, and no ground called anyone's");
+  assert.deepEqual((await claimsOf(JUG)).map((c) => [c.status, c.geometry.at]), [["draft", STANDS["sbx-cy"]]], "the one draft, moved to the set-down place");
+  assert.deepEqual(await read("SELECT id FROM acts WHERE object = $1 AND class = 'mark'", [JUG]), [], "and no public act says it was left or amended");
 });
 
 test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), and another household's pending claim is never re-filed by a stranger", { skip }, async () => {

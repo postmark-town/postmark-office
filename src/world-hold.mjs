@@ -1381,6 +1381,8 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
     return {
       filed: true, mark: res?.id ?? String(thing), seq: res?.seq ?? null, put_forward: res?.put_forward === true,
       ...(draft ? { draft: true } : {}),
+      // POS-625: a draft re-sited where the settlement's walk could not be read is still a draft, and its receipt says what was not read
+      ...(draft && res?.ground_forecast?.standing === "unread" ? { ground_forecast: res.ground_forecast } : {}),
       ...(moved ? { moved_claim: moved.claim, stake: moved.stake, ...(res?.publishing?.note ? { note: res.publishing.note } : {}) } : {}),
       ...(res?.put_forward === true ? {} : { to_publish: res?.to_publish ?? null }),
     };
@@ -1485,7 +1487,7 @@ export function setDownNote(setDown) {
   // STILL A DRAFT (postmark#3663): no settlement prints it until it is put forward, so the sentence promises none
   if (claim?.draft === true && claim.put_forward !== true)
     return claim.filed === true
-      ? `${lead}. It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward.`
+      ? `${lead}. It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward.${unreadGround(claim)}`
       : `${lead}. It is still your draft, and the draft could not be moved here (${claim.why}), so it would publish where you left it. To move it yourself, leave it again with amend: true and this place as its at.`;
   if (claim?.filed === true && claim.moved_claim !== undefined)
     return `${lead}. Your claim on it moves with it: ${claim.note ?? "it is re-filed here, in place of the one put forward where it stood, and the next settlement judges it on this ground, which can refuse it."}`;
@@ -1494,6 +1496,14 @@ export function setDownNote(setDown) {
   if (setDown.whose === "another household's")
     return `${lead}. It is ${setDown.owner}'s, lent to you: the next settlement prints it here, and ${setDown.owner}'s house may still ask for it back.`;
   return `${lead}; the next settlement prints it here.`;
+}
+
+/** POS-625: the walk could not be read where a draft was re-sited, said as that and never as anyone's ground; "" when it was read. */
+function unreadGround(claim) {
+  const f = claim?.ground_forecast;
+  return f?.standing === "unread"
+    ? ` The ground's standing here could not be read just now (${f.why ?? "the walk gave no answer"}), so this door cannot say whether putting it forward here asks a stake.`
+    : "";
 }
 
 /** Who owns a thing now (POS-688): the kept record's fold, or its maker when the record cannot say. */
