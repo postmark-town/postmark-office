@@ -45,7 +45,7 @@ const litter = [];
 const scratch = (p) => { const d = tempDir(p); litter.push(d); return d; };
 const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "TOWN_CLONE", "TOWN_LOCK", "STAMP_KEY",
-  "BOT_NAME", "BOT_EMAIL", "TOWN_PUSH", "STAMP_LINES", "TOWN_PINS_DIR"];
+  "BOT_NAME", "BOT_EMAIL", "TOWN_PUSH", "STAMP_LINES", "TOWN_PINS_DIR", "WORLD2_CANDLE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
 let town = null, MINT = null;
 if (!skip) {
@@ -67,6 +67,7 @@ if (!skip) {
     TOWN_PINS_DIR: pinTown(town),
     // THE JOURNAL ROAD (prod's flags, as test/event-offer-door.test.mjs): the pinned World clone is read in place, nothing written to it
     WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: saved.WORLD_CLONE || join(ROOT, "world-clone"), WORLD_SINGLE_LOG: "1",
+    WORLD2_CANDLE: "1", // the claim pen files a mark's claim only with the candle lit (world2-claims.mjs § candleEnabled), as on prod
   });
   delete process.env.TOWN_PUSH; delete process.env.STAMP_LINES;
 }

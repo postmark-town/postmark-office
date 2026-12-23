@@ -27,7 +27,7 @@ import { seedRegistry } from "./helpers/office-under-test.mjs";
 const store = await startStore({ db: "pos1808_offer_door" });
 const skip = store.skip ?? false;
 const ROOT = join(import.meta.dirname, "..");
-const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG"];
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD2_CANDLE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
 // THE JOURNAL ROAD WRITES NOTHING INTO THE WORLD CLONE (prod's flags, below; test/spark-verb-door.test.mjs and
 // test/mark-footprint-caps.test.mjs run it the same way): the claim and its act go to the store, so the suite's pinned clone is read only.
@@ -79,7 +79,8 @@ async function setup() {
   owner = await store.connect("world2_owner");
   // THE JOURNAL ROAD (prod's flags, as test/spark-verb-door.test.mjs runs it): the mark lane writes the claim and rules the verdict;
   // the hold lane alone would send a leave down the git door, which rules none
-  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: CLONE, WORLD_SINGLE_LOG: "1" });
+  // WORLD2_CANDLE: the claim pen files a mark's claim only with the candle lit (world2-claims.mjs § candleEnabled, § claimEligible), as on prod
+  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: CLONE, WORLD_SINGLE_LOG: "1", WORLD2_CANDLE: "1" });
   __setPoolForTest(pool);
   await seedRegistry(store, REGISTRY);
   const { reloadLawSnapshot, LAW_REFRESH_SQLS } = await import("../src/law-snapshot.mjs");
