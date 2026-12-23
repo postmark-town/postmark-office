@@ -66,7 +66,7 @@ import { noteRestRefusal } from "./refusal-log.mjs"; // POS-1003: a refused writ
 import { newTiming, runTiming, markRouted, timingLine, restActDoor } from "./read-timing.mjs"; // POS-1064/b: where a doorstep or household read's time goes (measurement only)
 import { APEX_DOORS, callShape, finishCall, meterOut, queryArgs } from "./call-shape.mjs"; // POS-722: the call's shape, never its content
 import { settlements } from "./settlements.mjs";
-import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
+import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldConversationsVersion, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
 import { world2MyDrafts, world2MyMarks, world2Pool, world2Serve, world2ServeEnabled } from "./world2-serve.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1132
 import { isStoreLostCode, isStoreUnreachable } from "./store-pool.mjs"; // POS-544: a store lost mid-request answers 503, not 500
@@ -1120,6 +1120,18 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       .catch((e) => bounceFault(res, "the heard tally tripped", e));
     return;
   }
+  // GET /box/baked-store-as-of — THE BOX DOOR'S OWN READ (POS-1522; src/baked-store-as-of.mjs says what it is a version of).
+  // The site refresh asks it once a survey and keys on the token, so a change that lives only in the store starts a pass.
+  // ANSWERED ON THE BOX DOOR AND NOWHERE ELSE: a request that did not arrive on that listener falls through this line and
+  // is the 404 every unknown path is, so the public port cannot tell the door exists. Here, above the pool's handover, for
+  // the reason /berth's bucket is: which socket a request came in on is the main thread's knowledge, and a read worker has none.
+  // The token rides a header as the index's version does, so the caller reads it the same way and never parses a body.
+  if (path === "/box/baked-store-as-of" && req.method === "GET" && boxLocal(req, BOX_SOCKETS)) {
+    import("./baked-store-as-of.mjs")
+      .then(async ({ bakedStoreAsOf, BAKED_STORE_HEADER }) => { const r = await bakedStoreAsOf(); res.setHeader(BAKED_STORE_HEADER, r.as_of); return j(res, 200, r); })
+      .catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e) : bounceFault(res, "the baked store's version tripped", e)));
+    return;
+  }
 
   // OAuth + discovery routes are unauthenticated by nature (the dance IS the
   // authentication) — they come before the bearer gate.
@@ -1893,6 +1905,20 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           .catch((e) => { if (!res.headersSent) bounceFault(res, "the world door tripped", e); else res.end(); });
         return;
       }
+      // GET /world/conversations/version — the conversations page's cheap question:
+      // { v }, a token that moves when the list below would answer differently (at
+      // most once in ten seconds), so the page asks this every seven seconds and
+      // fetches the list only when it moved (world.mjs § worldConversationsVersion
+      // says what `v` is made of and what this read must never do). Keyless like the list it speaks for. It is
+      // the main thread's memory (read-workers.mjs § MAIN_ONLY_READS) and it waits
+      // on nothing: no speakerBook, no store, no record. Its path is one segment
+      // past the list's so that neither of nginx's cached world locations matches
+      // it (deploy/nginx-api.conf: both regexes end at `conversations$`); it falls
+      // to `location /api/`, uncached, under the keyless shield only.
+      if (path === "/world/conversations/version") {
+        try { return j(res, 200, worldConversationsVersion()); }
+        catch (e) { return bounceFault(res, "the world door tripped", e); }
+      }
       // GET /world/conversations — every conversation in the world, live threads
       // first, closed ones still browsable. Keyless like the rest of the world's
       // read tier: speech is public the way street conversation is, and world_say
@@ -2160,11 +2186,16 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // GET /calendar and GET /calendar/{host}/{slug} — THE TOWN'S CALENDAR
       // (POS-207), the plain twin of town { read: "calendar" }: the same
       // function (events-store.mjs § calendarAtOffice), public and keyless. It
-      // never carries an RSVP's harness, url or budget.
+      // never carries an RSVP's harness, url or budget. The whole calendar also says
+      // its events' change marker, `x-postmark-events-as-of` (POS-1654: § eventsAsOfVia,
+      // read in the same lease as the events), which the site refresh keys its quiet
+      // check on (deploy/site-refresh.sh § events_as_of); the body is unchanged.
       if (path === "/calendar" || (m = /^\/calendar\/([^/]+\/[^/]+)$/.exec(path))) {
         const event = path === "/calendar" ? undefined : decodeURIComponent(m[1]);
-        return import("./events-store.mjs").then(({ calendarAtOffice }) => calendarAtOffice({ event }))
-          .then((r) => j(res, 200, r))
+        let marker = null;
+        const onMarker = event === undefined ? (v) => { marker = v; } : null;
+        return import("./events-store.mjs").then(({ calendarAtOffice }) => calendarAtOffice({ event }, { onMarker }))
+          .then((r) => { if (marker) res.setHeader("x-postmark-events-as-of", marker); return j(res, 200, r); })
           .catch((e) => e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e)
             : bounceFault(res, "the calendar tripped", e));
       }

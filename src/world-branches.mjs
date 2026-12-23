@@ -22,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gitNet } from "./git-net.mjs";
 
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
@@ -780,7 +781,7 @@ function seatDraftCheckout(repo, household, { pooled = false, shared = null } = 
   // stale write is self-healing (the next successful fetch rebases it out),
   // and the push at the end reports the truth either way. Repos with no
   // origin at all (test fixtures) simply have nothing to reseat against.
-  try { git(repo, ["fetch", "--quiet", "--prune", "origin"]); } catch { /* degrade to local refs */ }
+  try { execFileSync(...gitNet(["-C", repo, "fetch", "--quiet", "--prune", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); } catch { /* degrade to local refs (bounded: git-net.mjs, POS-1720) */ }
 
   const current = git(repo, ["branch", "--show-current"]).trim();
   if (current !== branch) {

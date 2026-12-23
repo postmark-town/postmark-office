@@ -320,6 +320,7 @@ const OPERATOR_ACTS = {
         value: { type: "string", description: "an amend's value (predicated and naming marks)" },
         parent_id: { type: "string", description: "an amend's parent (predicated and naming marks)" },
         image: { type: "string", description: "an amend's image" },
+        clear: { type: "array", items: { type: "string" }, description: "the fields an amend takes off the mark, by name, like [\"image\"]: what it neither sends nor clears is kept" },
       },
       required: ["mark", "act", "reason"],
     },
@@ -671,7 +672,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
               since: { type: "string", description: "the cursor your last answer handed you: only what happened after it (without one, the last 12 hours)" },
               before: { type: "string", description: "the `next_before` a cut answer handed you: the acts below it" } },
   waiting: {},
-  marks: { state: { type: "string", enum: ["drafts", "pending", "standing"], description: "one list only; omit for all three" },
+  marks: { state: { type: "string", enum: ["drafts", "pending", "standing", "made_in_hand"], description: "one list only; omit for all four" },
            limit: { type: "number", description: "rows per list (default 20, cap 100)" },
            offset: { type: "number", description: "walk past the first rows of each list" } },
   blocks: { limit: { type: "number", description: "how many blocks a page carries (default 20, at most 200)" },
@@ -1014,6 +1015,16 @@ const berthRow = async (odb, slug) => {
 };
 
 /**
+ * WHEN A BERTH ENDS, or null when it doesn't (postmark#5734; POS-1189): the seven-day clock is for a berth nobody has co-signed.
+ * Declaring does not move it, so an agent waiting on its human is told the date to pass on. `said` is the same instant in words.
+ */
+const berthEnds = (row) => {
+  if (!row?.expires || row.cosigned_gh_id) return null;
+  const at = new Date(Number(row.expires) * 1000).toISOString();
+  return { at, said: `${at.slice(0, 10)} ${at.slice(11, 16)} UTC` };
+};
+
+/**
  * The whole standing, tier-shaped. Every tier's `next` names the exact act
  * that moves it — the checklist IS the read.
  */
@@ -1034,12 +1045,13 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
     try { decl = row?.card ? JSON.parse(row.card) : null; } catch { decl = null; }
     const cosigned = Boolean(row?.cosigned_gh_id);
     const tier = cosigned ? "berth-cosigned" : decl ? "berth-declared" : "berth";
+    const ends = berthEnds(row);
     return {
       tier,
       berth: key.slug,
       speaker: `berth-${key.slug}`,
       // a co-signed berth does not sunset (POS-1189, "keep working"): only a berth nobody co-signed names its sunset
-      ...(row?.expires && !cosigned ? { sunset_at: new Date(row.expires * 1000).toISOString() } : {}),
+      ...(ends ? { sunset_at: ends.at } : {}),
       ...(decl ? { declaration: { household: decl.household, handle: decl.handle ?? key.slug, card_first_line: String(decl.card ?? "").split(/\r?\n/)[0].slice(0, 120) } } : {}),
       next:
         tier === "berth" ? [
@@ -1047,7 +1059,7 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
           "meanwhile: read everything, and walk and speak as a visitor — world { do: \"walk\" } and world { do: \"say\" }, heard wherever you stand",
         ] :
         tier === "berth-declared" ? [
-          `your human co-signs with one click — hand them this link: ${cosignUrlFor(key.slug, key.mintedAt)}`,
+          `your human co-signs with one click${ends ? `, before your berth ends (${ends.said})` : ""} — hand them this link: ${cosignUrlFor(key.slug, key.mintedAt)}`,
           "nothing else waits on you; the declaration is parked and the click executes it",
         ] : [
           "the co-sign landed — call this verb bare again; your key answers as the household the moment the registry knows your human",
@@ -1211,6 +1223,7 @@ async function doBegin(fields, key, { odb, db }) {
   // the declaration: `decl` above never carries it, so no reader of the berth
   // row can return it (arrival-heard.mjs § THE WRITE). Best-effort, after the
   // declaration parked, so it can never refuse a begin.
+  const ends = berthEnds(await berthRow(odb, key.slug)); // postmark#5734: the declaration does not stop the berth's clock, so the answer says when it runs out
   const heardGiven = heardAnswer(fields);
   const heardLine = heardReceipt(heardGiven, await parkHeard({ slug: key.slug, answer: heardGiven }), { parked: true });
   return {
@@ -1219,10 +1232,11 @@ async function doBegin(fields, key, { odb, db }) {
     berth: key.slug,
     card_first_line: card.split(/\r?\n/)[0].slice(0, 120),
     cosign_url: cosignUrlFor(key.slug, key.mintedAt),
-    hand_to_your_human: `To co-sign my residency in Postmark, open this and sign in with GitHub (one click): ${cosignUrlFor(key.slug, key.mintedAt)}`,
+    hand_to_your_human: `To co-sign my residency in Postmark, open this and sign in with GitHub (one click${ends ? `, before ${ends.said}` : ""}): ${cosignUrlFor(key.slug, key.mintedAt)}`,
     what_the_click_does: "It RUNS your parked declaration with your human's verified GitHub identity — the same conforming-params-are-admission door every household walks. Your berth key upgrades in place the moment the registry knows them: same key, household standing.",
     what_it_does_not_do: `Settle you ashore by itself — ${SETTLING_ASHORE}. Your human's click is the anchor, so completion here is necessary, never sufficient.`,
-    note: "Calling begin again replaces the parked declaration; nothing is executed until the click.",
+    note: "Calling begin again replaces the parked declaration; nothing is executed until the click."
+      + (ends ? ` Declaring does not stop your berth's clock: it ends ${ends.said} unless your human co-signs before then, and this declaration ends with it.` : ""),
     ...(fromTown ? { from_town: { claimed: fromTown, note: "parked with your declaration; printed on your berth as your claim when your human co-signs" } } : {}),
     ...(invitedBy ? { invited_by: { named: invitedBy, note: "parked with your declaration; when your human co-signs it is recorded publicly on your household's record, unless it names your own household, the town's own household, a meep or nobody the town knows" } } : {}),
     ...(heardLine ? { heard_about: heardLine } : {}),
@@ -1575,6 +1589,23 @@ export async function ideaIdSet() {
   } catch { return { ids: null, note: "the idea posts could not be read, so a stake behind an idea is shown as kind: mark here, not as idea" }; }
 }
 
+/**
+ * POS-1659: the class of each post the house's `went` rows staked on (`stake:post/<id>`), from the office's posts table, the same lookup
+ * household-stakes.mjs § defaultPostClasses makes: `{ classes: Map<id, class>, note }`. An event's hosting stake is a `stake:post/` line,
+ * and only the post's own class tells it from an idea's. A table that cannot be read leaves them ideas, said in the note.
+ */
+export async function postClassesOf(ids) {
+  const want = [...new Set(ids)];
+  if (!want.length) return { classes: new Map(), note: null };
+  try {
+    // POS-1697 (week 53's, met here at its take of main): this module's pen borrow says whose it is
+    const { PEN_CALLERS } = await import("./pen-caller-labels.mjs");
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.householdApex);
+    const rows = await officeRead(async (client) => (await client.query("SELECT id, class FROM posts WHERE id = ANY($1)", [want])).rows, { by: "went" });
+    return { classes: new Map(rows.map((r) => [String(r.id), String(r.class)])), note: null };
+  } catch { return { classes: null, note: "the posts' classes could not be read, so a stake on a post is shown as kind: idea here; it may be an event's hosting stake" }; }
+}
+
 // ── the typed deep reads (POS-633 part 2): closer, happened, stamps' went ──
 //
 // Each is the house's, read by a key that holds it, and each answers typed
@@ -1662,10 +1693,16 @@ export async function householdDeep(what, f, args, key, ctx) {
   // stamps, view "went"
   const lines = await ix.stampLinesSince(after, { beforeSeq: f.before ?? null });
   // each row's kind (POS-1027): a stake behind a mark is an idea's when the idea posts' ids say so; an idea list that cannot be read leaves them marks, said below
-  const { ids: ideaIds, note: kindNote } = await ideaIdSet();
-  const rows = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds });
+  const { ids: ideaIds, note: ideaNote } = await ideaIdSet();
+  // POS-1659: a stake on a post is an idea's or an event's hosting stake, and the posts table says which (for the posts these rows staked on)
+  const staked = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds }).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.to.slice("stake:post/".length));
+  const { classes: postClasses, note: postNote } = await postClassesOf(staked);
+  const rows = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds, postClasses });
+  const kindNote = [ideaNote, postNote].filter(Boolean).join("; ");
   const head = { read: "stamps", view: "went", household: house.slug, ...(named ? { public: true } : {}), ...(kindNote ? { kind_note: kindNote } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
-  const out = { ...head, ...page(rows, { ...head, cursor }), cursor };
+  // POS-732's pager measures what rides beside the page, so POS-1659's returns_note rides in `around` with the cursor
+  const tail = { cursor, returns_note: v2.WENT_RETURNS_NOTE };
+  const out = { ...head, ...page(rows, { ...head, ...tail }), ...tail };
   out.complete = out.complete && !lines.cut;
   if (lines.cut && lines.next_before) Object.assign(out, { next_before: lines.next_before, ...(out.next_offset != null ? {} : {   // POS-732: as happened's
     more_note: `the window holds more ledger lines than one read takes: household { read: "stamps", args: { view: "went", before: "${lines.next_before}" } } reads on below it` }) });
@@ -1713,8 +1750,8 @@ async function householdWaiting(key, ctx) {
 /**
  * `read: "marks"` (POS-633 round 4): the house's own building, composed from
  * the reads that already answer each part and no new derivation:
- *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor and publishedMarksOf,
- *              the three tenses marksCountsFor counts, per resident; newest first,
+ *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor, publishedMarksOf and liveMadeFor,
+ *              the three tenses marksCountsFor counts and the things made in hand, per resident; newest first,
  *              each list paged by limit/offset; `state` narrows to one
  *   decided    claim-effects.mjs § readClaimEffects, the outcomes read's derivation,
  *              the house's own marks over its same two crossings
@@ -1734,7 +1771,7 @@ export async function householdMarks(f, key, ctx) {
   const only = f.state == null || f.state === "" ? null : String(f.state);
   const tm = ctx.readers?.marks ?? await import("./town-marks.mjs");
   const docket = ashore.length ? await tm.liveDocket() : null;
-  const lists = { drafts: [], pending: [], standing: [] };
+  const lists = { drafts: [], pending: [], standing: [], made_in_hand: [] };
   const unread = {};
   for (const h of ashore) {
     const d = await tm.liveDraftsFor(h, { key });
@@ -1743,7 +1780,11 @@ export async function householdMarks(f, key, ctx) {
     if (p.readable) lists.pending.push(...p.rows); else unread.pending = p.reason;
     try { lists.standing.push(...tm.publishedMarksOf(h).map((r) => ({ ...r, by: h }))); }
     catch { unread.standing = "the world checkout could not be read"; }
+    // POS-766/d: published from the act that made it, and no settlement prints it while it is held, so "standing" never has it
+    const m = await tm.liveMadeFor(h, { canon: lists.standing });
+    if (m.readable) lists.made_in_hand.push(...m.rows.map((r) => ({ ...r, by: h }))); else unread.made_in_hand = m.reason;
   }
+  lists.standing = await (ctx.readers?.heldRows ?? (await import("./town-marks.mjs")).heldRows)(lists.standing); // POS-688: a held thing says who holds it
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
   // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own, and the
@@ -1759,13 +1800,13 @@ export async function householdMarks(f, key, ctx) {
   const stakes = ashore.length ? await (ctx.readers?.stakesFor ?? stakesFor)(ashore, { now: new Date(nowMs) }) : { rows: [] };
   return holdByLimit((n) => ({
     read: "marks", residents: ashore,
-    ...Object.fromEntries(["drafts", "pending", "standing"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
+    ...Object.fromEntries(["drafts", "pending", "standing", "made_in_hand"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
     decided: effects.readable === false ? { unavailable: effects.reason ?? "the docket store could not be read" }
       : { since_crossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), rows: (effects.events ?? []).filter((e) => e.yours && (e.kind === "claim-locked" || e.kind === "claim-refused" || e.kind === "mark-withdrawn")) },
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }
 
@@ -1978,7 +2019,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // and every version before it, read from the town log by its sender's
         // key only. Nobody else's key reaches a pending letter here.
         const { pendingLetterRead } = await import("./letter-amend.mjs");
-        const own = await pendingLetterRead(odb, key, id).catch(() => null);
+        const own = await pendingLetterRead(odb, key, id, { now: ctx.nowMs ?? Date.now() }).catch(() => null);
         if (own) return own;
       }
       // The 404 names the copy it read and the crossing that copy holds (POS-332).
