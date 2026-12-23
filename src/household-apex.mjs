@@ -42,7 +42,7 @@ import { requestResidency, validateResidencyRequest } from "./residency.mjs";
 import { updateAddressBody, updateHomeAct, updateProfileAct, updateWindow, judgeProfileFields } from "./edit.mjs"; // judgeProfileFields: POS-1237, begin's profile, judged before it parks
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { standingBounce } from "./standing.mjs";
-import { EVENT_MAX_DAYS } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial
+import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial; POS-1808: the hosting card and its switch
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
@@ -172,7 +172,7 @@ const ACTS = {
   // events-as-first-class-town-objects, "Which class and verb define an event").
   // `tool: null` because these acts exist only at this door, like `stake`.
   host: { tool: null, residue: null,
-    inline: "Hosting a new event automatically stakes 20 of your own stamps until the event ends or is cancelled. Cancellation returns all 20. When the event ends, one stamp per spark stays staked and the rest comes back to you. Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \"<id>\" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: \"calendar\" }." },
+    inline: `Hosting a new event: ${HOSTING_CARD} Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: "<id>" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: "calendar" }.` },
   "cancel-event": { tool: null, residue: null,
     inline: "Cancel an event you host — it stays on the calendar marked cancelled, and its id is not reused." },
   // POS-911: the card says how to RSVP over REST, at the public address (a getter, so the configured base is read when the card is built).
@@ -401,6 +401,7 @@ export const APEX_ONLY_FIELDS = {
       starts: { type: "string", description: "an ISO instant with its zone, e.g. 2026-09-26T22:00:00Z — the record is UTC" },
       ends: { type: "string", description: `an ISO instant after starts, at most ${EVENT_MAX_DAYS} days later; required — an event with no end is refused` },
       doors_open: { type: "string", description: "optional ISO instant at or before starts; defaults to starts. An amendment that moves starts keeps doors_open where it stands — send it too if it would fall after the new start" },
+      keep_all_sparks: { type: "boolean", description: `optional, off unless switched on: ${KEEP_ALL_SPARKS_HINT}. Change it by amending before the event ends; an amendment that leaves it out keeps your choice` },
     },
     required: ["title", "place", "starts", "ends"],
   },
