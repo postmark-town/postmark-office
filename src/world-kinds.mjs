@@ -800,10 +800,8 @@ async function keeper() {
     readAttachments: ({ afterId = null } = {}) => guards.storeAttachmentRows(afterId != null ? { afterId } : {}),
     // the owner's words (POS-688), and the household map they are folded by
     readWords: async ({ afterId = null } = {}) => (await actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]).catch(() => null)) ?? [],
-    houses: async () => {
-      const look = await (await import("./households.mjs")).householdLookup().catch(() => null);
-      return (h) => look?.(h)?.key ?? `solo:${h}`;
-    },
+    // the one resolver every fold of the rule uses (POS-1783, ownership-read.mjs § ownerHouseKeys): the twin folds by it too
+    houses: async () => (await import("./ownership-read.mjs")).ownerHouseKeys(),
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();

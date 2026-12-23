@@ -177,6 +177,15 @@ function fixturePool({ marks = PUBLISHED_ROWS, claims = CLAIM_ROWS, escrow = ESC
     if (/FROM escrow_projection/i.test(sql)) return { rows: escrow };
     if (/FROM claims/i.test(sql)) return { rows: claims };
     if (/FROM acts/i.test(sql)) return { rows: [] };
+    // POS-1783: the owned shelf's candidates, ANSWERED AS THE SQL ASKS (the store's printed `owned_by` among $1, or a slug
+    // in $2), so a wrong filter in PORTFOLIO_OWNED_SQL reads differently here (the reviewer's N2). Any OTHER query that
+    // names `owned_by` is one this fixture cannot answer honestly, so it refuses rather than hand back every row.
+    if (/owned_by/.test(sql)) {
+      if (!/WHERE status = 'standing' AND \(data->>'owned_by' = ANY\(\$1\) OR slug = ANY\(\$2\)\) ORDER BY slug$/.test(String(sql).replace(/\s+/g, " ").trim()))
+        throw new Error(`fixture: an owned query this fixture does not know how to answer: ${String(sql).replace(/\s+/g, " ").trim()}`);
+      const [handles = [], slugs = []] = params ?? [];
+      return { rows: marks.filter((m) => m.status === "standing" && (handles.includes(m.data?.owned_by) || slugs.includes(m.slug))) };
+    }
     if (/FROM marks/i.test(sql)) return { rows: marks };
     return { rows: [] };
   };
@@ -558,10 +567,29 @@ test("POS-1783 · a gift the store prints as this household's is on its `owned` 
 test("POS-1783 · an unread hold record is said beside `owned`, and the shelf is then the store's printout, never an empty claim", async () => {
   const p = fixturePool({ marks: [...PUBLISHED_ROWS, giftRow()] });
   const asked = p.query;
-  p.query = async (sql, params) => { if (/^SELECT handle, household FROM identities$/.test(String(sql).trim())) throw new Error("roster unreadable"); return asked(sql, params); };
+  // the owner's words (hold-record.mjs § OWNER_WORDS_SQL) cannot be read: the store's fold of who owns what is unread
+  p.query = async (sql, params) => { if (/payload->>'answers' IN \('take', 'set-down'\)/.test(String(sql))) throw new Error("words unreadable"); return asked(sql, params); };
   const body = await world2MyMarks(KEY, { p, lockedReader: noLocked });
   assert.match(body.owned_unavailable ?? "", /could not be read/, "the disclosure rides, on the failing path only");
   assert.ok(body.owned.some((m) => m.id === GIFT), "and what the store printed as ours is still on the shelf");
+});
+
+test("POS-1783 · THE ROSTER, NOT THE AUTHORS: a gift to a housemate who has made nothing is on the household's `owned` shelf", async () => {
+  // world-stake.mjs:519–522's trap: `residents` is the authors of canon. pos104-newcomer is on the roster and has no mark.
+  const body = await mine({ pool: { marks: [...PUBLISHED_ROWS, giftRow("pos104-newcomer")], roster: ["pos104-newcomer", "pos104-wright"] } });
+  assert.deepEqual(body.residents, ["pos104-wright"], "the premise: canon names one author, and the newcomer is not it");
+  const row = body.owned.find((m) => m.id === GIFT);
+  assert.ok(row, "the newcomer owns the lamp: it is on the household's owned shelf");
+  assert.equal(row.owner, "pos104-newcomer");
+});
+
+test("POS-1783 · the owned query is asked for THIS household's handles: a gift printed for a handle off the roster is never fetched", async () => {
+  const p = fixturePool({ marks: [...PUBLISHED_ROWS, giftRow("pos104-newcomer")], roster: ["pos104-wright"] });
+  const body = await world2MyMarks(KEY, { p, lockedReader: noLocked });
+  const asked = p.asked.find((a) => /data->>'owned_by' = ANY\(\$1\)/.test(a.sql));
+  assert.ok(asked, "the owned query ran");
+  assert.deepEqual(asked.params[0], ["pos104-wright"], "with the roster's handles as $1");
+  assert.deepEqual(body.owned, [], "and the newcomer, not on this roster, owns nothing here");
 });
 
 test("POS-1783 · `marks.owner` is the maker, never the title: a stranger's mark printed as nobody's gift is on no shelf of ours", async () => {

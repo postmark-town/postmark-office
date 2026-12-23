@@ -204,7 +204,11 @@ test("ruling 9 scopes reads by household and every write lands off main", async 
   // `labels`"). Until then this asserted `{ drafts: 1, docket: 0, published: 1,
   // backed: 1 }`. This office keeps no docket store, so no claim was ever ruled
   // on and the shelf is empty: that is the assertion, not an accident either.
-  assert.deepEqual(portfolio.counts, { drafts: 1, docket: 0, locked: 0, published: 1, backed: 1 });
+  //
+  // `owned` joined the shape 2026-12-23 (POS-1783/CORE-350, Darko 2026-12-22: "every door that means the owner uses
+  // it"). Until then this asserted the five counts above without it. Nothing in this fixture was given to house-a, so
+  // the shelf is empty.
+  assert.deepEqual(portfolio.counts, { drafts: 1, docket: 0, locked: 0, published: 1, backed: 1, owned: 0 });
   assert.deepEqual(portfolio.drafts.map((mark) => mark.id), ["alpha/private-note"]);
   assert.deepEqual(portfolio.docket, [], "nothing here has been staked onto the public docket");
   assert.deepEqual(portfolio.locked, [], "and no candle has ruled for anything, so nothing is waiting for a settlement");

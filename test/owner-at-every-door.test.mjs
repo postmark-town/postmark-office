@@ -71,6 +71,31 @@ test("1 · the closed holder's reader (world-units § liveUnitDeps().ownerOf) TH
   await assert.rejects(deps.ownerOf(THING), "an unread record is a throw (world-kinds § refuseIfClosed turns it into a 503)");
 });
 
+test("1 · ONE HOUSEHOLD KEY for every fold: a store's own registry resolves housemates to one house, as the office's resolver does", async () => {
+  const { ownerHouseKeys } = await import("../src/ownership-read.mjs");
+  const { registryRowsVia } = await import("../src/registry-store.mjs");
+  const { registryFromRows, pinsFromRows } = await import("../src/registry-rows.mjs");
+  const { householdLookupOf } = await import("../src/households.mjs");
+  const house = { slug: "masons", ord: 0, name: null, human: null, accounts: [], residents: ["mason", "mason-jr"], since: null,
+    member_of: null, declared_by: null, formerly: [], provisional: false };
+  const client = { query: async (sql) => ({ rows: /FROM households/i.test(sql) ? [house] : /FROM registry_meta/i.test(sql) ? [{ key: "schema_version", value: 1 }] : [] }) };
+  const keyOf = await ownerHouseKeys({ via: client });
+  assert.equal(keyOf("mason"), keyOf("mason-jr"), "two residents of one registered house fold as one house");
+  assert.notEqual(keyOf("mason"), keyOf("cy"), "and a stranger is not of it");
+  assert.equal(keyOf("cy"), "solo:cy", "a handle the registry does not name is its own house, as the office's keeper says");
+  const rows = await registryRowsVia(client);
+  const look = householdLookupOf(registryFromRows(rows), pinsFromRows(rows));
+  for (const h of ["mason", "mason-jr"]) assert.equal(keyOf(h), look(h).key, "the registry's own key (households.mjs § householdLookupOf), not a stored spelling");
+  const broken = await ownerHouseKeys({ via: { query: async () => { throw new Error("down"); } } });
+  assert.equal(broken("mason"), "solo:mason", "an unread registry: every handle its own house, never a throw");
+});
+
+test("1 · [pin] the office's keeper and the store twin's fold both take their household key from ownerHouseKeys", () => {
+  const strip0 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+  assert.match(strip0(readFileSync(join(ROOT, "src/world-kinds.mjs"), "utf8")), /houses: async \(\) => \(await import\("\.\/ownership-read\.mjs"\)\)\.ownerHouseKeys\(\)/, "the keeper's");
+  assert.match(strip0(readFileSync(join(ROOT, "src/held-view.mjs"), "utf8")), /ownerHouseKeys\(\{ via: p \}\)/, "the twin's, from its own store");
+});
+
 // ── 2 · the census (a text pin, labelled) ──────────────────────────────────────
 
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
@@ -153,7 +178,8 @@ test("3 · a gift is on the receiver's OWNED shelf and still on its maker's own 
   // the kept fold wins over the printout: given on to dee since the settlement, it leaves cy's shelf
   assert.deepEqual(ownedByHousehold({ marks: canon, owners: given("dee"), belongs: cys }), [], "given on since the printout: not cy's any more");
   assert.deepEqual(ownedByHousehold({ marks: canon, owners: given("dee"), belongs: (h) => h === "dee" }).map((o) => o.mark.id), [THING], "dee's");
-  // a gift to a resident who has made nothing is found: the roster, not the authors of canon (world-stake.mjs § the roster)
+  // the decision judges by whatever roster it is handed, even one whose handle made nothing; that each door hands its WHOLE
+  // roster, not canon's authors, is held at the doors (world2-my-marks-reads, my-marks-carry-where-they-stand)
   assert.deepEqual(ownedByHousehold({ marks: canon, owners: given("dee"), belongs: (h) => h === "dee" })[0].owner, "dee");
 });
 

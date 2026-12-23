@@ -27,6 +27,9 @@ import { makerOf, ownerIn } from "./ownership.mjs";
 
 /** What a read says when this office keeps no hold record (the words ownershipFor has always said). */
 export const OWNERS_NOT_KEPT = "the holding record is not kept by this office";
+/** What a read says when the kept record threw. Fixed words, never the error's own text (error-text-census, POS-657): the
+ *  error rides along as `cause`, for a door that words it (world-stance § ownershipFor's plainReason) or rethrows it. */
+export const OWNERS_UNREAD = "the holding record could not be read";
 
 /**
  * THE OWNERS, NOW: `{ owners }` (the fold's `Map(thing → { owner, outing, putIn, seed })`) or `{ unreadable, cause? }`.
@@ -42,8 +45,31 @@ export async function ownersSnapshot({ owners = undefined, record = null, requir
     if (!(rec?.owners instanceof Map)) return { unreadable: OWNERS_NOT_KEPT };
     return { owners: rec.owners };
   } catch (e) {
-    return { unreadable: String(e?.message ?? e), cause: e };
+    return { unreadable: OWNERS_UNREAD, cause: e };
   }
+}
+
+/**
+ * THE HOUSEHOLD KEY THE OWNER FOLD IS FOLDED BY (POS-1783): one resolver for every fold of the one rule, so the office's kept
+ * record (world-kinds.mjs § keeper) and a store twin's own fold (held-view.mjs § heldViewFrom) can never judge "the owner's
+ * house" two ways. The registry's household key (households.mjs § householdLookupOf: the registry and its pins, every
+ * spelling of a house resolved to one), and `solo:<handle>` for a handle it does not name or when it cannot be read.
+ * `via` is a store client to read the registry from (the twin's own pool); without it, the office's own registry.
+ */
+export async function ownerHouseKeys({ via = null } = {}) {
+  let look = null;
+  try {
+    if (via) {
+      const [{ registryRowsVia }, { registryFromRows, pinsFromRows }, { householdLookupOf }] = await Promise.all([
+        import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./households.mjs"),
+      ]);
+      const rows = await registryRowsVia(via);
+      look = householdLookupOf(registryFromRows(rows), pinsFromRows(rows));
+    } else {
+      look = await (await import("./households.mjs")).householdLookup();
+    }
+  } catch { look = null; }
+  return (h) => look?.(h)?.key ?? `solo:${h}`;
 }
 
 /**

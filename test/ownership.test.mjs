@@ -151,14 +151,14 @@ test("POS-1783 · ownerOfMark: the kept fold where it holds the thing, else the 
 });
 
 test("POS-1783 · the acquisition says unread, and never answers it as \"no transfer\"", async () => {
-  const { ownersSnapshot, ownerLookup, OWNERS_NOT_KEPT } = await import("../src/ownership-read.mjs");
+  const { ownersSnapshot, ownerLookup, OWNERS_NOT_KEPT, OWNERS_UNREAD } = await import("../src/ownership-read.mjs");
   const owners = foldOwners(ownershipEvents([give("berthillon", "sb-ash")], []), { houseOf });
   assert.equal((await ownersSnapshot({ owners })).owners, owners, "a snapshot already read is used as it is (bulk callers)");
   assert.equal((await ownerLookup(CONE, { record: async () => ({ owners }) })).owner, "sb-ash", "the kept record's fold answers");
   const notKept = await ownerLookup(CONE, { record: async () => ({}) });
   assert.deepEqual(notKept, { thing: CONE, maker: "berthillon", unreadable: OWNERS_NOT_KEPT }, "no owners kept: unread, with the maker beside it, and NO owner");
   const threw = await ownerLookup(CONE, { record: async () => { throw new Error("store down"); } });
-  assert.equal(threw.unreadable, "store down");
+  assert.equal(threw.unreadable, OWNERS_UNREAD, "fixed words, never the error's own text (error-text-census)");
   assert.equal(threw.cause?.message, "store down", "the cause rides along, for a door that words it");
   assert.ok(!("owner" in threw), "an unread record names no owner: the caller decides");
   const offStore = await ownersSnapshot({ requireStore: true });

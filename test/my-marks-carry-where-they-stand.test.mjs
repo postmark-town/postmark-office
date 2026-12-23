@@ -130,6 +130,13 @@ test("POS-1783 · the door's `owned` shelf holds what the household owns and did
   // a stake of the maker's own on it files it under `backed` with `yours: true` instead (the lists never double-count)
   const made = [...await walk(g.by, "published"), ...(await walk(g.by, "backed")).filter((r) => r.yours)];
   assert.ok(made.some((r) => r.id === g.id), `and ${g.by}, who made it, still has it on its own lists, where its maker amends and withdraws it`);
+  // THE ROSTER, NOT THE AUTHORS (world-stake.mjs:519–522's trap; the review's B2): a receiver who has made nothing on the
+  // world has no place among canon's authors, and still owns what it was given
+  const authors = new Set((fold.marks ?? []).map((m) => m.by));
+  const bare = given.find((m) => !authors.has(m.owned_by));
+  assert.ok(bare, "the pinned world prints no gift to a household that has made nothing — this leg would be vacuous");
+  const bareOwned = await walk(bare.owned_by, "owned");
+  assert.ok(bareOwned.some((r) => r.id === bare.id), `${bare.owned_by} has made nothing and owns ${bare.id}: it is on ${bare.owned_by}'s owned shelf`);
 });
 
 test("the door's other lists and its bound are untouched by the addition", async (t) => {
