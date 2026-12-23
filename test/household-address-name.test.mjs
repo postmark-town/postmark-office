@@ -48,6 +48,7 @@ const CARDS = {
   "WHITE_PAGES/luna/ADDRESS.md": card("luna", "Lunanoir", "note: an early note\n"),
   "WHITE_PAGES/nox/ADDRESS.md": card("nox", "Lunanoir"),
   "HARBOR/berths/nox.md": berth("nox", "Lunanoir"),
+  "HARBOR/berths/luna.md": berth("luna", "Lunanoir"),
   "WHITE_PAGES/wright/ADDRESS.md": card("wright", "Starforge"),
   "WHITE_PAGES/drifter/ADDRESS.md": card("drifter", "(unstated)"),
 };
@@ -127,23 +128,21 @@ test("THE OWN KEY: the line renames the record in the same act, the key stable; 
     assert.equal(resolveHouse(k, printed, PINS()).slug, "lunanoir", `${k} still names the same house`);
   assert.equal(readFileSync(join(dir, PINS_PATH), "utf8"), serializePins(PINS()), "the pins file is unchanged");
 
-  // the card, the housemate's card and berth; the other house's card untouched
+  // the caller's card only: every other card and berth byte-identical, the old-name ones included
   assert.equal(lineOf(dir, "WHITE_PAGES/luna/ADDRESS.md"), "The Tower");
   assert.match(readFileSync(join(dir, "WHITE_PAGES/luna/ADDRESS.md"), "utf8"), /^note: a new note$/m, "the companion field landed with it");
-  assert.equal(lineOf(dir, "WHITE_PAGES/nox/ADDRESS.md"), "The Tower", "a housemate's card that said the old name follows");
-  assert.equal(lineOf(dir, "HARBOR/berths/nox.md"), "The Tower", "…and their berth");
-  assert.equal(readFileSync(join(dir, "WHITE_PAGES/wright/ADDRESS.md"), "utf8"), CARDS["WHITE_PAGES/wright/ADDRESS.md"]);
+  for (const rel of ["WHITE_PAGES/nox/ADDRESS.md", "HARBOR/berths/nox.md", "HARBOR/berths/luna.md", "WHITE_PAGES/wright/ADDRESS.md"])
+    assert.equal(readFileSync(join(dir, rel), "utf8"), CARDS[rel], `${rel} is not this door's to write, and is byte-identical`);
 
-  // ONE commit, holding exactly those files, and the receipt says what moved
+  // ONE commit, holding exactly the card and the printout, and the receipt names the labels left as they were
   assert.equal(git(dir, "rev-list", "--count", `${head}..HEAD`), "1");
   assert.equal(out.commit, git(dir, "rev-parse", "HEAD"));
-  assert.deepEqual(git(dir, "show", "--name-only", "--format=", "HEAD").split("\n").sort(),
-    [REGISTRY_PATH, "HARBOR/berths/nox.md", "WHITE_PAGES/luna/ADDRESS.md", "WHITE_PAGES/nox/ADDRESS.md"].sort());
+  assert.deepEqual(git(dir, "show", "--name-only", "--format=", "HEAD").split("\n").sort(), [REGISTRY_PATH, "WHITE_PAGES/luna/ADDRESS.md"].sort());
   assert.match(git(dir, "log", "-1", "--format=%B"), /household lunanoir is named "The Tower" \(was "Lunanoir"\); its key, residents and pins unchanged/);
   assert.equal(git(dir, "status", "--porcelain"), "");
   assert.deepEqual(out.set, [{ field: "household", value: "The Tower" }, { field: "note", value: "a new note" }]);
   assert.deepEqual(out.household_record, { key: "lunanoir", name: "The Tower", was: "Lunanoir",
-    following: ["WHITE_PAGES/nox/ADDRESS.md", "HARBOR/berths/nox.md"], printed: { rendered: true } });
+    still_say_old_name: ["HARBOR/berths/luna.md", "WHITE_PAGES/nox/ADDRESS.md", "HARBOR/berths/nox.md"], printed: { rendered: true } });
 });
 
 test("THE OWN KEY, the drift healed: a card that already says the new name brings the record to it", async () => {
@@ -264,6 +263,73 @@ test("A COMMIT THAT CANNOT LAND after the record was named: the files are put ba
   assert.equal(pool.state.writes.households, 2, "named, then put back");
   assert.deepEqual(snapshot(dir), files, "the card, the housemates' lines and the printout are put back");
   assert.equal(git(dir, "rev-parse", "HEAD"), head);
+  assert.equal(git(dir, "status", "--porcelain"), "");
+});
+
+// ── a failed act never undoes a later success (Rivet's review of #1604) ─────
+
+// THE COMPARE-AND-SET, AS POSTGRES ANSWERS IT. The shared stub answers any
+// `UPDATE households SET name = $1 WHERE slug = $2 …` by the slug alone and
+// ignores what follows, so this answers the one conditional statement
+// (registry-store.mjs § restoreHouseholdName) exactly: the row is written only
+// where its name IS NOT DISTINCT FROM $3, and otherwise nothing is.
+const compareAndSet = (pool) => {
+  const real = pool.query.bind(pool);
+  pool.query = async (text, params) => {
+    if (!/AND name IS NOT DISTINCT FROM \$3/.test(text)) return real(text, params);
+    const [name, slug, wrote] = params;
+    const row = pool.state.households.find((r) => r.slug === slug && (r.name ?? null) === (wrote ?? null));
+    if (!row) return { rows: [] };
+    pool.state.writes.households++;
+    row.name = name;
+    return { rows: [{ slug: row.slug, ord: row.ord }] };
+  };
+};
+
+test("A FAILED ACT NEVER UNDOES A LATER SUCCESS: A names the house Alpha and pauses at its printout; B names it Beta and lands; A's commit fails; Beta stands", async () => {
+  const dir = town();
+  // a real origin, so B's commit is LANDED as on the box (the pen's undo leaves a landed commit alone)
+  const origin = tempDir("hh-address-origin-");
+  dirs.push(origin);
+  git(origin, "init", "-q", "--bare", "-b", "main");
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  // A's commit is refused by git (its message says `named "Alpha"`); B's (`named "Beta" (was "Alpha")`) is not
+  writeFileSync(join(dir, ".git", "hooks", "commit-msg"), "#!/bin/sh\nif grep -q 'named \"Alpha\"' \"$1\"; then echo refused by the test >&2; exit 1; fi\n", { mode: 0o755 });
+  const NOX_KEY = () => ({ household: "luna-gh", handles: new Set(["nox"]), ghId: 4101, ghLogin: "luna-gh" });
+
+  const push = process.env.TOWN_PUSH;
+  process.env.TOWN_PUSH = "1";
+  let a, b, pool;
+  try {
+    ({ a, b, pool } = await withRecordFrom(dir, async (pool) => {
+      compareAndSet(pool);
+      // THE INTERLEAVE, deterministic: A's second read of the households is its printout's
+      // (the first is its judgement); A waits there while B's whole act runs and lands.
+      const real = pool.query.bind(pool);
+      let reads = 0, b = null;
+      pool.query = async (text, params) => {
+        if (/FROM households/.test(text) && ++reads === 2) {
+          assert.equal(rowOf(pool, "lunanoir").name, "Alpha", "A has named the record when B begins");
+          b = await refusedBy(() => updateAddressFields({ handle: "nox", household: "Beta" }, NOX_KEY(), null, dir));
+        }
+        return real(text, params);
+      };
+      const a = await refusedBy(() => updateAddressFields({ handle: "luna", household: "Alpha" }, LUNA_KEY(), null, dir));
+      return { a, b, pool };
+    }));
+  } finally {
+    if (push === undefined) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = push;
+  }
+
+  assert.equal(b?.err, undefined, `B landed: ${b?.err?.message}`);
+  assert.equal(git(origin, "rev-parse", "main"), b.out.commit, "B's commit is the town's");
+  assert.ok(a.err, "A is refused: its commit could not land");
+  assert.equal(rowOf(pool, "lunanoir").name, "Beta", "A's failure did not put the old name back over B's success");
+  assert.equal(JSON.parse(readFileSync(join(dir, REGISTRY_PATH), "utf8")).households.lunanoir.name, "Beta", "the printout is B's");
+  assert.equal(lineOf(dir, "WHITE_PAGES/nox/ADDRESS.md"), "Beta", "B's card stands");
+  assert.equal(readFileSync(join(dir, "WHITE_PAGES/luna/ADDRESS.md"), "utf8"), CARDS["WHITE_PAGES/luna/ADDRESS.md"], "A's card was put back");
+  assert.equal(git(dir, "rev-parse", "HEAD"), b.out.commit);
   assert.equal(git(dir, "status", "--porcelain"), "");
 });
 

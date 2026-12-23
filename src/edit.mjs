@@ -343,8 +343,9 @@ export const IDENTITY_FENCE =
 // its record (key `lunanoir`) still said "Lunanoir". Now an edit of the line
 // with the house's own key changes the record's display name in the same act
 // (§ householdLineAct): the store row's `name` (amendHouseholdName, CORE-300's
-// one-column statement), the printed registry, and a housemate's card or berth
-// line where it said the old name, in one commit with this card.
+// one-column statement) and the printed registry, in one commit with this card.
+// Only this card: a housemate's card or berth is theirs, and the receipt names
+// any that still say the old name rather than writing it (§ oldNameLabels).
 //
 // THE KEY NEVER CHANGES, and neither does membership: the slug, `formerly`,
 // residents, accounts and pins are not written, and which house a resident is
@@ -449,7 +450,7 @@ function planAddressCard(clone, handle, fields, keys) {
 }
 
 // Write the planned card and commit it, with any `also` paths the same act
-// wrote (the household line's record printout and housemates' lines), and
+// wrote (the household line's record printout), and
 // `note` as the commit's second paragraph.
 function landAddressCard(clone, handle, key, { file, src, next, set }, { defer = false, also = [], note = null } = {}) {
   writeFileSync(file, next);
@@ -466,13 +467,14 @@ function landAddressCard(clone, handle, key, { file, src, next, set }, { defer =
 // is written: the record is read (one that cannot be read refuses the whole
 // edit, never a card-only rename), the line is checked against every other
 // household, and every field of the edit is judged against the card. Then the
-// record's name, then the printout, the card and housemates' lines in ONE pen
-// commit. The record goes first because it is the record: a name written to
-// the card and not the store is the drift this act exists to end, and the next
-// registry drain would print the old name back over a landed card. If anything
-// after the record's write throws (the commit, a push that cannot land), the
-// pen puts the files back and this puts the name back, so a refused edit
-// leaves neither half; a put-back that itself fails says so in the bounce.
+// record's name, then the printout and the card in ONE pen commit. The record
+// goes first because it is the record: a name written to the card and not the
+// store is the drift this act exists to end, and the next registry drain would
+// print the old name back over a landed card. If anything after the record's
+// write throws (the commit, a push that cannot land), the pen puts the files
+// back and this puts the name back — unless another act has named the house
+// since (§ restoreHouseholdName), so a refused edit leaves neither half and
+// never undoes a later success; a put-back that itself fails says so.
 export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
   OTHER_HOUSE: Object.freeze({
     code: 409,
@@ -486,13 +488,33 @@ export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
   }),
 });
 
+// THE HOUSEMATES' LABELS ARE NAMED, NEVER WRITTEN (Rivet's review of #1604). This door acts for the
+// caller's resident alone (`scope`): another resident's card or berth is theirs to edit. So the act
+// writes the caller's card, the record and its printout, and the receipt names every card or berth
+// of the house that still says the old name, read and left byte-identical.
+function oldNameLabels(clone, residents, handle, was) {
+  const old = String(was ?? "").trim();
+  if (!old) return [];
+  const out = [];
+  for (const h of residents ?? []) {
+    for (const rel of [h === handle ? null : `WHITE_PAGES/${h}/ADDRESS.md`, `HARBOR/berths/${h}.md`]) {
+      if (!rel) continue;
+      const abs = join(clone, rel);
+      const fm = existsSync(abs) ? splitFrontmatter(readFileSync(abs, "utf8")).fm : null;
+      const line = fm?.match(/^household:[ \t]*(.*)$/m)?.[1]?.trim();
+      if (line === old) out.push(rel);
+    }
+  }
+  return out;
+}
+
 const lineRefused = (r, detail) => Object.assign(bounce(r.code, r.defect, r.hint), { refusal: r, ...(detail ? { detail } : {}) });
 
 async function householdLineAct({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
     throw bounce(422, "household must be a string", `send text, or "" to clear it back to "${CLEARED}"`);
   const value = String(fields.household ?? "").trim() || CLEARED;
-  const [{ loadRegistryRows, amendHouseholdName }, { registryFromRows, pinsFromRows }, deriver, { REFUSALS, refuse }, { isHouseholdName }, { faultLogged }] =
+  const [{ loadRegistryRows, amendHouseholdName, restoreHouseholdName }, { registryFromRows, pinsFromRows }, deriver, { REFUSALS, refuse }, { isHouseholdName }, { faultLogged }] =
     await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./household-deriver.mjs"),
       import("./ceremony.mjs"), import("./declare.mjs"), import("./fault-words.mjs")]);
   const { resolveHouse, slugFromName, VIA, __clearHouseCache } = deriver;
@@ -548,26 +570,17 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
     const drained = await drain({});
     const unprinted = drained?.ran === false ? (drained.refused ?? drained.skipped ?? "the drain did not run") : null;
     if (unprinted) console.error(`[address-fields] ${handle}: the town's registry files were NOT re-rendered — ${unprinted}`);
-    // housemates' card and berth lines follow where they said the old name (CORE-300's rule, tools/rekey-household.mjs § withHouseLine)
-    const { withHouseLine } = await import("../tools/rekey-household.mjs");
-    const oldValues = was == null ? [] : [String(was).trim()];
-    const following = [];
-    for (const h of row.residents ?? []) {
-      for (const rel of [h === handle ? null : `WHITE_PAGES/${h}/ADDRESS.md`, `HARBOR/berths/${h}.md`]) {
-        if (!rel || !oldValues.length) continue;
-        const abs = join(clone, rel);
-        const text = existsSync(abs) ? readFileSync(abs, "utf8") : null;
-        const next = text == null ? null : withHouseLine(text, { oldValues, name: value });
-        if (next != null && next !== text) { writeFileSync(abs, next); following.push(rel); }
-      }
-    }
     const out = landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys), {
-      also: [...printed, ...following.map((rel) => join(clone, rel))],
+      also: printed,
       note: `CORE-299: household ${own} is named "${value}" (was "${was ?? ""}"); its key, residents and pins unchanged`,
     });
-    return { ...out, household_record: { ...record, following, printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
+    return { ...out, household_record: { ...record, still_say_old_name: oldNameLabels(clone, row.residents, handle, was),
+      printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
   } catch (e) {
-    try { await amendHouseholdName({ slug: own, name: was }); }
+    // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). Between this act's
+    // name write and its failure another act may have named the house again and landed; putting
+    // the old name back over that would undo a success. One compare-and-set statement decides it.
+    try { await restoreHouseholdName({ slug: own, name: was, wrote: value }); }
     catch (back) {
       faultLogged(`address-fields ${handle}: putting back household ${own}'s name "${was ?? ""}"`, back);
       const said = `the household's name was written to the record and could NOT be put back ("${was ?? ""}" is still owed); the office has logged why`;
