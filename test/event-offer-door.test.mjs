@@ -5,7 +5,7 @@
 // drafts are the event offer's own (event-sparks.mjs § EVENT_DRAFTS_SQL under CHOSEN_COMPLETED_SQL): a draft spark claim whose `event`
 // is a completion its host chose, filed by that host.
 //
-// On a private clone of the pinned World and an embedded store, with two invented hosts: one whose household holds a real parcel in canon
+// On the journal road (prod's flags) over the pinned World clone and an embedded store, with two invented hosts: one whose household holds a real parcel in canon
 // (wright's, by the registry), one whose household is the Town Centre's (the-town's, POS-952's backing):
 //   1. ON THE HOST'S OWN PARCEL (minimum 0): an edit sent without stamps, and a keep whose purse is empty (stamps: 1, landing as ✦0), leave
 //      the offer's draft a draft, its `event` kept, told the offer's own rule; a keep with a stamp to lend goes forward (the preview, which
@@ -21,33 +21,23 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
 
 const store = await startStore({ db: "pos1808_offer_door" });
 const skip = store.skip ?? false;
 const ROOT = join(import.meta.dirname, "..");
-const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE"];
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
-// THE DOOR RUNS ON A PRIVATE CLONE (POS-1234, as spark-names-event-door.test.mjs): the real leave executor seats a draft slot in the world
-// clone, so it never touches the suite's shared, pinned one.
-const SHARED = saved.WORLD_CLONE || join(ROOT, "world-clone");
-const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
-const PRIVATE_DIR = mkdtempSync(join(tmpdir(), "pos1808-world-"));
-const PRIVATE = join(PRIVATE_DIR, "world-clone");
-execFileSync("git", ["clone", "-q", "--local", "--no-checkout", SHARED, PRIVATE]);
-git(PRIVATE, "fetch", "-q", "--no-tags", "origin", "+refs/remotes/origin/main:refs/heads/main");
-git(PRIVATE, "remote", "remove", "origin");
-process.env.WORLD_CLONE = PRIVATE;
+// THE JOURNAL ROAD WRITES NOTHING INTO THE WORLD CLONE (prod's flags, below; test/spark-verb-door.test.mjs and
+// test/mark-footprint-caps.test.mjs run it the same way): the claim and its act go to the store, so the suite's pinned clone is read only.
+const CLONE = saved.WORLD_CLONE || join(ROOT, "world-clone");
+process.env.WORLD_CLONE = CLONE;
 const { __setPoolForTest } = await import("../src/world2-pen.mjs");
 let pool, owner;
 after(async () => {
   for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
   __setPoolForTest(null); if (pool) await pool.end(); if (owner) await owner.end(); await store.stop();
-  rmSync(PRIVATE_DIR, { recursive: true, force: true });
 });
 
 // Two invented hosts, each sharing a household with a real canon owner: a parcel's (wright's) and the Town Centre's (the-town's). Neither
@@ -87,11 +77,14 @@ async function setup() {
   if (door) return door;
   pool = new (await import("pg")).default.Pool({ connectionString: store.url("office_api") });
   owner = await store.connect("world2_owner");
-  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "hold", W2_GUARDS: "1", WORLD_CLONE: PRIVATE });
+  // THE JOURNAL ROAD (prod's flags, as test/spark-verb-door.test.mjs runs it): the mark lane writes the claim and rules the verdict;
+  // the hold lane alone would send a leave down the git door, which rules none
+  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: CLONE, WORLD_SINGLE_LOG: "1" });
   __setPoolForTest(pool);
   await seedRegistry(store, REGISTRY);
   const { reloadLawSnapshot, LAW_REFRESH_SQLS } = await import("../src/law-snapshot.mjs");
   await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
+  (await import("../src/world-classes.mjs")).resetClassRosterCache();
   await owner.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (300,now()-interval '1 day',now()+interval '1 day','open') ON CONFLICT DO NOTHING");
   await event(CHOSEN, HOST, HOUSE, { act: 1, sparks: [], at: new Date().toISOString(), chosen: true });
   await event(KEPT_ALL, HOST, HOUSE, { act: 2, sparks: [], at: new Date().toISOString() });
