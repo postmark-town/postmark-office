@@ -133,6 +133,8 @@ const _worlds = new Map(); // ref+sha -> assembled composed view
 let _worldAsks = 0;        // how many times world() was asked (test/one-world-per-hearing.test.mjs counts them)
 /** Tests only: how many times `world()` has been asked in this process. */
 export const __worldAsksForTest = () => _worldAsks;
+/** Tests only: how many assembled Worlds the cache holds (POS-1831: one, the live settlement's). */
+export const __heldWorldsForTest = () => _worlds.size;
 
 // THE ENGINE COMES FROM A REF, NOT THE WORKING TREE (2026-08-04).
 //
@@ -326,6 +328,11 @@ async function world() {
   // back out of `publishedState` would be a second `git show` of a 1 MiB
   // world-state.json on every focus. It is already in hand here; carry it.
   assembled._raw = { worldState, skeleton, ref: selected.ref, sha: selected.sha, blessed: selected.blessed ?? null };
+  // ONLY THE LIVE SETTLEMENT'S WORLD IS KEPT (POS-1831, Wright 2026-12-23). Keyed by ref, every settlement's new tag
+  // used to add an entry and nothing removed the last, so each assembled World stayed held for the office's whole life
+  // (3.6 GB two hours after a start). Whatever was cached is dropped here, as the new one is filed; a read already
+  // holding an old World keeps its own reference and finishes on it, untouched.
+  _worlds.clear();
   _worlds.set(selected.ref, { sha: selected.sha, world: assembled });
   _places.clear(); // place words are a fold over these marks — a new world, new names
   return assembled;
