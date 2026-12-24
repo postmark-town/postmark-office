@@ -17,7 +17,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startStore } from "./helpers/embedded-store.mjs";
@@ -48,7 +48,8 @@ let logN = 0;
 // none is outdoors, as world.mjs § parcelGroundAt answers it. `ground.unread = true` makes the parcel read fail (null), as an
 // unreadable world does. `preLog` lines are written before the store reads its log (rooms spoken before this shipped), and
 // `memoryMax` is the memory cap, so a founder can be made to leave memory.
-function door(where, { penMs = 0, parcels = null, ground = { unread: false }, preLog = null, memoryMax = undefined } = {}) {
+// `pen.fail` ("error" | "throw" | null) makes the pen refuse the next writes, as the world pen's `{ error }` return or a throw does.
+function door(where, { penMs = 0, parcels = null, ground = { unread: false }, preLog = null, memoryMax = undefined, pen = { fail: null } } = {}) {
   const clock = { t: T, settled: [T - H] };            // the published settlements; a test pushes one to publish it
   let next = 80001;
   const penned = [];
@@ -65,6 +66,8 @@ function door(where, { penMs = 0, parcels = null, ground = { unread: false }, pr
     hearingWindow: () => ({ since: clock.settled.at(-1), source: "the bench", disclosure: null }),
     settlements: () => clock.settled,
     beforeSpoke: async (voice) => {
+      if (pen.fail === "error") return { error: { code: 503, defect: "the pen could not write the say", hint: "try again" } };
+      if (pen.fail === "throw") throw new Error("the pen tripped");
       penned.push({ ...voice });                       // the say exactly as the pen is handed it: BEFORE its act is written
       if (penMs) await new Promise((r) => setTimeout(r, penMs));
       return { id: next++ };
@@ -292,6 +295,24 @@ test("POS-1836 · a failed parcel read: the say still lands and is heard with an
   await say("near", "the world reads again");                 // 5 m from the lone room
   assert.equal(d.log().find((l) => l.handle === "near").root, `t${T + 60_000}-near`, "the room founded during the failure takes no later unaddressed say");
   assert.equal(d.store.room.filing.groundUnread, 2, "a say whose parcel reads is not counted");
+});
+
+test("POS-1836 · the count witnesses only says that LANDED: a pen that refuses or throws during a failed parcel read writes nothing and counts nothing, and the retry that lands is counted once", async () => {
+  const ground = { unread: true }, pen = { fail: "error" };
+  const d = door({ f1: { x: 15, y: 0 } }, { parcels: [HARTFIELD], ground, pen });
+  const refused = await d.store.say("f1", "first try");
+  assert.equal(refused?.error?.code, 503, "the pen's refusal is the answer, unchanged");
+  pen.fail = "throw";
+  await assert.rejects(d.store.say("f1", "second try"), /the pen tripped/, "a pen that throws still throws");
+  assert.equal(d.store.room.filing.groundUnread, 0, "neither refused write is counted: no voice landed");
+  assert.equal(d.store.conversations().ground_unread, undefined, "and the feed says nothing landed by fallback");
+  assert.ok(!existsSync(d.path) || !readFileSync(d.path, "utf8").trim(), "and no line was written");
+  pen.fail = null;
+  const landed = await d.store.say("f1", "third try lands");
+  assert.equal(landed.spoke, true, "the retry lands, filed by distance");
+  assert.equal(d.store.room.filing.groundUnread, 1, "and is counted exactly once");
+  assert.equal(d.store.conversations().ground_unread, 1);
+  assert.deepEqual(d.log().map((l) => [l.text, l.ground]), [["third try lands", { unread: true }]], "one line, its room's beginning unknown");
 });
 
 // WLD-242 (LOGOS, postmark-world #429 at da369078): "A reply to a say whose room has closed is refused." The door refused it before this

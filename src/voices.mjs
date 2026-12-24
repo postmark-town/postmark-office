@@ -1455,10 +1455,6 @@ export function createVoices({
     if (!link) {
       const boundaries = boundariesAt(t);
       filed = await filingAt(here, clusterByRoom(hydrate(), boundaries).get(voice.room ?? null) ?? [], t, boundaries);
-      if (filed && !filed.ground) {
-        filing.groundUnread += 1;
-        console.error(`[voices] the parcel under ${handle}'s say could not be read; filed by distance among rooms with a known beginning (POS-1836; ${filing.groundUnread} since start)`);
-      }
     }
     // POS-1185: the room is named here, once, after every await that could move the room under it and before the pen writes the act
     nameRoom(voice, t, link, filed);
@@ -1477,6 +1473,12 @@ export function createVoices({
       if (id != null) voice.id = id;
     }
     append(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) });
+    // POS-1836: a say filed by distance alone (its parcel could not be read) is counted HERE, once it has landed: a pen that refused
+    // or threw above wrote nothing, so it is no landed say to count (the count's disclosure says each one "landed and was heard")
+    if (filed && !filed.ground) {
+      filing.groundUnread += 1;
+      console.error(`[voices] the parcel under ${handle}'s say could not be read; filed by distance among rooms with a known beginning (POS-1836; ${filing.groundUnread} since start)`);
+    }
     touch(handle, here.at, t, "spoke", here.room ?? null);
     const spokenSay = {
       id: voice.id ?? null,
