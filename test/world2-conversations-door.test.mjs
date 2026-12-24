@@ -121,6 +121,7 @@ test("POS-951: the stored page pages a closed room's voices back (voices_before)
   assert.equal(first.code, 200, JSON.stringify(first.body).slice(0, 300));
   assert.equal(first.body.earlier.source, "record");
   assert.match(first.body.place_note, /WANDERS as a room moves/);
+  assert.match(first.body.place_note, /On the office's `\/world\/conversations` page, where another place/, "POS-1839: this raw door does not qualify, so the teaching names the page that does");
   assert.match(first.body.voices_note, /a \?before= page of closed threads is read from the record and takes the same \?voices_before=/);
   const thread = (r) => r.body.closed.find((c) => c.voice_count === 9);
   let t = thread(first);

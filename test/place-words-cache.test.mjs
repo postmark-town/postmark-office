@@ -169,6 +169,39 @@ test("POS-1839 · a closed thread keeps its words, and an unread registry adds n
   } finally { world.__setWorldForTest(null); }
 });
 
+// The lead's FIX (Rivet, #1631): the store's marks (world-serve.mjs § markRecords) carry their author but not the published
+// `declared_household`, so through the real provider selection, with store reads on and a snapshot at the very sha the fold serves,
+// a Hall made by Castle Solange's resident and declared for Brick Row must still read Brick Row, never its author's house.
+test("POS-1839 · on the store-served road a declared household is never replaced by its author's: the store says it cannot, the fold answers", { skip: NO_WORLD || false }, async () => {
+  const serve = await import("../src/world-serve.mjs");
+  const { publishWorldGraphForTest, resetWorldGraph } = await import("../src/world-graph-snapshot.mjs");
+  const declared = MARKS_1839.map((m) => (m.id === "solange/the-hall" ? { ...m, declared_household: "hh:brick-row" } : m));
+  const node = (m) => ({ id: m.id, kind: "mark", subkind: m.kind, tier: m.tier ?? null, by: m.by ?? null,
+    at_x: m.at?.x ?? null, at_y: m.at?.y ?? null, extent_w: m.extent?.w ?? null, extent_h: m.extent?.h ?? null,
+    props: JSON.stringify({ body: m.body ?? "", slot: null, value: m.value ?? null, points: null, parent_dir_mark: null, explicit_parent: m.parent ?? null, far: null }) });
+  const was = process.env.WORLD_STORE_READS;
+  world.__setWorldForTest({ marks: declared });
+  try {
+    publishWorldGraphForTest({ meta: [{ key: "as_of_world", value: serve.servedCanonSha(world.WORLD_CLONE) }, { key: "hydration_status", value: "OK" }],
+      nodes: declared.map(node), edges: [], events: [], geometryVersions: [], lintFindings: [] }, { label: "pos-1839 declared household" });
+    serve.resetStoreSnapshot();
+    process.env.WORLD_STORE_READS = "1";
+    serve.resetStoreCounters();
+    const latest = new Map([["t-hall", { ...P1839.hallA, aboard: false }], ["t-porch", { ...P1839.porch, aboard: false }]]);
+    const out = await withRegistry(() => world.withCurrentPlaces({ live: [{ id: "t-hall", live: true, place: "The Hall" }, { id: "t-porch", live: true, place: "The Porch" }] }, latest));
+    assert.equal(out.live[0].place, "The Hall, Brick Row", "the declared house, as the fold publishes it, not the author's Castle Solange");
+    assert.equal(out.live[1].place, "The Porch");
+    const read = serve.storeCounters().by_read.current_place;
+    assert.ok(read && read.store >= 1, `the store really answered on this road (a name it needs no household for): ${JSON.stringify(serve.storeCounters())}`);
+    assert.equal(serve.storeCounters().cannot_answer["household-grain-not-in-store"], 1, "and said it could not where a household was needed");
+  } finally {
+    if (was === undefined) delete process.env.WORLD_STORE_READS; else process.env.WORLD_STORE_READS = was;
+    resetWorldGraph();
+    serve.resetStoreSnapshot();
+    world.__setWorldForTest(null);
+  }
+});
+
 test("POS-1839 · the words, the mark and the household are one derivation: currentPlaceFrom over the public marks", { skip: NO_WORLD || false }, () => {
   const nameOf = (m) => ({ solange: "Castle Solange", brick: "Brick Row", fortholders: "The Fortholders" })[m.by] ?? null;
   const w = { marks: MARKS_1839 };
@@ -176,4 +209,8 @@ test("POS-1839 · the words, the mark and the household are one derivation: curr
   assert.deepEqual(world.currentPlaceFrom(w, P1839.porch, verbs, nameOf), { words: "The Porch", qualified: null });
   assert.equal(world.currentPlaceFrom(w, P1839.open, verbs, nameOf).qualified, null, "open ground names no mark");
   assert.equal(world.currentPlaceFrom(w, P1839.hallA, verbs, () => "The Hall").qualified, null, "words that already say the house are not said twice");
+  // the household is asked of the PUBLISHED mark, whose `declared_household` the containment chain's projection does not carry
+  const declared = { marks: MARKS_1839.map((m) => (m.id === "solange/the-hall" ? { ...m, declared_household: "hh:brick-row" } : m)) };
+  const byDeclared = (m) => (m.declared_household === "hh:brick-row" ? "Brick Row" : nameOf(m));
+  assert.equal(world.currentPlaceFrom(declared, P1839.hallA, verbs, byDeclared).qualified, "The Hall, Brick Row", "a declared house, never its author's");
 });
