@@ -382,12 +382,15 @@ export const KEEP_ALL_SPARKS_HINT = "true keeps every room's spark for you at th
  * at the end they choose; that a kept spark has one stamp LENT behind it (never "spent"), home again if the spark is taken back;
  * and the switch that does it for them. One sentence set for the household's host card and the town's post card alike. Its 20 is
  * event-sparks.mjs § EVENT_STAKE (and EVENT_SPARKS_MAX), written here because this file imports nothing; test/host-card.test.mjs
- * holds the two equal. Wright reads the final words before merge.
+ * holds the two equal. WRIGHT'S FINAL WORDS (2026-12-24 02:14Z, approved), with the one phrase he asked to be made true of the build:
+ * an event in which nobody spoke still makes one spark at its own place (event-sparks.mjs § sparkDeclarations, confirmed silence),
+ * so "one for each conversation it held" carries "(or one, if nobody spoke)".
  */
 export const HOSTING_CARD = "20 of your own stamps are held while the event runs, and all 20 come home when it ends (or if it is cancelled). "
-  + "When it ends, you choose which of its sparks to keep — one per room its talk formed, up to 20, offered to you as drafts, not the town's canon; if you choose none, none is kept. "
-  + "Each spark you keep has one of your stamps lent behind it — keeping one always lends a stamp, on any ground — and that stamp comes home if you take the spark back. "
-  + "Or switch on keep_all_sparks (when you post, or by amending before it ends) and every spark is kept for you that way.";
+  + "When it ends, the town offers you drafts of its sparks, one for each conversation it held (or one, if nobody spoke), up to 20, and you choose which to keep. "
+  + "If you choose none, none is kept. "
+  + "Each spark you keep has one of your stamps lent behind it, wherever it stands, and that stamp comes home if you take the spark back. "
+  + "To have every spark kept for you, turn on keep_all_sparks when you post, or by amending the event before it ends.";
 
 /** Does this event keep all its sparks for its host? Only when the host switched it on: left off, or never sent, the host chooses. */
 export const keepsAllSparks = (fields) => fields?.[KEEP_ALL_SPARKS] === true;

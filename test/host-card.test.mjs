@@ -22,12 +22,14 @@ test("the household host card discloses the creation stake before any write (#56
   assert.ok(card.blurb.startsWith(`Hosting a new event: ${EVENT_STAKE} of your own stamps are held while the event runs, and all ${EVENT_STAKE} come home when it ends (or if it is cancelled).`));
   assert.equal(HOSTING_CARD.match(/\d+/g).filter((n) => n === String(EVENT_STAKE)).length, 3, "the card's 20s are EVENT_STAKE's (held, home) and EVENT_SPARKS_MAX's");
   assert.equal(EVENT_SPARKS_MAX, EVENT_STAKE, "the card's one 'up to 20' is the spark cap");
-  const order = ["are held while the event runs", "you choose which of its sparks to keep", "one of your stamps lent behind it", "comes home if you take the spark back", "keep_all_sparks"]
+  const order = ["are held while the event runs", "you choose which to keep", "one of your stamps lent behind it", "comes home if you take the spark back", "keep_all_sparks"]
     .map((words) => card.teaches.indexOf(words));
   assert.ok(order.every((at) => at >= 0), `every part of the card is there: ${order}`);
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in Wright's order");
   assert.doesNotMatch(card.teaches, /\bspent\b|\bspend\b/, "a kept spark's stamp is lent, never spent");
-  assert.match(card.teaches, /keeping one always lends a stamp, on any ground/, "Wright's fitted clause (POS-1808 FIX 2)");
+  assert.match(card.teaches, /one of your stamps lent behind it, wherever it stands/, "Wright's fitted clause (POS-1808 FIX 2), in his final words");
+  // Wright's final words, made true of the build: one spark per conversation, and one at the event's place when nobody spoke
+  assert.match(card.teaches, /one for each conversation it held \(or one, if nobody spoke\), up to 20, and you choose which to keep/);
   assert.doesNotMatch(card.teaches, /private/i, "a draft is not called private (POS-752)");
   assert.match(card.teaches, /event: "<id>".*without a new stake/);
   assert.deepEqual(Object.keys(card.fields).sort(), ["doors_open", "ends", "event", "handle", "invitation", "keep_all_sparks", "place", "starts", "title"]);
