@@ -235,6 +235,13 @@ export function openYourEyes(state, world) {
   return { fov, radial, tell: () => "you see the fixture" };
 }
 export function investigate() { return null; }
+// POS-1836: the engine's point-in-mark, which the office's parcel read (world.mjs § parcelGroundAt) asks of it
+export const pointWithinMark = (pos, m) => pointInRect(pos.x, pos.y, rect(m));
+`);
+// POS-1836: the engine's household grain (world tools/mark-standing.mjs), which keys a conversation's parcel
+put("tools/mark-standing.mjs", `
+export function standingHouseholdOf(mark) { return mark?._cred ?? mark?.declared_household ?? mark?.household ?? mark?.by ?? null; }
+export function townOwned(mark) { return (mark?.by ?? mark?.household) === "the-town"; }
 `);
 put("tools/world-build.mjs", `export function assembleWorld({ worldState, skeleton }) { return { ...worldState, skeleton }; }`);
 put("tools/walk.mjs", `export function parseWalkLedger() { return { departures: [] }; }`);
