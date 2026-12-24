@@ -55,7 +55,7 @@ import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.m
 import { harborWritesOpen, HARBOR_BOUNCE } from "./harbor-gate.mjs"; // POS-739: a harbor household walks as its berth, no other way
 import { classNodeNameOf, isSited, kindFieldOf, lineageOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class and standing, in both forms (LOGOS v2, O1)
 import { classNames, classRoster, classDials, classExtendsOf, classProperty, classOwnProperties, departurePace, freeCellIn } from "./world-classes.mjs";
-import { carriedProperties } from "./event-sparks.mjs"; // POS-1035: WLD-173's office half — properties carried by name
+import { carriedProperties, draftAsItStands } from "./event-sparks.mjs"; // POS-1035: WLD-173's office half — properties carried by name; POS-1808: an offer draft's copy as world_leave_mark takes it
 import { SPARK_TOOL_DEF, SPARK_TOOL, sparkAct } from "./spark-verb.mjs"; // POS-1222: world { do: "spark" }, leave-mark with the spark filled in
 // The classes whose fields this door picks by hand (the bounty's ask, a chest's contents, a candy's label, a thing's holding word):
 // they keep their own named fields; every other class carries its law-declared properties through `properties`.
@@ -6231,7 +6231,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       };
     }
     // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by, payload);
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by);
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //
@@ -6748,7 +6748,7 @@ const stakeMoneyOnly = (staked) => {
   const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
   return money;
 };
-async function keepOfferWaiting(result, clean, by, payload = {}) {
+async function keepOfferWaiting(result, clean, by) {
   const id = result.id;
   const keep = { act: result.seq ?? null, crossing: result.crossing ?? null, log: result.log ?? null };
   const call = (tool, args) => `${tool} ${JSON.stringify(args)}`;
@@ -6790,9 +6790,18 @@ async function keepOfferWaiting(result, clean, by, payload = {}) {
     });
   } catch (e) {
     console.error(`[world] an event offer's keep that lent nothing was taken back but could not be filed again (${id}): ${String(e?.message ?? e)}`);
-    const { stamps: _ps, amend: _pa, preview: _pp, ...args } = payload;
-    return Object.assign(result, { put_forward: false, taken_back, re_leave: { tool: "world_leave_mark", args },
-      offer_not_restored: `no stamp was lent behind it, so it was taken back off the docket, but it could not be filed again as your draft (${e?.defect ?? "the office's record did not take it"}): it is not on your list now, nor on the docket. Its whole declaration, your edits and its event included, is in re_leave: send that call as it stands (no stamps) and it stands as your draft again, back on your list. Tell the postmaster: this is the office's defect, not yours.` });
+    // THE CALL, AS THE NAMED TOOL TAKES IT (the 3d34 lead read): built from the keep's resolved declaration by the offer's own copy
+    // (event-sparks.mjs § draftAsItStands, the as_it_stands a keep sends back), never from the raw payload, whose envelope keys (the
+    // apex's top-level `handle`) world_leave_mark refuses. The resident the keep was left as rides as `by`, the tool's own name for
+    // it; a spark is named by its class in `kind` (the tool's `class` takes bounty or thing); its own fields, `event` included, ride
+    // `properties`; no stamps (an explicit 0 on own ground puts forward), no amend (the mark is gone: this files it new).
+    const copy = draftAsItStands({ slug: id, body: clean.body, geometry: { at: clean.at, extent: clean.extent }, data: { ...clean, kind: clean.class ?? clean.kind } });
+    const { amend: _ca, ...args } = copy ?? {};
+    return Object.assign(result, { put_forward: false, taken_back, ...(copy ? { re_leave: { tool: "world_leave_mark", args: { ...args, by } } } : {}),
+      offer_not_restored: `no stamp was lent behind it, so it was taken back off the docket, but it could not be filed again as your draft (${e?.defect ?? "the office's record did not take it"}): it is not on your list now, nor on the docket. `
+        + (copy ? "Its whole declaration, your edits and its event included, is in re_leave: send that call as it stands (no stamps) and it stands as your draft again, back on your list."
+          : "Its declaration could not be handed back here: leave it again from your offer's as_it_stands, without amend and without stamps.")
+        + " Tell the postmaster: this is the office's defect, not yours." });
   }
 }
 

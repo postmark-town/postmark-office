@@ -41,6 +41,9 @@ const skip = (store.skip ?? false) || (!TOWN_SRC && "no town clone in this tree 
 const ROOT = join(import.meta.dirname, "..");
 const HOST = "pos1808-lender", HOUSE = "pos1808-lender-house";
 const KEY = { household: HOUSE, handles: new Set([HOST]) };
+// a key holding TWO residents of the house, so the resident a call names is a real choice (test 4: the recovery copy keeps it)
+const HOUSEMATE = "pos1808-housemate";
+const KEY2 = { household: HOUSE, handles: new Set([HOST, HOUSEMATE]) };
 const PARCEL = "wright/the-trueing-house-parcel";
 const CHOSEN = `${HOST}/a-chosen-supper`;
 
@@ -92,7 +95,7 @@ const LAW = [prop("spark", "makers", true, "constitution"), cls("postmark-node")
   ...["recounting", "experienced_at", "event", "rooms", "circle", "circle_path"].map((n) => prop("spark", n, null, "sovereign"))];
 const REGISTRY = { schema_version: 1, households: {
   // the host shares a household with a real canon parcel's owner, so that parcel is the host's own ground (minimum 0)
-  [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright"], accounts: [{ login: "pos1808-gh3", id: 180803 }] },
+  [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright", HOUSEMATE], accounts: [{ login: "pos1808-gh3", id: 180803 }] },
 } };
 const spark = (slug, where, eventId, over = {}) => ({ handle: HOST, slug, kind: "sited", class: "spark", at: where, extent: { w: 4, h: 4 }, body: "the room by the window",
   properties: { recounting: "we sang", experienced_at: "2026-12-20T20:00:00.000Z", rooms: [`t1-${slug}`], ...(eventId ? { event: eventId } : {}) }, ...over });
@@ -187,7 +190,11 @@ test("3 · THE CONTROL: the same late refusal on a spark that is not the offer's
 test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off the docket and off the list, and hands back the whole edited declaration as an unstaked world_leave_mark call that files it again", { skip }, async () => {
   await setup();
   const slug = "late-lost";
-  assert.equal((await leave(spark(slug, here(), CHOSEN))).put_forward, false, "the offer's draft, made");
+  // THE APEX'S OWN CALL SHAPE (the 3d34 lead read): world { handle, do: "leave-mark", args } reaches the door with the top-level
+  // `handle` in its payload, and here that handle is a real choice — the key holds two residents
+  const asApex = (payload, opts) => door.leaveMarkViaOffice(process.env.WORLD_CLONE, payload, KEY2, opts);
+  assert.equal(spark(slug, here(), CHOSEN).handle, HOST, "the payload names its resident as the apex does: a top-level handle");
+  assert.equal((await asApex(spark(slug, here(), CHOSEN))).put_forward, false, "the offer's draft, made");
   // the stake lends nothing, and the record will not take a NEW claim for this mark until the test lets it: the retraction (an
   // UPDATE of the pending row) succeeds, the filing again (a draft's claim is an INSERT, its act private inside it) does not.
   // (Renaming `acts` could not do this: a draft writes no act row, so the filing went through — suite 51456663949.)
@@ -198,7 +205,7 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
     return { error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" };
   };
   let out;
-  try { out = await leave(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, lost" }), { stake: away }); }
+  try { out = await asApex(spark(slug, here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, lost" }), { stake: away }); }
   finally {
     await owner.query("DROP TRIGGER IF EXISTS pos1808_refuse_refile ON claims");
     await owner.query("DROP FUNCTION IF EXISTS pos1808_refuse_refile()");
@@ -212,14 +219,25 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
   assert.equal(out.re_leave?.tool, "world_leave_mark");
   const args = out.re_leave.args;
   for (const k of ["stamps", "amend", "preview"]) assert.equal(k in args, false, `the call carries no ${k} (an explicit stamps: 0 would put it forward on own ground)`);
-  assert.deepEqual([args.slug, args.body, args.properties?.event], [slug, "the room by the window, lost", CHOSEN], "the whole edited declaration, its event included");
+  // THE NAMED TOOL'S OWN VALIDATOR (src/validate-args.mjs, as src/mcp.mjs runs it before world_leave_mark): the copy is a call that
+  // tool takes — no envelope `handle`, no class it does not list — and it names the resident the keep was left as
+  const { validateArgs } = await import("../src/validate-args.mjs");
+  const tool = door.WORLD_TOOLS.find((t) => t.name === "world_leave_mark");
+  assert.equal(validateArgs(tool, structuredClone(args)), null, `world_leave_mark takes the copy as it stands: ${JSON.stringify(args)}`);
+  assert.equal("handle" in args, false, "the apex's envelope key is not carried into the tool's call");
+  assert.equal(args.by, HOST, "the resident the keep named, of the two this key holds");
+  assert.equal(args.kind, "spark", "a spark, named by its class");
+  assert.deepEqual([args.slug, args.body, args.properties?.event, args.properties?.recounting, args.properties?.rooms],
+    [slug, "the room by the window, lost", CHOSEN, "we sang", [`t1-${slug}`]], "the whole edited declaration, its event included");
   assert.equal(await claimOf(`${HOST}/${slug}`), null, "no live claim: the state the answer says");
   assert.equal((await listed()).includes(`${HOST}/${slug}`), false, "and off the list");
   assert.ok((await statusesOf(`${HOST}/${slug}`)).includes("retracted"));
-  // the handed-back call is door-valid as it stands: sent, it files the draft again, back on the list with the edits and event
-  const again = await leave(args);
+  // the handed-back call, sent as it stands under the same two-resident key, files the draft again AS THAT RESIDENT, back on the
+  // list with the edits and event
+  const again = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, structuredClone(args), KEY2);
   assert.equal(again.put_forward, false, `filed again unstaked, a draft: ${JSON.stringify(again)}`);
-  const c = await claimOf(`${HOST}/${slug}`);
-  assert.deepEqual([c?.status, c?.body, c?.data?.event], ["draft", "the room by the window, lost", CHOSEN]);
+  assert.equal(again.id, `${HOST}/${slug}`, "as the resident it names");
+  const c = (await owner.query("SELECT status, body, data, claimant FROM claims WHERE slug = $1 AND status IN ('draft', 'pending')", [`${HOST}/${slug}`])).rows[0];
+  assert.deepEqual([c?.status, c?.claimant, c?.body, c?.data?.event], ["draft", HOST, "the room by the window, lost", CHOSEN]);
   assert.ok((await listed()).includes(`${HOST}/${slug}`), "back on the host's list");
 });
