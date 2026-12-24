@@ -235,6 +235,22 @@ test("POS-1839 · a world is prepared once, however many live threads and reads 
   } finally { world.__setWorldForTest(null); }
 });
 
+test("POS-1839 · once the office listens, the world is prepared in the background, and the first live page reads that preparation", { skip: NO_WORLD || false }, async () => {
+  let asked = 0;
+  const counted = (marks) => ({ get marks() { asked++; return marks; } });
+  try {
+    world.__setWorldForTest(counted(MARKS_1839));
+    world.startCurrentPlacesWarmer({ intervalMs: 60_000 });   // the server calls this once it listens
+    for (let i = 0; i < 50 && asked === 0; i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.ok(asked > 0, "prepared without any read asking");
+    const before = asked;
+    const at = new Map([["t-b", { ...P1839.hallB, aboard: false }]]);
+    const page = await withRegistry(() => world.withCurrentPlaces({ live: [{ id: "t-b", live: true, place: "The Hall" }] }, at));
+    assert.equal(page.live[0].place, "The Hall, Brick Row");
+    assert.equal(asked, before, "the read used the preparation made ahead, and prepared nothing itself");
+  } finally { world.__setWorldForTest(null); }
+});
+
 test("POS-1839 · the shared-name gate turns away only words that end with no shared name", () => {
   const shared = new Set(["The Hall", "Porch Bowl", "Odd, Comma House"]);
   for (const w of ["The Hall", "near The Hall", "the Annex, The Hall", "Back Room, the Annex, Porch Bowl", "Odd, Comma House", "Nook, Odd, Comma House"])

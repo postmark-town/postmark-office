@@ -1708,6 +1708,48 @@ export function currentPlacesReady() {
   return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
 }
 
+// ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
+// A fresh office, and an office that has just seen a new publish, has no prepared world, and the first live page to need one would
+// fold it on the request path. So once the office LISTENS (never before: a slower start reads as an outage), and again whenever the
+// published world moves, the same version-bound preparation (§ placePrepFor) is made in the background. A read never waits on it: a
+// read that comes first takes the ordinary path, which folds the world for itself, correct and slower. Nothing new is kept: the
+// office holds only the live settlement's world (POS-1831), and the preparation lives exactly as long as that world object.
+const _warm = { inFlight: null, sha: null, timer: null };
+async function warmCurrentPlaces() {
+  if (_warm.inFlight) return _warm.inFlight;
+  _warm.inFlight = (async () => {
+    const began = performance.now();
+    try {
+      const w = await world();
+      const { verbs } = await mods();
+      placePrepFor(w, w, verbs);
+      const sha = w._raw?.sha ?? null;
+      if (sha !== _warm.sha) console.log(`[current-places] prepared for world ${String(sha).slice(0, 12)} in ${Math.round(performance.now() - began)} ms, off the request path`);
+      _warm.sha = sha;
+    } catch (e) {
+      console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
+    } finally { _warm.inFlight = null; }
+  })();
+  return _warm.inFlight;
+}
+
+/**
+ * Start the background preparation: once now (the caller has just begun listening), then whenever the published world's sha moves.
+ * The check is the office's own remembered blessing (a few stats, no child; world-branches.mjs § remembered), four times a second,
+ * so a new publish is prepared within a quarter second of the office seeing it. Idempotent.
+ */
+export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
+  if (_warm.timer) return;
+  setImmediate(() => { warmCurrentPlaces(); });
+  _warm.timer = setInterval(() => {
+    if (_warm.inFlight || _worldSeam) return;
+    let sha = null;
+    try { sha = publishedState(WORLD_CLONE).sha; } catch { return; }
+    if (sha && sha !== _warm.sha) warmCurrentPlaces();
+  }, intervalMs);
+  _warm.timer.unref?.();
+}
+
 /** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
 async function sharedPlaceNames() {
   try {
