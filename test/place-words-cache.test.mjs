@@ -187,12 +187,13 @@ test("POS-1839 · on the store-served road a declared household is never replace
     serve.resetStoreSnapshot();
     process.env.WORLD_STORE_READS = "1";
     serve.resetStoreCounters();
-    const latest = new Map([["t-hall", { ...P1839.hallA, aboard: false }], ["t-porch", { ...P1839.porch, aboard: false }]]);
-    const out = await withRegistry(() => world.withCurrentPlaces({ live: [{ id: "t-hall", live: true, place: "The Hall" }, { id: "t-porch", live: true, place: "The Porch" }] }, latest));
+    // a held "The Hall" on open ground passes the shared-name gate, and the store answers it (open ground needs no household)
+    const latest = new Map([["t-hall", { ...P1839.hallA, aboard: false }], ["t-open", { ...P1839.open, aboard: false }]]);
+    const out = await withRegistry(() => world.withCurrentPlaces({ live: [{ id: "t-hall", live: true, place: "The Hall" }, { id: "t-open", live: true, place: "The Hall" }] }, latest));
     assert.equal(out.live[0].place, "The Hall, Brick Row", "the declared house, as the fold publishes it, not the author's Castle Solange");
-    assert.equal(out.live[1].place, "The Porch");
+    assert.equal(out.live[1].place, "The Hall", "a held label that is not this point's words is never given a household");
     const read = serve.storeCounters().by_read.current_place;
-    assert.ok(read && read.store >= 1, `the store really answered on this road (a name it needs no household for): ${JSON.stringify(serve.storeCounters())}`);
+    assert.ok(read && read.store >= 1, `the store really answered on this road (a point it needs no household for): ${JSON.stringify(serve.storeCounters())}`);
     assert.equal(serve.storeCounters().cannot_answer["household-grain-not-in-store"], 1, "and said it could not where a household was needed");
   } finally {
     if (was === undefined) delete process.env.WORLD_STORE_READS; else process.env.WORLD_STORE_READS = was;
@@ -202,9 +203,10 @@ test("POS-1839 · on the store-served road a declared household is never replace
   }
 });
 
-// The lead's FIX on #1633 (8024536407): the town-wide preparation (public marks, name counts) was rebuilt for every live thread.
-// It is now made once per world a read answers from, inside that one read, and never kept past it.
-test("POS-1839 · one read prepares its world once, however many live threads it labels; the next read prepares afresh", { skip: NO_WORLD || false }, async () => {
+// The lead's FIX on #1633 (8024536407), then Wright's hold (24 December 2026): the town-wide preparation (public marks, ground,
+// names and their counts) is made once per published world object, for as long as it is that world, never once per thread or per
+// read; a new world is prepared afresh, and nothing point-specific or household-named is kept.
+test("POS-1839 · a world is prepared once, however many live threads and reads it serves; a new world is prepared afresh", { skip: NO_WORLD || false }, async () => {
   let asked = 0;
   const counted = (marks) => ({ get marks() { asked++; return marks; } });   // every preparation reads the world's marks
   const live = (ids) => ({ live: ids.map((id) => ({ id, live: true, place: "The Hall" })) });
@@ -212,20 +214,34 @@ test("POS-1839 · one read prepares its world once, however many live threads it
   try {
     world.__setWorldForTest(counted(MARKS_1839));
     const one = await withRegistry(() => world.withCurrentPlaces(live(["t-a"]), at));
-    const perRead = asked;
-    assert.ok(perRead > 0, "the read prepared its world");
+    const perWorld = asked;
+    assert.ok(perWorld > 0, "the read prepared its world");
     assert.equal(one.live[0].place, "The Hall, Castle Solange");
+    world.__setWorldForTest(counted(MARKS_1839));   // another world object: prepared afresh, by a read of three threads
     asked = 0;
     const three = await withRegistry(() => world.withCurrentPlaces(live(["t-a", "t-b", "t-c"]), at));
-    assert.equal(asked, perRead, `three live threads cost one preparation, as one did (${asked} reads of the marks, against ${perRead})`);
+    assert.equal(asked, perWorld, `three live threads cost one preparation, as one did (${asked} reads of the marks, against ${perWorld})`);
     assert.deepEqual(three.live.map((t) => t.place), ["The Hall, Castle Solange", "The Hall, Brick Row", "The Hall, Castle Solange"], "each at its own latest point");
-    // the next read stands on the world as it is THEN: with Castle Solange's and the stray Halls gone, Brick Row's is the only Hall
+    asked = 0;
+    const again = await withRegistry(() => world.withCurrentPlaces(live(["t-b"]), at));
+    assert.equal(asked, 0, "the next read of the same world uses its preparation");
+    assert.equal(again.live[0].place, "The Hall, Brick Row");
+    // a new publish: with Castle Solange's and the stray Halls gone, Brick Row's is the only Hall
     world.__setWorldForTest(counted(MARKS_1839.filter((m) => !["solange/the-hall", "stray/the-hall"].includes(m.id))));
     asked = 0;
     const after = await withRegistry(() => world.withCurrentPlaces(live(["t-b"]), at));
-    assert.ok(asked > 0, "a separate read prepares again: nothing is kept from the read before");
+    assert.ok(asked > 0, "a new world is prepared afresh: nothing is kept from the world before");
     assert.equal(after.live[0].place, "The Hall", "a name now the town's only one needs no house");
   } finally { world.__setWorldForTest(null); }
+});
+
+test("POS-1839 · the shared-name gate turns away only words that end with no shared name", () => {
+  const shared = new Set(["The Hall", "Porch Bowl", "Odd, Comma House"]);
+  for (const w of ["The Hall", "near The Hall", "the Annex, The Hall", "Back Room, the Annex, Porch Bowl", "Odd, Comma House", "Nook, Odd, Comma House"])
+    assert.equal(world.mayNameShared(w, shared), true, w);
+  for (const w of ["The Porch", "The Hall Annex", "The Hall, the Garden", "open ground", "near the Garden", ""])
+    assert.equal(world.mayNameShared(w, shared), false, w);
+  assert.equal(world.mayNameShared("The Hall", new Set()), false, "no shared name, nothing to qualify");
 });
 
 test("POS-1839 · a preparation is used only for the world it was made from; currentPlaceFrom stays pure for any list", { skip: NO_WORLD || false }, () => {
