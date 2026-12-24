@@ -1714,7 +1714,10 @@ export function currentPlacesReady() {
 // published world moves, the same version-bound preparation (§ placePrepFor) is made in the background. A read never waits on it: a
 // read that comes first takes the ordinary path, which folds the world for itself, correct and slower. Nothing new is kept: the
 // office holds only the live settlement's world (POS-1831), and the preparation lives exactly as long as that world object.
-const _warm = { inFlight: null, sha: null, timer: null };
+// The warmer's key is the world cache's own (§ world: the published ref, its sha checked): a settlement tagged at the commit the
+// last one names moves the ref and not the sha, and world() folds a new world for it, so the warmer must see it too.
+const _warm = { inFlight: null, key: null, timer: null };
+const publishedKey = (ref, sha) => (ref && sha ? `${ref}@${sha}` : null);
 async function warmCurrentPlaces() {
   if (_warm.inFlight) return _warm.inFlight;
   _warm.inFlight = (async () => {
@@ -1723,9 +1726,9 @@ async function warmCurrentPlaces() {
       const w = await world();
       const { verbs } = await mods();
       placePrepFor(w, w, verbs);
-      const sha = w._raw?.sha ?? null;
-      if (sha !== _warm.sha) console.log(`[current-places] prepared for world ${String(sha).slice(0, 12)} in ${Math.round(performance.now() - began)} ms, off the request path`);
-      _warm.sha = sha;
+      const key = publishedKey(w._raw?.ref, w._raw?.sha);
+      if (key !== _warm.key) console.log(`[current-places] prepared for world ${String(w._raw?.sha).slice(0, 12)} (${w._raw?.ref}) in ${Math.round(performance.now() - began)} ms, off the request path`);
+      _warm.key = key;
     } catch (e) {
       console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
     } finally { _warm.inFlight = null; }
@@ -1734,7 +1737,8 @@ async function warmCurrentPlaces() {
 }
 
 /**
- * Start the background preparation: once now (the caller has just begun listening), then whenever the published world's sha moves.
+ * Start the background preparation: once now (the caller has just begun listening), then whenever the published world's key (its
+ * ref and sha, as world() caches it) moves.
  * The check is the office's own remembered blessing (a few stats, no child; world-branches.mjs § remembered), four times a second,
  * so a new publish is prepared within a quarter second of the office seeing it. Idempotent.
  */
@@ -1743,9 +1747,9 @@ export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
   setImmediate(() => { warmCurrentPlaces(); });
   _warm.timer = setInterval(() => {
     if (_warm.inFlight || _worldSeam) return;
-    let sha = null;
-    try { sha = publishedState(WORLD_CLONE).sha; } catch { return; }
-    if (sha && sha !== _warm.sha) warmCurrentPlaces();
+    let key = null;
+    try { const sel = publishedState(WORLD_CLONE); key = publishedKey(sel.ref, sel.sha); } catch { return; }
+    if (key && key !== _warm.key) warmCurrentPlaces();
   }, intervalMs);
   _warm.timer.unref?.();
 }
