@@ -1636,7 +1636,10 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf) {
   const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
   const words = placeWordsFrom(marks, { x, y }, verbs);
   const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
-  const named = spine.length ? spine[0] : near;   // the mark whose name the words end with
+  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
+  // no `declared_household`, so the household is read off the published mark of that id
+  const hit = spine.length ? spine[0] : near;
+  const named = hit ? marks.find((m) => m.id === hit.id) ?? hit : null;
   if (!named || typeof nameOf !== "function") return { words, qualified: null };
   if ((groundNameCounts(marks).get(markName(named, marks)) ?? 0) < 2) return { words, qualified: null };
   const house = nameOf(named);
@@ -1660,7 +1663,13 @@ async function currentPlaceAt({ x, y }, nameOf) {
         const { verbs } = await mods();
         const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
         const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
-        return veto ? cannotAnswer(veto) : currentPlaceFrom({ marks: snap.marks }, { x, y }, verbs, nameOf);
+        if (veto) return cannotAnswer(veto);
+        // The store's marks carry their author (`by`) but not the fold's resolved `declared_household` (world-serve.mjs §
+        // markRecords), so a household asked of them could name the author's house for a mark declared for another. Where the
+        // answer needs a household the store says it cannot answer and the fold does; where it needs none, the store's words stand.
+        let needsHouse = false;
+        const here = currentPlaceFrom({ marks: snap.marks }, { x, y }, verbs, () => { needsHouse = true; return null; });
+        return needsHouse ? cannotAnswer("household-grain-not-in-store") : here;
       },
     });
   } catch { return null; }
