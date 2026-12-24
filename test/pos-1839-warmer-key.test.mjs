@@ -21,6 +21,11 @@ const wc = NO_WORLD ? null : join(mkdtempSync(join(tmpdir(), "pos1839-warmer-key
 let world = null;
 if (!NO_WORLD) {
   execFileSync("git", ["clone", "-q", "--shared", worldClone(), wc], { stdio: "ignore" });
+  // The pinned clone may hold its main only as a remote-tracking ref, checked out detached at the pin (as on CI), which a clone does
+  // not carry over: give the private clone the pin's own main, or failing that its HEAD, as refs/heads/main.
+  const src = (...a) => execFileSync("git", ["-C", worldClone(), ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const mainOf = ["refs/heads/main", "refs/remotes/origin/main", "HEAD"].map((r) => { try { return src("rev-parse", "--verify", "-q", `${r}^{commit}`); } catch { return null; } }).find(Boolean);
+  execFileSync("git", ["-C", wc, "update-ref", "refs/heads/main", mainOf], { stdio: "ignore" });
   process.env.WORLD_CLONE = wc;
   world = await import("../src/world.mjs");
 }
