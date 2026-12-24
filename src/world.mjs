@@ -2259,6 +2259,8 @@ const voices = createVoices({
   },
   place: (at) => placeWords(at),
   placeMark: (at) => placeMarkAt(at), // POS-1152: the conversation's start-place mark, one derivation with the witnessed line
+  parcelGround: (at) => parcelGroundAt(at), // POS-1836: the parcel household a say is filed by (not the start-place mark above)
+  markGround: (id) => parcelGroundOfMark(id), // POS-1836: a room founded before it, read from its recorded start-place mark
   // Stage 2's dual-write. The voices log is written first and is untouched —
   // it stays the ruled durable operator record it has been since the earshot
   // ruling. This adds a SECOND consumer of the same fact: an emission instance
@@ -4567,6 +4569,61 @@ export async function placeMarkAt(here, known = null) {
     const at = anchorAt(here, { chain: groundAt(here), centreOf });
     if (at.unplaced || !at.anchor || at.anchor === WORLD_FRAME || !byId.has(at.anchor)) return null;
     return at.anchor;
+  } catch { return null; }
+}
+
+// ── THE GROUND A CONVERSATION IS KEYED BY (POS-1836) ─────────────────────────
+//
+// Darko, 2026-12-23 (POS-1836/a): talk on ground a household holds is its own conversation, and all of one household's ground counts
+// as one. Wright, the same night: "Held ground is the parcel the speaker stands on, and its holder is the parcel's household. All of
+// one household's parcels share one key. A sited mark on a parcel (a hall, a fire pit, a chair) never changes the key, whoever it
+// belongs to." and "Off every parcel is outdoors". So this is NOT `groundFrameOf`'s innermost ground (that stays the witnessed
+// line's anchor and `placeMarkAt`'s start-place): it is the parcel under the point, by the engine's own point-in-mark, and its
+// holder at the published household grain (mark-standing.mjs § standingHouseholdOf). A public venue on a parcel is still its
+// holder's: being welcome is not holding. The town's own ground keys nothing.
+//
+// The answer is `{ household }`: a household key, or null for outdoors (off every parcel, or on the town's). An unplaced point or a
+// world this office could not read answers null itself: unknown stays unknown, never outdoors.
+async function parcelHolderOf() {
+  const ms = await engineImport("mark-standing.mjs");
+  return (parcel) => (parcel && !ms.townOwned(parcel) ? ms.standingHouseholdOf(parcel) ?? null : null);
+}
+
+/** The parcel household a point stands on (POS-1836): `{ household }`, `{ household: null }` off every parcel, or null when unknown. */
+export async function parcelGroundAt(here, known = null) {
+  try {
+    if (!Number.isFinite(here?.x) || !Number.isFinite(here?.y)) return null;
+    const w = known ?? await world();
+    const { verbs } = await mods();
+    // two parcels never share a point in a sound world; if a record ever has them do, the smaller (then the first id) answers, as
+    // the engine orders an innermost ground
+    const parcels = (w.marks ?? []).filter((m) => m?.kind === "parcel" && verbs.pointWithinMark({ x: here.x, y: here.y }, m))
+      .sort((a, b) => (a.extent?.w ?? 1) * (a.extent?.h ?? 1) - (b.extent?.w ?? 1) * (b.extent?.h ?? 1) || String(a.id).localeCompare(String(b.id)));
+    return { household: (await parcelHolderOf())(parcels[0] ?? null) };
+  } catch { return null; }
+}
+
+/**
+ * The parcel household a recorded START-PLACE mark stands in (POS-1836, for a room founded before its ground was recorded): the mark
+ * itself when it is a parcel, else the parcel its recorded placement walks up to (`placementParent`, the world's own containment);
+ * a mark under no parcel is outdoors. A mark this world does not hold, or a world that could not be read, answers null: unknown.
+ */
+export async function parcelGroundOfMark(markId, known = null) {
+  try {
+    const w = known ?? await world();
+    const byId = new Map((w.marks ?? []).map((m) => [m.id, m]));
+    let m = byId.get(markId);
+    if (!m) return null;
+    const seen = new Set();
+    while (m.kind !== "parcel") {
+      if (!m.placementParent) return { household: null };              // the top of its placement, under no parcel: outdoors
+      if (seen.has(m.id)) return null;                                 // a placement that loops is no answer
+      seen.add(m.id);
+      const parent = byId.get(m.placementParent);
+      if (!parent) return null;                                        // a parent this world does not hold: unknown, never outdoors
+      m = parent;
+    }
+    return { household: (await parcelHolderOf())(m) };
   } catch { return null; }
 }
 
