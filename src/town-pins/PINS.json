@@ -1,7 +1,7 @@
 {
   "town_repo": "postmark-town/postmark",
-  "town_commit": "d6f6e8334de1abd8097c22c6b9a1e8caee2ee88e",
-  "read_at": "2026-12-23T16:35:33.108Z",
+  "town_commit": "b5f132f5a86b424e9c7d6cba63879281a7909f72",
+  "read_at": "2026-12-24T07:16:40.497Z",
   "files": {
     "PROJECTS/the-town-seal/seal.mjs": {
       "blob": "0e2c054bd21d256a2856cfddbc8ed9d3235632b8",
@@ -24,7 +24,7 @@
       "closure": []
     },
     "tools/envelope.mjs": {
-      "blob": "29fc265b176179fe35cb8ab8982c9414187f9eb9",
+      "blob": "e583d4707ac56d6417bd7e971b5f417d9865b635",
       "closure": []
     },
     "tools/epoch-close.mjs": {

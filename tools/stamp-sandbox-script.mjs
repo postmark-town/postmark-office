@@ -256,7 +256,8 @@ export function scenario(ctx) {
   const TRANSFERS_END = ctx.engine?.TRANSFERS_END_DATE ?? null;
   const endedOn = (date) => TRANSFERS_END != null && date >= TRANSFERS_END;
   const ended05 = endedOn(day(2));
-  const BOUNCED = "pays refused: stamps no longer move between households, from 1 January 2027";
+  // the town's bounce reason (tools/envelope.mjs § TRANSFERS_ENDED_DEFECT) in the words Wright ruled on 2026-12-24
+  const BOUNCED = "pays refused: stamps no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026";
   const bouncedHere = (from, idPrefix) => {
     const ledger = readFileSync(join(ctx.town, "WHITE_PAGES", "mail-ledger.md"), "utf8");
     return new RegExp(`^- \\d{4}-\\d{2}-\\d{2} · BOUNCE · WHITE_PAGES/${from}/outbox/${idPrefix}[^ ]*\\.md \\(from ${from}\\): ${BOUNCED}`, "m").test(ledger);
