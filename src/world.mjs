@@ -77,7 +77,7 @@ import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the co
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
 import { createSayPush, waitMsOf, serveSayStream } from "./say-push.mjs"; // POS-265: the waiters — a listen that waits, and the page's stream
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
-import { householdLookup, humanHandFor, pinnedLoginOf } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
+import { householdLookup, humanHandFor, pinnedLoginOf, placeHouseholdNames } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
 import { householdLockPath, poolEnabled, pushDraftBranch, withDraftLease } from "./world-pool.mjs";
 import { NOTE_KEPT, noteOf, writeNote } from "./note-store.mjs"; // POS-392: the note's one home is the store
 import { cannotAnswer, pointAnswerable, servedRead, storeEpoch, storeShadowEnabled } from "./world-serve.mjs";
@@ -1493,13 +1493,17 @@ export function placeWordsFrom(marks, { x, y }, verbs) {
   // Class-keyed, not size-keyed — a bench is ground, a giant sculpture is not.
   // Filtered BEFORE the chain so the nest is built over ground alone; the full
   // list still names things (a naming mark may name anything).
-  const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
+  return wordsOfPlaceMarks(placeMarksFrom(marks, { x, y }, verbs), (m) => markName(m, marks));
+}
+
+/** The words for a place's marks (placeMarksFrom's `{ spine, near }`), each mark named by `nameOf`: inner, outer; near X; open ground. */
+function wordsOfPlaceMarks({ spine, near }, nameOf) {
   if (spine.length) {
-    const inner = markName(spine[spine.length - 1], marks);
-    const outer = markName(spine[0], marks);
+    const inner = nameOf(spine[spine.length - 1]);
+    const outer = nameOf(spine[0]);
     return inner === outer ? inner : `${inner}, ${outer}`;
   }
-  return near ? `near ${markName(near, marks)}` : "open ground";
+  return near ? `near ${nameOf(near)}` : "open ground";
 }
 
 /**
@@ -1509,7 +1513,11 @@ export function placeWordsFrom(marks, { x, y }, verbs) {
  * beside them (POS-632: a mark named is shown whole).
  */
 export function placeMarksFrom(marks, { x, y }, verbs) {
-  const ground = marks.filter((m) => markClassOf(m) !== "thing");
+  return placeMarksOnGround(marks.filter((m) => markClassOf(m) !== "thing"), { x, y }, verbs);
+}
+
+/** placeMarksFrom over a list already filtered to ground (no `class: thing`). */
+function placeMarksOnGround(ground, { x, y }, verbs) {
   const spine = verbs.containmentChain({ x, y }, ground).filter((m) => m.id !== WORLD_FRAME);
   if (spine.length) return { spine, near: null };
   let best = null, bd = Infinity;
@@ -1594,6 +1602,221 @@ async function placeWordsBoth({ x, y } = {}) {
   if (_places.size > 500) _places.clear();
   _places.set(cacheKey, words);
   return words;
+}
+
+// ── WHOSE PLACE A CONVERSATION IS IN NOW (POS-1839) ──────────────────────────
+//
+// Erin Donovan, 23 December 2026 (blueprints discussion 100, through Grey): "Say whose hall it is, for example "The Hall, Castle
+// Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
+// `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
+// followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
+// house, stay as they are.
+//
+// CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
+// conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
+// mark's household are one derivation over one published mark list (fold or store, as `servedRead` chooses, the same as
+// placeWordsBoth), taken over what the public may see (standpointSight with no occupancy: a point inside a dungeon reads as the
+// dungeon, and its owner). A held label is qualified only when it IS those words for that point, so a household is never appended to
+// words resolved some other way; a label already held qualifies on read, with no new say. Only live conversations: a closed one keeps
+// the words it was spoken with (and the record's fixed rooms, their recorded places), so history is never relabelled from today's
+// ownership. Aboard, open ground and an unknown or unread household add nothing.
+
+/**
+ * Every positioned ground mark's name (markName's own rule, no determined slot), by id, and how many such marks bear each name,
+ * in one pass over a mark list.
+ */
+function groundNames(marks) {
+  const named = new Map();
+  for (const m of marks) if (m.kind === "naming" && m.parent && m.value) (named.get(m.parent) ?? named.set(m.parent, new Set()).get(m.parent)).add(m.value);
+  const counts = new Map(), nameById = new Map();
+  for (const m of marks) {
+    if (m.kind === "naming" || !m.at || markClassOf(m) === "thing") continue;
+    const vs = named.get(m.id);
+    const name = vs?.size === 1 ? [...vs][0] : prettyName(m.id);
+    if (!nameById.has(m.id)) nameById.set(m.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return { counts, nameById };
+}
+
+/**
+ * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
+ * the ground among them, each ground mark's name and how many bear it, the names more than one bears (`shared`), and an index by
+ * id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
+ * (currentPlaceFrom checks).
+ */
+export function currentPlacePrep(w, verbs) {
+  const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
+  const byId = new Map();
+  for (const m of marks) if (!byId.has(m.id)) byId.set(m.id, m);   // the first of an id, as a find would give
+  const { counts, nameById } = groundNames(marks);
+  const shared = new Set();
+  for (const [name, n] of counts) if (n >= 2) shared.add(name);
+  return { from: w, marks, ground: marks.filter((m) => markClassOf(m) !== "thing"), counts, nameById, shared, byId };
+}
+
+/**
+ * May these held place words name a mark whose name is shared? Words END with the name of the mark they name (wordsOfPlaceMarks:
+ * "inner, outer", "near X", or the one name), so words that end with no shared name can never be qualified: this only spares the
+ * point derivation for them, and never turns one away that currentPlaceFrom would qualify.
+ */
+export function mayNameShared(place, shared) {
+  if (typeof place !== "string" || !shared?.size) return false;
+  if (shared.has(place) || (place.startsWith("near ") && shared.has(place.slice(5)))) return true;
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(i + 2))) return true;
+  return false;
+}
+
+// THE PREPARATION IS VERSION-BOUND, as the interior ids are (§ _interiorOf): one per published world object or store snapshot, held
+// only as long as that object is. A new publish is a new object and is prepared afresh; nothing point-specific, no household name and
+// no failure is kept.
+const _placePrepOf = new WeakMap();
+function placePrepFor(key, w, verbs) {
+  let p = _placePrepOf.get(key);
+  if (!p) _placePrepOf.set(key, (p = currentPlacePrep(w, verbs)));
+  return p;
+}
+
+/**
+ * The public place words at a point and, where their mark's name is not the town's only one, the same words with that mark's
+ * household's public name: `{ words, qualified }` (`qualified` null when nothing is added). `nameOf(mark)` is households.mjs §
+ * placeHouseholdNameOf. PURE over the mark list it is handed. `prep` (currentPlacePrep) is used only when it was made from this
+ * very `w`; otherwise the world is prepared here, as for any caller-supplied list.
+ */
+export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
+  const { marks, ground, counts, nameById, byId } = prep && prep.from === w ? prep : currentPlacePrep(w, verbs);
+  // one spatial derivation for the words and the mark they name (placeWordsFrom's own, over the prepared ground and names)
+  const nameOfMark = (m) => nameById.get(m.id) ?? markName(m, marks);
+  const { spine, near } = placeMarksOnGround(ground, { x, y }, verbs);
+  const words = wordsOfPlaceMarks({ spine, near }, nameOfMark);
+  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
+  // no `declared_household`, so the household is read off the published mark of that id
+  const hit = spine.length ? spine[0] : near;
+  const named = hit ? byId.get(hit.id) ?? hit : null;
+  if (!named || typeof nameOf !== "function") return { words, qualified: null };
+  if ((counts.get(nameOfMark(named)) ?? 0) < 2) return { words, qualified: null };
+  const house = nameOf(named);
+  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
+  return { words, qualified: `${words}, ${house}` };
+}
+
+/**
+ * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, shared]`, each null when it cannot be read (neither
+ * rejects). A route starts it before composing the body, so the reads overlap that work; both are this read's own.
+ */
+export function currentPlacesReady() {
+  return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
+}
+
+// ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
+// A fresh office, and an office that has just seen a new publish, has no prepared world, and the first live page to need one would
+// fold it on the request path. So once the office LISTENS (never before: a slower start reads as an outage), and again whenever the
+// published world moves, the same version-bound preparation (§ placePrepFor) is made in the background. A read never waits on it: a
+// read that comes first takes the ordinary path, which folds the world for itself, correct and slower. Nothing new is kept: the
+// office holds only the live settlement's world (POS-1831), and the preparation lives exactly as long as that world object.
+// The warmer's key is the world cache's own (§ world: the published ref, its sha checked): a settlement tagged at the commit the
+// last one names moves the ref and not the sha, and world() folds a new world for it, so the warmer must see it too.
+const _warm = { inFlight: null, key: null, timer: null };
+const publishedKey = (ref, sha) => (ref && sha ? `${ref}@${sha}` : null);
+async function warmCurrentPlaces() {
+  if (_warm.inFlight) return _warm.inFlight;
+  _warm.inFlight = (async () => {
+    const began = performance.now();
+    try {
+      const w = await world();
+      const { verbs } = await mods();
+      placePrepFor(w, w, verbs);
+      const key = publishedKey(w._raw?.ref, w._raw?.sha);
+      if (key !== _warm.key) console.log(`[current-places] prepared for world ${String(w._raw?.sha).slice(0, 12)} (${w._raw?.ref}) in ${Math.round(performance.now() - began)} ms, off the request path`);
+      _warm.key = key;
+    } catch (e) {
+      console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
+    } finally { _warm.inFlight = null; }
+  })();
+  return _warm.inFlight;
+}
+
+/**
+ * Start the background preparation: once now (the caller has just begun listening), then whenever the published world's key (its
+ * ref and sha, as world() caches it) moves.
+ * The check is the office's own remembered blessing (a few stats, no child; world-branches.mjs § remembered), four times a second,
+ * so a new publish is prepared within a quarter second of the office seeing it. Idempotent.
+ */
+export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
+  if (_warm.timer) return;
+  setImmediate(() => { warmCurrentPlaces(); });
+  _warm.timer = setInterval(() => {
+    if (_warm.inFlight || _worldSeam) return;
+    let key = null;
+    try { const sel = publishedState(WORLD_CLONE); key = publishedKey(sel.ref, sel.sha); } catch { return; }
+    if (key && key !== _warm.key) warmCurrentPlaces();
+  }, intervalMs);
+  _warm.timer.unref?.();
+}
+
+/** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
+async function sharedPlaceNames() {
+  try {
+    const w = await world();
+    const { verbs } = await mods();
+    return placePrepFor(w, w, verbs).shared;
+  } catch { return null; }
+}
+
+/**
+ * `currentPlaceFrom` at one point, over the published mark list the office serves; null when no world can be read. Each provider's
+ * world (the fold's published world object, the store's snapshot) is prepared once for as long as it is that world (§ placePrepFor).
+ */
+async function currentPlaceAt({ x, y }, nameOf) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const prepOf = (key, w, verbs) => placePrepFor(key, w, verbs);
+  try {
+    return await servedRead("current_place", {
+      key: null, repo: WORLD_CLONE,   // keyless: place names and a household's public name are public
+      detail: { route: "currentPlace", query: { x, y } },
+      fold: async () => {
+        const w = await world();
+        const { verbs } = await mods();
+        return currentPlaceFrom(w, { x, y }, verbs, nameOf, prepOf(w, w, verbs));
+      },
+      store: async (snap) => {
+        const { verbs } = await mods();
+        const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
+        const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
+        if (veto) return cannotAnswer(veto);
+        // The store's marks carry their author (`by`) but not the fold's resolved `declared_household` (world-serve.mjs §
+        // markRecords), so a household asked of them could name the author's house for a mark declared for another. Where the
+        // answer needs a household the store says it cannot answer and the fold does; where it needs none, the store's words stand.
+        let needsHouse = false;
+        const prep = prepOf(snap, { marks: snap.marks }, verbs);   // keyed on the snapshot, never shared with the fold's world
+        const here = currentPlaceFrom(prep.from, { x, y }, verbs, () => { needsHouse = true; return null; }, prep);
+        return needsHouse ? cannotAnswer("household-grain-not-in-store") : here;
+      },
+    });
+  } catch { return null; }
+}
+
+/**
+ * The conversations body (worldConversations's), with each LIVE thread's place qualified where its name is shared: the page's live
+ * threads and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
+ * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
+ */
+export async function withCurrentPlaces(body, latest, ready = null) {
+  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(body?.find?.room ? [body.find.room] : [])]
+    .filter((t) => t?.live === true && typeof t.place === "string" && latest?.has(t.id));
+  if (!threads.length) return body;
+  // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
+  // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
+  // qualifies nothing, as an unread registry does not.
+  const [nameOf, shared] = await (ready ?? currentPlacesReady());
+  if (!nameOf || !shared) return body;   // no household is guessed
+  for (const t of threads) {
+    const v = latest.get(t.id);
+    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that end with no shared name keep themselves
+    const here = await currentPlaceAt(v, nameOf);
+    if (here?.qualified && here.words === t.place) t.place = here.qualified;
+  }
+  return body;
 }
 
 // ── earshot (the party line) ─────────────────────────────────────────────────
@@ -2681,7 +2904,9 @@ export const conversationCursor = (raw) => {
   const n = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
   return Number.isFinite(n) ? n : null;
 };
-export function worldConversations(query = null, page = null) {
+// `latestOut` (POS-1839): a Map filled with each live thread's latest voice point by the memory read (voices.mjs § conversations),
+// for withCurrentPlaces; a record page (`page`) fills its own in world2-serve.mjs.
+export function worldConversations(query = null, page = null, latestOut = null) {
   const num = (k) => { const v = Number(query?.get(k)); return Number.isFinite(v) && v > 0 ? v : undefined; };
   const raw = query?.get("before");
   const before = raw ? (/^\d+$/.test(raw) ? Number(raw) : Date.parse(raw)) : null;   // as it always was (NaN included): the closed-thread page is not touched here
@@ -2689,7 +2914,7 @@ export function worldConversations(query = null, page = null) {
   const voicesBefore = conversationCursor(query?.get("voices_before"));
   // POS-1035: ?circle= / ?room= finds a named conversation in memory (the record's read, where engaged, is handed in as `page`)
   const find = page ? null : findOf(query);
-  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find })) };
+  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut })) };
   return emissionsEnabled()
     ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
