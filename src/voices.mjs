@@ -1424,16 +1424,8 @@ export function createVoices({
   // (ms) asks for the page of closed threads whose newest line is strictly earlier, with no live threads. A page keeps every thread
   // tied on its last line's instant, so a cursor never skips one. This is the office's MEMORY (the last memoryMax voices, a RAM fact
   // about a running process): `earlier.source` says so, and the store's read (world2/tools/conversations.mjs) is the record.
-  // `latestOut` (POS-1839): a Map the caller hands in, filled with each live thread's (and a found room's) LATEST voice as memory
-  // holds it, `id → { x, y, aboard }` at its own unrounded point, so world.mjs § withCurrentPlaces can say whose place it is now. It is
-  // never part of the answer: the public `at` stays the rounded one.
-  function conversations({ closedMax = 40, voiceCap = 80, before = null, voicesBefore = null, find = null, latestOut = null } = {}) {
+  function conversations({ closedMax = 40, voiceCap = 80, before = null, voicesBefore = null, find = null } = {}) {
     const t = now();
-    const noteLatest = (c) => {
-      if (!latestOut || !c?.voices?.length) return;
-      const last = c.voices[c.voices.length - 1];
-      latestOut.set(c.root ?? `t${c.voices[0].at}-${c.voices[0].handle}`, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
-    };
     // `fade_minutes` is the DISPLAY fade (POS-226, Keemin 2026-09-26): how long a
     // page draws a voice. `hearable_since` beside it is where an ear's hearing reaches (the window's edge, or earlier for a room carried across it).
     const boundaries = boundariesAt(t);
@@ -1448,7 +1440,7 @@ export function createVoices({
         now: new Date(t).toISOString(),
         earshot_m: earshotM,
         settlement_since: boundaries.length ? new Date(since).toISOString() : null,
-        find: findConversation(clusters, find, { thread: (c) => { noteLatest(c); return threadOf(c, { live: roomOpen(c.latest, t, boundaries), voiceCap }); }, budget: circleBudget, source: "memory",
+        find: findConversation(clusters, find, { thread: (c) => threadOf(c, { live: roomOpen(c.latest, t, boundaries), voiceCap }), budget: circleBudget, source: "memory",
           // POS-1232: the opt-in room voice page, from the office's MEMORY here (`source: "memory"` says so; the record's read is the historical one)
           roomLines: (c) => { const cap = Math.min(voiceCap, ROOM_VOICES_MAX); return { cap, before: voicesBefore, paged: pagedThread(c, { live: roomOpen(c.latest, t, boundaries), voiceCap: cap, voicesBefore, memoryMax }) }; } }),
       };
@@ -1471,9 +1463,9 @@ export function createVoices({
       settlement_since: boundaries.length ? new Date(since).toISOString() : null,
       ...(boundaries.length ? {} : { settlement_disclosed: "no settlement could be read, so the record is grouped as ONE settlement: every conversation is live" }),
       // POS-951 (little-pica and spark-the-builder, 2026-11-07, after the Harbour Stew): the two things a listener on this feed needs that nothing here said
-      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. On the office's `/world/conversations` page, where another place in the town bears the same name, a live thread's label also says whose place it is, by its household's public name (\"The Hall, Castle Solange\"); a closed thread keeps the words it was spoken with. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
+      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
       voices_note: `a thread shows its newest ${voiceCap} voices (\`voice_count\` says how many it holds); \`voices_earlier\` on a thread gives the \`voices_before\` stamp to pass back (?voices_before=<ms or ISO>) for the voices before them, live threads included; this feed is the office's memory, and a ?before= page of closed threads is read from the record and takes the same ?voices_before=. A page keeps every voice tied on its oldest instant, so paging back neither skips a line nor repeats one.`,
-      live: paged ? [] : live.sort((a, b) => b.latest - a.latest).map((c) => { noteLatest(c); return pagedThread(c, { live: true, voiceCap, voicesBefore, memoryMax }); }),
+      live: paged ? [] : live.sort((a, b) => b.latest - a.latest).map((c) => pagedThread(c, { live: true, voiceCap, voicesBefore, memoryMax })),
       closed: page.map((c) => pagedThread(c, { live: false, voiceCap, voicesBefore, memoryMax })),
       earlier: { source: "memory", remaining: older.length - page.length, before: page.length ? new Date(page[page.length - 1].latest).toISOString() : null,
         note: "this is the office's short in-memory record, so speech older than it holds is not here" },

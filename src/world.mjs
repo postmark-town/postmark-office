@@ -77,7 +77,7 @@ import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the co
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
 import { createSayPush, waitMsOf, serveSayStream } from "./say-push.mjs"; // POS-265: the waiters — a listen that waits, and the page's stream
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
-import { householdLookup, humanHandFor, pinnedLoginOf, placeHouseholdNames } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
+import { householdLookup, humanHandFor, pinnedLoginOf } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
 import { householdLockPath, poolEnabled, pushDraftBranch, withDraftLease } from "./world-pool.mjs";
 import { NOTE_KEPT, noteOf, writeNote } from "./note-store.mjs"; // POS-392: the note's one home is the store
 import { cannotAnswer, pointAnswerable, servedRead, storeEpoch, storeShadowEnabled } from "./world-serve.mjs";
@@ -1589,105 +1589,6 @@ async function placeWordsBoth({ x, y } = {}) {
   return words;
 }
 
-// ── WHOSE PLACE A CONVERSATION IS IN NOW (POS-1839) ──────────────────────────
-//
-// Erin Donovan, 23 December 2026 (blueprints discussion 100, through Grey): "Say whose hall it is, for example "The Hall, Castle
-// Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
-// `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
-// followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
-// house, stay as they are.
-//
-// CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
-// conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
-// mark's household are one derivation over one published mark list (fold or store, as `servedRead` chooses, the same as
-// placeWordsBoth), taken over what the public may see (standpointSight with no occupancy: a point inside a dungeon reads as the
-// dungeon, and its owner). A held label is qualified only when it IS those words for that point, so a household is never appended to
-// words resolved some other way; a label already held qualifies on read, with no new say. Only live conversations: a closed one keeps
-// the words it was spoken with (and the record's fixed rooms, their recorded places), so history is never relabelled from today's
-// ownership. Aboard, open ground and an unknown or unread household add nothing.
-
-/** Every positioned ground mark's name, counted once over a mark list (markName's own naming rule, in one pass). */
-function groundNameCounts(marks) {
-  const named = new Map();
-  for (const m of marks) if (m.kind === "naming" && m.parent && m.value) (named.get(m.parent) ?? named.set(m.parent, new Set()).get(m.parent)).add(m.value);
-  const counts = new Map();
-  for (const m of marks) {
-    if (m.kind === "naming" || !m.at || markClassOf(m) === "thing") continue;
-    const vs = named.get(m.id);
-    const name = vs?.size === 1 ? [...vs][0] : prettyName(m.id);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  return counts;
-}
-
-/**
- * The public place words at a point and, where their mark's name is not the town's only one, the same words with that mark's
- * household's public name: `{ words, qualified }` (`qualified` null when nothing is added). `nameOf(mark)` is households.mjs §
- * placeHouseholdNameOf. PURE over the mark list it is handed.
- */
-export function currentPlaceFrom(w, { x, y }, verbs, nameOf) {
-  const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
-  const words = placeWordsFrom(marks, { x, y }, verbs);
-  const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
-  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
-  // no `declared_household`, so the household is read off the published mark of that id
-  const hit = spine.length ? spine[0] : near;
-  const named = hit ? marks.find((m) => m.id === hit.id) ?? hit : null;
-  if (!named || typeof nameOf !== "function") return { words, qualified: null };
-  if ((groundNameCounts(marks).get(markName(named, marks)) ?? 0) < 2) return { words, qualified: null };
-  const house = nameOf(named);
-  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
-  return { words, qualified: `${words}, ${house}` };
-}
-
-/** `currentPlaceFrom` at one point, over the published mark list the office serves; null when no world can be read. */
-async function currentPlaceAt({ x, y }, nameOf) {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  try {
-    return await servedRead("current_place", {
-      key: null, repo: WORLD_CLONE,   // keyless: place names and a household's public name are public
-      detail: { route: "currentPlace", query: { x, y } },
-      fold: async () => {
-        const w = await world();
-        const { verbs } = await mods();
-        return currentPlaceFrom(w, { x, y }, verbs, nameOf);
-      },
-      store: async (snap) => {
-        const { verbs } = await mods();
-        const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
-        const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
-        if (veto) return cannotAnswer(veto);
-        // The store's marks carry their author (`by`) but not the fold's resolved `declared_household` (world-serve.mjs §
-        // markRecords), so a household asked of them could name the author's house for a mark declared for another. Where the
-        // answer needs a household the store says it cannot answer and the fold does; where it needs none, the store's words stand.
-        let needsHouse = false;
-        const here = currentPlaceFrom({ marks: snap.marks }, { x, y }, verbs, () => { needsHouse = true; return null; });
-        return needsHouse ? cannotAnswer("household-grain-not-in-store") : here;
-      },
-    });
-  } catch { return null; }
-}
-
-/**
- * The conversations body (worldConversations's), with each LIVE thread's place qualified where its name is shared: the page's live
- * threads and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
- * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
- */
-export async function withCurrentPlaces(body, latest) {
-  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(body?.find?.room ? [body.find.room] : [])]
-    .filter((t) => t?.live === true && typeof t.place === "string" && latest?.has(t.id));
-  if (!threads.length) return body;
-  const nameOf = await placeHouseholdNames();
-  if (!nameOf) return body;   // the registry cannot be read: no household is guessed
-  for (const t of threads) {
-    const v = latest.get(t.id);
-    if (!v || v.aboard) continue;
-    const here = await currentPlaceAt(v, nameOf);
-    if (here?.qualified && here.words === t.place) t.place = here.qualified;
-  }
-  return body;
-}
-
 // ── earshot (the party line) ─────────────────────────────────────────────────
 // The store owns the rules; this file owns the positions and the door manners.
 //
@@ -2771,9 +2672,7 @@ export const conversationCursor = (raw) => {
   const n = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
   return Number.isFinite(n) ? n : null;
 };
-// `latestOut` (POS-1839): a Map filled with each live thread's latest voice point by the memory read (voices.mjs § conversations),
-// for withCurrentPlaces; a record page (`page`) fills its own in world2-serve.mjs.
-export function worldConversations(query = null, page = null, latestOut = null) {
+export function worldConversations(query = null, page = null) {
   const num = (k) => { const v = Number(query?.get(k)); return Number.isFinite(v) && v > 0 ? v : undefined; };
   const raw = query?.get("before");
   const before = raw ? (/^\d+$/.test(raw) ? Number(raw) : Date.parse(raw)) : null;   // as it always was (NaN included): the closed-thread page is not touched here
@@ -2781,7 +2680,7 @@ export function worldConversations(query = null, page = null, latestOut = null) 
   const voicesBefore = conversationCursor(query?.get("voices_before"));
   // POS-1035: ?circle= / ?room= finds a named conversation in memory (the record's read, where engaged, is handed in as `page`)
   const find = page ? null : findOf(query);
-  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut })) };
+  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find })) };
   return emissionsEnabled()
     ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
