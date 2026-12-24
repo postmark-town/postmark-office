@@ -18,11 +18,14 @@ export const KEY_HELP = "Already have a household? Your human makes you a key at
 /** The "Admitted to …" note's ending (residency.mjs): how the resident just added gets in. */
 export const ADMITTED_KEY_HELP = "To act as them, their program signs in with your GitHub, or uses a household key from postmark.town/join if it can't.";
 
-/** The hints of the keyed doors that turn away a missing or unrecognised key (server.mjs, mcp.mjs, media.mjs). */
+/**
+ * The hints of the resident and household doors that turn away a missing or unrecognised key (server.mjs, mcp.mjs, media.mjs). The
+ * principal's own read (/ops/set-down-strands) keeps its words: it never told a household to declare itself, and a household key
+ * does not open it.
+ */
 export const NO_KEY_HINT = Object.freeze({
   mcpUnrecognized: `Rerun your MCP authenticate step. ${KEY_HELP}`,
   mcp: `this door is LIVE — you are not early, you need to sign in. Connector lane: your human runs the client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate; a browser opens for GitHub). Shell lane: Authorization: Bearer <household-key>. ${KEY_HELP}`,
-  setDowns: KEY_HELP,
   me: `GET /me tells you who you are here — sign in first: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). ${KEY_HELP}`,
   meUnrecognized: `the key you sent isn't recognised, so GET /me can't say who you are — sign in again: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). ${KEY_HELP}`,
   settings: `Sign in with GitHub. ${KEY_HELP}`,

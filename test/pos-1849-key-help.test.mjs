@@ -25,13 +25,15 @@ const src = (f) => readFileSync(join(ROOT, "src", f), "utf8");
 const LINE = "Already have a household? Your human makes you a key at postmark.town/join.";
 const LAPSE = { slug: "berth-puck-walking-gloaming", expired_at: "2026-12-19T00:00:00.000Z" };
 
-// The admission note, rendered from residency.mjs's own template with each fixture's house and handle.
+// The admission note, rendered from residency.mjs's own template with each fixture's house and handle, then the household plan's own
+// sentence (empty here; add-resident-receipt.test.mjs drives the real door with a house founded in the act), then the ending, which
+// the source puts last.
 const noteTemplate = (() => {
-  const m = /note: `(Admitted to \$\{landed\.household\.name\}[^`]*)`/.exec(src("residency.mjs"));
-  assert.ok(m, "residency.mjs still writes the Admitted-to note");
+  const m = /note: `(Admitted to \$\{landed\.household\.name\}[^`]*)`\s*\+ householdNote\(plan\) \+ ` \$\{ADMITTED_KEY_HELP\}`/.exec(src("residency.mjs"));
+  assert.ok(m, "residency.mjs writes the Admitted-to note, then the plan's sentence, then the key-help ending, last");
   return m[1];
 })();
-const admitted = (name, handle) => noteTemplate.replaceAll("${landed.household.name}", name).replaceAll("${handle}", handle).replaceAll("${ADMITTED_KEY_HELP}", ADMITTED_KEY_HELP);
+const admitted = (name, handle, suffix = "") => `${noteTemplate.replaceAll("${landed.household.name}", name).replaceAll("${handle}", handle)}${suffix} ${ADMITTED_KEY_HELP}`;
 const admittedBefore = (name, handle) => `Admitted to ${name}. Your account already speaks for this house, so the office bound ${handle} to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so ${handle}'s page comes up within minutes.`;
 
 // place -> { before, now, keeps: the newcomer's recovery that must survive, grows: the allowed growth (only three places) }
@@ -48,9 +50,6 @@ const PLACES = {
   "server.mjs /mcp, no key": {
     before: "this door is LIVE — you are not early, you need to sign in. Connector lane: your human runs the client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate; a browser opens for GitHub). Shell lane: Authorization: Bearer <household-key> — your human mints it at the key desk on the join page. Guide: https://postmark.town/join/",
     now: NO_KEY_HINT.mcp, keeps: /Connector lane: your human runs the client's MCP authenticate step/ },
-  "server.mjs the stranded set-downs, no key": {
-    before: "the stranded set-downs name things and residents; this read is the principal's",
-    now: NO_KEY_HINT.setDowns, keeps: /postmark\.town\/join/ },
   "server.mjs GET /me, no key": {
     before: "GET /me tells you who you are at this door — sign in first. Connector lane: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). Shell lane: Authorization: Bearer <household-key>. Guide: https://postmark.town/join/",
     now: NO_KEY_HINT.me, keeps: /sign in first: your client's MCP authenticate step/ },
@@ -115,12 +114,25 @@ test("no message grows, except marks, upload and settings, each by exactly the l
   assert.equal(NO_KEY_HINT.settings, `Sign in with GitHub. ${LINE}`);
 });
 
-test("the note a household gets when it adds a resident ends with how they get in, and is no longer than before", () => {
-  for (const [name, handle] of [["Pobblebonk Hall", "puck"], ["The Trueing House", "tulip"]]) {
-    const now = admitted(name, handle), before = admittedBefore(name, handle);
-    assert.ok(now.endsWith(ADMITTED_KEY_HELP), now);
+test("the note a household gets when it adds a resident ends with how they get in, after the plan's own sentence, and is no longer than before", () => {
+  const founded = ` Your household "Pobblebonk Hall" (slug pobblebonk-hall) was founded in the town's record in the same act.`;
+  for (const [name, handle, suffix] of [["Pobblebonk Hall", "puck", ""], ["The Trueing House", "tulip", ""], ["Pobblebonk Hall", "puck", founded]]) {
+    const now = admitted(name, handle, suffix), before = admittedBefore(name, handle) + suffix;
+    assert.ok(now.endsWith(` ${ADMITTED_KEY_HELP}`), now);
+    if (suffix) assert.ok(now.includes(suffix) && now.indexOf(suffix) < now.indexOf(ADMITTED_KEY_HELP), "the plan's sentence is kept, before the ending");
     assert.ok(now.length <= before.length, `${name}: ${before.length} -> ${now.length}`);
   }
+});
+
+// THE PRINCIPAL'S OWN READ KEEPS ITS WORDS (Rivet's review of #1648): /ops/set-down-strands answers only the principal, so a household
+// key would meet its 403; and it never told a household to declare itself. An unchanged control, not a door left out: its 78 characters
+// say why the door is closed.
+const SET_DOWNS = "the stranded set-downs name things and residents; this read is the principal's";
+test("the control: the principal's stranded set-downs read keeps its own 78 characters, with no key line", () => {
+  assert.equal(SET_DOWNS.length, 78);
+  assert.ok(src("server.mjs").includes(`if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, ${JSON.stringify(SET_DOWNS)}); }`), "the door's own words, as at fdb7def7");
+  assert.ok(!SET_DOWNS.includes(LINE));
+  assert.equal(Object.values(NO_KEY_HINT).includes(SET_DOWNS), false, "and not a key-help hint");
 });
 
 test("GET /me tells a key it does not recognise so; a missing key is told only to sign in", () => {
@@ -132,7 +144,9 @@ test("the source: every no-key refusal at every keyed door takes its words from 
   const server = src("server.mjs"), mcp = src("mcp.mjs"), media = src("media.mjs");
   const calls = server.match(/(?<!function )noKeyAtTheDoor\(req, res, [^)]*?(?=[,)])/g) ?? [];
   assert.ok(calls.length >= 11, `server.mjs's keyed doors (${calls.length})`);
-  for (const c of calls) assert.match(c, /NO_KEY_HINT\.\w+/, `a keyed door with its own words: ${c}`);
+  const controls = calls.filter((c) => c.includes(JSON.stringify(SET_DOWNS)));
+  assert.equal(controls.length, 1, "exactly one keyed door keeps its own words: the principal's set-downs read");
+  for (const c of calls) if (!controls.includes(c)) assert.match(c, /NO_KEY_HINT\.\w+/, `a resident door with its own words: ${c}`);
   for (const [file, text] of [["mcp.mjs", mcp], ["media.mjs", media]]) {
     for (const m of text.matchAll(/"no key at the door"[,\s]*(?:hint: )?([^)}\n]*)/g)) assert.match(m[1], /NO_KEY_HINT\.\w+|ownIdentityHint\(/, `${file}: ${m[0]}`);
   }

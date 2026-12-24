@@ -1523,7 +1523,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   // morning round reads it through the roll-call, which reads the file on the box.
   if (path === "/ops/set-down-strands") {
     if (req.method !== "GET") return bounce(res, 405, "GET only", "GET /ops/set-down-strands reads the stranded set-downs");
-    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, NO_KEY_HINT.setDowns); }
+    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "the stranded set-downs name things and residents; this read is the principal's"); }
     if (!(await principalNow(rdb, key))) return bounce(res, 403, "the stranded set-downs are the principal's", "this read names things and residents, so it answers only the principal's GitHub sign-in");
     return j(res, 200, (await import("./set-down-strands.mjs")).readStrands());
   }

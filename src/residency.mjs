@@ -961,9 +961,10 @@ async function requestResidencyOnce(args, key, db, pen, {
         ...(landed.registry?.rendered === false ? { registry: landed.registry } : {}),
         ...(logged == null ? {} : { logged: { seq: logged, settles_at: "already admitted — this row is the act's record, and the next crossing skips it (the card already stands)" } }),
         ...keyed,
-        // POS-1849: the binding said in fewer words, to make room for how the resident just added gets in
-        note: `Admitted to ${landed.household.name}. Your account speaks for this house, so the office bound ${handle} to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. ${handle}'s page comes up within minutes. ${ADMITTED_KEY_HELP}`
-          + householdNote(plan),
+        // POS-1849: the binding said in fewer words, to make room for how the resident just added gets in, which ends the note,
+        // after whatever the household's own plan says (a house founded or named in this act)
+        note: `Admitted to ${landed.household.name}. Your account speaks for this house, so the office bound ${handle} to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. ${handle}'s page comes up within minutes.`
+          + householdNote(plan) + ` ${ADMITTED_KEY_HELP}`,
       };
     });
     track?.(finalAnswer);
