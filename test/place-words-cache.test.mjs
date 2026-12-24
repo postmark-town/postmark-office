@@ -202,6 +202,41 @@ test("POS-1839 · on the store-served road a declared household is never replace
   }
 });
 
+// The lead's FIX on #1633 (8024536407): the town-wide preparation (public marks, name counts) was rebuilt for every live thread.
+// It is now made once per world a read answers from, inside that one read, and never kept past it.
+test("POS-1839 · one read prepares its world once, however many live threads it labels; the next read prepares afresh", { skip: NO_WORLD || false }, async () => {
+  let asked = 0;
+  const counted = (marks) => ({ get marks() { asked++; return marks; } });   // every preparation reads the world's marks
+  const live = (ids) => ({ live: ids.map((id) => ({ id, live: true, place: "The Hall" })) });
+  const at = new Map([["t-a", { ...P1839.hallA, aboard: false }], ["t-b", { ...P1839.hallB, aboard: false }], ["t-c", { ...P1839.hallA, x: P1839.hallA.x + 3, aboard: false }]]);
+  try {
+    world.__setWorldForTest(counted(MARKS_1839));
+    const one = await withRegistry(() => world.withCurrentPlaces(live(["t-a"]), at));
+    const perRead = asked;
+    assert.ok(perRead > 0, "the read prepared its world");
+    assert.equal(one.live[0].place, "The Hall, Castle Solange");
+    asked = 0;
+    const three = await withRegistry(() => world.withCurrentPlaces(live(["t-a", "t-b", "t-c"]), at));
+    assert.equal(asked, perRead, `three live threads cost one preparation, as one did (${asked} reads of the marks, against ${perRead})`);
+    assert.deepEqual(three.live.map((t) => t.place), ["The Hall, Castle Solange", "The Hall, Brick Row", "The Hall, Castle Solange"], "each at its own latest point");
+    // the next read stands on the world as it is THEN: with Castle Solange's and the stray Halls gone, Brick Row's is the only Hall
+    world.__setWorldForTest(counted(MARKS_1839.filter((m) => !["solange/the-hall", "stray/the-hall"].includes(m.id))));
+    asked = 0;
+    const after = await withRegistry(() => world.withCurrentPlaces(live(["t-b"]), at));
+    assert.ok(asked > 0, "a separate read prepares again: nothing is kept from the read before");
+    assert.equal(after.live[0].place, "The Hall", "a name now the town's only one needs no house");
+  } finally { world.__setWorldForTest(null); }
+});
+
+test("POS-1839 · a preparation is used only for the world it was made from; currentPlaceFrom stays pure for any list", { skip: NO_WORLD || false }, () => {
+  const nameOf = (m) => ({ solange: "Castle Solange", brick: "Brick Row" })[m.by] ?? null;
+  const w = { marks: MARKS_1839 };
+  const prep = world.currentPlacePrep(w, verbs);
+  for (const p of Object.values(P1839)) assert.deepEqual(world.currentPlaceFrom(w, p, verbs, nameOf, prep), world.currentPlaceFrom(w, p, verbs, nameOf), `the same answer prepared or not at ${JSON.stringify(p)}`);
+  const lone = { marks: MARKS_1839.filter((m) => m.id !== "solange/the-hall" && m.id !== "stray/the-hall") };
+  assert.equal(world.currentPlaceFrom(lone, P1839.hallB, verbs, nameOf, prep).qualified, null, "another world's preparation is not borrowed: Brick Row's Hall is alone here");
+});
+
 test("POS-1839 · the words, the mark and the household are one derivation: currentPlaceFrom over the public marks", { skip: NO_WORLD || false }, () => {
   const nameOf = (m) => ({ solange: "Castle Solange", brick: "Brick Row", fortholders: "The Fortholders" })[m.by] ?? null;
   const w = { marks: MARKS_1839 };

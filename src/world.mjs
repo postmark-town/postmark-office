@@ -1628,28 +1628,46 @@ function groundNameCounts(marks) {
 }
 
 /**
+ * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
+ * their name counts and an index by id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only
+ * ever used for that input (currentPlaceFrom checks).
+ */
+export function currentPlacePrep(w, verbs) {
+  const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
+  const byId = new Map();
+  for (const m of marks) if (!byId.has(m.id)) byId.set(m.id, m);   // the first of an id, as a find would give
+  return { from: w, marks, counts: groundNameCounts(marks), byId };
+}
+
+/**
  * The public place words at a point and, where their mark's name is not the town's only one, the same words with that mark's
  * household's public name: `{ words, qualified }` (`qualified` null when nothing is added). `nameOf(mark)` is households.mjs §
- * placeHouseholdNameOf. PURE over the mark list it is handed.
+ * placeHouseholdNameOf. PURE over the mark list it is handed. `prep` (currentPlacePrep) is used only when it was made from this
+ * very `w`; otherwise the world is prepared here, as for any caller-supplied list.
  */
-export function currentPlaceFrom(w, { x, y }, verbs, nameOf) {
-  const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
+export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
+  const { marks, counts, byId } = prep && prep.from === w ? prep : currentPlacePrep(w, verbs);
   const words = placeWordsFrom(marks, { x, y }, verbs);
   const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
   // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
   // no `declared_household`, so the household is read off the published mark of that id
   const hit = spine.length ? spine[0] : near;
-  const named = hit ? marks.find((m) => m.id === hit.id) ?? hit : null;
+  const named = hit ? byId.get(hit.id) ?? hit : null;
   if (!named || typeof nameOf !== "function") return { words, qualified: null };
-  if ((groundNameCounts(marks).get(markName(named, marks)) ?? 0) < 2) return { words, qualified: null };
+  if ((counts.get(markName(named, marks)) ?? 0) < 2) return { words, qualified: null };
   const house = nameOf(named);
   if (!house || words.split(", ").includes(house)) return { words, qualified: null };
   return { words, qualified: `${words}, ${house}` };
 }
 
-/** `currentPlaceFrom` at one point, over the published mark list the office serves; null when no world can be read. */
-async function currentPlaceAt({ x, y }, nameOf) {
+/**
+ * `currentPlaceFrom` at one point, over the published mark list the office serves; null when no world can be read. `preps` is the
+ * calling read's own Map (withCurrentPlaces): the world object or store snapshot a provider answered from -> its currentPlacePrep,
+ * so one composed read prepares each world it reads once, and nothing outlives the read.
+ */
+async function currentPlaceAt({ x, y }, nameOf, preps = new Map()) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const prepOf = (key, w, verbs) => { let p = preps.get(key); if (!p) preps.set(key, (p = currentPlacePrep(w, verbs))); return p; };
   try {
     return await servedRead("current_place", {
       key: null, repo: WORLD_CLONE,   // keyless: place names and a household's public name are public
@@ -1657,7 +1675,7 @@ async function currentPlaceAt({ x, y }, nameOf) {
       fold: async () => {
         const w = await world();
         const { verbs } = await mods();
-        return currentPlaceFrom(w, { x, y }, verbs, nameOf);
+        return currentPlaceFrom(w, { x, y }, verbs, nameOf, prepOf(w, w, verbs));
       },
       store: async (snap) => {
         const { verbs } = await mods();
@@ -1668,7 +1686,8 @@ async function currentPlaceAt({ x, y }, nameOf) {
         // markRecords), so a household asked of them could name the author's house for a mark declared for another. Where the
         // answer needs a household the store says it cannot answer and the fold does; where it needs none, the store's words stand.
         let needsHouse = false;
-        const here = currentPlaceFrom({ marks: snap.marks }, { x, y }, verbs, () => { needsHouse = true; return null; });
+        const prep = prepOf(snap, { marks: snap.marks }, verbs);   // keyed on the snapshot, never shared with the fold's world
+        const here = currentPlaceFrom(prep.from, { x, y }, verbs, () => { needsHouse = true; return null; }, prep);
         return needsHouse ? cannotAnswer("household-grain-not-in-store") : here;
       },
     });
@@ -1686,10 +1705,11 @@ export async function withCurrentPlaces(body, latest) {
   if (!threads.length) return body;
   const nameOf = await placeHouseholdNames();
   if (!nameOf) return body;   // the registry cannot be read: no household is guessed
+  const preps = new Map();    // this read's world preparations (currentPlaceAt), dropped with the read
   for (const t of threads) {
     const v = latest.get(t.id);
     if (!v || v.aboard) continue;
-    const here = await currentPlaceAt(v, nameOf);
+    const here = await currentPlaceAt(v, nameOf, preps);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;
   }
   return body;
