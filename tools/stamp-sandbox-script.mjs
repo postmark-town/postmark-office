@@ -248,6 +248,13 @@ async function clearWindow(ctx, claims) {
 
 export function scenario(ctx) {
   const day = (n) => ctx.clock.addDays(ctx.clock.start, n - 1);
+  // POS-1305: does a close of `epoch` honour each stake's choice? The copied town's own dial says (law_side.keeping.stake_choices
+  // .from_epoch, the town's stakeChoicesApply rule); a town without it runs every close the old way, every stake home.
+  const choiceLawAt = (epoch) => {
+    let from = null;
+    try { from = JSON.parse(readFileSync(`${ctx.town}/ECONOMY-DIALS.json`, "utf8"))?.law_side?.keeping?.stake_choices?.from_epoch ?? null; } catch { /* no dial: no choice law */ }
+    return typeof from === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(from) && epoch >= from;
+  };
   const at = (n) => () => ctx.setDate(day(n));
   const state = {};
   const quest = async (handles) => {
@@ -560,7 +567,10 @@ export function scenario(ctx) {
 
     // ── day 5 ──────────────────────────────────────────────────────────────
     {
-      id: "13", event: "pot-stake", title: "a pot is posted and stamps go into it: sbx-cid stakes 4, sbx-gus stakes 2 (pot-stake-exec)",
+      // POS-1305 (Darko, 2026-12-17): each stake chooses at stake. sbx-cid chooses nothing (it comes back, as every stake always
+      // has); sbx-gus makes two staying stakes of 1, each its own lot, so step 14 can change one and leave the other staying.
+      // The staked mass is 5, as it was when step 14 was the founder's hand unstake, so step 25's holo arithmetic is unchanged.
+      id: "13", event: "pot-stake", title: "a pot is posted and stamps go into it, each stake with its choice: sbx-cid stakes 3 choosing nothing, sbx-gus stakes two lots of 1 that stay (pot-stake-exec)",
       run: async () => {
         at(5)();
         writeFileSync(`${ctx.town}/WHITE_PAGES/pot-${POT}.json`, JSON.stringify({
@@ -568,21 +578,41 @@ export function scenario(ctx) {
           beneficiary: "keeminlee", received_usd: 0, uncapped: true, close: "elastic", min_close_usd: 5, first_close: firstOfNextMonth(ctx.clock.date),
         }, null, 2) + "\n");
         ctx.commit(`pot: ${POT} opens`);
-        return [
-          ctx.exec("pot-stake-exec", { handle: H("cid"), pot: POT, n: 4, via: "api", date: ctx.clock.date }),
-          ctx.exec("pot-stake-exec", { handle: H("gus"), pot: POT, n: 2, via: "api", date: ctx.clock.date }),
+        const r = [
+          ctx.exec("pot-stake-exec", { handle: H("cid"), pot: POT, n: 3, via: "api", date: ctx.clock.date }),
+          ctx.exec("pot-stake-exec", { handle: H("gus"), pot: POT, n: 1, via: "api", date: ctx.clock.date, keep: "stay" }),
+          ctx.exec("pot-stake-exec", { handle: H("gus"), pot: POT, n: 1, via: "api", date: ctx.clock.date, keep: "stay" }),
         ];
+        state.gusLots = [r[1]?.lot, r[2]?.lot];
+        return r;
       },
-      expect: { lines: { "pot-stake": 2 }, bal: { [H("cid")]: -4, [H("gus")]: -2 }, staked: { [H("cid")]: 4, [H("gus")]: 2 } },
+      expect: { lines: { "pot-stake": 3 }, bal: { [H("cid")]: -3, [H("gus")]: -2 }, staked: { [H("cid")]: 3, [H("gus")]: 2 } },
+      check: (c, r) => [
+        ...(r?.[0]?.keep === null && r[0].lot === undefined ? [] : [`sbx-cid chose nothing and still got a choice: ${JSON.stringify(r?.[0])}`]),
+        ...(r?.[1]?.keep === "stay" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(r[1].lot ?? "") && r?.[2]?.keep === "stay" && r[2].lot && r[1].lot !== r[2].lot
+          ? [] : [`sbx-gus's two staying stakes did not come back as two distinct signed lots: ${JSON.stringify(r?.slice(1))}`]),
+      ],
     },
     {
-      id: "14", event: "pot-unstake", title: "a pot unstake (epoch-close --unstake, the founder's hand): sbx-gus takes 1 of its 2 back",
+      // POS-1305/no-take-out-act (Darko, 2026-12-17: "we can't let the "take my stamps out" act exist as it can cause last minute
+      // pulls."): the founder's hand unstake is retired, refuses and writes nothing. What a household may do instead is the one
+      // change (pot-keep-exec): its own staying lot set to come back at the next close, moving nothing now. A stranger's key
+      // asking the same is refused (the row's `by:` is the lot's staker, and the key must act for them).
+      id: "14", event: "pot-keep", title: "no hand takes a pot stake out: epoch-close --unstake refuses and writes nothing; sbx-cid's key cannot change sbx-gus's lot; sbx-gus sets its first lot to come back at the next close, and nothing moves",
       run: () => {
-        const r = ctx.townTool("epoch-close.mjs", ["--unstake", "--pot", POT, "--handle", H("gus"), "--n", "1", "--date", ctx.clock.date, "--via", "hand", "--key", ctx.keyPath]);
-        // POS-1309: a verb run by hand lands through the store (tools/stamp-land.mjs), never a raw commit of the ledger
-        return { ...r, landed: ctx.land(`pot: ${H("gus")} unstakes from ${POT}`) };
+        const unstake = ctx.townTool("epoch-close.mjs", ["--unstake", "--pot", POT, "--handle", H("gus"), "--n", "1", "--date", ctx.clock.date, "--via", "hand", "--key", ctx.keyPath], { allowFail: true });
+        const stranger = ctx.exec("pot-keep-exec", { from: H("cid"), handles: [H("cid")], pot: POT, lot: state.gusLots[0], via: "api", date: ctx.clock.date });
+        const own = ctx.exec("pot-keep-exec", { from: H("gus"), handles: [H("gus")], pot: POT, lot: state.gusLots[0], via: "api", date: ctx.clock.date });
+        const again = ctx.exec("pot-keep-exec", { from: H("gus"), handles: [H("gus")], pot: POT, lot: state.gusLots[0], via: "api", date: ctx.clock.date });
+        return { unstake, stranger, own, again };
       },
-      expect: { lines: { "pot-unstake": 1 }, bal: { [H("gus")]: 1 }, staked: { [H("gus")]: -1 } },
+      expect: { lines: { "pot-keep": 1 }, bal: {}, staked: {} },
+      check: (c, r) => [
+        ...(r.unstake.code !== 0 && /--unstake is retired/.test(r.unstake.out) ? [] : [`the hand unstake did not refuse by name (exit ${r.unstake.code}): ${r.unstake.out.trim().split("\n").at(-1)}`]),
+        ...(r.stranger?.error?.code === 403 ? [] : [`a stranger's key changed sbx-gus's lot: ${JSON.stringify(r.stranger)}`]),
+        ...(r.own?.error === undefined && r.own?.handle === H("gus") && r.own?.moved === 0 ? [] : [`sbx-gus's own change did not land, moving nothing: ${JSON.stringify(r.own)}`]),
+        ...(r.again?.error?.code === 409 ? [] : [`a second change of one lot was not refused: ${JSON.stringify(r.again)}`]),
+      ],
     },
     {
       id: "15", event: "gift", title: "a founder gift: ✦3 to sbx-fay (gift-exec)",
@@ -689,27 +719,41 @@ export function scenario(ctx) {
     // ── the month close ──────────────────────────────────────────────────────
     {
       id: "25", event: "month-close", verify: true,
-      title: "the month closes the pot: every stake returns whole, one holo row per receipt, holo by dollar share of the staked mass (epoch-close --close)",
+      title: "the month closes the pot: the stakes that come back return whole (all of them before the stake choice's first epoch), one holo row per receipt, holo by dollar share of the WHOLE staked mass, staying lots included (epoch-close --close)",
       run: () => {
         const epoch = day(5).slice(0, 7);
         ctx.setDate([firstOfNextMonth(day(5)), ctx.clock.date].sort().at(-1));
         const r = ctx.townTool("epoch-close.mjs", ["--close", "--pot", POT, "--epoch", epoch, "--date", ctx.clock.date, "--key", ctx.keyPath]);
         const landed = ctx.land(`pot: ${POT} closes ${epoch}`);
         // the sandbox's bounty retires after its one close (the founder's file act): the office's monthly close below then
-        // reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs)
+        // reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs).
+        // THE RETIRE SEAM (CORE-307/b, Darko 2026-12-18: "stamps that stay return on retire"): this file act is NOT the retire
+        // act Darko ruled, which is not built (no town primitive at the pin; CORE-307/c, 18 December 2026: "retire happens at a
+        // close"; the act is CORE-306's, in the Town). Under the choice law sbx-gus's staying lot is still in the pot here, and
+        // no step of this script asserts what becomes of it: the retire act's own events join this script when it is built.
         const p = `${ctx.town}/WHITE_PAGES/pot-${POT}.json`;
         writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
         ctx.commit(`pot: ${POT} retires after its close`);
-        return { ...r, landed };
+        return { ...r, landed, choiceLaw: choiceLawAt(epoch) };
       },
-      // returns: cid 4, gus 1 (the open mass, 5). The roll: $30 = 10 bea + 5 outside + 6 eli + 3 outside + 4 hal + 2 fay.
-      // holo = floor(mass × the giver's dollars ÷ the roll), outside givers mint nothing:
-      //   bea 5×10/30 = 1.67 → 1; eli 5×6/30 = 1; hal 5×4/30 → 0; fay 5×2/30 → 0; outside 0, 0. Six holo rows (n may be 0).
-      expect: {
-        lines: { "pot-return": 2, holo: 6 },
-        bal: { [H("cid")]: 4, [H("gus")]: 1, [H("bea")]: 1, [H("eli")]: 1, [H("hal")]: 0, [H("fay")]: 0 },
-        staked: { [H("cid")]: -4, [H("gus")]: -1 },
+      // The staked mass is 5 (cid 3, gus 1 + 1) and every open stake sizes the close, staying or not (POS-1305). The roll:
+      // $30 = 10 bea + 5 outside + 6 eli + 3 outside + 4 hal + 2 fay. holo = floor(mass × the giver's dollars ÷ the roll),
+      // outside givers mint nothing: bea 5×10/30 = 1.67 → 1; eli 5×6/30 = 1; hal 5×4/30 → 0; fay 5×2/30 → 0; outside 0, 0.
+      // Six holo rows (n may be 0). Returns: before the copied town's stake_choices.from_epoch every stake comes home (cid 3,
+      // gus 2, one row each); from it, cid's stake that chose nothing comes home (3) and gus's CHANGED lot comes home (1, a
+      // lot-naming row), while gus's other lot STAYS in the pot. Two pot-return rows either way. Which law this close runs
+      // under is read from the copied town's own dial, never assumed from the calendar the sandbox happens to run on.
+      expect: () => {
+        const gus = choiceLawAt(day(5).slice(0, 7)) ? 1 : 2;
+        return {
+          lines: { "pot-return": 2, holo: 6 },
+          bal: { [H("cid")]: 3, [H("gus")]: gus, [H("bea")]: 1, [H("eli")]: 1, [H("hal")]: 0, [H("fay")]: 0 },
+          staked: { [H("cid")]: -3, [H("gus")]: -gus },
+        };
       },
+      check: (c, r) => (r.choiceLaw
+        ? (/staying:\s+1\b/.test(r.out) ? [] : [`the choice-law close did not report sbx-gus's one staying lot: ${r.out.split("\n").filter((l) => /returned|staying/.test(l)).join(" | ")}`])
+        : (/every open stake comes home/.test(r.out) ? [] : ["the close before the choice law did not bring every stake home"])),
     },
 
     // ── the office's monthly close, store mode (POS-851; POS-1309) ───────────
