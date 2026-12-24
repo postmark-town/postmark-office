@@ -202,7 +202,8 @@ test('2a · FINDING 3: a bind that lands inside the bound answers the base\'s wh
       household: { slug: "the-trueing-house", name: "The Trueing House", action: "appended", lane: "bound at admission" },
       commit: out.commit,
       verified_github: { login: "keeminlee", id: 999 },
-      note: "Admitted to The Trueing House. Your account already speaks for this house, so the office bound tulip to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so tulip's page comes up within minutes.",
+      // POS-1849: the binding in fewer words, and how the resident just added gets in (no longer than before)
+      note: "Admitted to The Trueing House. Your account speaks for this house, so the office bound tulip to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. tulip's page comes up within minutes. To act as them, their program signs in with your GitHub, or uses a household key from postmark.town/join if it can't.",
     };
     assert.match(out.commit, /^[0-9a-f]{7,40}$/);
     assert.equal(JSON.stringify(out), JSON.stringify(expected), "the whole door answer, keys and order");
