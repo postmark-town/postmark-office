@@ -176,8 +176,19 @@ test("FALSIFIER 6 · a listener between two rooms is shown ONE conversation, the
 // PARCEL under the speaker, keyed by its household. Settled on the issue (Jetto, 2026-12-24): a room with no recorded beginning takes
 // no unaddressed say; an outdoor beginning is recorded as such and carried; a failed parcel read lands the say by distance, counted,
 // and a room founded then has no known beginning. The parcels here are invented strips (`door`'s `parcels`).
+//
+// THE FLIPS (each run by hand on a committed tree, the source put back after each; the World-level ones are in
+// conversation-place-mark-derivation.test.mjs, against the real clone verbs):
+//   A voices.mjs § filingAt answers null always (no household rule)     → the quiet table, outdoors, reply, old-room, outdoor-carry and
+//                                                                          failed-read tests red (the porch-to-fire-pit control holds by distance)
+//   B world.mjs § parcelGroundAt keys the innermost ground's owner      → the guest-chair tests red, at the read and at the say door (it splits)
+//   C an unknown beginning is joinable                                   → the old-room test reds
+//   D a recorded outdoor beginning is read as unknown                    → the outdoors and outdoor-carry tests red
+//   E a failed parcel read refuses the say                               → the failed-read test reds
+//   F the reader is shown the nearest voice's room, unfiltered           → the quiet table's reader at the fence reds
+//   G world.mjs § parcelGroundAt keys the parcel, not its household      → the guest-chair, one-household-many-parcels and outdoors reads red
 const HARTFIELD = [0, 25, "hh:hartfield"], SOLANGE = [25, 50, "hh:castle-solange"];
-const PARTY = { pa1: { x: 5, y: 0 }, pa2: { x: 10, y: 0 }, tb1: { x: 35, y: 0 }, tb2: { x: 40, y: 0 }, tb3: { x: 38, y: 0 } };
+const PARTY = { pa1: { x: 5, y: 0 }, pa2: { x: 10, y: 0 }, pa3: { x: 22, y: 0 }, tb1: { x: 35, y: 0 }, tb2: { x: 40, y: 0 }, tb3: { x: 38, y: 0 }, rd: { x: 27, y: 0 } };
 
 test("POS-1836 · the reported quiet table beside the neighbour's party is its OWN room: its count and people describe the table, and the party is still heard", async () => {
   const d = door(PARTY, { parcels: [HARTFIELD, SOLANGE] });
@@ -191,6 +202,9 @@ test("POS-1836 · the reported quiet table beside the neighbour's party is its O
   const atTable = await d.store.hear("tb2");
   assert.deepEqual(atTable.conversation.participants, ["tb1", "tb2", "tb3"], "the local read names the table's own people");
   assert.equal(atTable.conversation.voice_count, 3, "and counts the table's own lines");
+  await say("pa3", "dancing by the fence");                     // the party's nearest voice now stands 5 m from the table's edge
+  const atEdge = await d.store.hear("rd");                      // on the table's parcel, nearer the party's voice (5 m) than the table's (8 m)
+  assert.deepEqual(atEdge.conversation.participants, ["tb1", "tb2", "tb3"], "the reader is shown the room a say from there would join: the table's, not the nearer voice's");
   assert.deepEqual(d.log().filter((l) => l.ground).map((l) => [l.handle, l.ground.household]), [["pa1", "hh:hartfield"], ["tb1", "hh:castle-solange"]], "each founder records the parcel household it began on");
 });
 

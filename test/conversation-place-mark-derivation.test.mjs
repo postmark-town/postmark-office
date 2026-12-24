@@ -74,6 +74,26 @@ test("POS-1836 · off every parcel is outdoors (inside a household's region too)
   assert.equal(await parcelGroundAt({ x: 2004, y: 2004 }, { get marks() { throw new Error("unreadable"); } }), null, "an unreadable world is unknown, not outdoors");
 });
 
+test("POS-1836 · at the say door, through the real parcel read: a guest standing on their own chair on the host's parcel joins the HOST's room", { skip: SKIP }, async () => {
+  const { createVoices } = await import("../src/voices.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const T0 = Date.parse("2026-12-24T20:00:00Z");
+  const clock = { t: T0 };
+  const where = { host: { x: 1995, y: 1995 }, guest: { x: 2004, y: 2004 } }; // the guest stands on sol/gift-chair, on hart/porch-parcel
+  const store = createVoices({
+    standpoint: async (h) => ({ handle: h, placed: true, ...where[h], aboard: false, moving: false }),
+    place: async () => "the porch", logPath: join(mkdtempSync(join(tmpdir(), "pos1836-")), "voices.jsonl"), now: () => clock.t,
+    hearingWindow: () => ({ since: T0 - 3600_000, source: "the bench", disclosure: null }), settlements: () => [T0 - 3600_000],
+    parcelGround: (p) => parcelGroundAt(p, parcelWorld), markGround: (id) => parcelGroundOfMark(id, parcelWorld),
+  });
+  await store.say("host", "welcome to the porch");
+  clock.t += 20_000;
+  await store.say("guest", "lovely chair, it's mine");
+  assert.deepEqual(store.conversations().live.map((c) => c.voices.map((v) => v.said)), [["welcome to the porch", "lovely chair, it's mine"]],
+    "one room: the chair is the guest's, but the parcel under it is the host's, and the parcel is the key");
+});
+
 test("POS-1836 · a recorded start-place mark is walked to its parcel by its placement: the chair to the host, the region outdoors, a lost parent unknown", { skip: SKIP }, async () => {
   assert.deepEqual(await parcelGroundOfMark("sol/gift-chair", parcelWorld), { household: HOST });
   assert.deepEqual(await parcelGroundOfMark("hart/fire-parcel", parcelWorld), { household: HOST }, "a parcel is its own");
