@@ -104,9 +104,10 @@ test("THE STAKE goes through the stake door, ✦1 on the thing in the dropper's 
 // ground, and it stays a draft with no stamp." "Where the ground couldn't be read just then: say so, and say to try again shortly.
 // Nobody should spend a stamp because our read failed."
 //
-// THE FLIPS: the draft branch of `dropWords` taken out (or `draftOf` never asked) → D1, D3 and D5 red; the unread words put back
-// → U1 and U2 red; `draftOf` asked before the ground is judged → D2 red. With the old words (the head before this change), D1,
-// D3, D5, U1 and U2 are red, and D4, the published thing's control, stays green.
+// THE FLIPS (each run, then restored): the draft branch of `dropWords` taken out → D1, D5 and U1 red; its could-not-tell branch
+// taken out → D3 and D5 red; the unread words put back → U1 and U2 red; `draftOf` asked before the ground is judged → D2 red (and
+// D3, whose throwing read then escapes). With the old words (the head before this change), D1, D2, D3, D5, U1 and U2 are red, and
+// D4, the published thing's control, stays green.
 
 const PUBLISHED_TERMS = "setting berthillon/a-cone down here stakes ✦1 from you onto it. This is not berthillon's ground, and it has not welcomed berthillon/a-cone, so the thing would stand on the commons, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.";
 const PUBLISHED_NOTE = "nothing was recorded. Call again with accept: true to set it down and stake ✦1, or set it down on berthillon's ground, where it is free.";

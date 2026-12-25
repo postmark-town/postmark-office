@@ -508,9 +508,10 @@ test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), 
 // chooses." "The free way: set it down on your own ground, and it stays a draft with no stamp." "Where the ground couldn't be read
 // just then: say so, and say to try again shortly.") ──
 //
-// THE FLIPS: the hold door's `draftOf` not passed to the terms → E7 red (the terms read as a published thing's); the draft branch
-// of `dropWords` taken out → E7 and E5b red; the unread words put back → E8 red; the `resiting` floor's escrow arm cut (a re-sited
-// draft never goes forward, even with a stamp behind it: review of #1601, flip G) → E9 red.
+// THE FLIPS (each run, then restored): the hold door's `draftOf` not passed to the terms → E7 and E8 red (the terms read as a
+// published thing's); the draft branch of `dropWords` taken out → E5b, E7 and E8 red; the unread words put back → E8 red; a
+// re-sited draft never going forward, even with a stamp behind it (`resiting`'s floor at Infinity: review of #1601, flip G) → E9
+// red, alone. With the old words, U4b, E5b, E6, E7 and E8 are red; E9 guards an arm that was already there, so it is green on both.
 
 test("E7 · A DRAFT SET DOWN ON THE COMMONS: the real door's terms say accepting puts it forward and give the free way; accepted, the stake puts it forward and it is re-filed where it was set down", { skip }, async () => {
   await seed();
