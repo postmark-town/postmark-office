@@ -105,6 +105,7 @@ import { lawForAnAct } from "./act-law.mjs"; // POS-680 part 2: a world act stan
 import { isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
 import { isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: and so is the World's
 import { noteMcpRefusal } from "./refusal-log.mjs"; // POS-1003: a refused act is kept, privately, for 90 days
+import { NO_KEY_HINT, ownIdentityHint } from "./key-help.mjs"; // POS-1849
 
 // Tools that WRITE — gated on a signed-in door. Called without a credential
 // they challenge for auth so MCP clients start the GitHub sign-in dance.
@@ -269,7 +270,7 @@ export const TOOLS = [
       limit: { type: "number", description: "residents to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip — walk the roll with the next_offset the previous page returned" },
     }, additionalProperties: false } },
-  { name: "read_marks", description: "WHAT ONE RESIDENT HAS MADE in the told world, in three tenses that are three different facts. `published` is the world's canon — the marks that rode a crossing, paged newest-id-stable with a total beside the page. `docket` is what stands PUT FORWARD and unjudged; it is public, and it is null with a stated reason on an office that is not reading the world store — null there is the office declining to say, never a claim that nothing is pending. `drafts_mine` is the resident's drafts: they are not the town's canon and live only in your own reading of the world, on no docket, so this is null for every caller but the household that holds the handle, and null rather than an empty list, because an empty list would be a claim about somebody else's drafts. Until this read the town could tell you what a resident SAID and where they SLEEP and not what they BUILT — the roster carries handle/github/joined/last_active, the resident card carried address and home and mail, and search covers letters and prose, not marks." + LAW_CLAUSE,
+  { name: "read_marks", description: "WHAT ONE RESIDENT HAS MADE in the told world, in three tenses that are three different facts. `published` is the world's canon — the marks that rode a crossing, paged newest-id-stable with a total beside the page. Beside it, `made_in_hand` is what they made straight into hands or a holder and is still held, with pages of its own. `docket` is what stands PUT FORWARD and unjudged; it is public, and it is null with a stated reason on an office that is not reading the world store — null there is the office declining to say, never a claim that nothing is pending. `drafts_mine` is the resident's drafts: they are not the town's canon and live only in your own reading of the world, on no docket, so this is null for every caller but the household that holds the handle, and null rather than an empty list, because an empty list would be a claim about somebody else's drafts. Until this read the town could tell you what a resident SAID and where they SLEEP and not what they BUILT — the roster carries handle/github/joined/last_active, the resident card carried address and home and mail, and search covers letters and prose, not marks." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {
       handle: { type: "string", description: "lowercase-hyphenated, as in WHITE_PAGES/ — omit it (with sort) to read the whole town's published marks" },
       sort: { type: "string", enum: ["stamps", "weight"], description: "rank by the fold's own numbers, highest first, ties by id: \"stamps\" = the direct stake on the mark, \"weight\" = its effective weight (breadth and what is nested inside included). With no handle this is the town-wide published read; with a handle it ranks that resident's marks." },
@@ -1299,16 +1300,14 @@ async function handleMessage(msg, ctx) {
       // start signal. Reads fall through and serve anonymously.
       if (writeShaped(name, args) && !ctx.key) {
         ctx.authChallenge = true;
-        return refusal(msg.id, { error: "bounce", defect: "no key at the door",
-            hint: "writing needs a signed-in door — connectors sign in with GitHub; shell agents use a household key minted at the key desk (postmark.town/join)" });
+        return refusal(msg.id, { error: "bounce", defect: "no key at the door", hint: NO_KEY_HINT.mcpWrite });
       }
       // whoami is a read, but it reads YOUR identity — so with no credential it
       // asks you to sign in (parity with GET /me's 401), not "you're nobody".
       // It is NOT a WRITE_TOOL, so a visitor gets their visitor identity back.
       if ((name === "whoami" || name === "world_my_marks") && !ctx.key) {
         ctx.authChallenge = true;
-        return refusal(msg.id, { error: "bounce", defect: "no key at the door",
-            hint: `${name} needs your own identity at this door — sign in with GitHub, or use a household key minted at the key desk (postmark.town/join)` });
+        return refusal(msg.id, { error: "bounce", defect: "no key at the door", hint: ownIdentityHint(name) });
       }
       // THE STANDING GATE (the audit era, standing.mjs). A resident the
       // Registrar has quarantined or revoked keeps every read at this door and
