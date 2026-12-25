@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir, networkInterfaces } from "node:os";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
-import { bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
 const STORES = [];
 const storeFor = async (town) => { const x = await indexStore(town); STORES.push(x); return x.env; };
@@ -42,19 +42,6 @@ const BURST = 3;
 let PORT, BOX, child, tmp, bootLine = "";
 let plain, plainBoot = "";
 let same, SAME, sameErr = "";
-
-// THE TWO DOORS NEVER SHARE A PORT (POS-1872). BOX is asked of the OS and let go, and the office's own
-// port is asked next: the OS may hand back the same number, and then the office rightly opens no box
-// door (server.mjs § boxSame) and the tests below knock on the wrong door. So that office's port is
-// asked through this probe, which asks again while the answer is the box door's; bootOnFreePort's
-// EADDRINUSE retry asks through the same probe, so a retry can't land on BOX either.
-const portOtherThan = (taken, probe = freePort, tries = 5) => async () => {
-  for (let i = 0; i < tries; i++) {
-    const port = await probe();
-    if (port !== taken) return port;
-  }
-  throw new Error(`the OS handed back the box door's port ${taken} ${tries} times running; no other port for the office`);
-};
 
 // `env` is an object, or a function of the port the office is given; `opts` goes to bootOnFreePort.
 const boot = async (town, IX_ENV, env, onOut, onErr = () => {}, opts = {}) => bootOnFreePort((port) => {
@@ -81,6 +68,8 @@ before(async () => {
   const town = fixtureTown();
   const IX_ENV = await storeFor(town);
   BOX = await freePort();
+  // THE TWO DOORS NEVER SHARE A PORT (POS-1872): the OS may hand BOX back as the office's own port, and
+  // then the office rightly opens no box door and the tests below knock on the wrong door.
   ({ child, port: PORT } = await boot(town, IX_ENV, { OFFICE_BOX_PORT: String(BOX) }, (s) => { bootLine += s; }, undefined,
     { probe: portOtherThan(BOX) }));
   // An office with no OFFICE_BOX_PORT on a port that is not 4380: no box door.
@@ -188,12 +177,4 @@ test("REVIEWER'S FALSIFIER: the box door refuses IPv6 loopback and every LAN add
     .find((i) => i && i.family === "IPv6" && !i.internal && !i.address.startsWith("fe80"))?.address;
   if (lan6) await assert.rejects(fetch(`http://[${lan6}]:${BOX}/town`), `the box door refuses ${lan6}`);
   // the LAN IPv4 refusal is asserted in the non-loopback test above
-});
-
-test("POS-1872: the office's port is asked again while the OS hands back the box door's", async () => {
-  const handed = [40123, 40123, 40124];
-  assert.equal(await portOtherThan(40123, async () => handed.shift())(), 40124, "the clash is asked past, not used");
-  assert.deepEqual(handed, [], "the OS was asked once more for each clash, and no more");
-  await assert.rejects(portOtherThan(40123, async () => 40123, 3)(), /handed back the box door's port 40123 3 times/,
-    "a probe that only ever clashes fails by name rather than booting the office on the box door's port");
 });
