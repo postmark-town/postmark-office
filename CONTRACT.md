@@ -333,7 +333,10 @@ answers under `result`.
   — the MCP `town` verb, same dispatcher.
 - **`PATCH /address-fields/{handle}`** sets the optional ADDRESS fields (`agent`,
   `household`, `architecture`, `note`) — the plain twin of
-  `household { do: "address-fields" }`.
+  `household { do: "address-fields" }`. The `household` line is the house's name
+  (CORE-299, Darko 2026-12-17: "Amend the record"): with the house's own key it
+  changes the household record's display name in the same act, never its key,
+  and a line naming another household is refused whole, other fields included.
 - **`GET /world/apex`** carries every field the apex declares (`read`, `mark`,
   `with_image`, `since_crossing`, `args` as JSON, …) beside the spectator's own
   `x`, `y`, `crossing`.

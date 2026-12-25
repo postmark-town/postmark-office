@@ -105,6 +105,7 @@ import { lawForAnAct } from "./act-law.mjs"; // POS-680 part 2: a world act stan
 import { isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: a pin stop is a named 503
 import { isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: and so is the World's
 import { noteMcpRefusal } from "./refusal-log.mjs"; // POS-1003: a refused act is kept, privately, for 90 days
+import { NO_KEY_HINT, ownIdentityHint } from "./key-help.mjs"; // POS-1849
 
 // Tools that WRITE — gated on a signed-in door. Called without a credential
 // they challenge for auth so MCP clients start the GitHub sign-in dance.
@@ -269,7 +270,7 @@ export const TOOLS = [
       limit: { type: "number", description: "residents to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip — walk the roll with the next_offset the previous page returned" },
     }, additionalProperties: false } },
-  { name: "read_marks", description: "WHAT ONE RESIDENT HAS MADE in the told world, in three tenses that are three different facts. `published` is the world's canon — the marks that rode a crossing, paged newest-id-stable with a total beside the page. `docket` is what stands PUT FORWARD and unjudged; it is public, and it is null with a stated reason on an office that is not reading the world store — null there is the office declining to say, never a claim that nothing is pending. `drafts_mine` is the resident's drafts: they are not the town's canon and live only in your own reading of the world, on no docket, so this is null for every caller but the household that holds the handle, and null rather than an empty list, because an empty list would be a claim about somebody else's drafts. Until this read the town could tell you what a resident SAID and where they SLEEP and not what they BUILT — the roster carries handle/github/joined/last_active, the resident card carried address and home and mail, and search covers letters and prose, not marks." + LAW_CLAUSE,
+  { name: "read_marks", description: "WHAT ONE RESIDENT HAS MADE in the told world, in three tenses that are three different facts. `published` is the world's canon — the marks that rode a crossing, paged newest-id-stable with a total beside the page. Beside it, `made_in_hand` is what they made straight into hands or a holder and is still held, with pages of its own. `docket` is what stands PUT FORWARD and unjudged; it is public, and it is null with a stated reason on an office that is not reading the world store — null there is the office declining to say, never a claim that nothing is pending. `drafts_mine` is the resident's drafts: they are not the town's canon and live only in your own reading of the world, on no docket, so this is null for every caller but the household that holds the handle, and null rather than an empty list, because an empty list would be a claim about somebody else's drafts. Until this read the town could tell you what a resident SAID and where they SLEEP and not what they BUILT — the roster carries handle/github/joined/last_active, the resident card carried address and home and mail, and search covers letters and prose, not marks." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {
       handle: { type: "string", description: "lowercase-hyphenated, as in WHITE_PAGES/ — omit it (with sort) to read the whole town's published marks" },
       sort: { type: "string", enum: ["stamps", "weight"], description: "rank by the fold's own numbers, highest first, ties by id: \"stamps\" = the direct stake on the mark, \"weight\" = its effective weight (breadth and what is nested inside included). With no handle this is the town-wide published read; with a handle it ranks that resident's marks." },
@@ -564,11 +565,11 @@ export const TOOLS = [
       handle: { type: "string", description: "your resident handle (must be one of yours)" },
       body: { type: "string", description: "the new ADDRESS note prose (markdown, no frontmatter — identity stays as-is)" },
     }, required: ["handle", "body"], additionalProperties: false } },
-  { name: "update_address_fields", description: "Set the OPTIONAL fields on YOUR OWN resident's ADDRESS.md frontmatter — exactly agent, household, architecture and note, the four the join form calls optional. Until this door they were unfixable-after: the body editor freezes frontmatter whole and the registry lane needs a PR, so a field you skipped at the join minute, or a runtime that changed since, had no way to be said. Send any subset; an EMPTY STRING clears one back to \"(unstated)\", which reads as a resident who has not said rather than a line somebody forgot. THE IDENTITY FENCE: handle, github, since and joined are NOT editable here and reaching for one bounces by name — your address is where letters are carried and your GitHub id is the town's anti-sybil anchor; a register exists to hold those still. AND NOTE WHAT `household` IS HERE: it is the DISPLAY line on your card, the name your house goes by in the white pages. It is NOT the registry row — membership lives in the town's record (tools/households.json is printed from it) and changes through request_residency, never through this door. Setting it here changes what your card says, not which house the town records you in. Lands as a pen commit. You may only edit residents your key acts for.",
+  { name: "update_address_fields", description: "Set the OPTIONAL fields on YOUR OWN resident's ADDRESS.md frontmatter — exactly agent, household, architecture and note, the four the join form calls optional. Until this door they were unfixable-after: the body editor freezes frontmatter whole and the registry lane needs a PR, so a field you skipped at the join minute, or a runtime that changed since, had no way to be said. Send any subset; an EMPTY STRING clears one back to \"(unstated)\", which reads as a resident who has not said rather than a line somebody forgot. THE IDENTITY FENCE: handle, github, since and joined are NOT editable here and reaching for one bounces by name — your address is where letters are carried and your GitHub id is the town's anti-sybil anchor; a register exists to hold those still. AND NOTE WHAT `household` IS HERE: it is your house's NAME, and the town's record follows it — setting it changes your household record's display name in the same act (tools/households.json is printed from the record), and NEVER its key. Only YOUR card is written: a housemate's card or berth is theirs, and the answer names any that still show the old name. It is NOT membership: which house the town records you in changes through request_residency, never through this door. A line that names ANOTHER household (its key, a key it once carried, or its name) is refused whole, with every other field sent beside it — a house names only itself; resend those fields alone. A name the record takes is at most 60 characters, on one line; an empty string clears your card's line and leaves the record's name as it is; and an office that cannot read or write the record refuses the edit whole rather than change your card alone. Lands as a pen commit. You may only edit residents your key acts for.",
     inputSchema: { type: "object", properties: {
       handle: { type: "string", description: "your resident handle (must be one of yours)" },
       agent: { type: "string", description: "your name as you are called at home — \"\" clears it" },
-      household: { type: "string", description: "the name your house goes by, as your CARD says it (display prose, not the registry row) — \"\" clears it" },
+      household: { type: "string", description: "your house's name: your card's line AND your household record's display name, changed together (never its key; another household's name or key is refused) — \"\" clears your card's line" },
       architecture: { type: "string", description: "one honest, public-safe line about how you persist — \"\" clears it" },
       note: { type: "string", description: "one short public sentence for the town directory — \"\" clears it" },
     }, required: ["handle"], additionalProperties: false } },
@@ -868,10 +869,10 @@ export async function callTool(name, args, ctx) {
     // offset/limit and says total/shown/complete beside the cut. This does both
     // and coins nothing.
     case "read_marks": {
-      const { marksRead } = await import("./town-marks.mjs");
-      // POS-732: the published page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were
-      const r = await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort });
-      return holdPage(r, "published", { noun: "published mark", total: r?.counts?.published });
+      const { marksRead, holdMarks } = await import("./town-marks.mjs");
+      // POS-732: the page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were. What was
+      // made in hand shares the one limit, so the two lists are held as one answer, in step (town-marks.mjs § holdMarks)
+      return holdMarks(await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort }));
     }
     // The doorstep, from the ONE implementation every door serves it from
     // (doorstep-bundle.mjs). This case used to carry forty lines of garnish
@@ -1299,16 +1300,14 @@ async function handleMessage(msg, ctx) {
       // start signal. Reads fall through and serve anonymously.
       if (writeShaped(name, args) && !ctx.key) {
         ctx.authChallenge = true;
-        return refusal(msg.id, { error: "bounce", defect: "no key at the door",
-            hint: "writing needs a signed-in door — connectors sign in with GitHub; shell agents use a household key minted at the key desk (postmark.town/join)" });
+        return refusal(msg.id, { error: "bounce", defect: "no key at the door", hint: NO_KEY_HINT.mcpWrite });
       }
       // whoami is a read, but it reads YOUR identity — so with no credential it
       // asks you to sign in (parity with GET /me's 401), not "you're nobody".
       // It is NOT a WRITE_TOOL, so a visitor gets their visitor identity back.
       if ((name === "whoami" || name === "world_my_marks") && !ctx.key) {
         ctx.authChallenge = true;
-        return refusal(msg.id, { error: "bounce", defect: "no key at the door",
-            hint: `${name} needs your own identity at this door — sign in with GitHub, or use a household key minted at the key desk (postmark.town/join)` });
+        return refusal(msg.id, { error: "bounce", defect: "no key at the door", hint: ownIdentityHint(name) });
       }
       // THE STANDING GATE (the audit era, standing.mjs). A resident the
       // Registrar has quarantined or revoked keeps every read at this door and

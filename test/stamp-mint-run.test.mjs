@@ -26,7 +26,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -682,4 +682,34 @@ test("POS-1543 · stampedCommit loads the Testing site's key rule ONCE, before i
       assert.deepEqual(v.problems, [], "the store equals the file, its last line verified under the Testing site's key");
     } finally { await fx.stop(); }
   });
+});
+
+// POS-1784: THE COMMAND EXITS ON ITS OWN ONCE ITS WORK IS DONE. Every store-touching run of the command used to linger after its
+// answer until pg's idle connections timed out (pg-pool's default, 10 s), because nothing ended the pen's pool: three to ten such
+// runs in this file were most of its time. The command now ends the pool when main has answered (world2-pen.mjs § endPen). The
+// bound is on the gap between the command's answer and its exit, not on its work, so a slow runner can't fail it and a pool left
+// open (that ten-second wait) always does.
+const EXIT_GAP_MS = 4000;
+/** Runs the real command; resolves `{ status, stdout, stderr, gapMs }`, `gapMs` from its last output to its exit. */
+const runTimed = (args, env) => new Promise((done) => {
+  const child = spawn(process.execPath, [MINT_RUN, ...args], { env });
+  let stdout = "", stderr = "", lastOut = null;
+  child.stdout.on("data", (b) => { stdout += b; lastOut = Date.now(); });
+  child.stderr.on("data", (b) => { stderr += b; });
+  child.on("exit", (status) => done({ status, stdout, stderr, gapMs: lastOut == null ? null : Date.now() - lastOut }));
+});
+
+test("POS-1784 · the ferry's --append, run as a command, exits on its own right after its answer: its pool is ended, not waited out", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("stamp_mint_exit");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const first = await runTimed(["--append", "--key", keyFile, "--clone", fx.S], fx.env);
+    assert.equal(first.status, 0, `the command landed the mint: exit ${first.status} ${first.stdout.trim()} ${first.stderr.trim()}`);
+    assert.ok((await stampLinesVia(fx.off)).length > held, "and the store recorded it: the pool was used before it was ended");
+    assert.ok(first.gapMs != null && first.gapMs < EXIT_GAP_MS, `the process exited ${first.gapMs} ms after its answer (bound ${EXIT_GAP_MS} ms; a pool left open waits ~10 s)`);
+    const again = await runTimed(["--append", "--key", keyFile, "--clone", fx.S], fx.env);
+    assert.equal(again.status, 0, "a second run owes nothing and exits 0");
+    assert.ok(again.gapMs != null && again.gapMs < EXIT_GAP_MS, `and exits on its own too, ${again.gapMs} ms after its answer`);
+  } finally { await fx.stop(); }
 });
