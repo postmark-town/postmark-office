@@ -7532,7 +7532,7 @@ export function walkEntryReceipt(entry, { arrived, stop, eta, queued = true, why
 export function outsideNote(markId, extent, enterOnArrival) {
   if (!markId || enterOnArrival) return {};
   if (!(Number(extent?.w) > 0) || !(Number(extent?.h) > 0)) return {};
-  return { outside_note: `you are walking to ${markId}, not into it: arriving does not enter it. Enter it to be inside, where what you see and hear is what is inside it (a room's voices are heard only inside that room), with world_enter, or walk with enter_on_arrival: true to do both in one call` };
+  return { outside_note: `you are walking to ${markId}, not into it: arriving does not enter it. Enter it to be inside, where what you see and hear is what is inside it (a room's voices are heard only inside that room), with world { do: "enter", args: { mark: "${markId}" } }, or walk with enter_on_arrival: true to do both in one call (world { do: "walk", args: { mark_id: "${markId}", enter_on_arrival: true } })` };
 }
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
