@@ -64,6 +64,7 @@ import { withRoute, routeOfRequest, noteRequester } from "./act-provenance.mjs";
 import { logAccess } from "./telemetry.mjs";
 import { noteRestRefusal } from "./refusal-log.mjs"; // POS-1003: a refused write is kept, privately, for 90 days
 import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849: what a missing or unrecognised key is told, at every keyed door
+import { EMPTY, NOTE_HEADER, noResidentHere, unknownResidentNote, withUnknownResidentNote } from "./unknown-resident-note.mjs"; // POS-1860
 import { newTiming, runTiming, markRouted, timingLine, restActDoor } from "./read-timing.mjs"; // POS-1064/b: where a doorstep or household read's time goes (measurement only)
 import { APEX_DOORS, callShape, finishCall, meterOut, queryArgs } from "./call-shape.mjs"; // POS-722: the call's shape, never its content
 import { settlements } from "./settlements.mjs";
@@ -2263,7 +2264,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
         if (opts.ids && (!opts.ids.length || opts.ids.length > LETTER_IDS_MAX))
           return bounce(res, 400, `name 1 to ${LETTER_IDS_MAX} letter ids`, `GET /letters?full=1&ids=a,b,c (at most ${LETTER_IDS_MAX})`);
-        return fromTownIndex(res, (c) => townIndexStore.letterList(c, opts));
+        // POS-1860: a resident filter matching nothing, for a handle nobody has, says so (after the connection is back)
+        return fromTownIndex(res, (c) => townIndexStore.letterList(c, opts), null, null,
+          opts.resident ? (a) => withUnknownResidentNote(a, opts.resident, EMPTY.letters(a)) : null);
       }
 
       if ((m = MAIL_DOOR.exec(path))) {
@@ -2293,6 +2296,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // ?limit/?offset/?since/?until are untouched: they still shape the
         // page, exactly as they did. The response is that page, rather than a
         // report about it.
+        //
+        // A HANDLE NOBODY HAS (POS-1860): the body stays the bare array and the
+        // status 200, so the line that says so rides a response header,
+        // `x-postmark-note` (unknown-resident-note.mjs), never a wrapper or a
+        // fake letter. CONTRACT.md names the carrier.
         const handle = m[1];
         const opts = {
           since: url.searchParams.get("since") ?? undefined,
@@ -2301,7 +2309,13 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           offset: url.searchParams.get("offset") ?? undefined,
         };
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
-        return fromTownIndex(res, async (c) => (await townIndexStore.mailList(c, handle, box, opts)).letters);
+        return fromTownIndex(res, (c) => townIndexStore.mailList(c, handle, box, opts), null, null, async (page) => {
+          if (EMPTY.letters(page) && await noResidentHere(handle)) {
+            res.setHeader(NOTE_HEADER, unknownResidentNote(handle));
+            res.setHeader("Access-Control-Expose-Headers", NOTE_HEADER); // a cross-origin pane's script can read only an exposed header
+          }
+          return page.letters;
+        });
       }
 
       if ((m = /^\/letters\/(.+)$/.exec(path))) {
@@ -2441,7 +2455,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
 
       if ((m = /^\/stamps\/([a-z0-9-]+)$/.exec(path))) {
         const handle = m[1];
-        return fromTownIndex(res, async (c) => ({ handle, ...(await townIndexStore.stampsDetail(c, handle)) }));
+        return fromTownIndex(res, async (c) => ({ handle, ...(await townIndexStore.stampsDetail(c, handle)) }), null, null,
+          (a) => withUnknownResidentNote(a, handle, EMPTY.stamps(a))); // POS-1860, after the connection is back
       }
 
       // quest board for one resident (registry × today's progress). The handle
@@ -2466,7 +2481,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return bounce(res, 503, "quest board unavailable", "the office couldn't read the quest registry from its clone — retry shortly");
         };
         return fromTownIndex(res, (c) => townIndexStore.questIndexRows(c, handle), null, unavailable,
-          (rows) => { phase = "compose"; return townIndexStore.questBoardOfRows(rows, TOWN_CLONE); },
+          async (rows) => { phase = "compose"; // POS-1860: the board for a handle nobody has says so
+            return withUnknownResidentNote(await townIndexStore.questBoardOfRows(rows, TOWN_CLONE), handle, EMPTY.quests(rows)); },
           (cause) => logFault("store", cause));
       }
 
