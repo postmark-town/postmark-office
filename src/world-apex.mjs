@@ -3271,7 +3271,7 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   const doorOwn = new Set([...(DOOR_FIELDS.world_creature ?? []), ...(ENCOUNTER_VERBS.includes(action) ? ["resident"] : []),
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
-  if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  if (unknown.length) return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
   // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
   // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
   // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
@@ -3654,7 +3654,7 @@ async function apexDo(args, key, ctx = {}) {
         const near = didYouMean(action, unknown, declaredNames);
         const guessed = Object.keys(near).length
           ? `${Object.entries(near).map(([k, g]) => `${k}: did you mean ${g.says}?`).join(" ")} ` : "";
-        return bounce(422, `${handler.tool} does not take: ${unknown.join(", ")}`,
+        return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`,
           `${guessed}the fields it takes: ${declaredNames.join(", ")} — the action's \`fields\` block spells out each one`,
           { unknown_fields: unknown, allowed: declaredNames,
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
