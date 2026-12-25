@@ -679,6 +679,18 @@ async function dropExtentOf(thing) {
  * What a drop of `thing` by `actor` standing at `stood` asks: null (free, or no
  * place to judge), `{ terms }` (an answer, nothing written), or `{ stake }`
  * (accepted: stake that many after the drop). Throws the empty-purse refusal.
+ *
+ * A DRAFT IS TOLD WHAT THE STAMP DOES (postmark#5740; Wright on POS-1807, 2026-12-25: "Where the drop asks for a stamp,
+ * accepting it puts the draft forward, and both the drop's terms and the sentence in CONTRACT.md say so before the author
+ * chooses"). The stake is the stake door's (§ stakeTheDrop), and on its house's own draft that door puts the draft forward
+ * (world2-claims.mjs § promoteDraftOnStake); the set-down then re-files it put forward (§ refileSetDownClaim). So where the
+ * thing is the dropper's house's draft, the terms say so, and give the free way: its owner's ground, where the set-down asks
+ * nothing and the draft stays a draft (world.mjs § journalLeaveMark, `resiting`). `deps.draftOf` answers true (its house's
+ * draft), false (not one: published, a claim already put forward, another house's) or null (its claim could not be read),
+ * and is asked only where a stamp is asked; null words it as a condition, never a guess. Without it (a thing made in hand,
+ * which a set-down files put forward anyway) the words are a published thing's.
+ *
+ * A GROUND THAT COULD NOT BE READ is said as that (POS-625), with the way that costs nothing: try again shortly.
  */
 export async function dropStakeTerms({ thing, actor, stood, accept = false, owner = null }, deps = {}) {
   if (!stood) return null; // no standpoint: the drop's own path answers
@@ -689,24 +701,54 @@ export async function dropStakeTerms({ thing, actor, stood, accept = false, owne
   const maker = owner ?? String(thing).split("/")[0];
   const rule = await verdictOf({ thing: String(thing), by: maker, at: { x: stood.x, y: stood.y }, extent: await (deps.extentOf ?? dropExtentOf)(thing) });
   if (!(Number(rule?.need) >= DROP_STAKE)) return null; // no stake asked of it there (the walk's home or constitution), or stamps already behind it: free
-  // POS-625: the ground is the settlement's walk's answer; a walk that could not be read is said as that, never as "not their ground"
-  const why = rule?.unread
-    ? `the ground here could not be read just now (${rule.unread}), so the drop is asked the commons stake rather than risk the thing leaving the world`
-    : `this is not ${maker}'s ground, and it has not welcomed ${thing}, so the thing would stand on the commons`;
+  let draft = false;
+  if (typeof deps.draftOf === "function") { try { draft = await deps.draftOf(); } catch { draft = null; } }
+  if (draft !== true && draft !== false) draft = null;
+  const w = dropWords({ thing, maker, draft, unread: Boolean(rule?.unread) });
   const purse = await purseOf(actor);
   if (!purse?.unread && !(Number(purse?.liquid) >= DROP_STAKE))
-    throw bounce(422, `you hold 0 stamps, and setting ${thing} down here stakes ✦${DROP_STAKE}`,
-      `${why}, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays). Nothing was recorded.`);
+    throw bounce(422, `you hold 0 stamps, and setting ${thing} down here stakes ✦${DROP_STAKE}`, w.empty);
   if (accept === true) return { stake: DROP_STAKE };
   const confirm = `world { do: "drop", args: { thing: "${thing}", accept: true } }`;
   return { terms: {
     handle: actor, thing, recorded: false,
     stake: DROP_STAKE,
-    terms: `setting ${thing} down here stakes ✦${DROP_STAKE} from you onto it. ${why[0].toUpperCase()}${why.slice(1)}, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.`,
+    terms: w.terms,
     stamps: await blockOf({ handle: actor, stamps: DROP_STAKE,
       to_confirm: `${confirm}: the same call with accept: true. Not calling is the no; nothing is written until you make it.` }),
-    note: `nothing was recorded. Call again with accept: true to set it down and stake ✦${DROP_STAKE}, or set it down on ${maker}'s ground, where it is free.`,
+    note: w.note,
   } };
+}
+
+/**
+ * The drop's words where it asks a stamp, PURE: the terms, their note, and the empty-purse hint. `draft`: true (the dropper's
+ * house's draft), false (not one) or null (could not tell); `unread`: the walk could not be read. Each branch says only what is
+ * true of it: a draft never "leaves the world" (no settlement prints a draft), and a stamp is never the only way on.
+ */
+export function dropWords({ thing, maker, draft = false, unread = false }) {
+  const S = `✦${DROP_STAKE}`;
+  const ground = unread
+    ? `the ground here could not be read just now, so this door cannot tell whether it is ${maker}'s and asks the commons stake`
+    : `this is not ${maker}'s ground, and it has not welcomed ${thing}, so the thing would stand on the commons`;
+  const cap = `${ground[0].toUpperCase()}${ground.slice(1)}`;
+  const again = unread ? ` Nothing is lost by waiting: try the same call again shortly, and if the ground is ${maker}'s it is free then.` : "";
+  const againNote = unread ? ", or try again shortly, once the ground can be read" : "";
+  if (draft === true) return {
+    terms: `setting ${thing} down here stakes ${S} from you onto it, and that puts your draft forward: it goes to the next settlement as a claim, no longer a draft. ${cap}, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind it. To keep it a draft, set it down on ${maker}'s ground instead, where it is free and stays your draft.${again}`,
+    note: `nothing was recorded. Call again with accept: true to set it down, stake ${S} and put your draft forward, or set it down on ${maker}'s ground, where it is free and stays your draft${againNote}.`,
+    empty: `${ground}, and a commons mark stands only with a stamp behind it; here a stamp would also put your draft forward. Set it down on ${maker}'s ground, where it is free and stays your draft, or keep holding it until you have a stamp (read_quests shows what pays)${againNote}. Nothing was recorded.`,
+  };
+  if (draft === null) return {
+    terms: `setting ${thing} down here stakes ${S} from you onto it. ${cap}, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing. This door could not read whether ${thing} is still your draft: if it is, accepting puts it forward (it goes to the next settlement as a claim, no longer a draft), and setting it down on ${maker}'s ground instead keeps it a draft, free; if it is published, taking the stamp back later means it leaves the world at the next settlement.${again}`,
+    note: `nothing was recorded. Call again with accept: true to set it down and stake ${S} (which puts it forward if it is still your draft), or set it down on ${maker}'s ground, where it is free${againNote}.`,
+    empty: `${ground}, and a commons mark stands only with a stamp behind it: if ${thing} is published, without one it would leave the world at the next settlement, and if it is still your draft, a stamp here would put it forward. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays)${againNote}. Nothing was recorded.`,
+  };
+  const why = unread ? `${ground}, rather than risk the thing leaving the world` : ground;
+  return {
+    terms: `setting ${thing} down here stakes ${S} from you onto it. ${why[0].toUpperCase()}${why.slice(1)}, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.${again}`,
+    note: `nothing was recorded. Call again with accept: true to set it down and stake ${S}, or set it down on ${maker}'s ground, where it is free${againNote}.`,
+    empty: `${why}, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays)${againNote}. Nothing was recorded.`,
+  };
 }
 
 /** The accepted stake, made after the drop stands (leave-mark's order: a stake that bounces never unwrites the act). */
@@ -1505,11 +1547,13 @@ export function setDownNote(setDown) {
   return `${lead}; the next settlement prints it here.`;
 }
 
-/** POS-625: the walk could not be read where a draft was re-sited, said as that and never as anyone's ground; "" when it was read. */
+/**
+ * POS-625: the walk could not be read where a draft was re-sited, said as that and never as anyone's ground; "" when it was
+ * read. One plain sentence: the walk's own reason rides the answer's `ground_forecast.why`, not the sentence.
+ */
 function unreadGround(claim) {
-  const f = claim?.ground_forecast;
-  return f?.standing === "unread"
-    ? ` The ground's standing here could not be read just now (${f.why ?? "the walk gave no answer"}), so this door cannot say whether putting it forward here asks a stake.`
+  return claim?.ground_forecast?.standing === "unread"
+    ? " The ground here could not be read just now, so this door cannot yet say whether putting it forward here asks a stake: ask again shortly."
     : "";
 }
 
@@ -1831,7 +1875,17 @@ async function holdAct(name, args = {}, key = null, verb = null) {
         return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
-      const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner }) : null;
+      // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it
+      // puts a draft forward. Canon's record first (a published thing is no draft), then the refile's own read of the claim.
+      const draftOf = async () => {
+        if (m) return false;
+        const live = await ownLiveClaim(args.thing, key, actor);
+        if (live) return live.claim_status === "draft";
+        const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
+        const house = sameHousehold(String(args.thing).split("/")[0], String(actor), householdOf);
+        return house.how === "household" && !house.same ? false : null; // another house's: never this house's draft; else unread
+      };
+      const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner }, { draftOf }) : null;
       if (dropStake?.terms) return dropStake.terms;
       const out = await declareHoldingFlipped({ db: null, thing: args.thing, to: args.to ?? null, actor, dials, key, reached, stood, carry: carryForThings, classGuard });
       if (out?.did !== "drop") return out;

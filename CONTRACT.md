@@ -590,9 +590,14 @@ author the roll does not name) it is `{ standing: "unread", why, stake_needed: n
 author's draft) and no note claims the ground is anyone's. It is a forecast of 5.5, never its result, and a welcome is never
 ownership: a welcome spoken or left by a transfer (POS-1316), which the later recompute reads and an amendment reopens, is not one
 of its inputs. The hold door's drop asks the same walk of the thing itself. POS-952's Town Centre backing is no longer a special
-case: the walk answers the town's marks there as everywhere. **A set-down is never asking to publish** (postmark#5740): a draft
-its own household sets down somewhere else moves there and stays a draft on any ground, `home` and `constitution` included, and
-on one the walk could not read, which its receipt names; only a stamp already behind it carries it forward.
+case: the walk answers the town's marks there as everywhere. **A set-down is never asking to publish** (postmark#5740): a
+set-down by itself never puts a draft forward. A draft its own household sets down somewhere else moves there, and where the drop
+asks nothing (the walk's `home` for its owner, or `constitution` for a town draft) it stays a draft; only a stamp already behind
+it carries it forward, and a re-siting walk that could not be read leaves it a draft, which its receipt names. **Where the drop
+asks its ✦1** (`market`, the commons, a resident's draft on the Town Centre included, and wherever the drop's walk could not be
+read), **accepting that stamp puts the draft forward**: the stake promotes it and it is re-filed where it was set down. The drop's
+terms say so before the author accepts, give the free way (its owner's ground, where it stays a draft), and where the ground
+could not be read, say so and to try again shortly.
 
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`
