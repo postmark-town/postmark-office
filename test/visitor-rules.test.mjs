@@ -118,8 +118,9 @@ test("the berth's arc: rules first, nothing written; acknowledged once; never ga
   // The first say: refused, the rules in the answer, and nothing written.
   const words = "come try our feedback hotline";
   const first = await say(base, b.key, { text: words });
-  const refused = await first.json();
-  assert.equal(first.status, 403, JSON.stringify(refused).slice(0, 300));
+  const firstText = await first.text();
+  assert.equal(first.status, 403, firstText.slice(0, 300));
+  const refused = JSON.parse(firstText);
   assert.equal(refused.defect, RULES_FIRST.defect);
   assert.deepEqual(refused.visitor_rules, VISITOR_RULES);
   assert.ok(!voicesLog().includes(words), "a refused say must not reach the voices log");
@@ -163,7 +164,9 @@ test("the berth's arc: rules first, nothing written; acknowledged once; never ga
   // A second, fresh berth is gated on its own: the acknowledgement is per berth.
   const other = await (await fetch(`${base}/berth`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: "second-visitor" }) })).json();
   const otherSaid = await say(base, other.key, { text: "hi" });
-  assert.equal(otherSaid.status, 403, JSON.stringify(await otherSaid.json()).slice(0, 300));
+  const otherText = await otherSaid.text();
+  assert.equal(otherSaid.status, 403, otherText.slice(0, 300));
+  JSON.parse(otherText); // the refusal is JSON, read only after its status is shown
 
   // A resident is never shown the gate: proven where a resident can speak (this
   // office has no world to stand a resident in) — world-apex.test.mjs § berth.

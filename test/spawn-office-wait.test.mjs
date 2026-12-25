@@ -149,11 +149,14 @@ test("THE BOX DOOR'S PORT HANDED BACK is asked past, and the office boots on ano
   const offers = [box, box];
   const asked = [];
   const probe = portOtherThan(box, async () => { const p = offers.shift() ?? await freePort(); asked.push(p); return p; });
+  const said = [];
   let child = null;
   try {
-    // a held box port the probe failed to ask past makes this boot reject (EADDRINUSE twice): that is the red
+    // a held box port the probe failed to ask past makes this boot reject (EADDRINUSE twice), or be rescued
+    // by bootOnFreePort's one retry, which says a line: either is the red
     let port;
-    ({ child, port } = await bootOnFreePort(listenerChild, { probe, budgetMs: 15_000, log: () => {} }));
+    ({ child, port } = await bootOnFreePort(listenerChild, { probe, budgetMs: 15_000, log: (l) => said.push(l) }));
+    assert.deepEqual(said, [], "the boot never fell back on its EADDRINUSE retry: the probe alone asked past the box door's port");
     assert.notEqual(port, box, "the office is never booted on the box door's port");
     assert.deepEqual(asked.slice(0, 2), [box, box], "both clashes were asked past");
     assert.equal(asked.length, 3, "and the OS was asked once more for each clash, no more");
