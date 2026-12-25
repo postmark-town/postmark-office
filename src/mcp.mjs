@@ -106,6 +106,7 @@ import { isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: a pin stop
 import { isWorldPinStop, worldPinStopAnswer } from "./world-tool.mjs"; // POS-1078: and so is the World's
 import { noteMcpRefusal } from "./refusal-log.mjs"; // POS-1003: a refused act is kept, privately, for 90 days
 import { NO_KEY_HINT, ownIdentityHint } from "./key-help.mjs"; // POS-1849
+import { EMPTY, withUnknownResidentNote } from "./unknown-resident-note.mjs"; // POS-1860: a handle nobody has keeps its answer, and says so
 
 // Tools that WRITE — gated on a signed-in door. Called without a credential
 // they challenge for auth so MCP clients start the GitHub sign-in dance.
@@ -872,7 +873,8 @@ export async function callTool(name, args, ctx) {
       const { marksRead, holdMarks } = await import("./town-marks.mjs");
       // POS-732: the page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were. What was
       // made in hand shares the one limit, so the two lists are held as one answer, in step (town-marks.mjs § holdMarks)
-      return holdMarks(await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort }));
+      const marks = holdMarks(await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort }));
+      return args.handle ? withUnknownResidentNote(marks, args.handle, EMPTY.marks(marks)) : marks; // POS-1860
     }
     // The doorstep, from the ONE implementation every door serves it from
     // (doorstep-bundle.mjs). This case used to carry forty lines of garnish
@@ -934,7 +936,8 @@ export async function callTool(name, args, ctx) {
         excludeOffice: args.exclude_office === true, full: args.full === true,
         ...pageAsked(args),
       };
-      return fromStore(async (c) => holdPage(await townIndexStore.letterList(c, opts), "letters", { shownAlso: ["count"], moreNote: (left, next) => MORE_NOTES.letters(left, next) })); // POS-732
+      return fromStore(async (c) => holdPage(await townIndexStore.letterList(c, opts), "letters", { shownAlso: ["count"], moreNote: (left, next) => MORE_NOTES.letters(left, next) }), // POS-732
+        opts.resident ? (a) => withUnknownResidentNote(a, opts.resident, EMPTY.letters(a)) : null); // POS-1860, after the connection is back
     }
     case "list_regions": return fromStore(async (c) => holdPage(await regionListFromStore(c, atPage(args)), "regions", { moreNote: MORE_NOTES.regions })); // POS-732
     case "read_home": {
@@ -1003,9 +1006,12 @@ export async function callTool(name, args, ctx) {
         : await (async () => {
           const r = await stampsRosterFromStore(c, pageAsked({ limit: args?.limit, offset: args?.offset }));
           return holdPage(r, "balances", { noun: "account", total: r?.accounts, moreNote: MORE_NOTES.stamps });
-        })()));
+        })()),
+        // POS-1860: one resident's zeros, for a handle nobody has, say so (after the connection is back)
+        args.handle ? (a) => withUnknownResidentNote(a, args.handle, EMPTY.stamps(a)) : null);
     // POS-732 (Darko, POS-1524/a): the registry's quests and the pots page in step, one limit and one offset (page-rows.mjs § pageInStep); GET /quests/{h} stays whole
-    case "read_quests": return fromStore((c) => questIndexRows(c, args.handle), async (rows) => (await import("./household-stamps.mjs")).questsPage(await questBoardOfRows(rows, clone), args ?? {}));
+    case "read_quests": return fromStore((c) => questIndexRows(c, args.handle), async (rows) => withUnknownResidentNote( // POS-1860
+      (await import("./household-stamps.mjs")).questsPage(await questBoardOfRows(rows, clone), args ?? {}), args.handle, EMPTY.quests(rows)));
     case "read_bounties": return noticesPage(bountyBoard(), args ?? {}); // POS-732: the notices page (world-classes.mjs § noticesPage)
     // The Civic Quarter, read whole. No args: the quarter is five buildings and
     // the answer is all five — a caller who has to name one has to already know
