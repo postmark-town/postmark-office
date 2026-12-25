@@ -15,7 +15,8 @@
 //     paging as they were, and /mail stays a bare array with the sentence in its header;
 //   - a stampless resident, a resident admitted ahead of the index, `the-town`, `vermillion`, and a non-resident whose only record
 //     is a letter in the index, get no sentence;
-//   - nor does a non-resident named only as a later recipient of a letter, in its json's toList or a comma-separated to_h;
+//   - nor does a non-resident named only as a later recipient of a letter, in its json's toList or a comma-separated to_h,
+//     the column trimmed as recipientsOf trims it (a no-break space or an em space included);
 //   - `the` and `body`, words in every letter, still get it, and the lookup hands the office one row of booleans, never letters;
 //   - the lookup's statements are bound at 2,000 ms, and a cancelled one leaves the answer without the sentence;
 //   - a page past the end of a record that holds something gets no sentence;
@@ -48,6 +49,8 @@ const LETTERED = "old-hand";               // no resident row; one letter in the
 const STAMPLESS = "postmaster";            // a resident with no stamps row
 const IN_TOLIST = "copied-in";             // no resident row; a later recipient of one letter, named in its json's toList
 const IN_COLUMN = "cc-by-comma";           // no resident row; a later recipient of one letter, in a comma-separated to_h
+const AFTER_NBSP = "after-a-nbsp";         // no resident row; named only after "wright, " in one letter's column (no toList)
+const AFTER_EMSP = "after-an-em-space";    // no resident row; named only after "wright, " in one letter's column (no toList)
 const sentence = (h) => `no resident goes by "${h}"; check the spelling`;
 
 const offices = {};
@@ -81,6 +84,11 @@ before(async () => {
     path: "WHITE_PAGES/limen/OUTBOX/and-more.md", json: JSON.stringify({ ...JSON.parse(first.json), id: "limen-2026-07-03-to-wright-and-more", toList: ["wright", IN_TOLIST] }) });
   town.letters.push({ ...first, id: "limen-2026-07-04-to-wright-cc", from_h: "limen", to_h: `wright, ${IN_COLUMN}`, thread: null,
     path: "WHITE_PAGES/limen/OUTBOX/cc.md", json: JSON.stringify({ ...JSON.parse(first.json), id: "limen-2026-07-04-to-wright-cc" }) });
+  // and two columns whose later recipient follows whitespace String.prototype.trim removes and ASCII trimming does not
+  // (Rivet's FIX at 1658fa33): recipientsOf names them, so the deciding must too. Each letter is that handle's only record.
+  for (const [n, h, gap] of [[5, AFTER_NBSP, " "], [6, AFTER_EMSP, " "]])
+    town.letters.push({ ...first, id: `limen-2026-07-0${n}-to-wright-${h}`, from_h: "limen", to_h: `wright,${gap}${h}`, thread: null,
+      path: `WHITE_PAGES/limen/OUTBOX/${h}.md`, json: JSON.stringify({ ...JSON.parse(first.json), id: `limen-2026-07-0${n}-to-wright-${h}` }) });
   IX = await indexStore(town, { db: "pos1860" });
   const c = await IX.store.connect("office_api");
   try { await c.query("INSERT INTO ashore (handle, at, sha, road) VALUES ($1, $2, $3, 'declare')", [FRESH, "2026-12-07T15:00:00Z", "a".repeat(40)]); }
@@ -216,6 +224,21 @@ test(`a non-resident named only as a later recipient, in ${shape}, has a record:
   }
 });
 
+test("a later recipient after a no-break or an em space, in a comma column, is named as recipientsOf names them: no line", async () => {
+  const { recipientsOf } = await import("../src/town-index-store.mjs");
+  for (const [h, gap] of [[AFTER_NBSP, " "], [AFTER_EMSP, " "]]) {
+    assert.ok(recipientsOf({ to_h: `wright,${gap}${h}` }).includes(h), `${h}: the index's own normalizer names them`);
+    const stamps = await get(`/stamps/${h}`);
+    assert.equal(stamps.status, 200);
+    assert.equal(stamps.body.mint_count, 0, `${h}: zeros, as before`);
+    assert.equal(stamps.body.note, undefined, `${h}: a letter names them`);
+    const mail = await get(`/mail/${h}`);
+    assert.deepEqual(mail.body, [], `${h}: the bare array, as before`);
+    assert.equal(mail.headers.get("x-postmark-note"), null, h);
+    assert.equal((await apex("quests", { handle: h })).body.note, undefined, `${h}: town quests`);
+  }
+});
+
 // A COMMON WORD, AND A JSON KEY, TYPED AS A HANDLE (Jetto's merge fit, 25 December): `the` is in letters' bodies and `body` is a key
 // of every letter's json. Neither is a recipient, so both still get the line, at the real reads.
 for (const word of ["the", "body"])
@@ -243,7 +266,7 @@ async function watchingIndexPool({ swap = null } = {}) {
         const query = client.query.bind(client);
         client.query = async (text, ...rest) => {
           const sql = String(text?.text ?? text);
-          const asked = swap?.(sql) ?? text;
+          const asked = swap?.(sql, rest[0]) ?? text;
           const t0 = Date.now();
           try {
             const r = await query(asked, ...rest);
@@ -289,8 +312,9 @@ test("the boundary: for `the` and `body`, every letters query hands the office o
 test("the lookup's own statement bound: cancelled at 2,000 ms, the answer has no line", async () => {
   const { store, noResidentHere } = await inProcess();
   // the later-recipient statement, standing in for one that runs long: it would take 4 s, and its bound is 2 s
-  const { pool, seen } = await watchingIndexPool({ swap: (sql) => (/town_letters/.test(sql) && !/town_residents/.test(sql)
-    ? "SELECT pg_sleep(4) IS NOT NULL AND $1::text IS NOT NULL AS letters" : null) });
+  // (its own parameters are bound as they were, so the stand-in names each one)
+  const { pool, seen } = await watchingIndexPool({ swap: (sql, params = []) => (/town_letters/.test(sql) && !/town_residents/.test(sql)
+    ? `SELECT pg_sleep(4) IS NOT NULL${params.map((_, i) => ` AND $${i + 1}::text IS NOT NULL`).join("")} AS letters` : null) });
   store.__setTownIndexPoolForTest(pool);
   try {
     const t0 = Date.now();

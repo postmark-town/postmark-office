@@ -60,16 +60,30 @@ const RECORD_SQL = `SELECT
 // letter names its column's comma-split, trimmed handles. A substring only narrows the rows asked (a list element is quoted in the
 // json, a column handle is in to_h); a word in a letter's body is never a recipient. The json is cast as the residents' github read
 // casts it (town-index-store.mjs § RESIDENT_GITHUB_SQL): the ingest writes it. A cast that fails is a statement that fails: no line.
+// THE COLUMN'S TRIM IS recipientsOf's OWN (Rivet's FIX at 1658fa33): String.prototype.trim, whose whitespace is wider than ASCII
+// (NBSP, the Unicode spaces, the line and paragraph separators, the BOM). `$2` is that set, read from trim itself at load, so the
+// database trims exactly what the normalizer trims: `wright, copied-in` names copied-in in both.
 const LATER_RECIPIENT_SQL = `SELECT EXISTS (SELECT 1 FROM town_letters
     WHERE (strpos(to_h, $1) > 0 OR strpos(json, '"' || $1 || '"') > 0)
       AND $1 = ANY (CASE
         WHEN strpos(json, '"toList"') = 0
           OR jsonb_typeof(json::jsonb -> 'toList') IS DISTINCT FROM 'array'
-          THEN ARRAY(SELECT btrim(t, E' \\t\\n\\r') FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
+          THEN ARRAY(SELECT btrim(t, $2) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
         WHEN jsonb_array_length(json::jsonb -> 'toList') = 0
-          THEN ARRAY(SELECT btrim(t, E' \\t\\n\\r') FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
+          THEN ARRAY(SELECT btrim(t, $2) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
         ELSE ARRAY(SELECT e FROM jsonb_array_elements_text(json::jsonb -> 'toList') AS e)
       END)) AS letters`;
+
+/** Every character String.prototype.trim removes, as one string for btrim (no astral character is JS whitespace). */
+export const TRIM_SET = (() => {
+  let set = "";
+  for (let c = 0; c <= 0xffff; c++) {
+    if (c >= 0xd800 && c <= 0xdfff) continue;   // lone surrogates are not characters
+    const ch = String.fromCharCode(c);
+    if (ch.trim() === "") set += ch;
+  }
+  return set;
+})();
 
 /** The bound on each statement of this optional lookup (Rivet, the merge-fit FIX): cancelled at the bound, the answer has no line. */
 export const PRESENCE_STATEMENT_MS = 2000;
@@ -80,7 +94,7 @@ async function indexRecordOf(handle, env) {
     const r = await storeAnswer(async (c) => {
       const found = (await c.query(RECORD_SQL, [handle])).rows[0];
       if (!found || found.resident || found.letters || found.stamps || found.acts) return found;
-      return { ...found, letters: (await c.query(LATER_RECIPIENT_SQL, [handle])).rows[0]?.letters === true };
+      return { ...found, letters: (await c.query(LATER_RECIPIENT_SQL, [handle, TRIM_SET])).rows[0]?.letters === true };
     }, { env, statementTimeoutMs: PRESENCE_STATEMENT_MS });
     return r.refused ? null : r.out ?? null;
   } catch { return null; }
