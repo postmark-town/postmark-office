@@ -149,15 +149,18 @@ test("THE BOX DOOR'S PORT HANDED BACK is asked past, and the office boots on ano
   const offers = [box, box];
   const asked = [];
   const probe = portOtherThan(box, async () => { const p = offers.shift() ?? await freePort(); asked.push(p); return p; });
-  const { child, port } = await bootOnFreePort(listenerChild, { probe, budgetMs: 15_000 });
+  let child = null;
   try {
+    // a held box port the probe failed to ask past makes this boot reject (EADDRINUSE twice): that is the red
+    let port;
+    ({ child, port } = await bootOnFreePort(listenerChild, { probe, budgetMs: 15_000, log: () => {} }));
     assert.notEqual(port, box, "the office is never booted on the box door's port");
     assert.deepEqual(asked.slice(0, 2), [box, box], "both clashes were asked past");
     assert.equal(asked.length, 3, "and the OS was asked once more for each clash, no more");
     assert.equal(asked[2], port, "the office booted on the first answer that was not the box door's");
   } finally {
-    child.kill();
-    await new Promise((ok) => held.close(ok));
+    child?.kill();
+    await new Promise((ok) => held.close(ok)); // held on every path, or a red here keeps the file's process alive
   }
   await assert.rejects(portOtherThan(box, async () => box, 3)(), new RegExp(`handed back the box door's port ${box} 3 times`),
     "a probe that only ever clashes fails by name rather than booting the office on the box door's port");
