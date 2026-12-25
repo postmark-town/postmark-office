@@ -157,7 +157,7 @@ test("D5 · AN EMPTY PURSE, for a draft: the same refusal, saying the free way k
   await assert.rejects(dropStakeTerms({ thing: CONE, actor: "berthillon", stood: STOOD }, { ...deps({ liquid: 0 }), draftOf: async () => true }), (e) => {
     assert.equal(e.code, 422);
     assert.equal(e.defect, "you hold 0 stamps, and setting berthillon/a-cone down here stakes ✦1");
-    assert.equal(e.hint, "this is not berthillon's ground, and it has not welcomed berthillon/a-cone, so the thing would stand on the commons, and a commons mark stands only with a stamp behind it; here a stamp would also put your draft forward. Set it down on berthillon's ground, where it is free and stays your draft, or keep holding it until you have a stamp (read_quests shows what pays). Nothing was recorded.");
+    assert.equal(e.hint, "this is not berthillon's ground, and it has not welcomed berthillon/a-cone, so the thing would stand on the commons, and a commons mark stands only with a stamp behind it; here a stamp would also put your draft forward. Set it down on berthillon's ground, where it is free and stays your draft, or keep holding it until you have a stamp (household { read: \"quests\" } shows what pays). Nothing was recorded.");
     return true;
   });
   // could not tell: the refusal words both cases as conditions
@@ -186,7 +186,7 @@ test("U2 · AN EMPTY PURSE WHERE THE GROUND COULD NOT BE READ: the refusal offer
   await assert.rejects(dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD }, deps({ liquid: 0, ground: "the candle is dark" })), (e) => {
     assert.equal(e.code, 422);
     assert.match(e.hint, /^the ground here could not be read just now, so this door cannot tell whether it is berthillon's and asks the commons stake, rather than risk the thing leaving the world, /);
-    assert.match(e.hint, /keep holding it until you have a stamp \(read_quests shows what pays\), or try again shortly, once the ground can be read\. Nothing was recorded\.$/);
+    assert.match(e.hint, /keep holding it until you have a stamp \(household \{ read: "quests" \} shows what pays\), or try again shortly, once the ground can be read\. Nothing was recorded\.$/);
     return true;
   });
 });
