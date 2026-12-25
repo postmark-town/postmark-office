@@ -16,6 +16,8 @@
 //   - a stampless resident, a resident admitted ahead of the index, `the-town`, `vermillion`, and a non-resident whose only record
 //     is a letter in the index, get no sentence;
 //   - nor does a non-resident named only as a later recipient of a letter, in its json's toList or a comma-separated to_h;
+//   - `the` and `body`, words in every letter, still get it, and the lookup hands the office one row of booleans, never letters;
+//   - the lookup's statements are bound at 2,000 ms, and a cancelled one leaves the answer without the sentence;
 //   - a page past the end of a record that holds something gets no sentence;
 //   - an office that cannot read the world adds no sentence (unavailable truth is not absence), and the deciding says no when any
 //     one source cannot be read;
@@ -212,6 +214,93 @@ test(`a non-resident named only as a later recipient, in ${shape}, has a record:
     for (const read of ["stamps", "quests", "marks"]) assert.equal((await apex(read, { handle: h })).body.note, undefined, `${h}: town ${read}`);
     assert.equal((await apex("letters", { resident: h })).body.note, undefined, `${h}: town letters`);
   }
+});
+
+// A COMMON WORD, AND A JSON KEY, TYPED AS A HANDLE (Jetto's merge fit, 25 December): `the` is in letters' bodies and `body` is a key
+// of every letter's json. Neither is a recipient, so both still get the line, at the real reads.
+for (const word of ["the", "body"])
+test(`"${word}", a word in every letter and no one's handle, still gets the line at the real reads`, async () => {
+  const stamps = await get(`/stamps/${word}`);
+  assert.equal(stamps.status, 200);
+  assert.equal(stamps.body.note, sentence(word));
+  const mail = await get(`/mail/${word}`);
+  assert.deepEqual(mail.body, []);
+  assert.equal(mail.headers.get("x-postmark-note"), sentence(word));
+  assert.equal((await apex("quests", { handle: word })).body.note, sentence(word));
+  assert.equal((await get(`/letters?resident=${word}`)).body.note, sentence(word));
+});
+
+// THE QUERY-RESULT BOUNDARY (Jetto's merge fit; Rivet's FIX): the database decides presence, and what crosses to the office is one
+// row of booleans, never letter rows or their json. Asked in this process, over the store the offices read, through the town
+// index's own pool seam (town-index-store.mjs § __setTownIndexPoolForTest), wrapped to keep every result it hands back.
+async function watchingIndexPool({ swap = null } = {}) {
+  const { default: pg } = await import("pg");
+  const seen = [];
+  class Watching extends pg.Pool {
+    async connect() {
+      const client = await super.connect();
+      if (!client.__watched) {
+        const query = client.query.bind(client);
+        client.query = async (text, ...rest) => {
+          const sql = String(text?.text ?? text);
+          const asked = swap?.(sql) ?? text;
+          const t0 = Date.now();
+          try {
+            const r = await query(asked, ...rest);
+            seen.push({ sql, rows: r.rows, ms: Date.now() - t0 });
+            return r;
+          } catch (e) { seen.push({ sql, error: e.code ?? e.message, ms: Date.now() - t0 }); throw e; }
+        };
+        client.__watched = true;
+      }
+      return client;
+    }
+  }
+  return { pool: new Watching({ connectionString: IX.store.url("office_api"), max: 2 }), seen };
+}
+async function inProcess() {
+  Object.assign(process.env, IX.env, { WORLD_CLONE: join(ROOT, "world-clone") });
+  const store = await import("../src/town-index-store.mjs");
+  const { noResidentHere } = await import("../src/unknown-resident-note.mjs");
+  return { store, noResidentHere };
+}
+
+test("the boundary: for `the` and `body`, every letters query hands the office one row of booleans, and no letter", async () => {
+  const { store, noResidentHere } = await inProcess();
+  const { pool, seen } = await watchingIndexPool();
+  store.__setTownIndexPoolForTest(pool);
+  try {
+    for (const word of ["the", "body"]) {
+      seen.length = 0;
+      assert.equal(await noResidentHere(word), true, `${word}: no one's handle, so the line`);
+      const letters = seen.filter((q) => /town_letters/.test(q.sql));
+      assert.ok(letters.length >= 2, `${word}: the scalar check and the later-recipient check both asked: ${letters.length}`);
+      for (const q of letters) {
+        assert.equal(q.error, undefined, `${word}: ${q.error}`);
+        assert.equal(q.rows.length, 1, `${word}: one row crosses, not ${q.rows.length} (${q.sql.slice(0, 60)})`);
+        for (const [col, v] of Object.entries(q.rows[0])) assert.equal(typeof v, "boolean", `${word}: ${col} is a presence, not a letter`);
+      }
+    }
+    // and the later recipients are still found, by the database, in both shapes
+    for (const h of [IN_TOLIST, IN_COLUMN]) assert.equal(await noResidentHere(h), false, `${h}: named by a letter`);
+  } finally { store.__setTownIndexPoolForTest(null); await pool.end(); }
+});
+
+test("the lookup's own statement bound: cancelled at 2,000 ms, the answer has no line", async () => {
+  const { store, noResidentHere } = await inProcess();
+  // the later-recipient statement, standing in for one that runs long: it would take 4 s, and its bound is 2 s
+  const { pool, seen } = await watchingIndexPool({ swap: (sql) => (/town_letters/.test(sql) && !/town_residents/.test(sql)
+    ? "SELECT pg_sleep(4) IS NOT NULL AND $1::text IS NOT NULL AS letters" : null) });
+  store.__setTownIndexPoolForTest(pool);
+  try {
+    const t0 = Date.now();
+    assert.equal(await noResidentHere(NEVER), false, "a cancelled lookup is not proof of absence");
+    const ms = Date.now() - t0;
+    const slept = seen.find((q) => /town_letters/.test(q.sql) && !/town_residents/.test(q.sql));
+    assert.equal(slept?.error, "57014", `Postgres cancelled it (query_canceled): ${JSON.stringify(slept)}`);
+    assert.ok(slept.ms >= 1800 && slept.ms < 3500, `at the 2,000 ms bound: ${slept.ms} ms`);
+    assert.ok(ms < 3800, `the decision did not wait the 4 s out: ${ms} ms`);
+  } finally { store.__setTownIndexPoolForTest(null); await pool.end(); }
 });
 
 test("a page past the end of a record that holds something is not nobody", async () => {

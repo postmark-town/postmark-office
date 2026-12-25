@@ -22,7 +22,7 @@
 
 import { admittedRecord } from "./ashore.mjs";
 import { publishedMarksOf } from "./town-marks.mjs";
-import { recipientsOf, storeAnswer } from "./town-index-store.mjs";
+import { storeAnswer } from "./town-index-store.mjs";
 
 /** The one sentence, for a handle the deciding found nobody under. */
 export const unknownResidentNote = (handle) => `no resident goes by "${handle}"; check the spelling`;
@@ -54,11 +54,25 @@ const RECORD_SQL = `SELECT
 
 // A LETTER TO SEVERAL NAMES ITS LATER RECIPIENTS WHERE NO INDEX REACHES (Rivet's FIX on #1678): in the json's `toList`, or in a
 // comma-separated `to_h`, the two shapes town-index-store.mjs § recipientsOf reads. The scalar match above misses them, so when
-// nothing else is found, the letters that could name the handle are read, narrowed by a plain substring, and recipientsOf decides.
-// It runs only on that path, so a resident's read never pays for the scan.
-const LATER_RECIPIENT_SQL = `SELECT to_h, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi
-    FROM town_letters WHERE strpos(to_h, ',') > 0 AND strpos(to_h, $1) > 0
-       OR strpos(json, '"toList"') > 0 AND strpos(json, $1) > 0`;
+// nothing else is found, the DATABASE answers whether any letter names the handle there, as one boolean: no letter crosses to the
+// office (Jetto's merge fit, 25 December: the first shape sent `the` 31,866 whole letters, 61.3 MB, on a read that needs no key).
+// The precedence is recipientsOf's: a json holding `"toList"` whose toList is a non-empty array names exactly that list; any other
+// letter names its column's comma-split, trimmed handles. A substring only narrows the rows asked (a list element is quoted in the
+// json, a column handle is in to_h); a word in a letter's body is never a recipient. The json is cast as the residents' github read
+// casts it (town-index-store.mjs § RESIDENT_GITHUB_SQL): the ingest writes it. A cast that fails is a statement that fails: no line.
+const LATER_RECIPIENT_SQL = `SELECT EXISTS (SELECT 1 FROM town_letters
+    WHERE (strpos(to_h, $1) > 0 OR strpos(json, '"' || $1 || '"') > 0)
+      AND $1 = ANY (CASE
+        WHEN strpos(json, '"toList"') = 0
+          OR jsonb_typeof(json::jsonb -> 'toList') IS DISTINCT FROM 'array'
+          THEN ARRAY(SELECT btrim(t, E' \\t\\n\\r') FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
+        WHEN jsonb_array_length(json::jsonb -> 'toList') = 0
+          THEN ARRAY(SELECT btrim(t, E' \\t\\n\\r') FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
+        ELSE ARRAY(SELECT e FROM jsonb_array_elements_text(json::jsonb -> 'toList') AS e)
+      END)) AS letters`;
+
+/** The bound on each statement of this optional lookup (Rivet, the merge-fit FIX): cancelled at the bound, the answer has no line. */
+export const PRESENCE_STATEMENT_MS = 2000;
 
 /** What the town index holds under the handle, read on its own connection: `{ resident, letters, stamps, acts }`, or null when unread. */
 async function indexRecordOf(handle, env) {
@@ -66,9 +80,8 @@ async function indexRecordOf(handle, env) {
     const r = await storeAnswer(async (c) => {
       const found = (await c.query(RECORD_SQL, [handle])).rows[0];
       if (!found || found.resident || found.letters || found.stamps || found.acts) return found;
-      const later = (await c.query(LATER_RECIPIENT_SQL, [handle])).rows;
-      return { ...found, letters: later.some((row) => recipientsOf(row).includes(handle)) };
-    }, { env });
+      return { ...found, letters: (await c.query(LATER_RECIPIENT_SQL, [handle])).rows[0]?.letters === true };
+    }, { env, statementTimeoutMs: PRESENCE_STATEMENT_MS });
     return r.refused ? null : r.out ?? null;
   } catch { return null; }
 }
@@ -88,7 +101,8 @@ async function worldMarksOf(handle) {
 export async function noResidentHere(handle, { env = process.env, index = indexRecordOf, admitted = admittedRecord, marks = worldMarksOf } = {}) {
   const who = typeof handle === "string" ? handle.trim() : "";
   if (!who) return false;
-  const ix = await index(who, env);
+  let ix;
+  try { ix = await index(who, env); } catch { return false; }
   if (!ix || ix.resident || ix.letters || ix.stamps || ix.acts) return false;
   let ashore;
   try { ashore = await admitted(who, env); } catch { return false; }
