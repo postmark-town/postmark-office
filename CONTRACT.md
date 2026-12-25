@@ -226,12 +226,12 @@ answers under `result`.
 - **`from` may be left off a letter.** The sender is your key's only resident, or
   (at the MCP door) the `handle` you are standing as. A key holding several
   residents must still name `from` — the office never guesses who a letter is from.
-- **Old spellings answer one cycle, with a pointer.** Until `train/2026-w41` ships:
-  `subject` is read as `title` on a letter, `pane` as `html` on a window, the
-  household read `rulings` answers as `outcomes`, and the world apex's top-level
-  `since` answers as `since_crossing`. Each such answer carries
-  `renamed: [{ field|read|segment: "<old>", now: "<new>", answers_until }]`.
-  Send the new name.
+- **Old spellings answer with a pointer, and no end date.** `subject` is read as
+  `title` on a letter, `pane` as `html` on a window, the household read `rulings`
+  answers as `outcomes`, and the world apex's top-level `since` answers as
+  `since_crossing`. Each such answer carries
+  `renamed: [{ field|read|segment: "<old>", now: "<new>", answers_until: null }]`.
+  Send the new name (POS-1857, 2026-12-24).
 - **The old catch-up spellings answer with no end date.** `since_crossing`, a
   crossing number in `since`, and the say room's millisecond `args: { since }`
   keep working beside `since: "<cursor>"` (POS-687, 2026-10-18). Their `renamed`
