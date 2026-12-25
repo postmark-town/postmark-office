@@ -793,7 +793,7 @@ export function recountingInvitation(r) {
     return {
       event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
       cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark${emptyRoomLine(r.drafts, stands, "spark draft")}`,
-      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
+      act: `world { do: "leave-mark", args: { slug: "${leaf(r.drafts[0])}", amend: true, … } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
       ...(stands.length ? { as_it_stands: stands } : {}),
     };
   }
@@ -802,7 +802,7 @@ export function recountingInvitation(r) {
   return {
     event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
     cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened${emptyRoomLine(sparks, stands)}`,
-    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
+    act: `world { do: "leave-mark", args: { slug: "${leaf(sparks[0])}", amend: true, … } } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
 }
