@@ -22,6 +22,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { join } from "node:path";
 
 import { findMarks, prettyName, FIND_CAP } from "../src/world-find.mjs";
+import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
 // ── the pure half ────────────────────────────────────────────────────────────
@@ -174,10 +175,10 @@ test("RED CONTROL: a query that names nothing finds nothing", () => {
 
 // ── the door half ────────────────────────────────────────────────────────────
 
-const SOURCE_WORLD = "G:/Postmark/repo-clones/wright/postmark-world";
-const HAVE_SOURCE = existsSync(join(SOURCE_WORLD, "WORLD", "world-state.json"));
+const SOURCE_WORLD = worldClone();
+const HAVE_SOURCE = SOURCE_WORLD !== null && existsSync(join(SOURCE_WORLD, "WORLD", "world-state.json"));
 const repo = tempDir("pm-find-fixture-");
-const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
 const HOUSEHOLD = "fixturehouse";
 const RETIRED = "fixture/a-lantern-long-gone";
@@ -213,7 +214,7 @@ if (HAVE_SOURCE) {
   process.env.WORLD_CLONE = repo;
 }
 
-const skip = HAVE_SOURCE ? false : `no world clone at ${SOURCE_WORLD} — this fixture needs the town's real engine and skeleton`;
+const skip = HAVE_SOURCE ? false : `${NO_WORLD ?? `no WORLD/world-state.json in ${SOURCE_WORLD}`} — this fixture needs the town's real engine and skeleton`;
 const door = async () => (await import("../src/world.mjs")).worldFind;
 
 test("DOOR: \"snug\" finds the Snug Harbour from the published world", { skip }, async () => {
