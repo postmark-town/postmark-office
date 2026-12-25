@@ -523,10 +523,9 @@ export const HOUSEHOLD_READS = Object.freeze({
   window: "your own pane's hand-set state, handed back",
   stances: "what awaits YOUR word — marks laid over ground your house holds, things of your house's that another household has set down (set_downs_awaiting), and the stances you have already spoken; bare it is your whole house, handle: narrows to one resident, cursor:/limit: walk it; speak with do: \"declare-stance-on\"; what each stance and your ground's objections mean: \"Your ground, common ground, and objections\", https://github.com/postmark-town/postmark-blueprints/blob/main/documentation/MARKS.md#your-ground-common-ground-and-objections",
   outcomes: "what the last crossings DECIDED about your things — every mark of yours, and every mark laid over ground you hold, that went forward onto the docket or was decided. A refusal names its cause in the bulletin's own words. A mark of yours the settlement took out of the world after its author withdrew it shows as mark-withdrawn, at the crossing it left: the mark's latest state, not a history (a withdrawal later undone is not kept), dated by its window's scheduled settlement, not a retirement instant (a settlement run that finishes after the next crossing is dated a crossing early).",
-  // the old name, answering the same body with a `renamed` pointer until the
-  // w41 train ships (POS-70) — then this line goes.
+  // the old name, answering the same body with a `renamed` pointer (POS-70), with no end date (POS-1857).
   // Shortened 2026-09-28 (POS-293, Wright's word) to make room for `posts`
-  // under the foyer's 8 KiB bound; it goes when w41 ships.
+  // under the foyer's 8 KiB bound.
   rulings: "renamed: outcomes",
   // POS-633 part 2: shortened by Plumb to make room for closer and happened under the foyer's 8 KiB bound (F5c).
   stakes: "everything your house has stamps behind (`allocation`: ideas, bounties, marks, pots, votes), and the escrow behind your own published marks, the ones the next settlement would sweep first; limit/offset page both, 20 a page, next_offset walks on; bare it is your whole house, handle: narrows",
@@ -607,7 +606,7 @@ const CLOSER_FIELDS = { household: { type: "string", description: "a house's slu
             offset: { type: "number", description: "walk past the first correspondents" } };
 
 export const HOUSEHOLD_READ_FIELDS = Object.freeze({
-  doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the same offset the flat read_doorstep spells correspondence_offset" },
+  doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the threads to skip, as the previous read's conversations_next_offset says" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
           since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
@@ -1034,7 +1033,7 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
       tier: "anonymous",
       next: [
         `board a berth — POST ${PUBLIC_BASE}/berth {"slug": "your-name"} (keyless; a standing this minute)`,
-        "or, with a GitHub credential, declare_household founds your house at the door",
+        "or, with a GitHub credential, household { do: \"declare\" } founds your house at the door",
       ],
     };
   }
@@ -2300,9 +2299,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     //
     // "Rulings" is what the founder decided for Postmark; what a crossing
     // decides about your things is an OUTCOME. The body is unchanged. The old
-    // name answers the SAME body for one cycle with a `renamed` pointer beside
-    // it, then stops — `renamed` is the contract's one rename shape, the same
-    // row a field alias carries (src/one-contract.mjs § renamedRow).
+    // name answers the SAME body with a `renamed` pointer beside it, with no
+    // end date (POS-1857) — `renamed` is the contract's one rename shape, the
+    // same row a field alias carries (src/one-contract.mjs § renamedRow).
     if (what === "outcomes" || what === "rulings") {
       const named = String(f.handle ?? "").trim();
       const held = [...(key?.handles ?? [])];

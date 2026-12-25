@@ -925,7 +925,7 @@ export async function whereThingStands(thingId, {
           return { ...base, amend: null, canon_at: foldAt,
             says: `${setter} set it down here and it stands where they stood; the docket could not be read here, so whether an amend moves canon to this place is not known — canon has it at ${canonText}` };
         return { ...base, amend: null, canon_at: foldAt, move: amendCallFor(id, at),
-          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world_leave_mark with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
+          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
       }
       if (house.how === "household") {
         // THE AUTHOR'S HOUSE'S ANSWER, if it has spoken about THIS drop.
