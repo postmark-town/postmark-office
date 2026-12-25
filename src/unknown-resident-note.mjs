@@ -9,7 +9,8 @@
 // This module is both. The sentence is `unknownResidentNote`; `noResidentHere` decides, and `EMPTY` names, per read, the answer
 // that could be a handle nobody has, so the deciding is asked only then: a resident's stamps, or anyone's non-empty page, never
 // reaches it. When it is asked, it says yes only when every source it reads answers, and each says nothing is there:
-//   - the town index holds no resident row, no letter from or to the handle, no stamps row, and no act by it (one query);
+//   - the town index holds no resident row, no letter from or to the handle (a later recipient of a letter to several
+//     included), no stamps row, and no act by it;
 //   - the store does not hold the handle ashore (ashore.mjs § admittedRecord): a resident admitted a minute ago is not yet in the
 //     index (POS-1409), and is not told they don't exist;
 //   - the world holds no published mark by it, placed or made in hand (town-marks.mjs § publishedMarksOf): `the-town` has hundreds
@@ -21,7 +22,7 @@
 
 import { admittedRecord } from "./ashore.mjs";
 import { publishedMarksOf } from "./town-marks.mjs";
-import { storeAnswer } from "./town-index-store.mjs";
+import { recipientsOf, storeAnswer } from "./town-index-store.mjs";
 
 /** The one sentence, for a handle the deciding found nobody under. */
 export const unknownResidentNote = (handle) => `no resident goes by "${handle}"; check the spelling`;
@@ -51,10 +52,23 @@ const RECORD_SQL = `SELECT
     EXISTS (SELECT 1 FROM town_stamps WHERE handle = $1) AS stamps,
     EXISTS (SELECT 1 FROM acts WHERE actor = $1) AS acts`;
 
+// A LETTER TO SEVERAL NAMES ITS LATER RECIPIENTS WHERE NO INDEX REACHES (Rivet's FIX on #1678): in the json's `toList`, or in a
+// comma-separated `to_h`, the two shapes town-index-store.mjs § recipientsOf reads. The scalar match above misses them, so when
+// nothing else is found, the letters that could name the handle are read, narrowed by a plain substring, and recipientsOf decides.
+// It runs only on that path, so a resident's read never pays for the scan.
+const LATER_RECIPIENT_SQL = `SELECT to_h, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi
+    FROM town_letters WHERE strpos(to_h, ',') > 0 AND strpos(to_h, $1) > 0
+       OR strpos(json, '"toList"') > 0 AND strpos(json, $1) > 0`;
+
 /** What the town index holds under the handle, read on its own connection: `{ resident, letters, stamps, acts }`, or null when unread. */
 async function indexRecordOf(handle, env) {
   try {
-    const r = await storeAnswer(async (c) => (await c.query(RECORD_SQL, [handle])).rows[0], { env });
+    const r = await storeAnswer(async (c) => {
+      const found = (await c.query(RECORD_SQL, [handle])).rows[0];
+      if (!found || found.resident || found.letters || found.stamps || found.acts) return found;
+      const later = (await c.query(LATER_RECIPIENT_SQL, [handle])).rows;
+      return { ...found, letters: later.some((row) => recipientsOf(row).includes(handle)) };
+    }, { env });
     return r.refused ? null : r.out ?? null;
   } catch { return null; }
 }

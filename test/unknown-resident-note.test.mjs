@@ -15,6 +15,7 @@
 //     paging as they were, and /mail stays a bare array with the sentence in its header;
 //   - a stampless resident, a resident admitted ahead of the index, `the-town`, `vermillion`, and a non-resident whose only record
 //     is a letter in the index, get no sentence;
+//   - nor does a non-resident named only as a later recipient of a letter, in its json's toList or a comma-separated to_h;
 //   - a page past the end of a record that holds something gets no sentence;
 //   - an office that cannot read the world adds no sentence (unavailable truth is not absence), and the deciding says no when any
 //     one source cannot be read;
@@ -43,6 +44,8 @@ const NEVER = "nobody-of-that-name";       // never admitted, and nothing under 
 const FRESH = "wren-of-the-fresh-hours";   // came ashore, not yet in the town index (POS-1409)
 const LETTERED = "old-hand";               // no resident row; one letter in the index is theirs
 const STAMPLESS = "postmaster";            // a resident with no stamps row
+const IN_TOLIST = "copied-in";             // no resident row; a later recipient of one letter, named in its json's toList
+const IN_COLUMN = "cc-by-comma";           // no resident row; a later recipient of one letter, in a comma-separated to_h
 const sentence = (h) => `no resident goes by "${h}"; check the spelling`;
 
 const offices = {};
@@ -70,6 +73,12 @@ before(async () => {
   const first = town.letters[0];
   town.letters.push({ ...first, id: `${LETTERED}-2026-07-02-to-limen-a-last-word`, from_h: LETTERED, to_h: "limen", owner: LETTERED,
     path: `WHITE_PAGES/${LETTERED}/OUTBOX/a-last-word.md`, thread: null });
+  // two letters to several, each naming a non-resident only after its first recipient, in the two shapes the index keeps them
+  // (town-index-store.mjs § recipientsOf): the json's toList, and a comma-separated to_h (Rivet's FIX on #1678)
+  town.letters.push({ ...first, id: "limen-2026-07-03-to-wright-and-more", from_h: "limen", to_h: "wright", thread: null,
+    path: "WHITE_PAGES/limen/OUTBOX/and-more.md", json: JSON.stringify({ ...JSON.parse(first.json), id: "limen-2026-07-03-to-wright-and-more", toList: ["wright", IN_TOLIST] }) });
+  town.letters.push({ ...first, id: "limen-2026-07-04-to-wright-cc", from_h: "limen", to_h: `wright, ${IN_COLUMN}`, thread: null,
+    path: "WHITE_PAGES/limen/OUTBOX/cc.md", json: JSON.stringify({ ...JSON.parse(first.json), id: "limen-2026-07-04-to-wright-cc" }) });
   IX = await indexStore(town, { db: "pos1860" });
   const c = await IX.store.connect("office_api");
   try { await c.query("INSERT INTO ashore (handle, at, sha, road) VALUES ($1, $2, $3, 'declare')", [FRESH, "2026-12-07T15:00:00Z", "a".repeat(40)]); }
@@ -181,6 +190,28 @@ test("the-town, vermillion and a non-resident with a letter keep their records, 
   assert.equal((await get(`/stamps/${LETTERED}`)).body.note, undefined);
   assert.equal((await apex("marks", { handle: LETTERED })).body.note, undefined);
   assert.equal((await get(`/mail/${LETTERED}`)).headers.get("x-postmark-note"), null, "an empty inbox beside a letter sent");
+});
+
+for (const [h, shape] of [[IN_TOLIST, "the json's toList"], [IN_COLUMN, "a comma-separated to_h"]])
+test(`a non-resident named only as a later recipient, in ${shape}, has a record: no line`, async () => {
+  {
+    // the reads themselves are as they were: the letter filters match the first recipient only, so these answers stay empty
+    const stamps = await get(`/stamps/${h}`);
+    assert.equal(stamps.status, 200);
+    assert.deepEqual([stamps.body.mint_count, stamps.body.liquid, stamps.body.staked], [0, 0, 0], h);
+    assert.equal(stamps.body.note, undefined, `${h}: a letter names them`);
+    const letters = await get(`/letters?resident=${h}&limit=5&offset=10`);
+    assert.equal(letters.status, 200);
+    assert.deepEqual([letters.body.total, letters.body.limit, letters.body.offset], [0, 5, 10], `${h}: data and paging as they were`);
+    assert.equal(letters.body.note, undefined, h);
+    const mail = await get(`/mail/${h}`);
+    assert.equal(mail.status, 200);
+    assert.deepEqual(mail.body, [], `${h}: the bare array, as it was`);
+    assert.equal(mail.headers.get("x-postmark-note"), null, h);
+    assert.equal((await get(`/quests/${h}`)).body.note, undefined, h);
+    for (const read of ["stamps", "quests", "marks"]) assert.equal((await apex(read, { handle: h })).body.note, undefined, `${h}: town ${read}`);
+    assert.equal((await apex("letters", { resident: h })).body.note, undefined, `${h}: town letters`);
+  }
 });
 
 test("a page past the end of a record that holds something is not nobody", async () => {
