@@ -1286,7 +1286,8 @@ test("envelope: an unknown field bounces BY NAME against the target's own schema
   const r = await worldApex({ do: "say", args: { nonsense: 1 } }, KEY_ALPHA);
   assert.equal(r.error, "bounce");
   assert.equal(r.code, 422);
-  assert.match(r.defect, /does not take: nonsense/);
+  // POS-1866: the refusal names the call the reader made, not the flat tool behind it (world_say isn't on the connector's list)
+  assert.equal(r.defect, 'world { do: "say" } does not take: nonsense');
   assert.ok(r.allowed.includes("text"), "the bounce names the fields the act DOES take");
   assert.equal(r.did_you_mean, undefined, "a field far from every name gets no guess");
 });
