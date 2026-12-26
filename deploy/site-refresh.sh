@@ -900,8 +900,11 @@ world_sha_of() { # lockfile-path
 # THE WORLD BESIDE IT GOES TOO, because the kill can leave that half there, and npm can keep a half World: when
 # package-lock.json (the release's own copy) already names the commit asked for, npm finds a package.json at the right
 # version, changes nothing, exits 0 and writes its record naming that commit. The verify after the install reads that
-# record, not the files, so it passes. With the folder gone, npm always unpacks the World whole. It goes first, so a stop
-# in the middle of this function still leaves the leftover for the next tick to find.
+# record, not the files, so it passes. With the folder gone, npm always unpacks the World whole.
+#
+# NPM'S RECORD GOES FIRST (node_modules/.package-lock.json), then the World, then the leftover. If the install after this
+# fails, a record still naming the World wanted would have the next tick install nothing, over no World at all; npm writes
+# a new one when an install finishes. The leftover goes last, so a stop in the middle still leaves it for the next tick to find.
 #
 # REMOVED, NOT MOVED ASIDE: it is a derived copy of a public repository, about 0.5 GB, on a disk over 80% full, and one
 # kept per kill would add up. NO OTHER INSTALL CAN BE RUNNING HERE: only this script installs in this tree, it holds
@@ -915,8 +918,8 @@ clear_killed_install() { # tree
   for left in "$nm"/.postmark-world-*; do
     name="${left##*/}"
     [[ "$name" =~ ^\.postmark-world-[A-Za-z0-9]{8}$ ]] && [ -e "$left" ] || continue
-    say "world: a killed install left node_modules/$name; removing it and the World beside it, so this install starts clean"
-    rm -rf "$nm/postmark-world" && rm -rf "$left" || die "could not clear what a killed install left ($left)"
+    say "world: a killed install left node_modules/$name; removing it, the World beside it and npm's record, so this install starts clean"
+    rm -f "$nm/.package-lock.json" && rm -rf "$nm/postmark-world" && rm -rf "$left" || die "could not clear what a killed install left ($left)"
     found=1
   done
   [ -n "$found" ]
@@ -1166,8 +1169,8 @@ build_once() {
     fi
 
     have="$(world_sha_of "$BUILD/node_modules/.package-lock.json")"
-    # A LEFTOVER MEANS THE LAST INSTALL WAS KILLED (POS-1897), so npm's record is not believed: the leftover and the
-    # World beside it are cleared, and the install below puts the World in whole (clear_killed_install says why both).
+    # A LEFTOVER MEANS THE LAST INSTALL WAS KILLED (POS-1897), so npm's record is not believed: the record, the
+    # World and the leftover are cleared, and the install below puts the World in whole (clear_killed_install says why all three).
     if [ -n "$want" ] && clear_killed_install "$BUILD"; then have=""; fi
     # THE ADVANCE RE-LOCKS EVERY TICK (reviewer, 2026-09-11 § 3). `npm install
     # pkg@github:…#sha` is what rewrites the build tree's package-lock.json, and

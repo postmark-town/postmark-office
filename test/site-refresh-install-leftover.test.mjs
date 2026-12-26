@@ -44,7 +44,7 @@ function shippedStep() {
 //   * a World on disk with a package.json, and a package-lock.json that already names <sha>: nothing on disk is changed, however much is missing;
 //   * otherwise the World's folder is renamed to .postmark-world-<hash of its path>, and a non-empty folder already there fails the install;
 //   * the new World is unpacked, the renamed one is removed, and only then are package-lock.json and npm's own record written.
-// NPM_KILLED=1 stops it half way through unpacking, as the unit's limit does.
+// NPM_KILLED=1 stops it half way through unpacking, as the unit's limit does. NPM_FAILS=1 is a fetch that fails: npm stops before it touches the disk.
 const STAND_IN = `
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -54,6 +54,7 @@ const world = resolve("node_modules/postmark-world");
 const retired = resolve("node_modules", ".postmark-world-" + createHash("sha1").update(world).digest("base64").replace(/[^a-zA-Z0-9]+/g, "").slice(0, 8));
 const read = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return { packages: {} }; } };
 appendFileSync(process.env.CALLS, JSON.stringify({ sha, worldThere: existsSync(world) }) + "\\n");
+if (process.env.NPM_FAILS === "1") { console.error("npm error network"); process.exit(1); }
 const lock = read("package-lock.json"), key = "node_modules/postmark-world";
 const unchanged = existsSync(join(world, "package.json")) && String(lock.packages[key]?.resolved).endsWith("#" + sha);
 if (!unchanged) {
@@ -117,7 +118,7 @@ function tree({ real = false } = {}) {
     /** npm asked directly, with none of the script's step around it. */
     npm: (sha) => run(`( cd "$BUILD" && npm install --no-audit --no-fund --silent "postmark-world@$WORLD_PACKAGE#${sha}" )`),
     /** The shipped World step, for one decision of the resolver's. */
-    step: (pin, more = {}) => run(["say() { echo \"[site-refresh] $*\"; }", "report() { :; }", "die() { echo \"[site-refresh] FAILED: $1\" >&2; exit 1; }",
+    step: (pin, more = {}, prelude = "") => run([prelude, "say() { echo \"[site-refresh] $*\"; }", "report() { :; }", "die() { echo \"[site-refresh] FAILED: $1\" >&2; exit 1; }",
       fn("world_sha_of"), fn("clear_killed_install") ?? "", shippedStep(), "world_step"].filter(Boolean).join("\n"), { PIN: JSON.stringify(pin), ...more }),
     advance: (more) => t.step({ decision: "advance", sha: t.S2, settlement: 2 }, more),
     record: () => JSON.parse(readFileSync(join(nm, ".package-lock.json"), "utf8")).packages["node_modules/postmark-world"].resolved.split("#")[1],
@@ -207,10 +208,38 @@ test("a hold at the World npm's record still names installs it again when a left
   assert.deepEqual(files(t.world), worldFiles("S1"));
 });
 
+for (const [decision, pin, wanted] of [
+  ["an advance", (t) => ({ decision: "advance", sha: t.S2, settlement: 2 }), "S2"],
+  ["a hold", () => ({ decision: "hold" }), "S1"],
+]) {
+  test(`a repairing install that fails recovers on the next tick, though npm's record already named the World wanted (${decision})`, { skip }, () => {
+    const t = tree();
+    if (wanted === "S2") { assert.equal(t.npm(t.S2).status, 0); t.floorAt("S1"); }
+    t.leaveOldWorldBehind();
+    assert.equal(t.record(), t[wanted], "the record names the World wanted before anything runs");
+    const failed = t.step(pin(t), { NPM_FAILS: "1" });
+    assert.equal(failed.status, 1, failed.out);
+    assert.match(failed.out, /FAILED: the world this build decided on would not install/);
+    t.floorAt("S1");
+    const next = t.step(pin(t));
+    assert.equal(next.status, 0, next.out);
+    assert.deepEqual(files(t.world), worldFiles(wanted), "the next tick installs the World");
+  });
+}
+
+test("the clear goes in order: npm's record, the World, the leftover, so a stop part way leaves the leftover to be found", { skip }, () => {
+  const t = tree(); t.leaveOldWorldBehind();
+  // the shipped lines, with rm saying after each removal which of the three are still there
+  const watched = `rm() { command rm "$@"; local left="" p; for p in .package-lock.json postmark-world ${t.leftover}; do [ ! -e "$BUILD/node_modules/$p" ] || left="$left $p"; done; echo "still there:$left"; }`;
+  const r = t.step({ decision: "advance", sha: t.S2, settlement: 2 }, {}, watched);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(r.out.split("\n").filter((l) => l.startsWith("still there:")), [`still there: postmark-world ${t.leftover}`, `still there: ${t.leftover}`, "still there:"]);
+});
+
 test("nothing else in node_modules is touched: other dot-folders, a package whose name starts the same, and that package's own leftover", { skip }, () => {
   const t = tree();
   const others = { ".bin/astro": "bin", ".site-refresh-lock": "stamp", ".vite/deps/x.js": "cache", ".astro-AbCd1234/f": "another package's leftover", ".postmark-world/f": "no hash",
-    ".postmark-world-atlas-AbCd1234/f": "postmark-world-atlas's leftover", "postmark-world-atlas/package.json": "{}", "postmark-world-AbCd1234/f": "no dot", "astro/package.json": "{}" };
+    ".postmark-world-atlas-AbCd1234/f": "postmark-world-atlas's leftover", ".postmark-world-spectator-AbCd1234/f": "a leftover whose first eight letters pass for a hash", "postmark-world-atlas/package.json": "{}", "postmark-world-AbCd1234/f": "no dot", "astro/package.json": "{}" };
   put(t.nm, others);
   const rest = () => Object.fromEntries(Object.entries(files(t.nm)).filter(([f]) => f !== ".package-lock.json" && !f.startsWith("postmark-world/") && !f.startsWith(`${t.leftover}/`)));
   assert.deepEqual(rest(), others);
