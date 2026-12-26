@@ -165,6 +165,7 @@ const ROSTER = {
   "tools/capture-doorstep-golden.mjs": { args: [], code: 0, needle: "{" },
   "tools/capture-household-golden.mjs": { args: [], code: 0, needle: "{" },
   "tools/convert-idea-marks.mjs": { args: [], env: { OFFICE_KEEP: undefined, INVOCATION_ID: undefined }, code: 1, needle: "--town <town-clone> is required" }, // POS-854: bare, it asks for the town clone and reads nothing
+  "tools/send-idea-conversion-notices.mjs": { args: [], env: { OFFICE_KEEP: undefined }, code: 1, needle: "--receipt <apply-receipt.json> is required" }, // POS-1675: bare, it asks for the apply's receipt and reads nothing
   "tools/crossing-replay-check.mjs": { args: ["--db", NOWHERE_DB, "--world", NOWHERE], code: 2, needle: "GATE REFUSED" },
   "tools/crossing-save.mjs": { args: ["--world", NOWHERE], code: 1, needle: "GATE REFUSED world-clone" },
   "tools/funding-report.mjs": { args: ["--clone", NOWHERE, "--out", NOWHERE_OUT], code: 0, needle: "" },

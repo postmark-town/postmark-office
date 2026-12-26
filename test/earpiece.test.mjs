@@ -502,6 +502,30 @@ test("the pen's key: postmark-pen and only postmark-pen; a key that does not hol
   } finally { rmSync(clone, { recursive: true, force: true }); }
 });
 
+test("POS-1675 · the pen's port hands a nonce to the one send when given one (the town log then hands a retry back the first letter); without one, nothing changes", async () => {
+  const clone = tempClone();
+  const { DatabaseSync } = await import("node:sqlite");
+  const odb = new DatabaseSync(":memory:");
+  odb.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
+  const seen = [];
+  const spy = async (fields, key, ctx) => { seen.push(fields); return (await import("../src/send-at-door.mjs")).sendAtDoor(fields, key, ctx); };
+  try {
+    // without a nonce: the earpiece's own call, field for field as before
+    await penMailPort({ clone, send: spy })({ to: "limen", title: "The Reading (wake 1)", body: "hello" });
+    assert.deepEqual(Object.keys(seen[0]).sort(), ["body", "from", "thread", "title", "to"], "no nonce key at all");
+    // with one, flag-on: the second call is the first letter's receipt, and one letter stands
+    process.env.TOWN_SINGLE_LOG = "1";
+    const port = penMailPort({ clone, odb, send: spy });
+    const a = await port({ to: "wright", title: "Your idea is now a post", body: "b", nonce: "pos1675-test-wright" });
+    const b = await port({ to: "wright", title: "Your idea is now a post", body: "b", nonce: "pos1675-test-wright" });
+    assert.equal(seen[1].nonce, "pos1675-test-wright");
+    assert.equal(a.duplicate, undefined);
+    assert.deepEqual([b.ok, b.letter_id, b.duplicate], [true, a.letter_id, true]);
+    const { hotLetters } = await import("../src/town-mail.mjs");
+    assert.equal((await hotLetters(odb, PEN_KEY, { handle: PEN_HANDLE })).length, 1);
+  } finally { delete process.env.TOWN_SINGLE_LOG; rmSync(clone, { recursive: true, force: true }); }
+});
+
 test("a pen bounce is logged failed and uncharged with the fence's own sentence", async () => {
   const ev = hallEvent();
   const s = memStore({ events: [ev], rsvps: [{ event: ev.id, handle: "nobody", household: "hh:nobody", harness: "mail", budget: 6 }],
