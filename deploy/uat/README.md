@@ -57,6 +57,8 @@ sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the toke
 
 At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh scrubbed copy), and rerun `units.sh` (the unit files ride the release).
 
+**The site follows the same train, in two settings.** `/etc/systemd/system/postmark-site-refresh.service.d/uat-frozen-site.conf` names it twice: `SITE_REFRESH_CODE_REF=train/<week>` for the pages, and `SITE_REFRESH_SITE_BRANCH=train/<week>` for the tools that make their data files. Move both at each freeze, then `systemctl daemon-reload` and start `postmark-site-refresh.service`. With only the first, the data files come from site `main`'s tools, and a page that needs a file only the train makes stops the build (week 54's `meep-law.json`, 26 December 2026). Prod sets neither: its train is in `main` before the tag.
+
 ### Carrying a release after the first time
 
 `deploy/dev-office-carry.sh` stages a release well, but its deploy step can't finish here, and that's by design. It deploys as `meepo` and refuses a tree it can't write. `DEPLOY.md` § The one-hand rule then says chown, never sudo, but UAT's tree is `uat`'s (every UAT unit runs as `uat`, and `units.sh` refuses otherwise), so that chown would break UAT. Carry it in four steps instead, from a workstation with the office clone:
