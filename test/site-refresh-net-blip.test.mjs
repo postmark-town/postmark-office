@@ -184,19 +184,30 @@ test("A FAILURE THAT IS NOT THE NETWORK'S still fails the run, as before: untrie
   assert.equal(t.state(), stateBefore);
 });
 
-test("A WARNING THAT SOUNDS LIKE THE NETWORK does not hide a local failure: the fatal line decides, so one try, exit 1, a failed board", async () => {
-  // the review's probe (office #1692): git warns that it cannot read a local file, then dies on a local fault
-  const t = tick();
-  t.fail("site-fetch", 99, "warning: unable to access '/home/postmark/.config/git/attributes': Permission denied\nfatal: bad object refs/remotes/origin/main");
-  const stateBefore = t.state();
-  const r = await run(t);
-  assert.equal(r.status, 1, `a local failure is a failed unit, not a skipped tick: ${r.out}`);
-  const board = JSON.parse(t.board());
-  assert.equal(board.status, "failed");
-  assert.equal(board.detail, "the site's fetch failed, and not on the network (exit 128): fatal: bad object refs/remotes/origin/main");
-  assert.equal(askedOf(t.asked(), "site-fetch").length, 1, "no retry for a local failure");
-  assert.deepEqual(warns(r), []);
-  assert.equal(t.state(), stateBefore);
+// Local faults whose words sound like the network's, each git's real output: the review's probe (office #1692; a warning about a local file, then
+// a local fatal), and the box missing its CA bundle, an https URL in the fatal line but the cause on this machine. Both CA wordings were produced
+// with real git pointed at a missing http.sslCAInfo: openssl's (Git for Windows) and libcurl-gnutls's (Ubuntu's git, the box's kind).
+const LOCAL_FAULTS = {
+  "a warning before a local fatal": ["warning: unable to access '/home/postmark/.config/git/attributes': Permission denied\nfatal: bad object refs/remotes/origin/main",
+    "fatal: bad object refs/remotes/origin/main"],
+  "a missing CA bundle (openssl)": ["fatal: unable to access 'https://github.com/postmark-town/postmark-site.git/': error setting certificate file: /no/such/ca-bundle.pem"],
+  "a missing CA bundle (gnutls)": ["fatal: unable to access 'https://github.com/postmark-town/postmark-site.git/': Problem with the SSL CA cert (path? access rights?)"],
+};
+
+test("A LOCAL FAULT THAT SOUNDS LIKE THE NETWORK is not a blip (a warning before a local fatal; a missing CA bundle): one try, exit 1, a failed board", async () => {
+  for (const [name, [said, quoted = said]] of Object.entries(LOCAL_FAULTS)) {
+    const t = tick();
+    t.fail("site-fetch", 99, said);
+    const stateBefore = t.state();
+    const r = await run(t);
+    assert.equal(r.status, 1, `${name}: a local failure is a failed unit, not a skipped tick: ${r.out}`);
+    const board = JSON.parse(t.board());
+    assert.equal(board.status, "failed", name);
+    assert.equal(board.detail, `the site's fetch failed, and not on the network (exit 128): ${quoted}`.replace(/"/g, "'"), name);
+    assert.equal(askedOf(t.asked(), "site-fetch").length, 1, `${name}: no retry for a local failure`);
+    assert.deepEqual(warns(r), [], name);
+    assert.equal(t.state(), stateBefore, name);
+  }
 });
 
 // ── the real `timeout` and real git, outside the fake: net_read and net_blip as shipped ──
@@ -220,6 +231,8 @@ test("WHAT net_blip CALLS THE NETWORK'S: git's first fatal or error line decides
     "warning: unable to access '/home/postmark/.config/git/ignore': Permission denied\nwarning: gnutls and openssl are both linked; using openssl\nfatal: not a git repository (or any of the parent directories): .git",
     "fatal: unable to access '/home/postmark/.config/git/config': Permission denied",
     "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/srv/site/.git/refs/remotes/origin/main.lock': File exists.",
+    ...Object.values(LOCAL_FAULTS).slice(1).map(([said]) => said),
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
     "fatal: '/srv/no-such-world' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
     "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
     "Host key verification failed.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",

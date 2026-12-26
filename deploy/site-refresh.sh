@@ -833,9 +833,12 @@ level_index() {
 # it could not resolve or connect to, a transfer that broke (RPC failed, early EOF, the remote end hung up), a 408, 429 or 5xx, or
 # a remote it could not read (ssh's words; the box's remotes are https, by default) unless ssh said the key or the host key was
 # refused. A warning never decides (`warning: unable to access '<a local file>'` is no outage), nor a TLS library's name on its
-# own, nor a fatal `unable to access '<a local path>'`. Anything else, or no fatal or error line at all, is a local failure (a
-# broken clone, a remote path that is not a repository), and the caller fails the run on it at once, as before. Asked in
-# variables, with no pipe, because a `printf | grep -q` under pipefail can answer 141 for a match.
+# own, nor a fatal `unable to access '<a local path>'`. A fatal `unable to access 'https://…'` whose cause is this machine's own
+# TLS setup is local too, and is asked before the URL is: the CA bundle missing or unreadable (curl's words, as real git prints
+# them: `error setting certificate file: <path>` under openssl, `Problem with the SSL CA cert (path? access rights?)` under
+# libcurl-gnutls, Ubuntu's git). Anything else, or no fatal or error line at all, is a local failure (a broken clone, a remote
+# path that is not a repository), and the caller fails the run on it at once, as before. Asked in variables, with no pipe,
+# because a `printf | grep -q` under pipefail can answer 141 for a match.
 net_blip() {
   case "$1" in 124|137) return 0;; esac
   local line cause=""
@@ -843,6 +846,7 @@ net_blip() {
     case "$line" in "fatal: "*|"error: "*) cause="${line,,}"; break;; esac
   done <<< "$2"
   [ -n "$cause" ] || return 1
+  case "$cause" in *"error setting certificate file"*|*"problem with the ssl ca cert"*) return 1;; esac
   local re="^(fatal|error): (unable to access '[a-z][a-z0-9+.-]*://|.*(could not resolve host|failed to connect|couldn.t connect|connection (refused|reset|timed out)|rpc failed|early eof|remote end hung up|unexpected disconnect|returned error: (408|429|5[0-9][0-9]))|could not read from remote repository)"
   [[ $cause =~ $re ]] || return 1
   if [[ $cause == *"could not read from remote repository"* ]]; then
