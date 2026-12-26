@@ -1331,6 +1331,7 @@ export function blurbOf(text) {
   const first = String(text ?? "").trim().split(/\r?\n[ \t]*\r?\n/)[0].trimEnd();
   if (first.length <= BLURB_MAX) return first;
   const cut = first.slice(0, BLURB_MAX - 1);
+  if (/\s/.test(first[BLURB_MAX - 1])) return `${cut.trimEnd()}…`; // the cut ends on a whole word
   const word = cut.search(/\s\S*$/);
   return `${word > 0 ? cut.slice(0, word).trimEnd() : ""}…`;
 }

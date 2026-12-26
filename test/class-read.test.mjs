@@ -257,6 +257,10 @@ test("C4c: a card quotes a class's first paragraph whole, and never ends inside 
   assert.equal(quoted(long), "A mark is one claim on the world, signed by the hand that left it — geometry decides where it nests, Settlement decides whether it stands. No size…");
   assert.equal(quoted("y".repeat(400)), "…", "when no whole word fits, the quote is the ellipsis alone");
   assert.equal(quoted(`${"y".repeat(200)} and a tail`), "…", "a first word past the limit is not cut either");
+  assert.equal(quoted(`${"x".repeat(149)} tail`), `${"x".repeat(149)}…`, "a 149-character first word with more after it fits whole");
+  const words = `${"abcd ".repeat(29)}wxyz`; // 149 characters, the last word ending at the cut
+  assert.equal(words.length, 149);
+  assert.equal(quoted(`${words} more`), `${words}…`, "a last word that ends exactly at the cut is kept");
 });
 
 test("C5: the world door: explain: a class by slug and by full id; a read path answers first; an unknown name bounces with the nearest", async () => {
