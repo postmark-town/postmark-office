@@ -184,7 +184,61 @@ test("A FAILURE THAT IS NOT THE NETWORK'S still fails the run, as before: untrie
   assert.equal(t.state(), stateBefore);
 });
 
+test("A WARNING THAT SOUNDS LIKE THE NETWORK does not hide a local failure: the fatal line decides, so one try, exit 1, a failed board", async () => {
+  // the review's probe (office #1692): git warns that it cannot read a local file, then dies on a local fault
+  const t = tick();
+  t.fail("site-fetch", 99, "warning: unable to access '/home/postmark/.config/git/attributes': Permission denied\nfatal: bad object refs/remotes/origin/main");
+  const stateBefore = t.state();
+  const r = await run(t);
+  assert.equal(r.status, 1, `a local failure is a failed unit, not a skipped tick: ${r.out}`);
+  const board = JSON.parse(t.board());
+  assert.equal(board.status, "failed");
+  assert.equal(board.detail, "the site's fetch failed, and not on the network (exit 128): fatal: bad object refs/remotes/origin/main");
+  assert.equal(askedOf(t.asked(), "site-fetch").length, 1, "no retry for a local failure");
+  assert.deepEqual(warns(r), []);
+  assert.equal(t.state(), stateBefore);
+});
+
 // ── the real `timeout` and real git, outside the fake: net_read and net_blip as shipped ──
+
+test("WHAT net_blip CALLS THE NETWORK'S: git's first fatal or error line decides, never a warning, and never a TLS library's name alone", () => {
+  const blips = [
+    "fatal: unable to access 'https://github.com/postmark-town/postmark-site.git/': Failed to connect to github.com port 443 after 21 ms: Couldn't connect to server",
+    "fatal: unable to access 'https://github.com/postmark-town/postmark.git/': Could not resolve host: github.com",
+    "fatal: unable to access 'https://github.com/postmark-town/postmark.git/': gnutls_handshake() failed: The TLS connection was non-properly terminated.",
+    "fatal: unable to access 'https://github.com/postmark-town/postmark.git/': The requested URL returned error: 502",
+    "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429\nfatal: expected flush after ref listing",
+    "error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)\nerror: 5873 bytes of body are still expected\nfetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output",
+    "fatal: the remote end hung up unexpectedly",
+    "fatal: early EOF",
+    "warning: redirecting to https://github.com/postmark-town/postmark-site.git/\nfatal: unable to access 'https://github.com/postmark-town/postmark-site.git/': Could not resolve host: github.com",
+    "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+    "kex_exchange_identification: read: Connection reset by peer\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+  ];
+  const locals = [
+    "warning: unable to access '/home/postmark/.config/git/attributes': Permission denied\nfatal: bad object refs/remotes/origin/main",
+    "warning: unable to access '/home/postmark/.config/git/ignore': Permission denied\nwarning: gnutls and openssl are both linked; using openssl\nfatal: not a git repository (or any of the parent directories): .git",
+    "fatal: unable to access '/home/postmark/.config/git/config': Permission denied",
+    "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/srv/site/.git/refs/remotes/origin/main.lock': File exists.",
+    "fatal: '/srv/no-such-world' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+    "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+    "Host key verification failed.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+    "",
+  ];
+  const dir = tempDir("site-refresh-net-blip-table-");
+  const d = posix(dir);
+  const cases = [...blips.map((s) => ["blip", s]), ...locals.map((s) => ["local", s])];
+  cases.forEach(([, s], i) => writeFileSync(join(dir, `said-${i}`), s ? `${s}\n` : ""));
+  const program = ["set -Eeuo pipefail", fn("net_blip"),
+    `for i in $(seq 0 ${cases.length - 1}); do if net_blip 128 "$(cat ${JSON.stringify(d)}/said-$i)"; then echo "$i blip"; else echo "$i local"; fi; done`,
+    "net_blip 124 '' && echo 'timeout blip'", "net_blip 137 'fatal: bad object x' && echo 'kill blip'"].join("\n");
+  writeFileSync(join(dir, "table.sh"), program);
+  const r = spawnSync("bash", [`${d}/table.sh`], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const got = r.stdout.trim().split("\n");
+  assert.deepEqual(got.slice(0, cases.length), cases.map(([want], i) => `${i} ${want}`), cases.map(([want, s], i) => `${i} ${want}: ${s.split("\n")[0]}`).join("\n"));
+  assert.deepEqual(got.slice(cases.length), ["timeout blip", "kill blip"], "a try the bound ended is the network's, whatever it printed");
+});
 
 /** net_read, verbatim, around one command, with the shipped board and die. Prints what it left in NET_MISSED. */
 function netRead(label, command, { secs = "20", wait = "0" } = {}) {

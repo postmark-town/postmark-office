@@ -235,8 +235,9 @@
 #    all three reads have answered.
 #  * A failure that is NOT the network's (a broken clone, a remote path that is
 #    not a repository, a missing ref) still fails the unit as before. Only a try
-#    the bound ended, or git's own words for a remote it could not reach
-#    (net_blip), count as the network's; anything else is local.
+#    the bound ended, or a first fatal/error line in git's own words for a
+#    remote it could not reach (net_blip), counts as the network's; a warning
+#    never decides, and anything else is local.
 #
 # ── BOX FACTS THIS IS DESIGNED AROUND ───────────────────────────────────────
 #
@@ -827,14 +828,28 @@ level_index() {
 
 # ── the network reads (POS-1717) ────────────────────────────────────────────
 # net_blip <exit status> <what the read said>: 0 when the failure was the network's. A try the bound ended (124, or 137 after the
-# KILL) is; so is any of git's own words for a remote it could not reach or that broke off. Anything else is a local failure (a
-# broken clone, a remote path that is not a repository), and the caller fails the run on it, as before. Asked in a variable, with
-# no pipe, because a `printf | grep -q` under pipefail can answer 141 for a match.
+# KILL) is. Otherwise git's FIRST fatal or error line decides (the cause; the lines after it are consequences), and it is the
+# network's only when it is git's own words for a remote it could not reach or that broke off: an URL it could not access, a host
+# it could not resolve or connect to, a transfer that broke (RPC failed, early EOF, the remote end hung up), a 408, 429 or 5xx, or
+# a remote it could not read (ssh's words; the box's remotes are https, by default) unless ssh said the key or the host key was
+# refused. A warning never decides (`warning: unable to access '<a local file>'` is no outage), nor a TLS library's name on its
+# own, nor a fatal `unable to access '<a local path>'`. Anything else, or no fatal or error line at all, is a local failure (a
+# broken clone, a remote path that is not a repository), and the caller fails the run on it at once, as before. Asked in
+# variables, with no pipe, because a `printf | grep -q` under pipefail can answer 141 for a match.
 net_blip() {
   case "$1" in 124|137) return 0;; esac
-  local said="${2,,}"
-  local re='unable to access|could not resolve host|failed to connect|couldn.t connect|timed out|connection (refused|reset)|rpc failed|early eof|remote end hung up|unexpected disconnect|returned error: (408|429|5[0-9][0-9])|gnutls|openssl|ssl_|handshake'
-  [[ $said =~ $re ]]
+  local line cause=""
+  while IFS= read -r line; do
+    case "$line" in "fatal: "*|"error: "*) cause="${line,,}"; break;; esac
+  done <<< "$2"
+  [ -n "$cause" ] || return 1
+  local re="^(fatal|error): (unable to access '[a-z][a-z0-9+.-]*://|.*(could not resolve host|failed to connect|couldn.t connect|connection (refused|reset|timed out)|rpc failed|early eof|remote end hung up|unexpected disconnect|returned error: (408|429|5[0-9][0-9]))|could not read from remote repository)"
+  [[ $cause =~ $re ]] || return 1
+  if [[ $cause == *"could not read from remote repository"* ]]; then
+    local said="${2,,}"
+    [[ $said != *"permission denied (publickey"* && $said != *"host key verification failed"* ]] || return 1
+  fi
+  return 0
 }
 
 # net_read <label> <command...>: one read that crosses the network, tried twice. Each try runs under git's low-speed rule and
