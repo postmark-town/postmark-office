@@ -668,3 +668,55 @@ test("E10 · THE TERMS READ ONE THING'S STATUS: a house's other live claims, lar
   assert.equal(loaded.filter((r) => String(r?.body ?? "").includes("an unrelated body.")).length, 0, "and none of their bodies");
   assert.equal(loaded.filter((r) => r?.slug === FLAG && "body" in r).length, 0, "the flag's own claim is read for its status, not its body");
 });
+
+// A DRAFT AND A PENDING CLAIM, BOTH LIVE FOR ONE THING (review of #1601, Rivet at 10e07b17): the status read must hand the
+// draft back first by its own rule, so the terms say "puts your draft forward" whichever row the store holds first.
+//
+// WHAT THE REAL DATABASE SHOWS HERE, AND WHAT IT DOESN'T. The pending claim is written before the draft, so it sits first in
+// the table's physical order (asserted below by `ctid`, in this rig's store). Ties under an `ORDER BY slug` come back in the
+// order the scan meets them: here the planner reads `claims_slug_idx` (an EXPLAIN in this rig, not kept in the test), whose
+// equal keys are kept in heap order, and a scan of the table itself would meet them in the same order. So in this rig the old
+// `ORDER BY slug` alone reads pending first and gives the published thing's words, and that is shown by the database, not
+// assumed. What the database does not show is that every plan, on every store,
+// breaks the tie that way: that is why the order is the read's own rule (`(status = 'draft') DESC`), and the read's rows are
+// asserted below in the order the rule gives them.
+// FLIP (run, then restored): `pgLiveClaimStatuses` back to `ORDER BY slug` alone → E11 red, the rows pending first and the
+// published thing's words.
+test("E11 · A DRAFT AND A PENDING CLAIM OF ONE AUTHOR ON ONE THING: the draft is read first, so the terms say it puts her draft forward (review of #1601)", { skip }, async () => {
+  await seed();
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const { useGuardReader } = await import("../src/world2-guards.mjs");
+  const { officeRead } = await import("../src/world2-pen.mjs");
+  const KITE = "sbx-dee/a-kite", PUT_AT = { x: 2600, y: 10 }, DRAFT_AT = { x: 2610, y: 10 };
+  const key = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  // HER PENDING CLAIM FIRST, put forward on the commons with ✦1 behind it and its leave act, as seed() writes the others
+  await owner(async (c) => {
+    const { rows: [act] } = await c.query(
+      `INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), $1, 'sbx-dee', 'leave', $2, 'mark', $3) RETURNING id`,
+      [WIN, KITE, JSON.stringify({ slug: "a-kite", by: "sbx-dee", kind: "sited", at: PUT_AT, extent: T, body: "A kite.", stamps: 1, put_forward: true })]);
+    await c.query(
+      `INSERT INTO claims (id, window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+       VALUES ($1, $2, 'sited', 'sbx-dee', 'hh:sbx-dee', 'pending', 'A kite.', $3, $4::box, 1, $5, $6)`,
+      ["c0000000-0000-4000-8000-0000000001b0", WIN, JSON.stringify({ slug: KITE, at: PUT_AT, extent: T }), box(PUT_AT, T),
+        JSON.stringify({ by: "sbx-dee", kind: "sited", _act_id: String(act.id) }), KITE]);
+  });
+  // THEN HER DRAFT AMEND of the same thing, through the real door: a private draft replaces nothing (world2-claims.mjs
+  // § retractReplaced's caller), so both claims stay live
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-dee", slug: "a-kite", at: DRAFT_AT, extent: T, body: "A kite, again.", amend: true }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  assert.deepEqual((await read("SELECT status FROM claims WHERE slug = $1 ORDER BY ctid", [KITE])).map((r) => r.status), ["pending", "draft"],
+    "the store holds the pending claim first, so an order that left the tie to the scan would read it first");
+  await carry(KITE, "sbx-dee");
+  // THE ROWS THE STATUS READ HANDS BACK, in order, through the guards' own reader seam
+  const loaded = [];
+  const recording = (client) => new Proxy(client, { get: (t, p) => p === "query"
+    ? async (...a) => { const r = await t.query(...a); loaded.push(...(r?.rows ?? [])); return r; }
+    : typeof t[p] === "function" ? t[p].bind(t) : t[p] });
+  const undo = useGuardReader((fn) => officeRead((client) => fn(recording(client))));
+  let terms;
+  try { terms = await callHoldTool("world_hold", { thing: KITE }, key, { verb: "drop" }); } finally { undo(); }
+  assert.deepEqual([terms.recorded, terms.stake], [false, 1], JSON.stringify(terms));
+  assert.match(terms.terms, /^setting sbx-dee\/a-kite down here stakes ✦1 from you onto it, and that puts your draft forward/,
+    `told it is her draft, not the published thing's words: ${terms.terms}`);
+  assert.deepEqual(loaded.filter((r) => r?.slug === KITE).map((r) => r.status), ["draft", "pending"], "the read puts the draft first, by its own rule");
+});

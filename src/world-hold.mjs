@@ -1473,9 +1473,11 @@ async function ownLiveClaim(thing, key, actor) {
 }
 
 /**
- * The same answer's STATUS only, `{ id, claim_status }` or null when none or unreadable: the same household scope, statuses
- * and first row as `ownLiveClaim`, with SQL asked for this one thing (world2-guards.mjs § guardedLiveClaimStatuses), so the
- * drop's terms load none of the house's other claims (review of office #1601).
+ * The author's live claim on `thing` by STATUS only, `{ id, claim_status }` or null when none or unreadable: the same
+ * household scope and statuses as `ownLiveClaim`, with SQL asked for this one thing (world2-guards.mjs §
+ * guardedLiveClaimStatuses), so the drop's terms load none of the house's other claims (review of office #1601). Where a
+ * draft and a pending claim are both live for it, the draft is the first row, by the read's own order (guard-reads.mjs §
+ * pgLiveClaimStatuses), which `ownLiveClaim`'s first row does not promise.
  */
 async function ownLiveClaimStatus(thing, key, actor) {
   try {
@@ -1890,7 +1892,7 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
       // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it
       // puts a draft forward. Canon's record first (a published thing is no draft), then the claim's status, read for this
-      // one thing (the refile's scope and first row, without loading the house's other claims).
+      // one thing (the refile's scope, without loading the house's other claims; a live draft read first, ahead of a pending claim).
       const draftOf = async () => {
         if (m) return false;
         const live = await ownLiveClaimStatus(args.thing, key, actor);

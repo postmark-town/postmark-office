@@ -403,14 +403,21 @@ export async function pgLiveMarks(client, { household = null, statuses = LIVE_ST
 }
 
 /**
- * ONE THING'S LIVE CLAIMS, BY STATUS ONLY (POS-1807; review of office #1601): `[{ id, claim_status }]` for `id`, in the
- * order `pgLiveMarks` reads them, or `[]`. The drop's terms ask whether a thing is its house's draft before anything is
- * written, and answering that from `pgLiveMarks` loaded every live claim of the house, bodies and all, to find one row.
+ * ONE THING'S LIVE CLAIMS, BY STATUS ONLY (POS-1807; review of office #1601): `[{ id, claim_status }]` for `id`, a draft
+ * first, or `[]`. The drop's terms ask whether a thing is its house's draft before anything is written, and answering that
+ * from `pgLiveMarks` loaded every live claim of the house, bodies and all, to find one row.
  *
  * The SAME WHERE as `pgLiveMarks` (the statuses, then the household's declared spellings, asserted the same way, and no
- * household filter when `household` is null, where 007's row policy hides every house's drafts), with the identity added,
- * and the same `ORDER BY slug`, so the first row is the one `pgLiveMarks(…).find(id)` would have found. It selects only the
- * slug and the status: nothing here is a mark record, so `liveMarkOf`'s refusals (a row with no slug) cannot arise.
+ * household filter when `household` is null, where 007's row policy hides every house's drafts), with the identity added.
+ * It selects only the slug and the status: nothing here is a mark record, so `liveMarkOf`'s refusals (a row with no slug)
+ * cannot arise.
+ *
+ * THE ORDER IS A RULE, not the tie `pgLiveMarks`'s `ORDER BY slug` leaves to the scan: a draft and a pending claim can both
+ * be live for one thing (a draft amend of a claim put forward replaces nothing, world2-claims.mjs § retractReplaced's
+ * caller), and under `ORDER BY slug` alone the one the scan met first came first (pending, where it was written first). The
+ * terms read the first row, and accepting the stamp puts the draft forward, so the draft comes first. The WHERE already fixes
+ * the slug, so ordering by it adds nothing; `status` after the draft rule only makes the rest of the order stable, and rows
+ * that tie on both have the same status, which is all a caller reads.
  */
 export async function pgLiveClaimStatuses(client, id, { household = null, statuses = LIVE_STATUSES } = {}) {
   const keys = household == null ? null : await assertHouseholdDeclared(client, household);
@@ -419,7 +426,7 @@ export async function pgLiveClaimStatuses(client, id, { household = null, status
   if (household != null) { where.push(`household = ANY($${args.length + 1})`); args.push(keys); }
   where.push(`slug = $${args.length + 1}`);
   args.push(String(id));
-  const { rows } = await client.query(`SELECT slug, status FROM claims WHERE ${where.join(" AND ")} ORDER BY slug`, args);
+  const { rows } = await client.query(`SELECT slug, status FROM claims WHERE ${where.join(" AND ")} ORDER BY (status = 'draft') DESC, status`, args);
   return rows.filter((r) => r.slug === String(id)).map((r) => ({ id: r.slug, claim_status: r.status }));
 }
 
