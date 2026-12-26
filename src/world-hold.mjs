@@ -1473,6 +1473,18 @@ async function ownLiveClaim(thing, key, actor) {
 }
 
 /**
+ * The same answer's STATUS only, `{ id, claim_status }` or null when none or unreadable: the same household scope, statuses
+ * and first row as `ownLiveClaim`, with SQL asked for this one thing (world2-guards.mjs § guardedLiveClaimStatuses), so the
+ * drop's terms load none of the house's other claims (review of office #1601).
+ */
+async function ownLiveClaimStatus(thing, key, actor) {
+  try {
+    const { guardedLiveClaimStatuses } = await import("./world2-guards.mjs");
+    return (await guardedLiveClaimStatuses(String(thing), { household: key?.household, actor }))?.[0] ?? null;
+  } catch { return null; }
+}
+
+/**
  * A live claim's record as `setDownAmend` reads a canon one: the fields the
  * live read adds about the CLAIM (its row, its status, its slug and sequence,
  * whether it is put forward) are not lines the author wrote, so they are not
@@ -1877,10 +1889,11 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
       // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it
-      // puts a draft forward. Canon's record first (a published thing is no draft), then the refile's own read of the claim.
+      // puts a draft forward. Canon's record first (a published thing is no draft), then the claim's status, read for this
+      // one thing (the refile's scope and first row, without loading the house's other claims).
       const draftOf = async () => {
         if (m) return false;
-        const live = await ownLiveClaim(args.thing, key, actor);
+        const live = await ownLiveClaimStatus(args.thing, key, actor);
         if (live) return live.claim_status === "draft";
         const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
         const house = sameHousehold(String(args.thing).split("/")[0], String(actor), householdOf);

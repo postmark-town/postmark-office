@@ -625,3 +625,46 @@ test("E9 · A STAMP ALREADY BEHIND A DRAFT CARRIES IT FORWARD when it is set dow
   assert.deepEqual([plate?.filed, plate?.draft, plate?.put_forward], [true, true, false], JSON.stringify(plate));
   assert.deepEqual((await claimsOf(BARE)).map((c) => [c.status, c.geometry.at]), [["draft", ON_COMMONS]]);
 });
+
+// FLIP (run, then restored): `draftOf` reading through `ownLiveClaim` again (the house's every live claim, bodies and all) →
+// E10 red on the unrelated rows, and the words unchanged.
+test("E10 · THE TERMS READ ONE THING'S STATUS: a house's other live claims, large bodies and all, are not loaded to choose the words (review of #1601)", { skip }, async () => {
+  await seed();
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const { useGuardReader } = await import("../src/world2-guards.mjs");
+  const { officeRead } = await import("../src/world2-pen.mjs");
+  const FLAG = "sbx-dee/a-flag", FROM = { x: 2500, y: 10 };
+  const key = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-dee", slug: "a-flag", at: FROM, extent: T, body: "A flag." }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  // THREE UNRELATED LIVE CLAIMS of the same house, under the flag's own household spelling: two drafts and a pending claim,
+  // each with a body of about 300 KB
+  const [{ household }] = await read("SELECT household FROM claims WHERE slug = $1", [FLAG]);
+  const BIG = "an unrelated body. ".repeat(16000);
+  const OTHERS = ["sbx-dee/big-one", "sbx-dee/big-two", "sbx-dee/big-three"];
+  await owner(async (c) => {
+    for (const [i, slug] of OTHERS.entries()) {
+      const at = { x: 2700 + 10 * i, y: 40 };
+      await c.query(
+        `INSERT INTO claims (id, window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+         VALUES ($1, $2, 'sited', 'sbx-dee', $3, $4, $5, $6, $7::box, 0, $8, $9)`,
+        [`c0000000-0000-4000-8000-0000000001a${i}`, WIN, household, i === 2 ? "pending" : "draft", BIG,
+          JSON.stringify({ slug, at, extent: T }), box(at, T), JSON.stringify({ by: "sbx-dee", kind: "sited" }), slug]);
+    }
+  });
+  await carry(FLAG, "sbx-dee");
+  // EVERY ROW THE GUARD READS HAND BACK while the terms are chosen, through the guards' own reader seam
+  const loaded = [];
+  const recording = (client) => new Proxy(client, { get: (t, p) => p === "query"
+    ? async (...a) => { const r = await t.query(...a); loaded.push(...(r?.rows ?? [])); return r; }
+    : typeof t[p] === "function" ? t[p].bind(t) : t[p] });
+  const undo = useGuardReader((fn) => officeRead((client) => fn(recording(client))));
+  let terms;
+  try { terms = await callHoldTool("world_hold", { thing: FLAG }, key, { verb: "drop" }); } finally { undo(); }
+  assert.deepEqual([terms.recorded, terms.stake], [false, 1], JSON.stringify(terms));
+  assert.match(terms.terms, /^setting sbx-dee\/a-flag down here stakes ✦1 from you onto it, and that puts your draft forward/, "still told it is her draft");
+  assert.ok(loaded.some((r) => r?.slug === FLAG && r?.status === "draft"), "the words were chosen from the flag's own claim");
+  assert.deepEqual(loaded.filter((r) => OTHERS.includes(r?.slug)).map((r) => r.slug), [], "no other claim of the house was loaded");
+  assert.equal(loaded.filter((r) => String(r?.body ?? "").includes("an unrelated body.")).length, 0, "and none of their bodies");
+  assert.equal(loaded.filter((r) => r?.slug === FLAG && "body" in r).length, 0, "the flag's own claim is read for its status, not its body");
+});
