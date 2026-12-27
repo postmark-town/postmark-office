@@ -559,6 +559,17 @@ keep_hearth_apply() {
     else keep_step invite refused "exit:$?"
       echo "[office-keep] invite pass had refusals (non-fatal) — the lines above name each one; each invitation keeps its claim and the next tick asks again" >&2
     fi
+    # Greeting a visitor at the quay (CORE-344): the greetings of each town day that has ended, once, whole or not at all
+    # (deploy/greet-pass.mjs). AFTER the mint (the town refuses an unsettled tail), BEFORE the verify, like the passes above. A
+    # pass that refused or was killed part way must leave none of its lines, or a day would land in part and read as paid: so
+    # whatever it left goes back to the bytes it started from. Closed, it is one line in the journal and ok.
+    cp "$LEDGER" "$SNAP/ledger.ungreeted" || { keep_step greet refused prep-failed; exit 1; }
+    if node /srv/postmark-office/deploy/greet-pass.mjs \
+        --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem; then keep_step greet ok
+    else keep_step greet refused "exit:$?"
+      cp "$SNAP/ledger.ungreeted" "$LEDGER" || exit 1
+      echo "[office-keep] greeting pass refused (non-fatal) — the line above names why; no greeting was paid and the next tick asks for the whole day again" >&2
+    fi
     # The bug ladder's stage pass (Darko, 2026-10-07: payment "rides on the
     # acceptance"). Every stage an advance recorded and the ledger has not paid
     # is minted through the town's own --stage-mint verb, one line per post and

@@ -57,6 +57,8 @@ import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, 
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
+import { QUAY_MARK_ID, SHIP_MARK_ID, answersVisitor } from "./quay-greetings.mjs"; // where a berth stands, and which says may be paid as greetings (CORE-344)
+import { forgetHousesVia } from "./household-deriver.mjs";
 import { harborWritesOpen, HARBOR_BOUNCE } from "./harbor-gate.mjs"; // POS-739: a harbor household walks as its berth, no other way
 import { classNodeNameOf, isSited, kindFieldOf, lineageOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class and standing, in both forms (LOGOS v2, O1)
 import { versionWords } from "./amend-carry.mjs"; // the version a leave answers with (postmark#5105, #1354)
@@ -541,7 +543,6 @@ export async function lensNoteFor(args = {}, key = null, { sight = sightFor, pla
 // standpoint for everyone else (unplaced residents, spectators): if the quay
 // mark ever leaves the record, a berth stands at the Origin again
 // rather than nowhere. Only berths relocate; the Origin stays where it is.
-const QUAY_MARK_ID = "the-town/the-quay";
 async function berthQuay() {
   try {
     const w = await world();
@@ -559,7 +560,6 @@ async function berthQuay() {
 // water west of the quay, so deck and stone share earshot — #1750's own
 // geometry, made literal. Falls back to the quay if the ship ever leaves
 // the record.
-const SHIP_MARK_ID = "the-town/the-ship-at-anchor";
 async function berthShip() {
   try {
     const w = await world();
@@ -2205,7 +2205,14 @@ export async function penVoiceAct(voice, spoken = null, deps = {}) {
   try {
     const { at, witnesses } = await stamp(voice.handle, { x: voice.x, y: voice.y }, null, { roll: spoken?.roll ?? null }); // POS-1549: the door's roll
     const nonce = spoken?.nonce && (await kept()) ? spoken.nonce : null;
-    const row = await append(null, voiceEntry(voice, spoken, { at, witnesses, crossing, nonce }));
+    const entry = voiceEntry(voice, spoken, { at, witnesses, crossing, nonce });
+    // AN ANSWER TO A VISITOR RECORDS ITS SPEAKER'S HOUSE EXACTLY (CORE-344): the town may pay it as a greeting, up to five a day for each
+    // house as it stood when the greeting was said, and `acts.household` is that house. The resolver's registry copy can be a minute old,
+    // so for these says alone the pen's client drops it inside the write's own transaction and the house is read as the act is written.
+    // A key whose name no household column takes still names its speaker, whose house the resolver asks (world2-claims.mjs § actHouseholdFor).
+    const row = answersVisitor(voice.handle, spoken?.answers)
+      ? await append(null, { ...entry, household: entry.household ?? voice.handle }, { guard: forgetHousesVia })
+      : await append(null, entry);
     return { ok: true, seq: row.seq ?? null, actId: row.actId ?? null };
   } catch (err) {
     if (err?.name === "PenUnreachableError")

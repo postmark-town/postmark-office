@@ -694,6 +694,12 @@ export async function houseRows(env = process.env) {
 // `__clearHouseCache()` drops these too, because a suite that writes a row and
 // reads it back through the same stub pool must see the row it wrote.
 
+/**
+ * Drop THIS queryable's copy, so its next answer is read from the store now (CORE-344). For the pen's own client inside its transaction,
+ * where the house has to be the one that stands as the act is written and not one up to HOUSE_CACHE_TTL_MS old. Costs one registry read.
+ */
+export function forgetHousesVia(q) { viaRows.delete(q); }
+
 /** This queryable's copy: the registry and pins it holds, when its read began, and the answers drawn from it. */
 async function copyVia(q) {
   const was = viaRows.get(q);

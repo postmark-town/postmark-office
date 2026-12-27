@@ -632,7 +632,7 @@ test("THE WARM READER · the bug history's chain memo, warm at 72 paid stage sta
 // lands them. "names": a comment, a reader, a runner or a report: no line is written here. CAN-FAIL: a writer added anywhere in
 // src/, tools/, world2/tools/ or deploy/ without a row is red; a "lands" row whose file no longer names the seam is red.
 
-const APPENDS = /appendHouseKey\b|appendSigned\(|writeFirstIdeaSweep\(|signedRegistryLines\b|carryApply\b|clipApply\(|world(Stake|Unstake|TownReturn)Apply\(|--stage-mint|--stage-recredit|"--welcome"|--invite-mint|"--gift"|--quest-mint|--award-mint|--town-issuance|epoch-close|--meep-correction|"--first-idea"|town-tool\.mjs run stamp-mint\.mjs/;
+const APPENDS = /appendHouseKey\b|appendSigned\(|writeFirstIdeaSweep\(|signedRegistryLines\b|carryApply\b|clipApply\(|world(Stake|Unstake|TownReturn)Apply\(|--stage-mint|--stage-recredit|"--welcome"|--invite-mint|--greet-mint|"--gift"|--quest-mint|--award-mint|--town-issuance|epoch-close|--meep-correction|"--first-idea"|town-tool\.mjs run stamp-mint\.mjs/;
 const SEAM = /landStamped(Told)?\b|stampedCommit\b|landPlannedVia\b|landLedger\b|stamp-land\.mjs|stamp-mint-run|landPlannedMint\b|mintFromStore\b/;
 
 const CENSUS = {
@@ -667,6 +667,7 @@ const CENSUS = {
   "tools/stamp-land.mjs": { lands: "the operator's landLedger CLI (POS-1309)" },
   "world2/tools/stamp-mint-run.mjs": { lands: "mints with mintFromStore / landPlannedMint, the store committing last" },
   // written here, landed by a named caller
+  "deploy/greet-pass.mjs": { writes: "greeting mints on the keep's snapshot (CORE-344)", by: "deploy/office-keep.sh" },
   "deploy/invite-pass.mjs": { writes: "invite mints on the keep's snapshot", by: "deploy/office-keep.sh" },
   "deploy/welcome-pass.mjs": { writes: "welcome mints on the keep's snapshot", by: "deploy/office-keep.sh" },
   "src/first-idea-sweep.mjs": { writes: "first-idea mints", by: "src/town-bridge.mjs (the drain's first-idea commit)" },

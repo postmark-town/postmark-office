@@ -39,7 +39,8 @@ export const FATAL_STEPS = Object.freeze(["lock", "pull", "fetch", "snapshot", "
 export const SOFT_STEPS = Object.freeze([
   "registry", "settle", "standing", "gangway",
   // invite: Bring a neighbour's pass (POS-816), right after the welcome it follows
-  "mint", "welcome", "invite", "bugstage", "ballots", "verify", "commit", "push", "sync", "rollback",
+  // greet: greetings of a visitor at the quay (CORE-344), after the invite pass; closed (and ok) until the town opens the quest
+  "mint", "welcome", "invite", "greet", "bugstage", "ballots", "verify", "commit", "push", "sync", "rollback",
   // sparks: a staked event that ended becomes its spark (POS-1035), after the mint's commit and before the snapshot
   "sparks",
   // hearth_joins: a merged Hearth design joins the Hearth ballot, and its entry pay is queued, never run (STAR-237), right after the sparks
@@ -59,7 +60,7 @@ export const SOFT_STEPS = Object.freeze([
   // the town's day on Bluesky (POS-904): the crossing's and the blessed settlement's posts, after the world step
   "bluesky",
 ]);
-export const STEPS = Object.freeze(["lock", "pull", "fetch", ...SOFT_STEPS.slice(0, 16), "snapshot", ...SOFT_STEPS.slice(16), "publish"]);
+export const STEPS = Object.freeze(["lock", "pull", "fetch", ...SOFT_STEPS.slice(0, 17), "snapshot", ...SOFT_STEPS.slice(17), "publish"]);
 export const STATUSES = Object.freeze(["ok", "refused", "skip", "notrun"]);
 export const SOURCES = Object.freeze(["scheduled", "by-hand"]);
 export const SIGNALS = Object.freeze(["TERM", "INT", "HUP"]);

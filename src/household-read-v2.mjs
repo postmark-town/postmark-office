@@ -475,11 +475,12 @@ export function stakesAggregate(a) {
   return { at_risk: a.at_risk ?? null, total: a.total ?? 0, count: a.count ?? 0, by_kind: a.by_kind ?? {}, ...(a.kind_note ? { kind_note: a.kind_note } : {}), list: STAKES_LIST };
 }
 
-/** Today's household quests, one line each: "Reach out 2/5 today". */
+/** Today's household quests, one line each: "Reach out 2/5 today". A daily row the board does not count has no number to say, so it has no
+ *  line here ("Greet a visitor", CORE-344: closed until it launches); the quest board carries it with its own words. */
 export function questLines(board) {
   return (board?.quests ?? [])
-    .filter((q) => q?.cadence === "daily")
-    .map((q) => `${q.title} ${q.household?.total ?? q.progress ?? "?"}/${q.target ?? "?"} today`);
+    .filter((q) => q?.cadence === "daily" && (q.household?.total ?? q.progress) != null)
+    .map((q) => `${q.title} ${q.household?.total ?? q.progress}/${q.target ?? "?"} today`);
 }
 
 // ── the glance ───────────────────────────────────────────────────────────────

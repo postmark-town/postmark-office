@@ -1,0 +1,287 @@
+// greet-pass.test.mjs — the office pays a household for greeting a visitor at the quay (POS-1257, CORE-344).
+//   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --test test/greet-pass.test.mjs
+//
+// THE LAW, quoted where it is held:
+//   Darko, POS-1257: "yes, 1 stamp, once per household per town day and once per visitor (Rivet's proposal)."; CORE-343/up-to-five-a-day:
+//   "5 makes sense": up to 5 a day for each household, still once for each visitor.
+//   Rivet, POS-1257: "a non-meep resident's first nonempty recorded answer whose `reply_to` names that berth's first recorded say at the
+//   quay. It must follow within 30 minutes. Nearby speech without that edge does not count. Both says must be within 60 metres of the quay
+//   stone, including the anchored deck; judge the recorded positions" · "The meep's hearing step does not earn or consume it" · "No
+//   back-pay: both says must follow the quest's launch."
+//   CORE-344's list: five for each house as it stood when the greeting was said · each greeting day once, in one pass, after it has ended,
+//   whole or not at all · the key passed is the verifier's.
+//
+// Every pass here is the real one (deploy/greet-pass.mjs) over a real Postgres, paying through the office's own pinned minter and judged by
+// its own pinned verifier (helpers/greet-town.mjs). The tick around it is test/greet-tick.test.mjs.
+
+import test, { after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { greetRecord, greetTown, INLAND, SHIP } from "./helpers/greet-town.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const record = await greetRecord();
+record.use();
+const { main } = await import("../deploy/greet-pass.mjs");
+const pen = await import("../src/world2-pen.mjs");
+const acts = await import("../src/world2-acts.mjs");
+after(async () => { for (const m of [pen, acts]) { const p = await m.pool?.().catch(() => null); await p?.end?.().catch(() => {}); } await record.stop(); });
+beforeEach(() => record.clear());
+
+const NOON = "2026-12-10T15:00:00.000Z";               // the greeting day is 10 December, New York
+const NEXT_TICK = Date.parse("2026-12-11T05:07:00Z");   // 00:07 on the 11th
+const at = (min, from = NOON) => new Date(Date.parse(from) + min * 60_000).toISOString();
+
+/** The pass, once. `mints` is every argv it handed the town's verb. */
+async function pay(t, { now = NEXT_TICK, ...opts } = {}) {
+  await record.registry(t);
+  const out = [], err = [], mints = [];
+  const spawn = opts.spawn ?? ((town, argv) => { mints.push(argv); return spawnSync(process.execPath, argv, { cwd: town, encoding: "utf8" }); });
+  const code = await main(["--town", t.repo, "--key", t.keyFile], { log: (s) => out.push(s), err: (s) => err.push(s), ...opts, now, spawn });
+  return { code, out: out.join("\n"), err: err.join("\n"), mints };
+}
+const green = async (t) => { const v = await t.verify(); assert.equal(v.ok, true, v.problems?.join("\n")); };
+const paidSays = (t) => t.greets().map((l) => /\/say-(\d+) /.exec(l)[1]);
+
+test("what counts, and what doesn't: each case is its own visitor and its own house, and only the greetings are paid", async () => {
+  const cases = {
+    "answered at once": { pays: true },
+    "exactly thirty minutes": { pays: true, answerAt: 30 },
+    "a millisecond past thirty minutes": { answerAt: 30 + 1 / 60_000 },
+    "sixty metres off": { pays: true, how: { dx: 60 } },
+    "past sixty metres": { how: { dx: 60.01 } },
+    "the visitor past sixty metres": { visitor: { dx: 60.01 } },
+    "both on the deck, at its far end": { pays: true, how: { anchor: SHIP, dx: -40 }, visitor: { anchor: SHIP, dx: -40 } },
+    "nothing said": { how: { text: "  " } },
+    "said nearby, answering nobody": { answers: null },
+    "the visitor's second word at the quay": { before: {} },
+    "a word inland first, then the first at the quay": { pays: true, before: { anchor: INLAND } },
+    "a first word whose place the record lost": { before: { anchor: "gone/from-the-record" }, says: /does not say where the visitor spoke before/ },
+    "a berth never boarded": { boarded: false, says: /no boarding of berth-/ },
+    "no house recorded": { house: null, says: /no house was recorded/ },
+    "a household's human": { by: "human-of-house" },
+    "another visitor": { by: "berth-passer-by" },
+  };
+  const names = Object.keys(cases);
+  const t = greetTown({ houses: Object.fromEntries(names.map((_, i) => [`h${i}`, [`r${i}`]])) });
+  const expected = [], said = [];
+  for (const [i, name] of names.entries()) {
+    const c = cases[name], berth = `berth-case${i}`;
+    if (c.boarded !== false) await record.board(`case${i}`, at(-20));
+    if (c.before) await record.say(berth, at(-10), c.before);
+    const first = await record.say(berth, NOON, c.visitor);
+    const a = await record.say(c.by ?? `r${i}`, at(c.answerAt ?? 1), { answers: c.answers === null ? null : first, house: "house" in c ? c.house : `hh:h${i}`, ...c.how });
+    if (c.pays) expected.push(first);
+    if (c.says) said.push([a, c.says]);
+  }
+  const r = await pay(t);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(paidSays(t), expected, r.out);
+  for (const [a, why] of said) assert.match(r.out.split("\n").find((l) => l.includes(`say ${a} `)) ?? "", why);
+  await green(t);
+});
+
+test("a meep's hearing neither earns nor uses the visitor: the resident who answers after it is paid", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], town: ["ferry"] }, meeps: ["ferry"] });
+  const first = await record.greeted("ferry", "hh:town", NOON);
+  await record.say("alice", at(5), { answers: first, house: "hh:ah" });
+  const r = await pay(t);
+  assert.equal(r.code, 0, r.err);
+  assert.match(t.greets().join("\n"), new RegExp(`^- 2026-12-11 · MINT → alice · 1 · for: greet:hh:ah/2026-12-10/say-${first} · by: the-town`));
+  assert.equal(t.greets().length, 1);
+  await green(t);
+});
+
+test("the visitor is that visit's first word: a berth name boarded again is a new visitor, and the same visitor is never paid for twice", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+  await record.board("wanderer~1764000000", "2026-11-24T16:00:00Z"); // the earlier visit's row, kept under its archive name
+  await record.say("berth-wanderer", "2026-11-25T15:00:00Z");
+  const first = await record.greeted("alice", "hh:ah", NOON, { berth: "wanderer" });
+  await record.say("bob", at(3), { answers: first, house: "hh:bh" });
+  const r = await pay(t);
+  assert.deepEqual(paidSays(t), [first], r.out);
+  assert.match(r.out, /by bob .*the visitor was already greeted for pay/);
+  await green(t);
+});
+
+test("no back-pay: the answer's day is the launch day, but the visitor spoke before it", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] }, from: "2026-12-10" });
+  const midnight = "2026-12-10T05:00:00.000Z";
+  await record.greeted("alice", "hh:ah", at(0.5, midnight));                       // the visitor's word is 23:59:30 on the 9th
+  const after_ = await record.greeted("bob", "hh:bh", at(1.5, midnight));          // and this one's 00:00:30 on the 10th
+  const r = await pay(t);
+  assert.deepEqual(paidSays(t), [after_], r.out);
+  await green(t);
+});
+
+// ── five for each house, as it stood when the greeting was said ─────────────
+//
+// `town alone` is the same town and greetings with a different house recorded on each, which leaves only the town's own rule counting: it
+// shows the case is one the town's rule can't hold.
+const HOUSES = {
+  "a house of two, seven visitors": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } }) },
+  "one of two renamed, and re-keyed before the pass": { paid: 5, alone: 7, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } }),
+    then: (t) => { t.rename("alice", "alicia", "2026-12-11"); t.rekey("alicia", "hh:ah", "2026-12-11"); } },
+  "a house split on the day, and repaired before the pass": { paid: 5, alone: 7, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } }),
+    then: (t) => { for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", "2026-12-11"); } },
+  // the house's own key changed on the day (tools/rekey-household.mjs): two recorded spellings, and there the town's one key for that day holds the five
+  "a house re-keyed during the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } }), house: (i) => (i < 4 ? "hh:ah" : "hh:new-ah"),
+    then: (t) => { t.houses["new-ah"] = { ...t.houses.ah, formerly: ["ah"] }; delete t.houses.ah; t.print(); for (const h of ["alice", "bob"]) t.rekey(h, "hh:new-ah", "2026-12-10"); } },
+  // the control: two real houses that merged before the pass keep what each earned
+  "two houses that merged after the day": { paid: 7, alone: 7, build: () => greetTown({ houses: { ah: ["alice"], bh: ["bob"], ch: ["carol"] } }), house: (i) => (i % 2 ? "hh:bh" : "hh:ah"),
+    then: (t) => { t.houses.bh.residents.push("alice"); delete t.houses.ah; t.print(); t.rekey("alice", "hh:bh", "2026-12-11"); } },
+};
+for (const [name, h] of Object.entries(HOUSES))
+  test(`five for each house as it stood · ${name}: ${h.paid}`, async () => {
+    for (const [who, want] of [["the office", h.paid], ["town alone", h.alone]]) {
+      await record.clear();
+      const t = h.build();
+      const says = [];
+      for (let i = 0; i < 7; i++) says.push(await record.greeted(i % 2 ? "bob" : "alice", who === "town alone" ? `hh:apart-${i}` : h.house?.(i) ?? "hh:ah", at(i * 2)));
+      h.then?.(t);
+      const r = await pay(t);
+      assert.equal(r.code, 0, r.err);
+      assert.deepEqual(paidSays(t), says.slice(0, want), `${who}: ${r.out}`);
+      await green(t);
+    }
+  });
+
+test("a house at its five leaves the visitor to the next house that answered", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+  let last;
+  for (let i = 0; i < 6; i++) last = await record.greeted("alice", "hh:ah", at(i * 2));
+  await record.say("bob", at(12), { answers: last, house: "hh:bh" });
+  await pay(t);
+  assert.equal(t.greets().filter((l) => l.includes("→ alice")).length, 5);
+  assert.match(t.greets().at(-1), new RegExp(`→ bob · 1 · for: greet:hh:bh/2026-12-10/say-${last} `));
+  await green(t);
+});
+
+// ── once, after the day, whole ──────────────────────────────────────────────
+
+test("a greeting day is paid once: a second pass, a rename after the first, and a greeting that turns up later all pay nothing", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
+  for (let i = 0; i < 6; i++) await record.greeted("alice", "hh:ah", at(i * 2));
+  assert.equal((await pay(t)).mints.length, 5, "the sixth is the office's own to refuse, before the town is asked");
+  const paid = t.ledger();
+  assert.equal((await pay(t)).mints.length, 0);
+  t.rename("alice", "alicia", "2026-12-12"); // the day after she was paid: the town's own rename refuses the same day, which would turn her line red
+  await record.greeted("carol", "hh:ch", at(40));
+  const again = await pay(t, { now: NEXT_TICK + 24 * 3600_000 });
+  assert.equal(again.code, 0, again.err);
+  assert.equal(t.ledger(), paid, again.out);
+  await green(t);
+});
+
+test("a day is paid only once it has ended and settled, and for three days after if no tick could", async () => {
+  for (const [now, n] of [["2026-12-10T20:00:00Z", 0], ["2026-12-11T04:59:59Z", 0], ["2026-12-11T05:04:59Z", 0], ["2026-12-11T05:05:00Z", 1], ["2026-12-13T17:00:00Z", 1], ["2026-12-14T17:00:00Z", 0]]) {
+    await record.clear();
+    const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+    await record.greeted("alice", "hh:ah", NOON);
+    const r = await pay(t, { now: Date.parse(now) });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(t.greets().length, n, `${now}: ${r.out}`);
+  }
+});
+
+test("whole or not at all: a verb that dies part way leaves the ledger's bytes as they were, and the next pass pays the whole day once", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+  const says = [];
+  for (let i = 0; i < 4; i++) says.push(await record.greeted(i % 2 ? "bob" : "alice", i % 2 ? "hh:bh" : "hh:ah", at(i * 2)));
+  const before = t.ledger();
+  let n = 0;
+  const dies = (town, argv) => (++n === 3 ? { status: null, signal: "SIGKILL", stderr: "" } : spawnSync(process.execPath, argv, { cwd: town, encoding: "utf8" }));
+  const r = await pay(t, { spawn: dies });
+  assert.equal(n, 3, "two were paid before it died");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--greet-mint failed on say \d+ \(exit null, SIGKILL\): nothing was paid/);
+  assert.equal(t.ledger(), before);
+  assert.equal((await pay(t)).code, 0);
+  assert.deepEqual(paidSays(t), says);
+  await green(t);
+});
+
+test("the town declining one greeting (a house whose record is split now) leaves that one out, by name, and pays the rest", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  await record.greeted("alice", "hh:ah", NOON);
+  const hers = await record.greeted("carol", "hh:ch", at(5));
+  const r = await pay(t);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(paidSays(t), [hers]);
+  assert.match(r.out, /by alice .*the town declined it: household ah mints under 2 keys/);
+  await green(t);
+});
+
+test("the town's verb is handed the answer's recorded instant, the dated key the verifier reads, and no key base of the office's own", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] }, sealed: false });
+  t.rekey("alice", "hh:ah", "2026-12-11"); // after the greeting: its day still reads the account's key
+  await record.greeted("alice", "hh:ah", "2026-12-10T15:00:00.123Z");
+  const { mints: [argv], code } = await pay(t, { env: { ...process.env, STAMP_LINES: "store" } });
+  assert.equal(code, 0);
+  const of = (f) => argv[argv.indexOf(f) + 1];
+  assert.deepEqual([of("--household"), of("--greeted-at"), of("--date"), argv.includes("--base")], ["gh:100", "2026-12-10T15:00:00.123Z", "2026-12-11", false]);
+  await green(t);
+});
+
+// ── it ships closed ─────────────────────────────────────────────────────────
+
+test("closed, as the office's own pins ship it: the real command pays nothing, reads no store, asks for no key, and says nothing on stderr", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] }, from: null });
+  assert.equal((await t.engine()).GREET_PAY.from, null, "the pinned quest names no opening day");
+  await record.greeted("alice", "hh:ah", NOON);
+  const before = t.ledger();
+  const never = async () => { throw new Error("a closed pass read the store"); };
+  const r = await pay(t, { record: never, spawn: never });
+  assert.deepEqual([r.code, r.err], [0, ""]);
+  const cmd = spawnSync(process.execPath, [join(ROOT, "deploy", "greet-pass.mjs"), "--town", t.repo], { encoding: "utf8", env: { ...process.env, WORLD2_PG: "", WORLD2_PG_URL: "", TOWN_PINS_DIR: t.pinDir } });
+  assert.deepEqual([cmd.status, cmd.stderr], [0, ""]);
+  assert.match(cmd.stdout, /closed: the town names no opening day/);
+  assert.equal(t.ledger(), before);
+});
+
+test("the household glance has no line for a daily quest the board doesn't count, and keeps the two it does", async () => {
+  const { questLines } = await import("../src/household-read-v2.mjs");
+  const { boardForHandle } = await import("../src/town-pins/tools/quest-progress.mjs");
+  const daily = (id, title) => ({ id, title, cadence: "daily", target: 5 });
+  const board = boardForHandle({ quests: [daily("correspond-send", "Reach out"), daily("correspond-receive", "Be reached"), daily("greet-a-visitor", "Greet a visitor")] }, null, "alice", "2026-12-10");
+  assert.equal(board.quests.length, 3, "the board itself still carries the row, with its own words");
+  assert.deepEqual(questLines(board), ["Reach out 0/5 today", "Be reached 0/5 today"]);
+});
+
+// ── the house is recorded exactly, for an answer to a visitor alone ─────────
+
+test("an answer to a visitor records the speaker's house as it stands in the store then; an ordinary say keeps the copy it has, and costs no registry read", async () => {
+  const { createVoices } = await import("../src/voices.mjs");
+  const { penVoiceAct } = await import("../src/world.mjs");
+  const pg = (await import("pg")).default;
+  process.env.W2_PEN = "say";
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
+  await record.registry(t);
+  let clock = Date.now();
+  const deps = { witnessStampAt: async () => ({ at: { anchor: "the-town/the-quay", dx: 0, dy: 0 }, witnesses: null }) };
+  const voices = createVoices({ now: () => (clock += 60_000), standpoint: async (handle) => ({ handle, placed: true, x: 190, y: -145, aboard: false, moving: false }), place: async () => "the quay",
+    logPath: join(tempDir("greet-voices-"), "log.jsonl"),
+    beforeSpoke: async (voice, spoken) => { const r = await penVoiceAct(voice, spoken, deps); return r.error ? r : { id: r.actId }; } });
+  let reads = 0;
+  const query = pg.Client.prototype.query;
+  pg.Client.prototype.query = function (q, ...a) { if (/FROM households\b/.test(q?.text ?? q)) reads += 1; return query.call(this, q, ...a); };
+  try {
+    const say = async (who, text, household, replyTo = null) => { const r = await voices.say(who, text, { household, replyTo }); assert.ok(!r.error, JSON.stringify(r)); return (r.said ?? r.spoken ?? r).id ?? r.you_said?.id ?? (await record.c.query("SELECT max(id)::text AS id FROM acts")).rows[0].id; };
+    const houseOf = async (id) => (await record.c.query("SELECT household FROM acts WHERE id = $1", [id])).rows[0].household;
+    const theirs = await say("berth-newcomer", "hello?", null);
+    const opened = await say("alice", "a fine morning", "alice-gh");                // the pen's connection now holds a copy of the registry
+    assert.equal(await houseOf(opened), "hh:ah");
+    // alice moves house, by another hand this process is not told of
+    await record.c.query("UPDATE households SET residents = '{bob}' WHERE slug = 'ah'");
+    await record.c.query("UPDATE households SET residents = '{carol,alice}' WHERE slug = 'ch'");
+    reads = 0;
+    assert.equal(await houseOf(await say("alice", "as I was saying", "alice-gh", opened)), "hh:ah", "an ordinary reply still reads the minute-old copy");
+    assert.equal(reads, 0, "and asks the registry nothing");
+    assert.equal(await houseOf(await say("alice", "welcome!", "alice-gh", theirs)), "hh:ch", "the house she stands in as she greets");
+    assert.equal(reads, 1, "one registry read, for the greeting alone");
+    assert.equal(await houseOf(await say("bob", "and from me", null, theirs)), "hh:ah", "a key that names no household still records its speaker's house");
+  } finally { pg.Client.prototype.query = query; delete process.env.W2_PEN; }
+});
