@@ -398,6 +398,7 @@ test("an approved greeting is paid by the next pass, though its day is done, and
   const [{ say }] = linesOf(refused);
   for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
   answer(refused, { approve: say, by: "a person" });
+  await record.greeted("carol", "hh:ch", at(40)); // one that turns up after its day was paid is still not due
   // long after the days a pass looks back over
   const r = await pay(t, { argv, now: NEXT_TICK + 9 * 24 * 3600_000 });
   assert.deepEqual([r.code, r.err, paidSays(t)], [0, "", [other, hers]], r.out);
@@ -482,6 +483,28 @@ for (const [what, { recorded = "hh:ah", house, then, why }] of Object.entries({
     assert.equal(linesOf(refused).length, 2, "and the pass adds no second line for it");
     await green(t);
   });
+
+test("a house renamed between two answers to one visitor is one house: one line for a person", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const { refused, argv } = refusals();
+  const { house, houseId } = t.stands("alice");
+  const first = await record.greeted("alice", house, NOON, { houseId });
+  t.renameHouse("ah", "new", D);
+  await record.say("bob", at(2), { answers: first, ...t.stands("bob") });
+  assert.equal((await pay(t, { argv })).code, 4);
+  assert.equal(linesOf(refused).length, 1);
+});
+
+test("a line with its day missing waits by its number, approved or not, and the day's others are paid", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
+  const { refused, argv } = refusals();
+  answer(refused, { say: "999999", visitor: "999998" });
+  answer(refused, { approve: "999999", by: "a person", house: "hh:ah" });
+  const hers = await record.greeted("carol", "hh:ch", NOON);
+  const r = await pay(t, { argv });
+  assert.deepEqual([r.code, paidSays(t)], [4, [hers]], r.err);
+  assert.match(r.err, /\(line 1, which doesn't read\)/);
+});
 
 test("two approved greetings of one visitor are one stamp; an approval the record doesn't bear out waits, and says so", async () => {
   const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
