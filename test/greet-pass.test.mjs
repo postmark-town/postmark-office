@@ -388,7 +388,6 @@ test("a line that doesn't read waits by its number and can be marked, and hides 
 const answer = (file, row) => appendFileSync(file, JSON.stringify(row) + "\n");
 const linesOf = (file) => readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const refusals = () => { const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"); return { refused, argv: ["--refused", refused] }; };
-const DAY_AFTER = NEXT_TICK + 24 * 3600_000;
 
 test("an approved greeting is paid by the next pass, though its day is done, and once", async () => {
   const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
@@ -408,38 +407,60 @@ test("an approved greeting is paid by the next pass, though its day is done, and
   assert.deepEqual([(await pay(t, { argv, now: NEXT_TICK + 9 * 24 * 3600_000 })).mints.length, linesOf(refused).length], [0, 4]);
 });
 
-// alice's house couldn't be read; bob of the same house, keyed apart that day, greeted six more. The town's own count would pay alice a sixth.
-for (const [what, { lost, then, want, says }] of Object.entries({
-  "has its five": { want: (left, more) => more.slice(0, 5), says: /over a limit: say \d+ by alice \(hh:ah, .* already has its 5 for the day/ },
-  "has its five, and another name since": { then: (t) => t.renameHouse("ah", "new", "2026-12-12"), want: (left, more) => more.slice(0, 5), says: /over a limit: say \d+ by alice/ },
-  "was folded into another since": { then: (t) => { t.move("alice", "bh", "2026-12-12"); t.move("bob", "bh", "2026-12-12"); }, want: (left, more) => more.slice(0, 5), waits: true, says: /approved, and still not paid: .*the record can't tell which house was hh:ah that day/ },
-  "lost the pass's landing, and is paid with the day": { lost: true, want: (left, more) => [left, ...more.slice(0, 4)], says: /5 paid, 2 over a limit/ },
+/** A house whose record is split (bob keyed apart), and `n` greetings alice and bob gave in turn: the pass has been over the day once and the town declined them all. `repair` puts the record right. */
+async function declinedByTheTown(n = 1) {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], bh: ["dana"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const { refused, argv } = refusals(), visitors = [], first = t.ledger();
+  for (let i = 0; i < n; i++) visitors.push(await record.greeted(i % 2 ? "bob" : "alice", "hh:ah", at(i * 2)));
+  const r = await pay(t, { argv });
+  assert.deepEqual([r.code, paidSays(t), t.ledger()], [4, [], first]);
+  const says = linesOf(refused).map((l) => l.say);
+  assert.equal(says.length, n);
+  return { t, refused, argv, visitors, says,
+    repair: () => { for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER); },
+    approve: (...them) => { for (const say of them) answer(refused, { approve: say, by: "a person" }); } };
+}
+
+// CAN AN APPROVAL MAKE A SIXTH? Seven of one house, declined and then approved. The town's own count would pay all seven: alice's four under one
+// key, bob's three under another. Whatever changes after the house has its five, the last two are its sixth and seventh.
+for (const [what, since] of Object.entries({
+  "nothing has changed": () => {},
+  "the house has another name": (t) => t.renameHouse("ah", "new", "2026-12-12"),
+  "the house was folded into another": (t) => { t.move("alice", "bh", "2026-12-12"); t.move("bob", "bh", "2026-12-12"); },
+  "the greeters moved apart": (t) => { t.move("alice", "bh", "2026-12-12"); t.move("bob", "ch", "2026-12-12"); },
+  "a greeter has another handle": (t) => { t.rename("alice", "alicia", "2026-12-12"); t.rekey("alicia", "hh:ah", "2026-12-12"); },
+  "another house has its name": (t) => { t.renameHouse("ah", "new", "2026-12-12"); t.renameHouse("ch", "ah", "2026-12-12"); },
 }))
-  test(`an approved greeting of a house that ${what}: five, never six`, async () => {
-    const t = greetTown({ houses: { ah: ["alice", "bob"], bh: ["dana"] }, sealed: false, accounts: { bob: 777 } });
-    const { refused, argv } = refusals();
-    const left = await record.greeted("alice", "hh:ah", NOON, { exact: false }), more = [];
-    for (let i = 1; i <= 6; i++) more.push(await record.greeted("bob", "hh:ah", at(i * 2)));
-    for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
-    const before = t.ledger();
+  test(`approved greetings of a house at its five, where ${what}: five, never six`, async () => {
+    const { t, refused, argv, visitors, says, repair, approve } = await declinedByTheTown(7);
+    repair();
+    approve(...says.slice(0, 5));
     await pay(t, { argv });
-    assert.deepEqual(paidSays(t), more.slice(0, 5));
-    if (lost) writeFileSync(join(t.repo, LEDGER), before);
-    then?.(t);
-    const [{ say }] = linesOf(refused);
-    answer(refused, { approve: say, by: "a person" });
-    const r = await pay(t, { argv, now: DAY_AFTER });
-    assert.match(r.out, says);
-    assert.deepEqual(paidSays(t), want(left, more));
+    assert.deepEqual(paidSays(t), visitors.slice(0, 5));
+    since(t);
+    approve(...says.slice(5));
+    const r = await pay(t, { argv, now: NEXT_TICK + 2 * 24 * 3600_000 });
+    assert.deepEqual([r.code, r.mints.length, paidSays(t)], [0, 0, visitors.slice(0, 5)], r.out);
+    // a limit closes the line, and says so there
+    assert.deepEqual(linesOf(refused).slice(-2).map(({ handled, by }) => [handled, by]), says.slice(5).map((s) => [s, "greet-pass"]));
+    assert.match(linesOf(refused).at(-1).why, /already has its 5 for the day/);
     await green(t);
-    // a limit closes the line and says so there; what couldn't be checked still waits
-    const closed = linesOf(refused).filter((l) => l.handled === say);
-    if (what.startsWith("has its five")) {
-      assert.deepEqual([r.code, closed.length, closed[0]?.by], [0, 1, "greet-pass"]);
-      assert.match(closed[0].why, /already has its 5 for the day/);
-      assert.equal((await pay(t, { argv, now: DAY_AFTER })).mints.length, 0);
-    } else assert.deepEqual([r.code, closed.length], [lost ? 0 : 4, 0]);
   });
+
+test("seven approved at once are five, also after a pass whose landing was lost; a limit closes a line only on stamps that have landed", async () => {
+  const { t, refused, argv, visitors, says, repair, approve } = await declinedByTheTown(7);
+  repair();
+  approve(...says);
+  const before = t.ledger(), lines = linesOf(refused).length;
+  for (let i = 0; i < 2; i++) {
+    writeFileSync(join(t.repo, LEDGER), before);                                     // the landing is lost
+    const r = await pay(t, { argv });
+    assert.deepEqual([r.code, paidSays(t), linesOf(refused).length], [4, visitors.slice(0, 5), lines], "not closed by the pass that paid the five");
+  }
+  const next = await pay(t, { argv });
+  assert.deepEqual([next.code, linesOf(refused).length], [0, lines + 2]);
+  await green(t);
+});
 
 test("a stamp the day already has counts for the house it was said in, never for one its key names", async () => {
   const t = greetTown({ houses: { ah: ["alice", "bob"], bh: ["dana", "erin"] } });
@@ -448,96 +469,137 @@ test("a stamp the day already has counts for the house it was said in, never for
   for (let i = 0; i < 3; i++) await record.greeted("dana", "hh:bh", at(i));
   t.move("dana", "ah", D); // the town's key for the whole of dana's day is now hh:ah
   for (let i = 3; i < 5; i++) await record.greeted("alice", "hh:ah", at(i));
-  const his = await record.greeted("bob", "hh:ah", at(9), { exact: false });
+  const his = await record.greeted("bob", "hh:ah", at(9));
   t.rekey("bob", "hh:ah", LATER);
+  t.houses.ah.residents = ["alice", "dana"]; t.print(); // bob is off the roll at the first pass, and back by the next
   await pay(t, { argv });
   assert.equal(t.greets().length, 5);
+  t.houses.ah.residents.push("bob"); t.print();
   answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
   const r = await pay(t, { argv });
   assert.equal(paidSays(t).at(-1), his, r.out); // three said in bh, three in ah
   await green(t);
 });
 
-// What a person can approve: a line whose house wasn't read, by the one house that had the name on it, or one the town declined. `recorded` is that name.
-for (const [what, { recorded = "hh:ah", how = { exact: false }, then, why }] of Object.entries({
-  "a house that wasn't read": {},
-  "a house that wasn't read, renamed since": { then: (t) => t.renameHouse("ah", "new", LATER) },
-  "a greeting with no house recorded": { recorded: null, why: /no house was recorded with it/ },
-  "a house nobody has": { recorded: "hh:nobody", why: /the record can't tell which house was hh:nobody that day/ },
-  "a name another house has taken since": { then: (t) => { t.renameHouse("ah", "new", LATER); t.renameHouse("ch", "ah", LATER); }, why: /the record can't tell which house was hh:ah that day/ },
-  "a greeter off the roll": { then: (t) => { t.houses.ah.residents = ["bob"]; t.print(); }, why: /alice is not on the town's roll now/ },
-  "a greeter who is a meep now": { then: (t) => t.mint("--declare-rules", "stamps-v2", "--meeps", "alice", "--date", LATER), why: /alice is a meep/ },
+test("a greeter who answered one visitor from two houses, under two handles, uses a place in both: no sixth can be approved for either", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "erin"], bh: ["dana", "gail"] } });
+  const { refused, argv } = refusals();
+  for (let i = 0; i < 5; i++) await record.greeted("dana", "hh:bh", at(i));
+  for (let i = 5; i < 9; i++) await record.greeted("alice", "hh:ah", at(i));
+  t.rekey("erin", "gh:777", D); t.rekey("erin", "hh:ah", LATER); // the town would count hers apart
+  const hers = await record.greeted("erin", "hh:ah", at(20));
+  const shared = await record.greeted("gail", "hh:bh", at(10)); // bh has its five
+  t.rename("gail", "gaila", D); t.move("gaila", "ah", LATER);
+  await record.say("gaila", at(12), { answers: shared, house: "hh:ah" });
+  t.houses.ah.residents = ["alice", "gaila"]; t.print(); // erin is off the roll at the first pass
+  await pay(t, { argv });
+  assert.equal(paidSays(t).length, 10);
+  t.houses.ah.residents.push("erin"); t.print();
+  answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+  const r = await pay(t, { argv });
+  assert.ok(!paidSays(t).includes(hers), r.out);
+  assert.match(r.out, /over a limit: say \d+ by erin/);
+  await green(t);
+});
+
+// CAN AN APPROVAL PAY A VISITOR TWICE? The ground a say was spoken on can be moved by its owner, so which say was the visitor's first at the quay
+// can change between passes, and change back.
+test("a visitor paid for by one of their says isn't paid for again by another, though the ground under the first was moved away and back", async () => {
+  const ground = (x, y) => record.c.query("UPDATE marks SET geometry = $2 WHERE slug = $1", [INLAND, JSON.stringify({ at: { x, y } })]);
+  try {
+    await ground(190, -145);
+    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+    const { refused, argv } = refusals();
+    await record.board("once", at(-9));
+    const one = await record.say("berth-once", at(-2), { anchor: INLAND }), two = await record.say("berth-once", at(-1));
+    await record.say("alice", at(0), { answers: one, house: "hh:ah" });
+    await record.say("carol", at(1), { answers: two, house: "hh:ch" });
+    await pay(t, { argv });
+    assert.deepEqual([paidSays(t), linesOf(refused).map((l) => l.visitor)], [[], [one]]);
+    await ground(5000, 5000);
+    await pay(t, { argv });
+    assert.deepEqual(paidSays(t), [two]);
+    await ground(190, -145);
+    for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
+    answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+    const r = await pay(t, { argv });
+    assert.deepEqual([r.code, r.mints.length, paidSays(t)], [0, 0, [two]], r.out);
+    assert.match(linesOf(refused).at(-1).why, /the visitor was already greeted for pay/);
+  } finally { await ground(5000, 5000); }
+});
+
+// What a person can approve: what the town declined, once it is put right. `how` is the greeting, `then` what changes before the approval.
+const splitTown = { sealed: false, accounts: { bob: 777 } }, unread = { exact: false };
+for (const [what, { town = {}, how = {}, house = "hh:ah", at_ = () => {}, then = () => {}, why }] of Object.entries({
+  "a greeting of a house whose record was split, put right since": { town: splitTown, then: (t) => { for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER); } },
+  "a greeting of a house whose record is still split": { town: splitTown, why: /the town declined it: household ah mints under 2 keys/ },
+  "a greeter who was off the roll and is back": { at_: (t) => { t.houses.ah.residents = ["bob"]; t.print(); }, then: (t) => { t.houses.ah.residents.push("alice"); t.print(); } },
+  "a greeter still off the roll": { at_: (t) => { t.houses.ah.residents = ["bob"]; t.print(); }, why: /alice is not on the town's roll now/ },
+  "a greeter who is a meep now": { town: splitTown, then: (t) => t.mint("--declare-rules", "stamps-v2", "--meeps", "alice", "--date", LATER), why: /alice is a meep/ },
+  "a greeting whose house wasn't read": { how: unread, why: /the greeter's house was not read as the greeting was written/ },
+  "a greeting with no house recorded": { how: unread, house: null, why: /the greeter's house was not read as the greeting was written/ },
   "a greeting whose place is lost": { how: { anchor: "gone/from-the-record" }, why: /does not say where one of the two says was spoken/ },
 }))
   test(`approving ${what}: ${why ? "it still waits, and the log says why" : "paid"}`, async () => {
-    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
+    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, ...town });
     const { refused, argv } = refusals();
-    const left = await record.greeted("alice", recorded, NOON, how);
+    const left = await record.greeted("alice", house, NOON, how);
+    at_(t);
     assert.equal((await pay(t, { argv })).code, 4);
-    then?.(t);
-    answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+    then(t);
+    const [{ say }] = linesOf(refused);
+    answer(refused, { approve: say, by: "a person", house: "hh:ch" }); // a house a person writes counts for nothing
     const r = await pay(t, { argv });
     assert.deepEqual([r.code, paidSays(t)], why ? [4, []] : [0, [left]], r.out);
     if (why) { assert.match(r.out, /NOT PAID, for a person to look at: approved, and still not paid/); assert.match(r.out, why); }
     assert.equal(linesOf(refused).length, 2, "and the pass adds no second line for it");
+    answer(refused, { handled: say, by: "a person" });
+    assert.equal((await pay(t, { argv })).code, 0);
     await green(t);
   });
 
-// THE NAME ON AN UNREAD GREETING CAN BE A MINUTE OLD. Gail moves from bh to ah and answers a visitor within that minute; the office can't read
-// her house, so the greeting says bh. ah has its five. Counted for bh it would be ah's sixth. `move` is how the town's record tells of it.
-const moves = {
-  "dated that day": (t) => t.move("gail", "ah", D),
-  "in the evening, dated the next": (t) => t.move("gail", "ah", LATER),
-  // keyed to ah before she moved, so the move writes no line of its own; and ah, split that day, has its five under another key
-  "told only by the roll": (t) => {
-    t.rekey("gail", "hh:ah", "2026-12-05"); t.rekey("alice", "gh:777", D); t.rekey("alice", "hh:ah", LATER);
-    t.houses.bh.residents = ["dana"]; t.houses.ah.residents.push("gail"); t.print();
+// A GREETING WHOSE HOUSE WASN'T READ CAN'T BE PAID LATER. In each of these its house already had its five and nothing on the record said so (the
+// review of fc1e243c, each run to six): gail's greeting says bh, by a name a minute old, or by one another house has taken in since.
+for (const [what, move] of Object.entries({
+  "the move's push failed, and she was moved back": () => {},
+  "she was keyed to the new house before she moved, then moved back": (t) => { t.rekey("gail", "hh:ah", "2026-12-05"); t.rekey("gail", "hh:bh", LATER); },
+  "nobody moved: the house was renamed and split, and folded into another later": (t) => {
+    t.renameHouse("bh", "new", D); t.rekey("dana", "gh:777", D); t.rekey("dana", "hh:new", LATER);
+    t.move("gail", "ch", "2026-12-12"); t.move("dana", "ch", "2026-12-12");
   },
-  "and back again since": (t) => { t.move("gail", "ah", D); t.move("gail", "bh", LATER); },
-  "a minute before midnight, and back again since": (t) => { t.move("gail", "ah", "2026-12-09"); t.move("gail", "bh", LATER); },
-  "and renamed since": (t) => { t.move("gail", "ah", D); t.move("gail", "bh", LATER); t.rename("gail", "gaila", "2026-12-12"); t.rekey("gaila", "hh:bh", "2026-12-12"); },
-};
-for (const [what, move] of Object.entries(moves))
-  test(`an unread greeting by a resident who moved, ${what}, can't be approved: five for the house, never six`, async () => {
-    const t = greetTown({ houses: { ah: ["alice"], bh: ["dana", "gail"] } });
-    const { refused, argv } = refusals();
-    const five = [];
-    for (let i = 0; i < 5; i++) five.push(await record.greeted("alice", "hh:ah", at(i)));
+}))
+  test(`a greeting whose house wasn't read can't be approved, though ${what}: five, never six`, async () => {
+    const folded = what.startsWith("nobody");
+    const t = greetTown({ houses: { ah: ["alice"], bh: ["dana", "gail"], ch: ["carol"] } });
+    const { refused, argv } = refusals(), five = [];
+    const full = folded ? t.stands("dana") : t.stands("alice");
+    for (let i = 0; i < 5; i++) five.push(await record.greeted(folded ? "dana" : "alice", folded ? "hh:new" : full.house, at(i), { houseId: full.houseId }));
+    await record.greeted("gail", "hh:bh", at(9), unread);
     move(t);
-    await record.greeted("gail", "hh:bh", at(9), { exact: false });
-    const hers = await record.greeted("dana", "hh:bh", at(12), { exact: false }); // her old housemate's read failed too, and she hasn't moved
     const now = NEXT_TICK + 2 * 24 * 3600_000;
     await pay(t, { argv, now });
     assert.deepEqual(paidSays(t), five);
-    const left = linesOf(refused);
-    assert.deepEqual(left.map((l) => l.greeter), ["gail", "dana"]);
-    for (const l of left) answer(refused, { approve: l.say, by: "a person", house: "hh:bh" });
+    answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
     const r = await pay(t, { argv, now });
-    assert.deepEqual([r.code, paidSays(t)], [4, [...five, hers]], r.out);
-    assert.match(r.out, new RegExp(`approved, and still not paid: say ${left[0].say} by gail .*has changed house since the day before`));
-    answer(refused, { handled: left[0].say, by: "a person" });
-    assert.equal((await pay(t, { argv, now })).code, 0);
+    assert.deepEqual([r.code, r.mints.length, paidSays(t)], [4, 0, five], r.out);
+    assert.match(r.out, /approved, and still not paid: say \d+ by gail .*the greeter's house was not read as the greeting was written/);
     await green(t);
   });
 
 test("an approval that names nobody pays nothing: it waits by its number, alone, until it is corrected", async () => {
-  for (const by of [{}, { by: "" }, { by: "  " }, { by: null }]) {
-    await record.clear();
-    const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
-    const { refused, argv } = refusals();
-    const his = await record.greeted("alice", "hh:ah", NOON, { exact: false }), hers = await record.greeted("carol", "hh:ch", at(5), { exact: false });
-    await pay(t, { argv });
-    const [a, c] = linesOf(refused).map((l) => l.say);
-    answer(refused, { approve: a, ...by });
-    answer(refused, { approve: c, by: "a person" });
-    const r = await pay(t, { argv });
-    assert.deepEqual([r.code, paidSays(t)], [4, [hers]], JSON.stringify(by));
-    assert.match(r.err, new RegExp(`2 greeting\\(s\\) left unpaid wait for a person \\(say ${a}, line 3, which approves say ${a} and names nobody in "by"\\)`));
-    const lines = readFileSync(refused, "utf8").split("\n");
-    lines[2] = JSON.stringify({ approve: a, by: "a person" });
-    writeFileSync(refused, lines.join("\n"));
-    assert.deepEqual([(await pay(t, { argv })).code, paidSays(t)], [0, [hers, his]]);
-  }
+  const { t, refused, argv, visitors, says: [a, b], repair, approve } = await declinedByTheTown(2);
+  repair();
+  const nobody = [{}, { by: "" }, { by: "  " }, { by: null }, { by: false }, { by: 0 }, { by: 7 }, { by: true }, { by: {} }, { by: ["a person"] }];
+  for (const by of nobody) answer(refused, { approve: a, ...by });
+  approve(b);
+  const r = await pay(t, { argv });
+  assert.deepEqual([r.code, paidSays(t)], [4, [visitors[1]]], r.out);
+  const waits = nobody.map((_, i) => `line ${i + 3}, which approves say ${a} and names nobody in "by"`);
+  assert.ok(r.err.includes(`11 greeting(s) left unpaid wait for a person (say ${a}, ${waits.join(", ")})`), r.err);
+  const lines = readFileSync(refused, "utf8").split("\n");
+  lines.splice(2, nobody.length, JSON.stringify({ approve: a, by: "a person" }));
+  writeFileSync(refused, lines.join("\n"));
+  assert.deepEqual([(await pay(t, { argv })).code, paidSays(t)], [0, [visitors[1], visitors[0]]]);
 });
 
 test("an approval of a say that has no line does nothing, and the log says it matched nothing", async () => {
@@ -596,11 +658,14 @@ test("a house renamed between two answers to one visitor is one house: one line 
 });
 
 test("two approved greetings of one visitor are one stamp; an approval the record doesn't bear out waits, and says so", async () => {
-  const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
+  const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"], bh: ["dana"] } });
   const { refused, argv } = refusals();
-  const first = await record.greeted("alice", "hh:ah", NOON, { exact: false });
-  await record.say("carol", at(2), { answers: first, house: "hh:ch", exact: false });
+  const first = await record.greeted("alice", "hh:ah", NOON);
+  await record.say("carol", at(2), { answers: first, house: "hh:ch" });
+  const houses = structuredClone(t.houses);
+  delete t.houses.ah; delete t.houses.ch; t.print(); // both off the roll at the first pass, and back by the next
   await pay(t, { argv });
+  Object.assign(t.houses, houses); t.print();
   const two = linesOf(refused);
   assert.equal(two.length, 2);
   for (const l of two) answer(refused, { approve: l.say, by: "a person" });
@@ -614,11 +679,10 @@ test("two approved greetings of one visitor are one stamp; an approval the recor
 });
 
 test("an approval waits out a mail crossing, and a verb that dies on it leaves the ledger and the file as they were", async () => {
-  const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
-  const { refused, argv } = refusals(), crossing = join(tempDir("greet-crossing-"), "commit");
-  const left = await record.greeted("alice", "hh:ah", NOON, { exact: false });
-  await pay(t, { argv });
-  answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+  const { t, refused, argv, visitors, says, repair, approve } = await declinedByTheTown();
+  const crossing = join(tempDir("greet-crossing-"), "commit");
+  repair();
+  approve(...says);
   const before = [t.ledger(), readFileSync(refused, "utf8")], now_ = () => [t.ledger(), readFileSync(refused, "utf8")];
   writeFileSync(crossing, "a snapshot's commit\n");
   assert.equal((await pay(t, { argv: [...argv, "--crossing", crossing] })).code, 3);
@@ -627,7 +691,7 @@ test("an approval waits out a mail crossing, and a verb that dies on it leaves t
   assert.equal((await pay(t, { argv, spawn: dies })).code, 1);
   assert.deepEqual(now_(), before);
   assert.equal((await pay(t, { argv })).code, 0);
-  assert.deepEqual(paidSays(t), [left]);
+  assert.deepEqual(paidSays(t), visitors);
 });
 
 test("a stamp minted outside this pass costs its day's other greetings theirs, and the pass leaves one line that says so", async () => {
@@ -661,33 +725,14 @@ test("a day this pass paid itself never gets that line: not for a house at its f
 });
 
 test("a stamp whose greeting isn't on the record counts for no house, so nothing more is paid for its day by guess", async () => {
-  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
-  const { refused, argv } = refusals();
-  await record.greeted("alice", "hh:ah", NOON, { exact: false });
+  const { t, argv, says, repair, approve } = await declinedByTheTown();
   const hers = await record.greeted("carol", "hh:ch", at(5));
-  const before = t.ledger();
-  await pay(t, { argv });
-  writeFileSync(join(t.repo, LEDGER), before);                                       // the landing is lost
-  t.mint("--greet-mint", "bob", "--household", "hh:ah", "--visitor", hers, "--greeted-at", NOON, "--date", LATER); // bob never greeted them
-  answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+  repair();
+  t.mint("--greet-mint", "bob", "--household", "gh:777", "--visitor", hers, "--greeted-at", NOON, "--date", LATER); // bob never greeted them
+  approve(...says);
   const r = await pay(t, { argv });
   assert.deepEqual([r.code, paidSays(t)], [4, [hers]]);
   assert.match(r.out, /approved, and still not paid: .*a stamp already paid for that day can't be matched to its house/);
-});
-
-test("a limit closes an approved line only on stamps that have landed", async () => {
-  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
-  const { refused, argv } = refusals();
-  const says = [];
-  for (let i = 0; i < 6; i++) says.push(await record.greeted("alice", "hh:ah", at(i), i === 5 ? { exact: false } : {}));
-  const first = t.ledger();
-  await pay(t, { argv });
-  writeFileSync(join(t.repo, LEDGER), first);                                        // the landing is lost
-  answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
-  const r = await pay(t, { argv });
-  assert.deepEqual([r.code, paidSays(t), linesOf(refused).length], [4, says.slice(0, 5), 2], "not closed by the pass that paid the five");
-  const next = await pay(t, { argv });
-  assert.deepEqual([next.code, linesOf(refused).at(-1).by], [0, "greet-pass"]);
 });
 
 test("a housemate paid for the visit leaves no line, whichever of them the office couldn't read; and with neither paid there is one", async () => {
