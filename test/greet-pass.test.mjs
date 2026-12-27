@@ -350,6 +350,42 @@ test("a stamp paid by hand before the day's others landed doesn't close the day:
   assert.equal((await pay(t, { argv, now: NEXT_TICK + 24 * 3600_000 })).mints.length, 0, "and now the day is done");
 });
 
+// A hand payment is known by its line in the refusals' file: the same visitor AND the same greeter, under whatever handle they carry now.
+for (const [what, { rename, to = "alice", other, open }] of Object.entries({
+  "the greeter and the visitor its line names": { open: true },
+  "that greeter under the handle they carry now": { rename: true, to: "alicia", open: true },
+  "a housemate, for the visitor its line names": { to: "bob", open: false },
+  "that greeter, for a visitor no line names": { other: true, open: false },
+}))
+  test(`paid by hand to ${what}: the day ${open ? "stays open for its others" : "is done"}`, async () => {
+    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
+    const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"), argv = ["--refused", refused];
+    const left = await record.greeted("alice", "hh:ah", NOON, { exact: false });
+    const hers = await record.greeted("carol", "hh:ch", at(5)), another = await record.greeted("carol", "hh:ch", at(10));
+    const before = t.ledger();
+    await pay(t, { argv });
+    writeFileSync(join(t.repo, LEDGER), before); // the landing is lost
+    if (rename) { t.rename("alice", "alicia", "2026-12-11"); t.rekey("alicia", "hh:ah", "2026-12-10"); }
+    const visitor = other ? another : left;
+    t.mint("--greet-mint", to, "--household", "hh:ah", "--visitor", visitor, "--greeted-at", NOON, "--date", "2026-12-11");
+    await pay(t, { argv });
+    assert.deepEqual(paidSays(t), open ? [visitor, hers, another] : [visitor]);
+    await green(t);
+  });
+
+test("a stamp paid by hand counts in its house's five on its own day, and not on the next", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
+  const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"), argv = ["--refused", refused];
+  const left = await record.greeted("alice", "hh:ah", NOON, { exact: false });
+  const next = [];
+  for (let i = 0; i < 6; i++) next.push(await record.greeted("alice", "hh:ah", at(24 * 60 + i * 2)));
+  await pay(t, { argv });
+  t.mint("--greet-mint", "alice", "--household", "hh:ah", "--visitor", left, "--greeted-at", NOON, "--date", "2026-12-11");
+  await pay(t, { argv, now: NEXT_TICK + 24 * 3600_000 });
+  assert.deepEqual(paidSays(t), [left, ...next.slice(0, 5)]);
+  await green(t);
+});
+
 test("while a mail crossing is under way nothing is paid, and the day is paid once it is over; closed, a crossing changes nothing", async () => {
   const crossing = join(tempDir("greet-crossing-"), "commit"), argv = ["--crossing", crossing];
   writeFileSync(crossing, "a snapshot's commit\n");

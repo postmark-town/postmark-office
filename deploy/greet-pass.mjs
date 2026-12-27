@@ -38,9 +38,14 @@
 // A line that doesn't read (a mark with a quote missing) waits too, by its number in the file: correct it, or mark it the same way with
 // "handled":"line <number>". It hides nothing: every other line still waits, or is handled, on its own.
 //
-// Paying one by hand is safe at any time, if it goes to the greeter its line names (under the handle they carry now). The day's others may
-// not have landed yet, and a stamp paid by hand for a line here doesn't make the day done, so the pass still pays them; it does count
-// toward its house's five.
+// PAYING ONE BY HAND: no more than five for one `house` and one `day`, counting those already on the ledger. The town's own count doesn't
+// know a split or renamed house, so a person paying by hand can go past five and nothing refuses it. Pay the visitor and the greeter the
+// line names (under the handle they carry now): that doesn't make the day done, so the pass still pays the day's others if they haven't
+// landed, and counts it toward its house's five. Paid to anybody else, or for another visitor, it does make the day done, and any others
+// not landed yet are lost with no line.
+//
+// THIS FILE AFFECTS PAY, it doesn't only report it: a line here holds its greeting back, and can hold a paid day open. So a careless edit
+// matters: add marks, correct a broken line, and change nothing else.
 //
 // ── NEVER UNDER A MAIL CROSSING ──────────────────────────────────────────────
 //
