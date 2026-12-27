@@ -646,6 +646,32 @@ for (const [when, min] of [["two minutes later", 7], ["an hour later, as no gree
     await green(t);
   });
 
+// This pass never pays an unread greeting, so a stamp for one was minted by hand, and the greeter's other answer, from another house, can't
+// speak for it. Counted for ch it would leave ah, whose greeting it was, room for five more.
+for (const [form, { lives, first, second }] of Object.entries({
+  "her first answer is the unread greeting, and her second was read": { lives: "ah", first: unread, second: {} },
+  "her first answer was read but too far off to be a greeting, and her second is the unread one": { lives: "ch", first: { dx: 61 }, second: unread },
+}))
+  test(`a stamp minted by hand for an unread greeting holds its day, though the greeter answered that visitor from another house too: ${form}`, async () => {
+    const homes = { ah: ["alice", "bob"], ch: ["carol"] }, other = lives === "ah" ? "ch" : "ah";
+    homes[lives].push("gail");
+    const t = greetTown({ houses: homes, sealed: false, accounts: { bob: 777 } });
+    const { refused, argv } = refusals();
+    const hers = await record.greeted("gail", `hh:${lives}`, NOON, first);
+    t.move("gail", other, D);
+    await record.say("gail", at(2), { answers: hers, house: `hh:${other}`, ...second });
+    for (let i = 0; i < 6; i++) await record.greeted(i % 2 ? "bob" : "alice", "hh:ah", at(5 + i));
+    await pay(t, { argv });
+    assert.deepEqual([paidSays(t), linesOf(refused).length], [[], 7]);
+    for (const [h, key] of [["alice", "hh:ah"], ["bob", "hh:ah"], ["carol", "hh:ch"]]) t.rekey(h, key, LATER);
+    t.mint("--greet-mint", "gail", "--household", `hh:${other}`, "--visitor", hers, "--greeted-at", NOON, "--date", LATER);
+    for (const l of linesOf(refused)) if (l.greeter !== "gail") answer(refused, { approve: l.say, by: "a person" });
+    const r = await pay(t, { argv });
+    assert.deepEqual([r.code, r.mints.length, paidSays(t)], [4, 0, [hers]], r.out);
+    assert.match(r.out, /approved, and still not paid: .*a stamp already paid for that day can't be matched to its house/);
+    await green(t);
+  });
+
 test("an approval of a say that has no line does nothing, and the log says it matched nothing", async () => {
   const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
   const { refused, argv } = refusals();

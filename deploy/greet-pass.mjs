@@ -242,8 +242,9 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       // counts it. Where a house can't be told, nothing more is paid for that day.
       const stamps = onLedger.filter((c) => c.day === day), carried = (h) => handleNow(h, registry.pins);
       const already = stamps.flatMap((c) => {
-        const theirs = answers.filter((a) => String(a.payload.reply_to) === c.say && carried(a.actor) === carried(c.handle)).map((a) => a.payload.house_id).filter(Boolean); // the one paid was read
-        return theirs.length ? [...new Set(theirs)] : [null];
+        const theirs = answers.filter((a) => String(a.payload.reply_to) === c.say && carried(a.actor) === carried(c.handle)).map((a) => a.payload.house_id).filter(Boolean);
+        // this pass never pays an unread greeting: a stamp for one was minted elsewhere, and its house can't be told
+        return theirs.length && !greetings.some((g) => g.visitor === c.say && !g.house_id && g.payee === carried(c.handle)) ? [...new Set(theirs)] : [null];
       });
       if (!already.every(Boolean)) for (const g of due) g.unread = "a stamp already paid for that day can't be matched to its house, so no house's five can be counted";
       // a meep's hearing neither earns nor uses a greeting; one a person approved says so
