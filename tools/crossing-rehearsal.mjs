@@ -244,7 +244,8 @@ async function tryBesideDev(tree, port, check, out) {
   check("no file of the live office, the lab or dev changed", touched === "", touched.replace(/\n/g, " ").slice(0, 300));
   const woke = sh(`journalctl --since @${since} -o cat --no-pager -u 'postmark-town-tool@*' -u 'postmark-town-verify-snapshot@*' -u 'postmark-town-seal@*' | grep -vc '^-- ' || true`, { user: "root" }).out.trim();
   check("the live sandboxes were never called", woke === "0", `${woke} lines`);
-  check("nothing is left in /tmp", sh("ls -d /tmp/systemd-private-*crossing-rehearsal* 2>/dev/null | wc -l", { user: "root", ok: true }).out.trim() === "0");
+  const left = sh("find /tmp /var/tmp -maxdepth 1 -name 'systemd-private-*crossing-rehearsal*' -exec sh -c 'du -sh {}; find {} | head -12' ';'", { user: "root", ok: true }).out.trim();
+  check("nothing is left in /tmp", left === "", left.replace(/\n/g, " ; ").slice(0, 900));
 }
 
 // ── the whole of it ─────────────────────────────────────────────────────────────────────────────────────────────────

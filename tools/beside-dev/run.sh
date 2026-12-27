@@ -22,8 +22,8 @@ no() { echo "REFUSED: $1. Nothing was written." >&2; exit 9; }
 
 check() {
   local m=$(( 10#$(date -u +%H) * 60 + 10#$(date -u +%M) )) free mem
-  # clear of the crossings (00:00, 12:00 UTC) and the settlements (06:00, 18:00 UTC), with an hour's room before each
-  if ! { [ $m -ge 75 ] && [ $m -le 285 ]; } && ! { [ $m -ge 450 ] && [ $m -le 645 ]; } && ! { [ $m -ge 765 ] && [ $m -le 1005 ]; } && ! { [ $m -ge 1155 ] && [ $m -le 1365 ]; }; then
+  # clear of the crossings (00:00, 12:00 UTC) and the settlements (06:00, 18:00 UTC): even a run that takes its whole 40 minutes ends an hour before each
+  if ! { [ $m -ge 75 ] && [ $m -le 260 ]; } && ! { [ $m -ge 420 ] && [ $m -le 620 ]; } && ! { [ $m -ge 765 ] && [ $m -le 980 ]; } && ! { [ $m -ge 1140 ] && [ $m -le 1340 ]; }; then
     [ -n "${ANY_HOUR:-}" ] || no "$(date -u +%H:%M) UTC is too near a crossing or a settlement"; fi
   for u in postmark-ferry postmark-settlement postmark-world2-clearing; do
     ! systemctl is-active -q "$u.service" || no "$u is running"; done
@@ -56,13 +56,19 @@ copy() {
 go() {
   check
   there || no "there is no $DB: run copy first"
+  local rc=0 left n=0
   sudo -n systemd-run --unit=crossing-rehearsal --collect --wait --pipe --uid=meepo --gid=meepo \
     -p EnvironmentFile=/etc/postmark-office-dev.env -p EnvironmentFile=/etc/postmark-dev-rehearsal.env -p Environment=REHEARSAL_DB="$DB" \
     -p TemporaryFileSystem=/srv:ro -p TemporaryFileSystem=/run:ro -p ProtectHome=tmpfs -p PrivateTmp=yes -p ProtectSystem=strict -p NoNewPrivileges=yes \
     -p BindReadOnlyPaths="$KIT" -p BindReadOnlyPaths="$DEV/town-clone" -p BindReadOnlyPaths="$DEV/town-pins-dev" -p BindReadOnlyPaths="$DEV/stamp-key.pem" -p BindReadOnlyPaths="$DEV/node_modules" \
     -p IPAddressDeny=any -p IPAddressAllow=localhost -p WorkingDirectory=/tmp \
     -p MemoryMax=4G -p CPUWeight=20 -p IOWeight=20 -p Nice=10 -p RuntimeMaxSec=40min \
-    /usr/bin/node "$KIT/drive.mjs"
+    /usr/bin/node "$KIT/drive.mjs" || rc=$?
+  # systemd takes the unit's private /tmp away after the unit has ended, in its own time: wait for it, and say what it did
+  while left=$(sudo -n find /tmp /var/tmp -maxdepth 1 -name 'systemd-private-*-crossing-rehearsal.service-*') && [ -n "$left" ] && [ $n -lt 180 ]; do sleep 1; n=$((n + 1)); done
+  if [ -z "$left" ]; then echo "its private /tmp is gone, $n s after it ended"; else echo "ITS PRIVATE /tmp IS STILL HERE after $n s: $left ($(sudo -n du -shc $left | tail -1 | cut -f1))"; fi
+  echo "the unit ended with exit $rc"
+  return $rc
 }
 
 after() {

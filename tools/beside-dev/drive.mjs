@@ -56,6 +56,10 @@ const run = (cmd, args, o = {}) => { const r = spawnSync(cmd, args, { encoding: 
 const must = (cmd, args, o) => { const r = run(cmd, args, o); if (r.code !== 0) throw new Error(`${cmd} ${args.slice(0, 4).join(" ")} exited ${r.code}: ${r.all.trim().slice(-800)}`); return r.all; };
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 29, env }).trim();
 const last = (r) => `exit ${r.code}: ${r.all.trim().split("\n").filter((l) => !/Warning|trace-warnings/.test(l)).slice(-2).join(" | ").slice(0, 400)}`;
+const freeMb = () => Number(run("df", ["--output=avail", "-BM", "/tmp"]).all.replace(/\D+/g, " ").trim());
+const free0 = freeMb();
+let least = free0;
+setInterval(() => { least = Math.min(least, freeMb()); }, 3000).unref();
 const checks = [];
 const check = (name, ok, said = "") => { checks.push(ok); console.log(`  ${ok ? "ok " : "NO "} ${name}${said ? ` — ${said}` : ""}`); };
 
@@ -95,6 +99,10 @@ const verifyStore = () => run("node", [`${O}/world2/tools/stamp-lines.mjs`, "--v
 const s0 = verifyStore();
 log(`the store against the town before anything: ${last(s0)}`);
 if (s0.code !== 0) { console.log("REFUSED: the copy of the store and the town do not hold the same lines, so no crossing can run on them"); done(9); }
+
+const p0 = run("node", [`${O}/world2/tools/stamp-mint-parity.mjs`, "--clone", CLONE], { cwd: O });
+log(`the store's mint against the town's own, before anything: ${last(p0)}`);
+if (p0.code !== 0) { console.log("REFUSED: the copy of the store and the town would not mint alike, so a crossing on them would stop for that and not for the stake"); done(9); }
 
 // ── the letters and the stake, invented, between residents dev's town already holds ─────────────────────────────────
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -155,7 +163,7 @@ try {
   letters(10, 40);
   await crossing("a crossing with a stake landing while it plans", { stake: true });
 } catch (e) { checks.push(false); console.log(`IT TRIPPED: ${e?.stack ?? e}`); }
-console.log(`\n${must("df", ["-h", "/tmp"]).trim().split("\n").at(-1)}`);
+console.log(`\ndisk: ${free0} MB were free at the start and ${least} MB at the least, so it used at most ${free0 - least} MB; its own folder holds ${run("du", ["-sm", X]).all.trim().split(/\s/)[0]} MB now`);
 const good = checks.length > 0 && checks.every(Boolean);
 console.log(`${good ? "ALL HELD" : "NOT ALL HELD"}: ${checks.filter(Boolean).length} of ${checks.length} checks, ${Math.round((Date.now() - t0) / 1000)} s`);
 done(good ? 0 : 1);
