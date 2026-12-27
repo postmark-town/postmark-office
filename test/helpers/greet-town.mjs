@@ -25,7 +25,7 @@ const CLOSED = "per_day: 5, from: null";
  * `sealed` writes `registry: <resident> = hh:<slug>` for each, as admission does; `meeps` are named by the town's law.
  */
 export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = true, accounts = {} }) {
-  const repo = tempDir("greet-town-");
+  const repo = join(tempDir("greet-town-"), "town"); // in a folder of its own: a crossing's snapshot stands beside the town
   const put = (p, s) => { mkdirSync(join(repo, p, ".."), { recursive: true }); writeFileSync(join(repo, p), s); };
   for (const p of Object.keys(JSON.parse(readFileSync(join(PIN_ROOT, "PINS.json"), "utf8")).files)) {
     let s = readFileSync(join(PIN_ROOT, p), "utf8");
@@ -91,11 +91,11 @@ export async function greetRecord() {
   const r = { c, url: store.url("office_api") };
   r.use = () => { process.env.WORLD2_PG = "1"; process.env.WORLD2_PG_URL = r.url; };
   r.clear = async () => { for (const t of ["acts", "oauth_berths", "households", "household_pins", "stamp_lines", "town_rooms", "town_mail_lines"]) await c.query(`TRUNCATE ${t} CASCADE`); };
-  /** One say, and its act id. `at` an ISO instant; it was spoken `dx` metres east of `anchor`. */
-  r.say = async (actor, at, { answers = null, house = null, anchor = QUAY, dx = 0, text = "hello" } = {}) => {
+  /** One say, and its act id. `at` an ISO instant; it was spoken `dx` metres east of `anchor`. `exact: false` is an answer whose house the office couldn't read as it was written. */
+  r.say = async (actor, at, { answers = null, house = null, anchor = QUAY, dx = 0, text = "hello", exact = true } = {}) => {
     const { rows } = await c.query(`INSERT INTO acts (at, crossing, actor, action, at_anchor, at_dx, at_dy, class, payload, household)
       VALUES ($1, 1, $2, 'say', $3, $4, 0, 'voice', $5, $6) RETURNING id::text AS id`,
-    [at, actor, anchor, dx, JSON.stringify({ text, place: "the quay", ...(answers ? { reply_to: Number(answers) } : {}) }), house]);
+    [at, actor, anchor, dx, JSON.stringify({ text, place: "the quay", ...(answers ? { reply_to: Number(answers), ...(exact ? { house_exact: true } : {}) } : {}) }), house]);
     return rows[0].id;
   };
   r.board = (slug, at) => c.query("INSERT INTO oauth_berths (slug, token_hash, created, expires) VALUES ($1, $2, $3, $4)",
@@ -120,6 +120,9 @@ export async function greetRecord() {
       await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned, retired, renamed_to) VALUES ($1, $2, $3, $4, $5, $6)",
         [handle, p.login, p.id, p.pinned ?? null, p.retired ?? null, p.renamed_to ?? null]);
   };
-  r.stop = async () => { await c.end(); await store.stop(); };
+  const others = [];
+  /** A second connection of the owner's, for a lock another hand holds. */
+  r.other = async () => { const o = await store.connect("world2_owner"); others.push(o); return o; };
+  r.stop = async () => { for (const o of others) await o.end(); await c.end(); await store.stop(); };
   return r;
 }

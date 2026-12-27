@@ -58,7 +58,7 @@ import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's 
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
 import { QUAY_MARK_ID, SHIP_MARK_ID, answersVisitor } from "./quay-greetings.mjs"; // where a berth stands, and which says may be paid as greetings (CORE-344)
-import { forgetHousesVia } from "./household-deriver.mjs";
+import { readHousesNowVia } from "./household-deriver.mjs";
 import { harborWritesOpen, HARBOR_BOUNCE } from "./harbor-gate.mjs"; // POS-739: a harbor household walks as its berth, no other way
 import { classNodeNameOf, isSited, kindFieldOf, lineageOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class and standing, in both forms (LOGOS v2, O1)
 import { versionWords } from "./amend-carry.mjs"; // the version a leave answers with (postmark#5105, #1354)
@@ -2180,6 +2180,15 @@ function mirrorVoiceAct(voice, spoken = null) {
   })();
 }
 
+/**
+ * An answer to a visitor says on its own act that its house was read as it was written: `house_exact: true` in the payload (CORE-344).
+ * A read that failed or ran long leaves the mark off, and the say lands under the copy the office already had, as every say does; the
+ * greeting pass pays no greeting without the mark (deploy/greet-pass.mjs).
+ */
+async function recordHouseExactly(client, row) {
+  if (await readHousesNowVia(client)) row.payload = JSON.stringify({ ...JSON.parse(row.payload), house_exact: true });
+}
+
 // ── LANE FOUR OF THE PEN FLIP (W2_PEN=say; runbook C4, 2026-09-03) ────────────
 //
 // The say lane's 1.0 pen is the voices log, appended inside `voices.say` AFTER
@@ -2208,10 +2217,10 @@ export async function penVoiceAct(voice, spoken = null, deps = {}) {
     const entry = voiceEntry(voice, spoken, { at, witnesses, crossing, nonce });
     // AN ANSWER TO A VISITOR RECORDS ITS SPEAKER'S HOUSE EXACTLY (CORE-344): the town may pay it as a greeting, up to five a day for each
     // house as it stood when the greeting was said, and `acts.household` is that house. The resolver's registry copy can be a minute old,
-    // so for these says alone the pen's client drops it inside the write's own transaction and the house is read as the act is written.
+    // so for these says alone the house is read as the act is written, inside the write's own transaction (§ recordHouseExactly).
     // A key whose name no household column takes still names its speaker, whose house the resolver asks (world2-claims.mjs § actHouseholdFor).
     const row = answersVisitor(voice.handle, spoken?.answers)
-      ? await append(null, { ...entry, household: entry.household ?? voice.handle }, { guard: forgetHousesVia })
+      ? await append(null, { ...entry, household: entry.household ?? voice.handle }, { guard: recordHouseExactly })
       : await append(null, entry);
     return { ok: true, seq: row.seq ?? null, actId: row.actId ?? null };
   } catch (err) {

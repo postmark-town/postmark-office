@@ -17,6 +17,7 @@
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { greetRecord, greetTown, INLAND, SHIP } from "./helpers/greet-town.mjs";
@@ -40,7 +41,7 @@ async function pay(t, { now = NEXT_TICK, ...opts } = {}) {
   await record.registry(t);
   const out = [], err = [], mints = [];
   const spawn = opts.spawn ?? ((town, argv) => { mints.push(argv); return spawnSync(process.execPath, argv, { cwd: town, encoding: "utf8" }); });
-  const code = await main(["--town", t.repo, "--key", t.keyFile], { log: (s) => out.push(s), err: (s) => err.push(s), ...opts, now, spawn });
+  const code = await main(["--town", t.repo, "--key", t.keyFile, ...(opts.argv ?? [])], { log: (s) => out.push(s), err: (s) => err.push(s), ...opts, now, spawn });
   return { code, out: out.join("\n"), err: err.join("\n"), mints };
 }
 const green = async (t) => { const v = await t.verify(); assert.equal(v.ok, true, v.problems?.join("\n")); };
@@ -61,7 +62,8 @@ test("what counts, and what doesn't: each case is its own visitor and its own ho
     "a word inland first, then the first at the quay": { pays: true, before: { anchor: INLAND } },
     "a first word whose place the record lost": { before: { anchor: "gone/from-the-record" }, says: /does not say where the visitor spoke before/ },
     "a berth never boarded": { boarded: false, says: /no boarding of berth-/ },
-    "no house recorded": { house: null, says: /no house was recorded/ },
+    "no house recorded": { house: null, says: /no house recorded.*house was not read/ },
+    "a house the office couldn't read as it was written": { how: { exact: false }, says: /the greeter's house was not read as the greeting was written/ },
     "a household's human": { by: "human-of-house" },
     "another visitor": { by: "berth-passer-by" },
   };
@@ -80,7 +82,7 @@ test("what counts, and what doesn't: each case is its own visitor and its own ho
   const r = await pay(t);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(paidSays(t), expected, r.out);
-  for (const [a, why] of said) assert.match(r.out.split("\n").find((l) => l.includes(`say ${a} `)) ?? "", why);
+  for (const [a, why] of said) { const line = r.out.split("\n").find((l) => l.includes(`say ${a} `)) ?? ""; assert.match(line, /NOT PAID, for a person to look at/); assert.match(line, why); }
   await green(t);
 });
 
@@ -212,8 +214,46 @@ test("the town declining one greeting (a house whose record is split now) leaves
   const r = await pay(t);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(paidSays(t), [hers]);
-  assert.match(r.out, /by alice .*the town declined it: household ah mints under 2 keys/);
+  assert.match(r.out, /NOT PAID, for a person to look at: say \d+ by alice \(hh:ah, 2026-12-10\), greeting visit say-\d+: the town declined it: household ah mints under 2 keys/);
   await green(t);
+});
+
+test("what may be a stamp somebody earned is kept for a person, apart from the limits' refusals, and never asked again", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"), argv = ["--refused", refused];
+  const split = await record.greeted("alice", "hh:ah", NOON);
+  const unread = await record.greeted("carol", "hh:ch", at(5), { exact: false });
+  const r = await pay(t, { argv });
+  assert.match(r.out, /2026-12-10: 0 paid, 0 over a limit, 2 for a person to look at/);
+  const kept = readFileSync(refused, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(kept.map(({ day, visit, greeter, house }) => [day, visit, greeter, house]), [["2026-12-10", `say-${split}`, "alice", "hh:ah"], ["2026-12-10", `say-${unread}`, "carol", "hh:ch"]]);
+  // nothing of the day is on the ledger, and the house is put right: it is still not asked again
+  for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", "2026-12-11");
+  const again = await pay(t, { argv });
+  assert.deepEqual([again.code, again.mints.length, t.greets().length], [0, 0, 0], again.out);
+  assert.equal(readFileSync(refused, "utf8").trim().split("\n").length, 2);
+
+  await record.clear();
+  const u = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+  for (let i = 0; i < 7; i++) await record.greeted("alice", "hh:ah", at(i * 2));
+  rmSync(refused);
+  assert.match((await pay(u, { argv })).out, /5 paid, 2 over a limit, 0 for a person to look at/);
+  assert.equal(existsSync(refused), false, "a limit's refusal is nobody's to look at");
+});
+
+test("while a mail crossing is under way nothing is paid, and the day is paid once it is over; closed, a crossing changes nothing", async () => {
+  const crossing = join(tempDir("greet-crossing-"), "commit"), argv = ["--crossing", crossing];
+  writeFileSync(crossing, "a snapshot's commit\n");
+  const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
+  await record.greeted("alice", "hh:ah", NOON);
+  const r = await pay(t, { argv });
+  assert.deepEqual([r.code, r.mints.length, t.greets().length], [3, 0, 0]);
+  assert.match(r.out, /a mail crossing is under way/);
+  assert.equal((await pay(greetTown({ houses: { ah: ["alice"], bh: ["bob"] }, from: null }), { argv })).code, 0);
+  process.env.TOWN_PINS_DIR = t.pinDir;
+  rmSync(crossing);
+  assert.equal((await pay(t, { argv })).code, 0);
+  assert.equal(t.greets().length, 1);
 });
 
 test("the town's verb is handed the answer's recorded instant, the dated key the verifier reads, and no key base of the office's own", async () => {
@@ -254,7 +294,7 @@ test("the household glance has no line for a daily quest the board doesn't count
 
 // ── the house is recorded exactly, for an answer to a visitor alone ─────────
 
-test("an answer to a visitor records the speaker's house as it stands in the store then; an ordinary say keeps the copy it has, and costs no registry read", async () => {
+test("an answer to a visitor records the speaker's house as it stands in the store then; an ordinary say keeps the copy it has; and no say fails or waits for the reading", async () => {
   const { createVoices } = await import("../src/voices.mjs");
   const { penVoiceAct } = await import("../src/world.mjs");
   const pg = (await import("pg")).default;
@@ -270,7 +310,7 @@ test("an answer to a visitor records the speaker's house as it stands in the sto
   const query = pg.Client.prototype.query;
   pg.Client.prototype.query = function (q, ...a) { if (/FROM households\b/.test(q?.text ?? q)) reads += 1; return query.call(this, q, ...a); };
   try {
-    const say = async (who, text, household, replyTo = null) => { const r = await voices.say(who, text, { household, replyTo }); assert.ok(!r.error, JSON.stringify(r)); return (r.said ?? r.spoken ?? r).id ?? r.you_said?.id ?? (await record.c.query("SELECT max(id)::text AS id FROM acts")).rows[0].id; };
+    const say = async (who, text, household, replyTo = null) => { const r = await voices.say(who, text, { household, replyTo }); assert.ok(!r.error, JSON.stringify(r)); return (await record.c.query("SELECT max(id)::text AS id FROM acts")).rows[0].id; };
     const houseOf = async (id) => (await record.c.query("SELECT household FROM acts WHERE id = $1", [id])).rows[0].household;
     const theirs = await say("berth-newcomer", "hello?", null);
     const opened = await say("alice", "a fine morning", "alice-gh");                // the pen's connection now holds a copy of the registry
@@ -284,5 +324,22 @@ test("an answer to a visitor records the speaker's house as it stands in the sto
     assert.equal(await houseOf(await say("alice", "welcome!", "alice-gh", theirs)), "hh:ch", "the house she stands in as she greets");
     assert.equal(reads, 1, "one registry read, for the greeting alone");
     assert.equal(await houseOf(await say("bob", "and from me", null, theirs)), "hh:ah", "a key that names no household still records its speaker's house");
+    const exact = async (id) => (await record.c.query("SELECT payload->'house_exact' AS x FROM acts WHERE id = $1", [id])).rows[0].x;
+    const marks = (await record.c.query("SELECT actor, payload->>'text' AS text FROM acts WHERE payload ? 'house_exact' ORDER BY id")).rows.map((r) => r.text);
+    assert.deepEqual(marks, ["welcome!", "and from me"], "only an answer to a visitor carries the mark");
+
+    // THE READING IS SLOW: another hand holds the table, and the say lands while it is still held, under the copy the office had
+    const other = await record.other();
+    await other.query("BEGIN"); await other.query("LOCK TABLE households IN ACCESS EXCLUSIVE MODE");
+    const slow = await say("carol", "good morning to you", "carol-gh", theirs);
+    await other.query("ROLLBACK");
+    assert.deepEqual([await houseOf(slow), await exact(slow)], ["hh:ch", null]);
+    // THE READING FAILS: the office may not read the table at all
+    await record.c.query("REVOKE SELECT ON households FROM office_api");
+    const failed = await say("bob", "hello again", "bob-gh", theirs).finally(() => record.c.query("GRANT SELECT ON households TO office_api"));
+    assert.deepEqual([await houseOf(failed), await exact(failed)], ["hh:ah", null]);
+    // and the connection still serves: the next answer is exact
+    const well = await say("carol", "and again", "carol-gh", theirs);
+    assert.equal(await exact(well), true);
   } finally { pg.Client.prototype.query = query; delete process.env.W2_PEN; }
 });

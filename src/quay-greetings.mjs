@@ -16,8 +16,8 @@
 // are the ones since that slug's newest boarding at or before them (`oauth_berths.created`; a re-boarded slug's old row is kept as
 // `<slug>~<created>`, oauth.mjs § mintBerth). The visitor is the act id of that visit's first say at the quay.
 //
-// WHAT CANNOT BE READ IS NOT PAID, and is named: a berth with no boarding on record, or an earlier say of the visit whose place the
-// record cannot tell, could hide the visitor's real first say.
+// WHAT CANNOT BE READ IS NOT PAID, and is named, since it may be a stamp somebody earned: a house the office couldn't read as the greeting
+// was written (no `house_exact` on the act), a berth with no boarding on record, or a say whose place the record cannot tell.
 //
 // This file decides which says are greetings. Who is paid, how many, and once each, is deploy/greet-pass.mjs and the town's own judge.
 
@@ -46,7 +46,7 @@ function atTheQuay(say, { stone, centreOf }) {
 
 /**
  * The greetings among `answers`, oldest first: `{ id, at, greeter, house, visitor }`, `visitor` being the act id of the visitor's
- * first say at the quay. PURE. Also `unread`: answers that could have been greetings but for a fact the record does not hold.
+ * first say at the quay. PURE. One that may be a greeting but for a fact the record does not hold also carries `unread`, that fact in words.
  *
  *   answers      says that carry a reply_to, as acts rows
  *   visitorSays  every say of each berth those answers name, up to the newest of them
@@ -58,7 +58,7 @@ export function greetingsAmong({ answers, visitorSays, boardings, stone, centreO
   const place = { stone, centreOf };
   const says = [...visitorSays].map((s) => ({ ...s, id: idOf(s.id), ms: ms(s.at) })).sort((a, b) => Number(a.id) - Number(b.id));
   const byId = new Map(says.map((s) => [s.id, s]));
-  const greetings = [], unread = [];
+  const greetings = [];
   for (const a of [...answers].sort((x, y) => Number(x.id) - Number(y.id))) {
     const first = byId.get(idOf(a.payload?.reply_to));
     if (!first || !answersVisitor(a.actor, first.actor)) continue;
@@ -68,18 +68,17 @@ export function greetingsAmong({ answers, visitorSays, boardings, stone, centreO
     if (!openAt(at) || !openAt(first.ms)) continue;
     const here = atTheQuay(a, place), there = atTheQuay(first, place);
     if (here === false || there === false) continue;
-    const why = (reason) => unread.push({ id: idOf(a.id), greeter: a.actor, answered: first.id, reason });
-    if (here === null || there === null) { why("the record does not say where one of the two says was spoken"); continue; }
+    const found = (unread = null) => greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household ?? null, visitor: first.id, ...(unread ? { unread } : {}) });
+    if (here === null || there === null) { found("the record does not say where one of the two says was spoken"); continue; }
     // the visit: this slug's newest boarding at or before the say
     const boarded = Math.max(...boardings.filter((b) => b.slug === slugOf(first.actor) && b.at <= first.ms).map((b) => b.at));
-    if (!Number.isFinite(boarded)) { why(`no boarding of ${first.actor} is on record`); continue; }
+    if (!Number.isFinite(boarded)) { found(`no boarding of ${first.actor} is on record`); continue; }
     const earlier = says.filter((s) => s.actor === first.actor && s.ms >= boarded && Number(s.id) < Number(first.id)).map((s) => atTheQuay(s, place));
     if (earlier.includes(true)) continue; // not this visitor's first word at the quay
-    if (earlier.includes(null)) { why("the record does not say where the visitor spoke before"); continue; }
-    if (a.household == null) { why("no house was recorded with the greeting"); continue; }
-    greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household, visitor: first.id });
+    if (earlier.includes(null)) { found("the record does not say where the visitor spoke before"); continue; }
+    found(a.household != null && a.payload.house_exact === true ? null : "the greeter's house was not read as the greeting was written");
   }
-  return { greetings, unread };
+  return greetings;
 }
 
 const SAY = "class = 'voice' AND action = 'say'";

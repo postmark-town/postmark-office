@@ -194,6 +194,9 @@ KEEP_VERDICT="$SNAP/verdict"
 KEEP_CANDIDATE="$SNAP/candidate.ledger"
 KEEP_MINT_PLAN="$SNAP/mint-plan.json"
 KEEP_WORK="$SNAP/work"
+# There exactly while a mail crossing plans off the lock: ferry-crossing.sh names its snapshot's commit here and removes it at its end,
+# both under the town lock. A crossing that was killed leaves it until the next one ends; the greetings (CORE-344) wait, and their step says so.
+KEEP_CROSSING="$(dirname "$TOWN_CLONE")/crossing-snapshot/commit"
 # A scratch checkout (about 540 MiB on the box's town) is let go the moment nothing reads it any more, off the lock: the plan's
 # once its candidate and plan files are written, each sparks round's once its verdict is saved. So SNAP holds ONE checkout at a
 # time (the plan's, then each round's, then the panes'), never one per round. Only paths under SNAP, as keep_finish's own.
@@ -562,11 +565,17 @@ keep_hearth_apply() {
     # Greeting a visitor at the quay (CORE-344): the greetings of each town day that has ended, once, whole or not at all
     # (deploy/greet-pass.mjs). AFTER the mint (the town refuses an unsettled tail), BEFORE the verify, like the passes above. A
     # pass that refused or was killed part way must leave none of its lines, or a day would land in part and read as paid: so
-    # whatever it left goes back to the bytes it started from. Closed, it is one line in the journal and ok.
+    # whatever it left goes back to the bytes it started from. Closed, it is one line in the journal and ok. Greetings it leaves unpaid
+    # that may be a stamp somebody earned are kept beside the receipt log, for a person. While a mail crossing plans, it pays nothing
+    # (exit 3), and greetings already on the plan do not land under one (§ THE LANDING).
     cp "$LEDGER" "$SNAP/ledger.ungreeted" || { keep_step greet refused prep-failed; exit 1; }
-    if node /srv/postmark-office/deploy/greet-pass.mjs \
-        --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem; then keep_step greet ok
-    else keep_step greet refused "exit:$?"
+    greet_rc=0
+    node /srv/postmark-office/deploy/greet-pass.mjs --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem \
+        --refused "$(dirname "$KEEP_LOG")/greet-refused.jsonl" --crossing "$KEEP_CROSSING" || greet_rc=$?
+    if [ "$greet_rc" -eq 0 ]; then keep_step greet ok
+      cmp -s "$LEDGER" "$SNAP/ledger.ungreeted" || : > "$SNAP/greeted"
+    elif [ "$greet_rc" -eq 3 ]; then keep_step greet skip prereq:crossing
+    else keep_step greet refused "exit:$greet_rc"
       cp "$SNAP/ledger.ungreeted" "$LEDGER" || exit 1
       echo "[office-keep] greeting pass refused (non-fatal) — the line above names why; no greeting was paid and the next tick asks for the whole day again" >&2
     fi
@@ -635,6 +644,12 @@ keep_sparks_prepare
     if [ -z "$base_head" ] || [ "$now_view" != "$base_head clean none" ]; then
       echo "[office-keep] mint catch-up NOT LANDED — the town clone moved since this tick's arrival (another writer's commit, or a change nobody committed), so the plan verified against it is stale; nothing was written and the next tick decides from the new head" >&2
       keep_step commit refused moved
+      exit 0
+    fi
+    # A crossing cut its snapshot while this tick planned, and no letter moved the head: a line landed now could stop its mint (POS-1912).
+    if [ -e "$SNAP/greeted" ] && [ -e "$KEEP_CROSSING" ]; then
+      echo "[office-keep] mint catch-up NOT LANDED — it carries greetings and a mail crossing is planning its mint; nothing was written and the next tick decides again" >&2
+      keep_step commit refused prereq:crossing
       exit 0
     fi
     armed=0

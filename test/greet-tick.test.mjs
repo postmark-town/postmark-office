@@ -15,7 +15,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { greetRecord, greetTown, LEDGER } from "./helpers/greet-town.mjs";
@@ -126,6 +126,47 @@ test("two ticks at once: one reads the ledger and pays on its snapshot, another 
   assert.match(r.stderr, /MEANWHILE 0/, r.stderr);
   assert.match(r.stderr.split("MEANWHILE ends")[1], /mint catch-up NOT LANDED — the town clone moved since this tick's arrival/, "the overtaken tick says so");
   await fx.holds(fx.owed, r.stderr);
+  fx.tick();
+  await fx.holds(fx.owed);
+});
+
+test("another ledger writer lands in between: a gift is landed while the tick plans, the tick lands nothing over it, and both are on the record in the end", { skip }, async () => {
+  const fx = await fixture();
+  const sh = join(fx.root, "gift.sh"), q = (s) => `'${fwd(s)}'`;
+  writeFileSync(sh, [`'${fwd(process.execPath)}' ${q(join(fx.t.repo, "tools/stamp-mint.mjs"))} --gift carol --amount 2 --slug a-kindness --by keeminlee --date 2026-12-11 --key ${q(fx.t.keyFile)} --repo ${q(fx.t.repo)} &&`,
+    `git -C ${q(fx.t.repo)} commit -qam gift && git -C ${q(fx.t.repo)} push -q`].join("\n"));
+  const r = fx.tick({ GREET_MEANWHILE: fwd(sh) });
+  assert.match(r.stderr, /MEANWHILE 0/, r.stderr);
+  await fx.holds([], "the gift landed; the greetings did not");
+  fx.tick();
+  await fx.holds(fx.owed);
+  assert.equal(fx.t.ledger().split("\n").filter((l) => l.includes("gift:a-kindness")).length, 1);
+});
+
+// A mail crossing plans off the lock for minutes, and a ledger line landing then can stop its mint (crossing 396, POS-1912). It names its
+// snapshot's commit in a file while it does (ferry-crossing.sh § SNAPROOT).
+test("a mail crossing is under way when the tick starts: the greetings wait, the step says so, and a later tick pays the day", { skip }, async () => {
+  const fx = await fixture();
+  const commit = join(fx.t.repo, "..", "crossing-snapshot", "commit");
+  mkdirSync(dirname(commit), { recursive: true }); writeFileSync(commit, "x\n");
+  try {
+    fx.tick();
+    await fx.holds([]);
+    assert.equal(fx.receipts()[0].greet, "skip");
+  } finally { rmSync(dirname(commit), { recursive: true, force: true }); }
+  fx.tick();
+  await fx.holds(fx.owed);
+});
+
+test("a mail crossing takes its snapshot while the tick plans, and moves no head: the greetings do not land under it", { skip }, async () => {
+  const fx = await fixture();
+  const dir = join(fx.t.repo, "..", "crossing-snapshot"), sh = join(fx.root, "crossing.sh");
+  writeFileSync(sh, `mkdir -p '${fwd(dir)}' && echo x > '${fwd(join(dir, "commit"))}'\n`);
+  try {
+    const r = fx.tick({ GREET_MEANWHILE: fwd(sh) });
+    assert.match(r.stderr, /NOT LANDED — it carries greetings and a mail crossing is planning its mint/);
+    await fx.holds([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
   fx.tick();
   await fx.holds(fx.owed);
 });

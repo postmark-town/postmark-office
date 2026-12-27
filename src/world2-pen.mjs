@@ -515,7 +515,7 @@ export function actsInsert(row, household, { provenance = null } = {}) {
  * shared queue, in either era; G1 removed the queue and the second era, and the
  * caller's await is the order now: test/pen-flip-mark.test.mjs (c2).)
  */
-// `guard(client)` (WLD-27, chest-lock.mjs): a check that must hold INSIDE this
+// `guard(client, row)` (WLD-27, chest-lock.mjs): a check that must hold INSIDE this
 // write's transaction — it takes its own lock and reads there, and a refusal it
 // throws (a door bounce, carrying `defect`) rolls the transaction back and
 // reaches the door as that refusal, never as "the pen is unreachable".
@@ -527,7 +527,7 @@ export async function penWrite(row, { claimFn = null, household = null, act = tr
     // a query on a second connection while this one holds the transaction open.
     const hh = typeof household === "function" ? await household() : household;
     return await officeWrite(async (client) => {
-      if (guard) await guard(client);
+      if (guard) await guard(client, row);
       const actId = act ? await insertAct(client, row, null) : null;
       if (claimFn) await claimFn(client, actId, hh);
       state.written += 1;

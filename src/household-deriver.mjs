@@ -694,11 +694,28 @@ export async function houseRows(env = process.env) {
 // `__clearHouseCache()` drops these too, because a suite that writes a row and
 // reads it back through the same stub pool must see the row it wrote.
 
+/** How long each of the three registry statements may run in `readHousesNowVia`, in milliseconds. */
+export const HOUSES_NOW_MS = 100;
+
 /**
- * Drop THIS queryable's copy, so its next answer is read from the store now (CORE-344). For the pen's own client inside its transaction,
- * where the house has to be the one that stands as the act is written and not one up to HOUSE_CACHE_TTL_MS old. Costs one registry read.
+ * Read THIS client's copy from the store now, inside its open transaction, so the act it is about to write names the house that stands
+ * as it is written and not one up to HOUSE_CACHE_TTL_MS old (CORE-344). `true` when it was; `false` when the read failed or ran out of
+ * time, and then the client holds exactly what it held before and its transaction goes on: nothing here may cost a resident their act.
+ * The savepoint is rolled back either way, which also puts back the client's own statement_timeout; there is nothing in it to keep.
  */
-export function forgetHousesVia(q) { viaRows.delete(q); }
+export async function readHousesNowVia(client, { withinMs = HOUSES_NOW_MS } = {}) {
+  const was = viaRows.get(client);
+  await client.query("SAVEPOINT houses_now");
+  try {
+    await client.query(`SET LOCAL statement_timeout = '${withinMs}ms'`);
+    viaRows.delete(client);
+    await copyVia(client);
+    return true;
+  } catch {
+    if (was) viaRows.set(client, was);
+    return false;
+  } finally { await client.query("ROLLBACK TO SAVEPOINT houses_now"); }
+}
 
 /** This queryable's copy: the registry and pins it holds, when its read began, and the answers drawn from it. */
 async function copyVia(q) {
