@@ -92,6 +92,7 @@ test("a meep's hearing neither earns nor uses the visitor: the resident who answ
   assert.equal(r.code, 0, r.err);
   assert.match(t.greets().join("\n"), new RegExp(`^- 2026-12-11 · MINT → alice · 1 · for: greet:hh:ah/2026-12-10/say-${first} · by: the-town`));
   assert.equal(t.greets().length, 1);
+  assert.equal(r.mints.length, 1, "the meep's was never asked of the town");
   await green(t);
 });
 
