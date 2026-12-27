@@ -1,0 +1,13 @@
+{
+  "before": "c200ae1648d6395b346c1683360423f6de8ea4ab",
+  "head": "30183e08e5a456c5dbf2afc28a93aaeb60439da0",
+  "town_start": "8563933cba94f56041f1464fcd147e3fc0ae9ba3",
+  "town_after": "6ba0ec37aa8e8f5db6e3806f045214bbb6c20801",
+  "stake": { "handle": "kuaka", "mark": "kuaka/all-of-it-waiting", "n": 1 },
+  "runs": [
+    { "id": "a", "tree": "before", "mode": "stake", "expect": "stops", "title": "the office before the fix, a stake lands while the crossing plans" },
+    { "id": "b", "tree": "head", "mode": "stake", "expect": "finishes", "title": "the new head, the same stake at the same moment" },
+    { "id": "c", "tree": "head", "mode": "ordinary", "expect": "finishes", "title": "the new head, an ordinary crossing with no stake" },
+    { "id": "d", "tree": "head", "mode": "lost", "expect": "stops", "title": "the new head, a line the town truly lost" }
+  ]
+}

@@ -1126,6 +1126,8 @@ export function renderReport(r) {
 const USAGE = "usage: node tools/stamp-sandbox.mjs [--town <town checkout>] [--at <town ref>] [--keep] [--json] [--report <file>]  (no --town/--at: the town commit the office pins)";
 
 async function main(argv = process.argv.slice(2)) {
+  // THIS BRANCH ONLY, NOT FOR MERGE (POS-1912): the workflow that calls this file runs the whole-crossing rehearsal instead
+  if (argv.includes("--report")) return (await import("./crossing-rehearsal.mjs")).main({ report: argv[argv.indexOf("--report") + 1] });
   if (argv.includes("--help") || argv.includes("-h")) { console.log(USAGE); return 0; }
   const refused = stampKeyRefusal();
   if (refused) { console.error(refused); return 3; }
