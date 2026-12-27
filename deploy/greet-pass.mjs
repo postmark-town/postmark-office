@@ -22,7 +22,8 @@
 //
 // ── WHAT IS LEFT UNPAID, AND WHAT A PERSON SHOULD SEE ────────────────────────
 //
-// A visitor already greeted for pay, and a house that already has its five, are the rule at work: one ordinary line each. Every other
+// A visitor already greeted for pay, and a house that already has its five (by the office's count or the town's), are the rule at work:
+// one ordinary line each. Every other
 // greeting left unpaid MAY BE A STAMP SOMEBODY EARNED (a house whose record is split, a key the town rejects, a greeter who has left the
 // roll, a house or a place the record can't tell), so it has a line of its own, `NOT PAID, for a person to look at`, with the visit, the
 // house and the reason: one for each visit and house, however many answered. It is not asked again: the line is kept in --refused <file>,
@@ -86,6 +87,9 @@ const DECLINED = /^FATAL: (?!recorded ledger diverges)(.*) — (?:nothing minted
 
 const visitAndHouse = (g) => `${g.visitor} ${g.house}`;
 
+/** …and when what it declines is a sixth for one key that day: a limit, met by the town's count first (two houses that merged on the day). */
+const TOWN_LIMIT = /was already paid for \d+ greetings on/;
+
 /**
  * Pay one day's greetings, in the order they were said. `mint(greeting)` answers `{ status, stderr }`, the town's verb's own.
  * `paid`; `over`, what a limit left out; and `refused`, everything else left out, each with why. Throws when the pass must be undone.
@@ -100,7 +104,7 @@ export function payDay(greetings, { perHouse, visitorsPaid, mint }) {
     if (r.status === 0) { paid.push(g); visitorsPaid.add(g.visitor); houses.set(g.house, (houses.get(g.house) ?? 0) + 1); continue; }
     const declined = DECLINED.exec(r.stderr ?? "");
     if (!declined) throw new Error(`the town's --greet-mint failed on say ${g.id} (${(r.stderr ?? "").trim().split(/\r?\n/)[0] || `exit ${r.status}${r.signal ? `, ${r.signal}` : ""}`})`);
-    refused.push({ ...g, why: `the town declined it: ${declined[1]}` });
+    (TOWN_LIMIT.test(declined[1]) ? over : refused).push({ ...g, why: `the town declined it: ${declined[1]}` });
   }
   // one line for a person for each visit and house, and none where that house was paid for the visit after all
   const lines = new Map();

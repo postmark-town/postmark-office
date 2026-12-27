@@ -143,6 +143,11 @@ const HOUSES = {
   // the house's own key changed on the day (tools/rekey-household.mjs): two recorded spellings, and there the town's one key for that day holds the five
   "a house re-keyed during the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } }), house: (i) => (i < 4 ? "hh:ah" : "hh:new-ah"),
     then: (t) => { t.houses["new-ah"] = { ...t.houses.ah, formerly: ["ah"] }; delete t.houses.ah; t.print(); for (const h of ["alice", "bob"]) t.rekey(h, "hh:new-ah", "2026-12-10"); } },
+  // a resident who moves house on the day: the town's key for the day is the new house's, so the old house's morning counts in the new one's five
+  "a resident who moved house during the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "dana"], bh: ["bob"] } }), house: (i) => (i % 2 || i > 3 ? "hh:bh" : "hh:ah"),
+    then: (t) => { t.houses.ah.residents = ["dana"]; t.houses.bh.residents.push("alice"); t.print(); t.rekey("alice", "hh:bh", "2026-12-10"); } },
+  "two houses that merged on the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice"], bh: ["bob"], ch: ["carol"] } }), house: (i) => (i % 2 ? "hh:bh" : "hh:ah"),
+    then: (t) => { t.houses.bh.residents.push("alice"); delete t.houses.ah; t.print(); t.rekey("alice", "hh:bh", "2026-12-10"); } },
   // the control: two real houses that merged before the pass keep what each earned
   "two houses that merged after the day": { paid: 7, alone: 7, build: () => greetTown({ houses: { ah: ["alice"], bh: ["bob"], ch: ["carol"] } }), house: (i) => (i % 2 ? "hh:bh" : "hh:ah"),
     then: (t) => { t.houses.bh.residents.push("alice"); delete t.houses.ah; t.print(); t.rekey("alice", "hh:bh", "2026-12-11"); } },
@@ -158,6 +163,7 @@ for (const [name, h] of Object.entries(HOUSES))
       const r = await pay(t);
       assert.equal(r.code, 0, r.err);
       assert.deepEqual(paidSays(t), says.slice(0, want), `${who}: ${r.out}`);
+      assert.match(r.out, new RegExp(`${want} paid, ${7 - want} over a limit, 0 for a person to look at`), "a limit is ordinary, whichever count meets it first");
       await green(t);
     }
   });
