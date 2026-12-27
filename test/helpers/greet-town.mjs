@@ -17,6 +17,10 @@ import { startStore } from "./embedded-store.mjs";
 import { pinTown } from "./pinned-town.mjs";
 import { tempDir } from "./temp-dir.mjs";
 
+/** The town built last: a say names its house's id from it, unless the test gives one. */
+let townNow = null;
+const idOfHouse = (house) => { const r = townNow?.houses[String(house).slice(3)]; return r ? `${r.ord}@${r.since}` : `the house at ${house}`; };
+
 export const LEDGER = "WHITE_PAGES/stamp-ledger.md";
 const OPENING = /(GREET_PAY = Object\.freeze\(\{[^}]*\bfrom: )(?:null|'[^']*')(, until: )(?:null|'[^']*')/;
 
@@ -42,9 +46,9 @@ export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = tr
   const keyFile = join(tempDir("greet-key-"), "stamp-key.pem");
   writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
 
-  const t = { repo, keyFile, houses: {}, pins: {} };
+  const t = townNow = { repo, keyFile, houses: {}, pins: {} };
   Object.entries(houses).forEach(([slug, residents], i) => {
-    t.houses[slug] = { name: slug, accounts: [{ login: `${slug}-gh`, id: 100 + i }], residents: [...residents], since: "2026-06-01", declared_by: "keemin" };
+    t.houses[slug] = { ord: i, name: slug, accounts: [{ login: `${slug}-gh`, id: 100 + i }], residents: [...residents], since: "2026-06-01", declared_by: "keemin" };
     for (const h of residents) t.pins[h] = { login: `${h}-gh`, id: accounts[h] ?? 100 + i, pinned: "2026-06-01" };
   });
   t.room = (h) => put(`WHITE_PAGES/${h}/ADDRESS.md`, `---\nhandle: ${h}\n---\n`);
@@ -59,7 +63,8 @@ export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = tr
   };
   t.mint("--append");
   if (meeps.length) t.mint("--declare-rules", "stamps-v2", "--meeps", meeps.join(","), "--date", "2026-06-13");
-  t.rekey = (h, key, date) => t.mint("--declare-registry", `${h} = ${key}`, "--date", date);
+  const keys = new Map();
+  t.rekey = (h, key, date) => { t.mint("--declare-registry", `${h} = ${key}`, "--date", date); keys.set(h, key); };
   if (sealed) for (const [slug, rec] of Object.entries(t.houses)) for (const h of rec.residents) t.rekey(h, `hh:${slug}`, "2026-11-01");
   t.ledger = () => readFileSync(join(repo, LEDGER), "utf8");
   t.greets = () => t.ledger().split("\n").filter((l) => l.includes("for: greet:"));
@@ -73,6 +78,22 @@ export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = tr
     for (const rec of Object.values(t.houses)) rec.residents = rec.residents.map((r) => (r === h ? to : r));
     t.room(to); t.print();
   };
+  /** The house `from` is renamed `to` (tools/rekey-household.mjs): its row stays, the old name joins `formerly`, and each resident keyed to the old name is keyed to the new. */
+  t.renameHouse = (from, to, date) => {
+    t.houses[to] = { ...t.houses[from], name: to, formerly: [...(t.houses[from].formerly ?? []), from] };
+    delete t.houses[from]; t.print();
+    for (const h of t.houses[to].residents) if (keys.get(h) === `hh:${from}`) t.rekey(h, `hh:${to}`, date);
+  };
+  /** `h` leaves their house for `to`; the house they leave goes with them when it is empty (tools/move-resident.mjs, move-housemate.mjs). */
+  t.move = (h, to, date) => {
+    const from = Object.keys(t.houses).find((s) => t.houses[s].residents.includes(h));
+    t.houses[from].residents = t.houses[from].residents.filter((r) => r !== h);
+    t.houses[to].residents.push(h);
+    if (!t.houses[from].residents.length) { t.houses[to].formerly = [...(t.houses[to].formerly ?? []), from]; delete t.houses[from]; }
+    t.print(); t.rekey(h, `hh:${to}`, date);
+  };
+  /** The house `h` stands in now, as the office records it with a greeting: its name and which house it is. */
+  t.stands = (h) => { const [slug, r] = Object.entries(t.houses).find(([, r]) => r.residents.includes(h)); return { house: `hh:${slug}`, houseId: idOfHouse(`hh:${slug}`) }; };
   t.pinDir = process.env.TOWN_PINS_DIR = pinTown(repo);
   return t;
 }
@@ -93,10 +114,10 @@ export async function greetRecord() {
   r.use = () => { process.env.WORLD2_PG = "1"; process.env.WORLD2_PG_URL = r.url; };
   r.clear = async () => { for (const t of ["acts", "oauth_berths", "households", "household_pins", "stamp_lines", "town_rooms", "town_mail_lines"]) await c.query(`TRUNCATE ${t} CASCADE`); };
   /** One say, and its act id. `at` an ISO instant; it was spoken `dx` metres east of `anchor`. `exact: false` is an answer whose house the office couldn't read as it was written. */
-  r.say = async (actor, at, { answers = null, house = null, anchor = QUAY, dx = 0, text = "hello", exact = true } = {}) => {
+  r.say = async (actor, at, { answers = null, house = null, anchor = QUAY, dx = 0, text = "hello", exact = true, houseId = idOfHouse(house) } = {}) => {
     const { rows } = await c.query(`INSERT INTO acts (at, crossing, actor, action, at_anchor, at_dx, at_dy, class, payload, household)
       VALUES ($1, 1, $2, 'say', $3, $4, 0, 'voice', $5, $6) RETURNING id::text AS id`,
-    [at, actor, anchor, dx, JSON.stringify({ text, place: "the quay", ...(answers ? { reply_to: Number(answers), ...(exact ? { house_exact: true } : {}) } : {}) }), house]);
+    [at, actor, anchor, dx, JSON.stringify({ text, place: "the quay", ...(answers ? { reply_to: Number(answers), ...(exact ? { house_id: houseId } : {}) } : {}) }), house]);
     return rows[0].id;
   };
   r.board = (slug, at) => c.query("INSERT INTO oauth_berths (slug, token_hash, created, expires) VALUES ($1, $2, $3, $4)",
@@ -113,10 +134,9 @@ export async function greetRecord() {
   /** The registry as the town `t` declares it now. */
   r.registry = async (t) => {
     await c.query("DELETE FROM households"); await c.query("DELETE FROM household_pins");
-    let ord = 0;
     for (const [slug, h] of Object.entries(t.houses))
-      await c.query("INSERT INTO households (slug, ord, name, accounts, residents, since, declared_by) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        [slug, ord++, h.name, JSON.stringify(h.accounts), h.residents, h.since, h.declared_by]);
+      await c.query("INSERT INTO households (slug, ord, name, accounts, residents, since, declared_by, formerly) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        [slug, h.ord, h.name, JSON.stringify(h.accounts), h.residents, h.since, h.declared_by, h.formerly ?? []]);
     for (const [handle, p] of Object.entries(t.pins))
       await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned, retired, renamed_to) VALUES ($1, $2, $3, $4, $5, $6)",
         [handle, p.login, p.id, p.pinned ?? null, p.retired ?? null, p.renamed_to ?? null]);

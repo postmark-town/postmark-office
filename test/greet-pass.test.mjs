@@ -140,9 +140,6 @@ const HOUSES = {
     then: (t) => { t.rename("alice", "alicia", "2026-12-11"); t.rekey("alicia", "hh:ah", "2026-12-11"); } },
   "a house split on the day, and repaired before the pass": { paid: 5, alone: 7, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } }),
     then: (t) => { for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", "2026-12-11"); } },
-  // the house's own key changed on the day (tools/rekey-household.mjs): two recorded spellings, and there the town's one key for that day holds the five
-  "a house re-keyed during the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } }), house: (i) => (i < 4 ? "hh:ah" : "hh:new-ah"),
-    then: (t) => { t.houses["new-ah"] = { ...t.houses.ah, formerly: ["ah"] }; delete t.houses.ah; t.print(); for (const h of ["alice", "bob"]) t.rekey(h, "hh:new-ah", "2026-12-10"); } },
   // a resident who moves house on the day: the town's key for the day is the new house's, so the old house's morning counts in the new one's five
   "a resident who moved house during the day": { paid: 5, alone: 5, build: () => greetTown({ houses: { ah: ["alice", "dana"], bh: ["bob"] } }), house: (i) => (i % 2 || i > 3 ? "hh:bh" : "hh:ah"),
     then: (t) => { t.houses.ah.residents = ["dana"]; t.houses.bh.residents.push("alice"); t.print(); t.rekey("alice", "hh:bh", "2026-12-10"); } },
@@ -164,6 +161,59 @@ for (const [name, h] of Object.entries(HOUSES))
       assert.equal(r.code, 0, r.err);
       assert.deepEqual(paidSays(t), says.slice(0, want), `${who}: ${r.out}`);
       assert.match(r.out, new RegExp(`${want} paid, ${7 - want} over a limit, 0 for a person to look at`), "a limit is ordinary, whichever count meets it first");
+      await green(t);
+    }
+  });
+
+// ── no actual household gets more than five, whatever changes on the day ────
+//
+// THE LAW: "up to 5 a day for each household" (CORE-343/up-to-five-a-day), and Rivet on a72f1957: "at most 5 for the actual household". The
+// house renamed AND split on the greeting day was paid 10: the office counted five for each name and the town five for each key.
+//
+// Twelve greetings, two minutes apart, one from each greeter in turn, each recorded with the house its greeter stands in at that moment.
+// `day` changes the town before the greeting it is numbered by; `then` changes it before the pay. `alone` is what the town's own rule pays
+// when the office counts nothing, and `pays` is the pass; `each` is the pass's, house by house, for the houses as they stood.
+const D = "2026-12-10", LATER = "2026-12-11";
+const split = (t) => t.rekey("bob", "gh:777", D);
+const repair = (t) => t.rekey("bob", Object.entries(t.houses).map(([s, r]) => (r.residents.includes("bob") ? `hh:${s}` : null)).find(Boolean), LATER);
+const FAMILY = {
+  "renamed": { alone: 5, pays: 5, day: { 6: (t) => t.renameHouse("ah", "new", D) } },
+  "split": { alone: 10, pays: 5, day: { 6: split }, then: repair },
+  "renamed, then split": { alone: 10, pays: 5, day: { 4: (t) => t.renameHouse("ah", "new", D), 8: split }, then: repair },
+  "split, then renamed": { alone: 10, pays: 5, day: { 4: split, 8: (t) => t.renameHouse("ah", "new", D) }, then: repair },
+  "renamed twice, and split between": { alone: 10, pays: 5, day: { 3: (t) => t.renameHouse("ah", "new", D), 6: split, 9: (t) => t.renameHouse("new", "newer", D) }, then: repair },
+  "renamed and split, and a greeter renamed too": { alone: 10, pays: 5, day: { 3: (t) => t.renameHouse("ah", "new", D), 6: split }, then: (t) => { repair(t); t.rename("alice", "alicia", LATER); t.rekey("alicia", "hh:new", LATER); } },
+  "renamed and split, and paid three days late": { alone: 10, pays: 5, day: { 4: (t) => t.renameHouse("ah", "new", D), 8: split }, then: repair, now: "2026-12-13T17:00:00Z" },
+  "renamed again after the day, then repaired": { alone: 10, pays: 5, day: { 4: (t) => t.renameHouse("ah", "new", D), 8: split }, then: (t) => { t.renameHouse("new", "newer", LATER); repair(t); } },
+  "renamed and split, and not repaired before the pay": { alone: 0, pays: 0, person: 12, day: { 4: (t) => t.renameHouse("ah", "new", D), 8: split } },
+  "a resident moves in on the day of the rename and the split": { alone: 10, pays: 5, greeters: ["alice", "bob", "dana"], day: { 3: (t) => t.renameHouse("ah", "new", D), 6: (t) => { split(t); t.move("dana", "new", D); } }, then: repair, n: 24 },
+  "a resident moves out on the day of the rename and the split": { alone: 10, pays: 8, each: [5, 3], greeters: ["alice", "bob"], day: { 3: (t) => t.renameHouse("ah", "new", D), 6: split, 8: (t) => t.move("bob", "bh", D) }, then: repair, n: 24 },
+  "a house that joins another, renamed and split, on the day": { alone: 10, pays: 5, greeters: ["alice", "carol", "bob"], n: 18, day: { 3: (t) => t.renameHouse("ah", "new", D), 5: split, 9: (t) => t.move("carol", "new", D) }, then: repair },
+  "a resident moves into a house split that day": { alone: 10, pays: 5, greeters: ["alice", "dana", "bob"], n: 18, day: { 4: split, 9: (t) => t.move("dana", "ah", D) }, then: repair },
+  "two houses, one renamed, that merge on a later day": { alone: 10, pays: 10, each: [5, 5], greeters: ["carol", "dana"], day: { 6: (t) => t.renameHouse("ch", "new", D) }, then: (t) => t.move("carol", "bh", LATER) },
+  "two houses that merge on a later day, one split": { alone: 15, pays: 10, each: [5, 5], greeters: ["alice", "carol", "bob"], n: 18, day: { 6: split }, then: (t) => { repair(t); t.move("carol", "ah", LATER); } },
+};
+for (const [name, h] of Object.entries(FAMILY))
+  test(`five for the actual household · ${name}: the town alone ${h.alone}, the pass ${h.pays}`, async () => {
+    for (const who of ["the pass", "the town alone"]) {
+      await record.clear();
+      const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"], bh: ["dana", "erin"] } });
+      const greeters = h.greeters ?? ["alice", "bob"], houseOf = new Map();
+      for (let i = 0; i < (h.n ?? 12); i++) {
+        h.day?.[i]?.(t);
+        const by = greeters[i % greeters.length], { house, houseId } = t.stands(by);
+        const say = await (who === "the pass" ? record.greeted(by, house, at(i * 2), { houseId }) : record.greeted(by, `hh:apart-${i}`, at(i * 2)));
+        houseOf.set(say, houseId);
+      }
+      h.then?.(t);
+      const r = await pay(t, h.now ? { now: Date.parse(h.now) } : {});
+      const each = Object.values(Object.groupBy(paidSays(t), (s) => houseOf.get(s))).map((x) => x.length);
+      assert.equal(paidSays(t).length, who === "the pass" ? h.pays : h.alone, `${who}: ${r.out}`);
+      if (who === "the pass") {
+        assert.ok(each.every((n) => n <= 5), `${each}`);
+        if (h.each) assert.deepEqual(each, h.each);
+        assert.match(r.out, new RegExp(`${h.person ?? 0} for a person to look at`));
+      }
       await green(t);
     }
   });
@@ -344,6 +394,7 @@ test("a stamp paid by hand before the day's others landed doesn't close the day:
   t.mint("--greet-mint", "alice", "--household", "hh:ah", "--visitor", byHand, "--greeted-at", NOON, "--date", "2026-12-11");
   // by the next pass alice has another name and another key, which the town's own count of five would take for another house
   t.rename("alice", "alicia", "2026-12-12"); t.rekey("alicia", "hh:ah", "2026-12-12");
+  t.renameHouse("ah", "new", "2026-12-12"); // and the line, whose house couldn't be read, holds only the name it had then
   await pay(t, { argv, now: NEXT_TICK + 24 * 3600_000 });
   assert.deepEqual(paidSays(t), [byHand, ...says.slice(0, 4), hers]);
   await green(t);
@@ -468,22 +519,28 @@ test("an answer to a visitor records the speaker's house as it stands in the sto
     assert.equal(await houseOf(await say("alice", "welcome!", "alice-gh", theirs)), "hh:ch", "the house she stands in as she greets");
     assert.equal(reads, 1, "one registry read, for the greeting alone");
     assert.equal(await houseOf(await say("bob", "and from me", null, theirs)), "hh:ah", "a key that names no household still records its speaker's house");
-    const exact = async (id) => (await record.c.query("SELECT payload->'house_exact' AS x FROM acts WHERE id = $1", [id])).rows[0].x;
-    const marks = (await record.c.query("SELECT actor, payload->>'text' AS text FROM acts WHERE payload ? 'house_exact' ORDER BY id")).rows.map((r) => r.text);
-    assert.deepEqual(marks, ["welcome!", "and from me"], "only an answer to a visitor carries the mark");
+    const exact = async (id) => (await record.c.query("SELECT payload->'house_id' AS x FROM acts WHERE id = $1", [id])).rows[0].x;
+    const marks = (await record.c.query("SELECT actor, payload->>'text' AS text FROM acts WHERE payload ? 'house_id' ORDER BY id")).rows.map((r) => r.text);
+    assert.deepEqual(marks, ["welcome!", "and from me"], "only an answer to a visitor carries which house it was");
+    // the house is renamed by another hand: the next greeting has the new name, and is the same house's
+    const before = await say("carol", "do come in", "carol-gh", theirs);
+    await record.c.query("UPDATE households SET slug = 'renamed', name = 'Renamed', formerly = '{ch}' WHERE slug = 'ch'");
+    const after = await say("carol", "mind the step", "carol-gh", theirs);
+    assert.deepEqual([await houseOf(before), await houseOf(after)], ["hh:ch", "hh:renamed"]);
+    assert.deepEqual([await exact(before), await exact(after)], ["1@2026-06-01", "1@2026-06-01"]);
 
     // THE READING IS SLOW: another hand holds the table, and the say lands while it is still held, under the copy the office had
     const other = await record.other();
     await other.query("BEGIN"); await other.query("LOCK TABLE households IN ACCESS EXCLUSIVE MODE");
     const slow = await say("carol", "good morning to you", "carol-gh", theirs);
     await other.query("ROLLBACK");
-    assert.deepEqual([await houseOf(slow), await exact(slow)], ["hh:ch", null]);
+    assert.deepEqual([await houseOf(slow), await exact(slow)], ["hh:renamed", null]);
     // THE READING FAILS: the office may not read the table at all
     await record.c.query("REVOKE SELECT ON households FROM office_api");
     const failed = await say("bob", "hello again", "bob-gh", theirs).finally(() => record.c.query("GRANT SELECT ON households TO office_api"));
     assert.deepEqual([await houseOf(failed), await exact(failed)], ["hh:ah", null]);
     // and the connection still serves: the next answer is exact
     const well = await say("carol", "and again", "carol-gh", theirs);
-    assert.equal(await exact(well), true);
+    assert.equal(await exact(well), "1@2026-06-01");
   } finally { pg.Client.prototype.query = query; delete process.env.W2_PEN; }
 });

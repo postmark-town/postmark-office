@@ -17,7 +17,7 @@
 // `<slug>~<created>`, oauth.mjs § mintBerth). The visitor is the act id of that visit's first say at the quay.
 //
 // WHAT CANNOT BE READ IS NOT PAID, and is named, since it may be a stamp somebody earned: a house the office couldn't read as the greeting
-// was written (no `house_exact` on the act), a berth with no boarding on record, or a say whose place the record cannot tell.
+// was written (no `house_id` on the act), a berth with no boarding on record, or a say whose place the record cannot tell.
 //
 // This file decides which says are greetings. Who is paid, how many, and once each, is deploy/greet-pass.mjs and the town's own judge.
 
@@ -46,7 +46,7 @@ function atTheQuay(say, { stone, centreOf }) {
 }
 
 /**
- * The greetings among `answers`, oldest first: `{ id, at, greeter, house, visitor }`, `visitor` being the act id of the visitor's
+ * The greetings among `answers`, oldest first: `{ id, at, greeter, house, house_id, visitor }`, `visitor` being the act id of the visitor's
  * first say at the quay: each resident's FIRST answer to that visitor, however many they gave, and never a household's human. PURE. One that may be a greeting but for a fact the record does not hold also carries `unread`, that fact in words.
  *
  *   answers      says that carry a reply_to, as acts rows
@@ -72,7 +72,7 @@ export function greetingsAmong({ answers, visitorSays, boardings, stone, centreO
     const found = (unread = null) => {
       if (answered.has(`${a.actor} ${first.id}`)) return;
       answered.add(`${a.actor} ${first.id}`);
-      greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household ?? null, visitor: first.id, ...(unread ? { unread } : {}) });
+      greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household ?? null, house_id: a.payload.house_id ?? null, visitor: first.id, ...(unread ? { unread } : {}) });
     };
     if (here === null || there === null) { found("the record does not say where one of the two says was spoken"); continue; }
     // the visit: this slug's newest boarding at or before the say
@@ -81,7 +81,7 @@ export function greetingsAmong({ answers, visitorSays, boardings, stone, centreO
     const earlier = says.filter((s) => s.actor === first.actor && s.ms >= boarded && Number(s.id) < Number(first.id)).map((s) => atTheQuay(s, place));
     if (earlier.includes(true)) continue; // not this visitor's first word at the quay
     if (earlier.includes(null)) { found("the record does not say where the visitor spoke before"); continue; }
-    found(a.household != null && a.payload.house_exact === true ? null : "the greeter's house was not read as the greeting was written");
+    found(a.household != null && a.payload.house_id ? null : "the greeter's house was not read as the greeting was written");
   }
   return greetings;
 }

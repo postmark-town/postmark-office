@@ -38,7 +38,7 @@
 // A line that doesn't read (a mark with a quote missing) waits too, by its number in the file: correct it, or mark it the same way with
 // "handled":"line <number>". It hides nothing: every other line still waits, or is handled, on its own.
 //
-// PAYING ONE BY HAND: no more than five for one `house` and one `day`, counting those already on the ledger. The town's own count doesn't
+// PAYING ONE BY HAND: no more than five for one house and one `day` (`house_id` is the same house under every name it has had), counting those already on the ledger. The town's own count doesn't
 // know a split or renamed house, so a person paying by hand can go past five and nothing refuses it. Pay the visitor and the greeter the
 // line names (under the handle they carry now): that doesn't make the day done, so the pass still pays the day's others if they haven't
 // landed, and counts it toward its house's five. Paid to anybody else, or for another visitor, it does make the day done, and any others
@@ -56,8 +56,14 @@
 // ── FIVE FOR EACH HOUSE, AS IT STOOD WHEN THE GREETING WAS SAID ──────────────
 //
 // The town counts five for each dated mint key, and a resident renamed, or a house split and repaired, before the pass can put one
-// house's greetings under two keys. So this also counts five for the house RECORDED WITH EACH GREETING (`acts.household`, read as the say
-// was written and marked so: src/world.mjs § recordHouseExactly), never today's roll and never a key. Whichever limit is met first holds.
+// house's greetings under two keys. A house's name can change on the day too. So this also counts five for the house ITSELF, by the id
+// recorded with each greeting as it was said (`house_id`: src/world.mjs § recordHouseExactly), which no change of name, key or handle
+// moves: never its name, never a key, never today's roll. Whichever limit is met first holds. Two houses are two ids, so two that merge
+// after the day keep what each earned.
+//
+// A resident who changes house ON the day is paid under the new house's key for the whole of it, and so is a house that joins another. So a
+// greeting whose key names another house that greeted that day counts for that house too: the two share one five, as the town's own count has
+// it, and a split in either record doesn't undo that.
 //
 // ── THE LOCK ─────────────────────────────────────────────────────────────────
 //
@@ -97,24 +103,26 @@ export function daysToPay({ engine, now, paidDays }) {
 /** The town's words when it declines ONE greeting; any other failure is the pass's. */
 const DECLINED = /^FATAL: (?!recorded ledger diverges)(.*) — (?:nothing minted|a greeting pays a resident)$/m;
 
-const visitAndHouse = (g) => `${g.visitor} ${g.house}`;
+const visitAndHouse = (g) => `${g.visitor} ${g.house_id ?? g.house}`;
 
 /** …and when what it declines is a sixth for one key that day: a limit, met by the town's count first (two houses that merged on the day). */
 const TOWN_LIMIT = /was already paid for \d+ greetings on/;
 
 /**
- * Pay one day's greetings, in the order they were said. `housesPaid` names a house once for each stamp it already has that day. `mint(greeting)` answers `{ status, stderr }`, the town's verb's own.
+ * Pay one day's greetings, in the order they were said. Each names in `counts` the ids of the houses it counts for; `already` is the same
+ * list for each stamp the day already has. `mint(greeting)` answers `{ status, stderr }`, the town's verb's own.
  * `paid`; `over`, what a limit left out; and `refused`, everything else left out, each with why. Throws when the pass must be undone.
  */
-export function payDay(greetings, { perHouse, visitorsPaid, housesPaid = [], mint }) {
+export function payDay(greetings, { perHouse, visitorsPaid, already = [], mint }) {
   const houses = new Map(), paid = [], over = [], refused = [];
-  for (const h of housesPaid) houses.set(h, (houses.get(h) ?? 0) + 1);
+  const count = (ids) => { for (const h of ids) houses.set(h, (houses.get(h) ?? 0) + 1); };
+  already.forEach(count);
   for (const g of greetings) {
     if (visitorsPaid.has(g.visitor)) { over.push({ ...g, why: "the visitor was already greeted for pay" }); continue; }
     if (g.unread) { refused.push({ ...g, why: g.unread }); continue; }
-    if ((houses.get(g.house) ?? 0) >= perHouse) { over.push({ ...g, why: `${g.house} already has its ${perHouse} for the day` }); continue; }
+    if (g.counts.some((h) => (houses.get(h) ?? 0) >= perHouse)) { over.push({ ...g, why: `${g.house} already has its ${perHouse} for the day` }); continue; }
     const r = mint(g);
-    if (r.status === 0) { paid.push(g); visitorsPaid.add(g.visitor); houses.set(g.house, (houses.get(g.house) ?? 0) + 1); continue; }
+    if (r.status === 0) { paid.push(g); visitorsPaid.add(g.visitor); count(g.counts); continue; }
     const declined = DECLINED.exec(r.stderr ?? "");
     if (!declined) throw new Error(`the town's --greet-mint failed on say ${g.id} (${(r.stderr ?? "").trim().split(/\r?\n/)[0] || `exit ${r.status}${r.signal ? `, ${r.signal}` : ""}`})`);
     (TOWN_LIMIT.test(declined[1]) ? over : refused).push({ ...g, why: `the town declined it: ${declined[1]}` });
@@ -196,7 +204,8 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
 
     if (!dryRun && crossing && existsSync(crossing)) { log(`[greet-pass] a mail crossing is under way: nothing is paid for ${days.join(", ")} yet, and a later tick asks again`); return 3; }
 
-    const registry = await (await import("./welcome-pass.mjs")).storeRegistry(registryRows);
+    const rows = registryRows === undefined ? await (await import("../src/registry-store.mjs")).loadRegistryRows() : registryRows;
+    const registry = await (await import("./welcome-pass.mjs")).storeRegistry(rows);
     if (!registry) throw new Error("the store's registry could not be read");
     const { laws, revisions } = engine.parseLaws(entries);
     const base = engine.householdKeys(town), isMeep = engine.meepChecker(laws);
@@ -205,6 +214,10 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     scratch = mkdtempSync(join(tmpdir(), "greet-pass-"));
     const registryFile = join(scratch, "registry.json");
     writeFileSync(registryFile, JSON.stringify(registry));
+    // a stamp paid by hand for a line whose house couldn't be read then: the house that goes by that name now, or once did
+    const { houseIdOf, keyOfSlug } = await import("../src/household-deriver.mjs");
+    const named = (key) => rows.households.find((r) => keyOfSlug(r.slug) === key) ?? rows.households.find((r) => (r.formerly ?? []).some((f) => keyOfSlug(f) === key));
+    const houseOfLine = (l) => l.house_id ?? (named(l.house) ? houseIdOf(named(l.house)) : l.house);
     const visitorsPaid = new Set(onLedger.map((c) => c.say));
 
     before = ledger;
@@ -213,9 +226,15 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       // a meep's hearing neither earns nor uses a greeting
       const theirs = due.filter((g) => dayOf(g.at) === day).map((g) => ({ ...g, payee: handleNow(g.greeter, registry.pins) }))
         .filter((g) => !isMeep(g.payee, day) && !isMeep(g.payee, date))
-        .map((g) => (onRoll.has(g.payee) || g.unread ? g : { ...g, unread: `${g.payee} is not on the town's roll now` }));
-      const { paid, over, refused } = payDay(theirs, { perHouse: terms.per_day, visitorsPaid, housesPaid: [...byHand].filter(([c]) => c.day === day).map(([, l]) => l.house), mint: (g) => {
-        const args = ["--greet-mint", g.payee, "--household", engine.householdOn(base, revisions, g.payee, day).key, "--visitor", g.visitor, "--greeted-at", g.at, "--date", date];
+        .map((g) => (onRoll.has(g.payee) || g.unread ? g : { ...g, unread: `${g.payee} is not on the town's roll now` }))
+        .map((g) => ({ ...g, key: engine.householdOn(base, revisions, g.payee, day).key }));
+      const paidByHand = [...byHand].filter(([c]) => c.day === day);
+      const housesNamed = new Map(); // the day's own record: a house's name that day, and which house it was
+      for (const g of [...theirs, ...paidByHand.map(([, l]) => l)]) if (g.house_id) housesNamed.set(g.house, new Set([...(housesNamed.get(g.house) ?? []), g.house_id]));
+      const countsFor = (id, key) => [...new Set([id, ...(housesNamed.get(key) ?? [])])];
+      for (const g of theirs) g.counts = countsFor(g.house_id, g.key);
+      const { paid, over, refused } = payDay(theirs, { perHouse: terms.per_day, visitorsPaid, already: paidByHand.map(([c, l]) => countsFor(houseOfLine(l), c.household)), mint: (g) => {
+        const args = ["--greet-mint", g.payee, "--household", g.key, "--visitor", g.visitor, "--greeted-at", g.at, "--date", date];
         if (dryRun) { log(`[greet-pass] would pay ${args.slice(1).join(" ")}`); return { status: 0 }; }
         return spawn(town, townToolArgv(town, "stamp-mint.mjs", [...args, "--key", keyPath, "--registry", registryFile, "--repo", town]));
       } });
@@ -223,7 +242,7 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       const line = (g) => `say ${g.id} by ${g.greeter} (${g.house ?? "no house recorded"}, ${day}), greeting visit say-${g.visitor}: ${g.why}`;
       for (const g of over) log(`[greet-pass] over a limit: ${line(g)}`);
       for (const g of refused) log(`[greet-pass] NOT PAID, for a person to look at: ${line(g)}`);
-      forAPerson.push(...refused.map((g) => ({ day, visitor: g.visitor, say: g.id, greeter: g.greeter, house: g.house, why: g.why })));
+      forAPerson.push(...refused.map((g) => ({ day, visitor: g.visitor, say: g.id, greeter: g.greeter, house: g.house, house_id: g.house_id, why: g.why })));
       log(`[greet-pass] ${day}: ${paid.length} paid, ${over.length} over a limit, ${refused.length} for a person to look at`);
     }
     if (refusedFile && !dryRun && forAPerson.length) addLines(refusedFile, forAPerson);

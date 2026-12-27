@@ -2181,12 +2181,17 @@ function mirrorVoiceAct(voice, spoken = null) {
 }
 
 /**
- * An answer to a visitor says on its own act that its house was read as it was written: `house_exact: true` in the payload (CORE-344).
- * A read that failed or ran long leaves the mark off, and the say lands under the copy the office already had, as every say does; the
- * greeting pass pays no greeting without the mark (deploy/greet-pass.mjs).
+ * An answer to a visitor carries WHICH HOUSE its speaker stood in as it was written: `house_id` in the payload (CORE-344), the same through
+ * every change of the house's name (household-deriver.mjs § houseIdOf), beside the name `acts.household` holds. Its presence says the house
+ * was read then: a read that failed or ran long leaves it off, and the say lands under the copy the office already had, as every say does.
+ * The greeting pass counts a house's five by it, and pays no greeting without it (deploy/greet-pass.mjs).
  */
 async function recordHouseExactly(client, row) {
-  if (await readHousesNowVia(client)) row.payload = JSON.stringify({ ...JSON.parse(row.payload), house_exact: true });
+  const idOf = await readHousesNowVia(client);
+  if (!idOf) return;
+  const { actHouseholdFor: houseOfRow } = await import("./world2-claims.mjs");
+  const id = idOf(await houseOfRow(client, row));
+  if (id) row.payload = JSON.stringify({ ...JSON.parse(row.payload), house_id: id });
 }
 
 // ── LANE FOUR OF THE PEN FLIP (W2_PEN=say; runbook C4, 2026-09-03) ────────────

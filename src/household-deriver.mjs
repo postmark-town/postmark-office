@@ -698,9 +698,17 @@ export async function houseRows(env = process.env) {
 export const HOUSES_NOW_MS = 100;
 
 /**
+ * WHICH HOUSE A `households` ROW IS, whatever it is called (CORE-344): its place in the roll and the day it was declared. A house's slug
+ * changes with its name; its row does not. Every rename is an UPDATE that names neither column (registry-store.mjs § renameHousehold), a
+ * place is unique and the database's own to give, and a house that takes in another keeps its own row. The day is there because the place of
+ * the newest house can be given again once that house has moved into another and its row is gone.
+ */
+export const houseIdOf = (row) => `${row.ord}@${row.since}`;
+
+/**
  * Read THIS client's copy from the store now, inside its open transaction, so the act it is about to write names the house that stands
- * as it is written and not one up to HOUSE_CACHE_TTL_MS old (CORE-344). `true` when it was; `false` when the read failed or ran out of
- * time, and then the client holds exactly what it held before and its transaction goes on: nothing here may cost a resident their act.
+ * as it is written and not one up to HOUSE_CACHE_TTL_MS old (CORE-344). Answers `(key) => the id of the house that key names, or null`
+ * (§ houseIdOf); or null when the read failed or ran out of time, and then the client holds exactly what it held before and its transaction goes on: nothing here may cost a resident their act.
  * The savepoint is rolled back either way, which also puts back the client's own statement_timeout; there is nothing in it to keep.
  */
 export async function readHousesNowVia(client, { withinMs = HOUSES_NOW_MS } = {}) {
@@ -709,11 +717,11 @@ export async function readHousesNowVia(client, { withinMs = HOUSES_NOW_MS } = {}
   try {
     await client.query(`SET LOCAL statement_timeout = '${withinMs}ms'`);
     viaRows.delete(client);
-    await copyVia(client);
-    return true;
+    const { ids } = await copyVia(client);
+    return (key) => ids.get(String(key)) ?? null;
   } catch {
     if (was) viaRows.set(client, was);
-    return false;
+    return null;
   } finally { await client.query("ROLLBACK TO SAVEPOINT houses_now"); }
 }
 
@@ -724,7 +732,7 @@ async function copyVia(q) {
   const began = epoch;
   const at = Date.now();
   const rows = await registryRowsVia(q);
-  const copy = { rows: { registry: registryFromRows(rows), pins: pinsFromRows(rows) }, at, answers: new Map() };
+  const copy = { rows: { registry: registryFromRows(rows), pins: pinsFromRows(rows) }, ids: new Map(rows.households.map((r) => [keyOfSlug(r.slug), houseIdOf(r)])), at, answers: new Map() };
   if (began === epoch) viaRows.set(q, copy);
   return copy;
 }
