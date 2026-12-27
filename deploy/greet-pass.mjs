@@ -36,14 +36,15 @@
 // APPROVE one whose house couldn't be read, or one the town declined, once what stopped it is put right. The next pass pays it on the same
 // road as every greeting: five for each real house that day, counting every stamp the day already has, once for each visitor, under the same
 // lock, whole or not at all. A house at its five closes the line, which then says so. A house that couldn't be read is the one named on the
-// greeting, if exactly one house has had that name. Every other line can only be marked handled: with a place or a boarding missing, two
+// greeting, if exactly one house has had that name and the greeter hasn't changed house since the day before: the name can be a minute old,
+// so a mover's may be the house they had just left. Every other line can only be marked handled: with a place or a boarding missing, two
 // lines may be one visitor. What still can't be paid goes on waiting, and the journal says why.
 //
 // NEVER MINT A GREETING ANY OTHER WAY. A day with any greeting on the ledger is taken as paid, so ONE STAMP MINTED OUTSIDE THIS PASS BEFORE A
 // DAY IS PAID COSTS THAT DAY'S OTHER GREETINGS THEIR STAMPS. The pass then leaves one line for the day, whose `say` is "day <the day>" and
 // which names them; it can only be marked handled.
 //
-// A line that doesn't read (a quote missing) waits too, by its number in the file: correct it, or answer it with "handled":"line <number>".
+// A line that doesn't read (a quote missing), or approves without a `by`, waits too, by its number in the file: correct it, or answer it with "handled":"line <number>".
 // Every other line stands on its own. This file affects pay: add answers, correct a broken line, and change nothing else.
 //
 // ── NEVER UNDER A MAIL CROSSING ──────────────────────────────────────────────
@@ -140,11 +141,12 @@ function refusals(file) {
   const rows = (file && existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).map((l, i) => {
     let r = null;
     try { r = JSON.parse(l); } catch { /* named by its number below */ }
-    return r?.say || r?.handled || r?.approve ? r : l.trim() ? { broken: `line ${i + 1}` } : null;
+    if (r?.approve && !String(r.by ?? "").trim()) return { broken: `line ${i + 1}, which approves say ${r.approve} and names nobody in "by"`, at: `line ${i + 1}` };
+    return r?.say || r?.handled || r?.approve ? r : l.trim() ? { broken: `line ${i + 1}, which doesn't read`, at: `line ${i + 1}` } : null;
   }).filter(Boolean);
   const handled = new Set(rows.map((r) => String(r.handled ?? "")));
-  return { lines: rows.filter((r) => r.say), approvals: new Set(rows.map((r) => String(r.approve ?? ""))),
-    waiting: (visitorsPaid) => rows.filter((r) => (r.broken || r.say) && !handled.has(r.broken ?? r.say) && !visitorsPaid.has(r.visitor)) };
+  return { lines: rows.filter((r) => r.say), approvals: new Set(rows.filter((r) => r.approve).map((r) => String(r.approve))),
+    waiting: (visitorsPaid) => rows.filter((r) => (r.broken || r.say) && !handled.has(r.at ?? r.say) && !visitorsPaid.has(r.visitor)) };
 }
 
 /** Add lines to a file whose last line may have been cut short: they never join it. */
@@ -170,7 +172,7 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
   const visitorsPaid = new Set();
   /** 0, or 4 with its line in the journal while a greeting waits for a person. */
   const done = () => {
-    const waiting = refusals(refusedFile).waiting(visitorsPaid).map((r) => (r.broken ? `${r.broken}, which doesn't read` : /^\d/.test(r.say) ? `say ${r.say}` : r.say));
+    const waiting = refusals(refusedFile).waiting(visitorsPaid).map((r) => r.broken ?? (/^\d/.test(r.say) ? `say ${r.say}` : r.say));
     if (!waiting.length) return 0;
     err(`greet-pass: ${waiting.length} greeting(s) left unpaid wait for a person (${waiting.join(", ")}) in ${refusedFile}; how to answer one is in the header of deploy/greet-pass.mjs`);
     return 4;
@@ -190,6 +192,7 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     const forAPerson = (what) => log(`[greet-pass] NOT PAID, for a person to look at: ${what}`);
     const dayOf = (at) => engine.greetDayOf(new Date(at).toISOString());
     const approved = waiting(visitorsPaid).filter((l) => approvals.has(l.say));
+    for (const say of approvals) if (!lines.some((l) => l.say === say)) log(`[greet-pass] an approval of say ${say} matches no line, so it does nothing`);
     const paidDays = new Set(onLedger.map((c) => c.day)), ended = endedDays({ engine, now });
     const theirs = approved.map((l) => l.day).filter((d) => engine.isCalendarDay(d) && d < dayOf(now - SETTLE_MS));
 
@@ -235,8 +238,13 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
         g.key = engine.householdOn(base, revisions, g.payee, day).key;
         const called = g.house_id ? [g.house_id] : [...housesCalled(g.house)];
         g.of = called.length === 1 ? called[0] : null;
+        // every house the greeter is in now, or has been keyed to from the day before on: a name a minute old can cross midnight, and a move
+        // written in the evening can be dated the next day
+        const since = g.house_id ? [] : [...rows.households.filter((r) => (r.residents ?? []).includes(g.payee)).map(houseIdOf),
+          ...revisions.filter((r) => r.date >= dayPlus(day, -1) && handleNow(r.handle, registry.pins) === g.payee).flatMap((r) => [...housesCalled(r.key)])];
         g.unread ??= !g.house_id && !g.approved ? "the greeter's house was not read as the greeting was written"
           : !g.of ? (g.house ? `the record can't tell which house was ${g.house} that day` : "no house was recorded with it")
+          : since.some((id) => id !== g.of) ? `${g.payee} has changed house since the day before, so the house on the greeting may be the one they had left`
           : meep(g) ? `${g.payee} is a meep` : onRoll.has(g.payee) ? undefined : `${g.payee} is not on the town's roll now`;
       }
       // every stamp the day already has, by the house it was earned in; where one can't be told, nothing more is paid for that day
