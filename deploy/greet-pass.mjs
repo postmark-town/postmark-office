@@ -15,7 +15,7 @@
 //
 //   · ONCE IT HAS ENDED: the first tick at least SETTLE_MS after New York's midnight pays the day before, so no say of the day is still
 //     being written and no key line can be dated into it after it is paid. A day the box was down for is paid for LOOKBACK_DAYS.
-//   · ONCE: a day with any greeting this pass paid on the ledger is done. The ledger is the only memory; nothing else has to be kept in step with it.
+//   · ONCE: a day with any greeting on the ledger is done, but for what a person approves. The ledger is the memory of what was paid.
 //   · WHOLE: a refusal that is about one greeting (the town's judge declining it) leaves that one out. Anything else (a tail that is not
 //     settled, a verb that died) puts the ledger's bytes back as they were and answers 1, and the next tick asks for the whole day.
 //     A pass that is itself killed is put back by the tick (deploy/office-keep.sh).
@@ -23,29 +23,24 @@
 // ── WHAT IS LEFT UNPAID, AND WHAT A PERSON SHOULD SEE ────────────────────────
 //
 // A visitor already greeted for pay, and a house that already has its five (by the office's count or the town's), are the rule at work:
-// one ordinary line each. Every other
-// greeting left unpaid MAY BE A STAMP SOMEBODY EARNED (a house whose record is split, a key the town rejects, a greeter who has left the
-// roll, a house or a place the record can't tell), so it has a line of its own, `NOT PAID, for a person to look at`, with the visit, the
-// house and the reason: one for each visit and house, however many answered. It is not asked again: the line is kept in --refused <file>,
-// one JSON object each, which the next pass reads. (A household's human is no resident, and a meep takes no part: they have no line.)
+// one ordinary line each. Every other greeting left unpaid MAY BE A STAMP SOMEBODY EARNED (a house whose record is split, a key the town
+// rejects, a greeter who has left the roll, a house or a place the record can't tell), so it has a line of its own, `NOT PAID, for a person
+// to look at`, kept in --refused <file> as one JSON object: one for each visit and house, however many answered. (A household's human is no
+// resident, and a meep takes no part: they have no line.) The pass doesn't ask it again by itself. While one waits this answers 4, everything
+// payable paid all the same, and the tick's `greet` step does not read ok, so the roll-call's alarm says it after three ticks.
 //
-// THE LINE WAITS UNTIL A PERSON MARKS IT HANDLED. While one waits this answers 4, everything payable paid all the same, and the tick's
-// `greet` step does not read ok, so the roll-call's alarm says it after three ticks. To mark one, having paid it by hand or decided not
-// to, add a line to the same file naming its `say`:
+// A PERSON ANSWERS A LINE BY ADDING ONE to the same file, /srv/postmark-harbor/greet-refused.jsonl, naming its `say`:
 //
-//   echo '{"handled":"<say>","by":"<you>","did":"<what you did>"}' >> /srv/postmark-harbor/greet-refused.jsonl
+//   {"approve":"<say>","by":"<you>"}                        pay it; with "house":"hh:<name>" as well when the line has no `house_id`
+//   {"handled":"<say>","by":"<you>","why":"<why>"}          leave it unpaid
 //
-// A line that doesn't read (a mark with a quote missing) waits too, by its number in the file: correct it, or mark it the same way with
-// "handled":"line <number>". It hides nothing: every other line still waits, or is handled, on its own.
+// The next pass pays an approval on the same road as every greeting: five for each real house that day, counting every stamp the day already
+// has, once for each visitor, under the same lock, whole or not at all. A house at its five closes the line, which then says so. A house a
+// person names is checked, not believed (§ houseThatDay). What still can't be paid goes on waiting, and the journal says why.
+// NEVER MINT A GREETING ANY OTHER WAY: only this road counts a house's five, and a day with any greeting on the ledger is taken as paid.
 //
-// PAYING ONE BY HAND: no more than five for one house and one `day` (`house_id` is the same house under every name it has had), counting those already on the ledger. The town's own count doesn't
-// know a split or renamed house, so a person paying by hand can go past five and nothing refuses it. Pay the visitor and the greeter the
-// line names (under the handle they carry now): that doesn't make the day done, so the pass still pays the day's others if they haven't
-// landed, and counts it toward its house's five. Paid to anybody else, or for another visitor, it does make the day done, and any others
-// not landed yet are lost with no line.
-//
-// THIS FILE AFFECTS PAY, it doesn't only report it: a line here holds its greeting back, and can hold a paid day open. So a careless edit
-// matters: add marks, correct a broken line, and change nothing else.
+// A line that doesn't read (a quote missing) waits too, by its number in the file: correct it, or answer it with "handled":"line <number>".
+// Every other line stands on its own. This file affects pay: add answers, correct a broken line, and change nothing else.
 //
 // ── NEVER UNDER A MAIL CROSSING ──────────────────────────────────────────────
 //
@@ -62,8 +57,8 @@
 // after the day keep what each earned.
 //
 // A resident who changes house ON the day is paid under the new house's key for the whole of it, and so is a house that joins another. So a
-// greeting whose key names another house that greeted that day counts for that house too: the two share one five, as the town's own count has
-// it, and a split in either record doesn't undo that.
+// greeting whose key names another house that greeted that day counts for that house too, and the two usually share one five, as the town's own
+// count has it. No house as it stood ever gets more than its own.
 //
 // ── THE LOCK ─────────────────────────────────────────────────────────────────
 //
@@ -88,6 +83,7 @@ import { PEN_CALLERS } from "../src/pen-caller-labels.mjs";
 export const SETTLE_MS = 5 * 60 * 1000;
 export const LOOKBACK_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY = /^\d{4}-\d\d-\d\d$/;
 const LEDGER = join("WHITE_PAGES", "stamp-ledger.md");
 
 const dayPlus = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
@@ -103,7 +99,8 @@ export function daysToPay({ engine, now, paidDays }) {
 /** The town's words when it declines ONE greeting; any other failure is the pass's. */
 const DECLINED = /^FATAL: (?!recorded ledger diverges)(.*) — (?:nothing minted|a greeting pays a resident)$/m;
 
-const visitAndHouse = (g) => `${g.visitor} ${g.house_id ?? g.house}`;
+/** One visit, and one house: by the house itself where both lines know it, else by the name it had. */
+const sameVisitAndHouse = (a, b) => a.visitor === b.visitor && (a.house_id && b.house_id ? a.house_id === b.house_id : a.house === b.house);
 
 /** …and when what it declines is a sixth for one key that day: a limit, met by the town's count first (two houses that merged on the day). */
 const TOWN_LIMIT = /was already paid for \d+ greetings on/;
@@ -127,10 +124,10 @@ export function payDay(greetings, { perHouse, visitorsPaid, already = [], mint }
     if (!declined) throw new Error(`the town's --greet-mint failed on say ${g.id} (${(r.stderr ?? "").trim().split(/\r?\n/)[0] || `exit ${r.status}${r.signal ? `, ${r.signal}` : ""}`})`);
     (TOWN_LIMIT.test(declined[1]) ? over : refused).push({ ...g, why: `the town declined it: ${declined[1]}` });
   }
-  // one line for a person for each visit and house, and none where that house was paid for the visit after all
-  const lines = new Map();
-  for (const g of refused) if (!lines.has(visitAndHouse(g)) && !paid.some((p) => visitAndHouse(p) === visitAndHouse(g))) lines.set(visitAndHouse(g), g);
-  return { paid, over, refused: [...lines.values()] };
+  // a visitor pays once, so where someone was paid for the visit there is no stamp left for a person to find; and one line for each visit and house
+  for (const g of refused) if (visitorsPaid.has(g.visitor)) over.push({ ...g, why: `the visitor was greeted for pay by another (${g.why})` });
+  const left = refused.filter((g, i) => !visitorsPaid.has(g.visitor) && (g.approved || !refused.slice(0, i).some((x) => sameVisitAndHouse(x, g))));
+  return { paid, over, refused: left };
 }
 
 /** A renamed resident is paid under the handle they carry now; the town's record of the rename says which. */
@@ -140,15 +137,30 @@ function handleNow(handle, pins) {
   return handle;
 }
 
-/** What --refused holds: `left`, each greeting left for a person, and `waiting`, what no person has marked handled, a line that doesn't read by its number. */
-function leftForAPerson(file) {
+/** What --refused holds: the `lines` left for a person, a person's `approvals` by say, and `waiting(visitorsPaid)`: what nobody has answered and nobody was paid for, a line that doesn't read by its number. */
+function refusals(file) {
   const rows = (file && existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).map((l, i) => {
     let r = null;
     try { r = JSON.parse(l); } catch { /* named by its number below */ }
-    return r?.say || r?.handled ? r : l.trim() ? { broken: `line ${i + 1}` } : null;
+    return (r?.say && DAY.test(r.day)) || r?.handled || r?.approve ? r : l.trim() ? { broken: `line ${i + 1}` } : null;
   }).filter(Boolean);
-  const handled = new Set(rows.filter((r) => r.handled).map((r) => String(r.handled)));
-  return { left: rows.filter((r) => r.say), waiting: rows.filter((r) => !r.handled && !handled.has(r.broken ?? r.say)).map((r) => (r.broken ? `${r.broken}, which doesn't read` : `say ${r.say}`)) };
+  const handled = new Set(rows.map((r) => String(r.handled ?? "")));
+  return { lines: rows.filter((r) => r.say), approvals: new Map(rows.filter((r) => r.approve).map((r) => [String(r.approve), r])),
+    waiting: (visitorsPaid) => rows.filter((r) => (r.broken || r.say) && !handled.has(r.broken ?? r.say) && !visitorsPaid.has(r.visitor)) };
+}
+
+/**
+ * The house a person names for a greeting whose own couldn't be read: `{ id, key }`, or `{ why }` it can't be taken. The greeter must have
+ * belonged to it that day: by the house recorded with anything they said to a visitor then, or where none is, by the town's dated key.
+ * And exactly one house may have had the name: of those the day's greetings know by it, and those that have it now or once had it.
+ */
+function houseThatDay(name, g, { day, said, named, households, houseIdOf, keyOfSlug }) {
+  if (!name) return { why: "the approval names no house" };
+  const key = String(name).startsWith("hh:") ? String(name) : keyOfSlug(name);
+  const recorded = said.filter((a) => a.actor === g.greeter && a.household).map((a) => a.household);
+  if (!(recorded.length ? recorded : [g.key]).includes(key)) return { why: `the record doesn't show ${g.greeter} in ${key} that day` };
+  const ids = new Set([...(named.get(key) ?? []), ...households.filter((r) => [r.slug, ...(r.formerly ?? [])].some((x) => keyOfSlug(x) === key)).map(houseIdOf)]);
+  return ids.size === 1 ? { id: [...ids][0], key } : { why: ids.size ? `more than one house has had the name ${key}` : `no house on record is or was ${key}` };
 }
 
 /** Add lines to a file whose last line may have been cut short: they never join it. */
@@ -171,11 +183,12 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
   const town = arg("--town", argv), keyPath = arg("--key", argv), refusedFile = arg("--refused", argv), crossing = arg("--crossing", argv), dryRun = argv.includes("--dry-run");
   if (!town || !existsSync(town)) { err("greet-pass: --town <town-clone> is required and must exist"); return 1; }
   let before = null, scratch = null;
+  const visitorsPaid = new Set();
   /** 0, or 4 with its line in the journal while a greeting waits for a person. */
   const done = () => {
-    const { waiting } = leftForAPerson(refusedFile);
+    const waiting = refusals(refusedFile).waiting(visitorsPaid).map((r) => (r.broken ? `${r.broken}, which doesn't read` : `say ${r.say}`));
     if (!waiting.length) return 0;
-    err(`greet-pass: ${waiting.length} greeting(s) left unpaid wait for a person (${waiting.join(", ")}) in ${refusedFile}; how to mark one handled is in the header of deploy/greet-pass.mjs`);
+    err(`greet-pass: ${waiting.length} greeting(s) left unpaid wait for a person (${waiting.join(", ")}) in ${refusedFile}; how to answer one is in the header of deploy/greet-pass.mjs`);
     return 4;
   };
   try {
@@ -187,20 +200,26 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     const ledger = readFileSync(join(town, LEDGER), "utf8");
     const entries = engine.parseStampLedger(ledger);
     const onLedger = entries.map((e) => engine.classifyEntry(e.canonical)).filter((c) => c.kind === "greet");
-    // a stamp a person paid for a line left to them doesn't make its day done: the day's others may not have landed (§ WHAT IS LEFT UNPAID)
-    const { left } = leftForAPerson(refusedFile), townPins = engine.registryPins(town);
-    const byHand = new Map(onLedger.map((c) => [c, left.find((l) => l.visitor === c.say && handleNow(l.greeter, townPins) === handleNow(c.handle, townPins))]).filter(([, l]) => l));
-    const days = daysToPay({ engine, now, paidDays: new Set(onLedger.filter((c) => !byHand.has(c)).map((c) => c.day)) });
+    for (const c of onLedger) visitorsPaid.add(c.say);
+    const { lines, approvals, waiting } = refusals(refusedFile);
+    const approved = waiting(visitorsPaid).filter((l) => approvals.has(l.say));
+    const open = daysToPay({ engine, now, paidDays: new Set(onLedger.map((c) => c.day)) });
+    const days = [...new Set([...open, ...approved.map((l) => l.day)])].sort();
     if (!days.length) { log("[greet-pass] nothing to pay: every ended day is paid"); return done(); }
 
-    // a town day lies inside its UTC day and the next; the town's own clock says which day each say is
+    // each day's greetings, and which of them are due: on an open day all but those left for a person, and on any day what a person approved
     const dayOf = (at) => engine.greetDayOf(new Date(at).toISOString());
-    const read = await record({ from: `${days[0]}T00:00:00Z`, until: `${dayPlus(days.at(-1), 2)}T00:00:00Z` }, env);
     const { greetingsAmong } = await import("../src/quay-greetings.mjs");
-    const greetings = read ? greetingsAmong({ ...read, openAt: (at) => engine.questOpenOn(terms, dayOf(at)) }) : [];
-    const asked = new Set(left.map(visitAndHouse));
-    const due = greetings.filter((g) => days.includes(dayOf(g.at)) && !asked.has(visitAndHouse(g)));
-    if (!due.length) { log(`[greet-pass] nothing to pay for ${days.join(", ")}`); return done(); }
+    const work = [];
+    for (const day of days) {
+      // a town day lies inside its UTC day and the next; the town's own clock says which day each say is
+      const read = await record({ from: `${day}T00:00:00Z`, until: `${dayPlus(day, 2)}T00:00:00Z` }, env);
+      const greetings = read ? greetingsAmong({ ...read, openAt: (at) => engine.questOpenOn(terms, dayOf(at)) }).filter((g) => dayOf(g.at) === day) : [];
+      const due = greetings.filter((g) => (approved.some((l) => l.say === g.id) ? (g.approved = true) : open.includes(day) && !lines.some((l) => sameVisitAndHouse(l, g))));
+      for (const l of approved) if (l.day === day && !greetings.some((g) => g.id === l.say)) log(`[greet-pass] NOT PAID, for a person to look at: approved, and still not paid: say ${l.say}: the record holds no such greeting on ${day}`);
+      if (due.length) work.push({ day, greetings, due, said: read.answers.filter((a) => dayOf(a.at) === day) });
+    }
+    if (!work.length) { log(`[greet-pass] nothing to pay for ${days.join(", ")}`); return done(); }
 
     if (!dryRun && crossing && existsSync(crossing)) { log(`[greet-pass] a mail crossing is under way: nothing is paid for ${days.join(", ")} yet, and a later tick asks again`); return 3; }
 
@@ -214,26 +233,31 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     scratch = mkdtempSync(join(tmpdir(), "greet-pass-"));
     const registryFile = join(scratch, "registry.json");
     writeFileSync(registryFile, JSON.stringify(registry));
-    // a stamp paid by hand for a line whose house couldn't be read then: the house that goes by that name now, or once did
     const { houseIdOf, keyOfSlug } = await import("../src/household-deriver.mjs");
-    const named = (key) => rows.households.find((r) => keyOfSlug(r.slug) === key) ?? rows.households.find((r) => (r.formerly ?? []).some((f) => keyOfSlug(f) === key));
-    const houseOfLine = (l) => l.house_id ?? (named(l.house) ? houseIdOf(named(l.house)) : l.house);
-    const visitorsPaid = new Set(onLedger.map((c) => c.say));
 
     before = ledger;
-    const forAPerson = [];
-    for (const day of days) {
-      // a meep's hearing neither earns nor uses a greeting
-      const theirs = due.filter((g) => dayOf(g.at) === day).map((g) => ({ ...g, payee: handleNow(g.greeter, registry.pins) }))
-        .filter((g) => !isMeep(g.payee, day) && !isMeep(g.payee, date))
-        .map((g) => (onRoll.has(g.payee) || g.unread ? g : { ...g, unread: `${g.payee} is not on the town's roll now` }))
-        .map((g) => ({ ...g, key: engine.householdOn(base, revisions, g.payee, day).key }));
-      const paidByHand = [...byHand].filter(([c]) => c.day === day);
-      const housesNamed = new Map(); // the day's own record: a house's name that day, and which house it was
-      for (const g of [...theirs, ...paidByHand.map(([, l]) => l)]) if (g.house_id) housesNamed.set(g.house, new Set([...(housesNamed.get(g.house) ?? []), g.house_id]));
-      const countsFor = (id, key) => [...new Set([id, ...(housesNamed.get(key) ?? [])])];
-      for (const g of theirs) g.counts = countsFor(g.house_id, g.key);
-      const { paid, over, refused } = payDay(theirs, { perHouse: terms.per_day, visitorsPaid, already: paidByHand.map(([c, l]) => countsFor(houseOfLine(l), c.household)), mint: (g) => {
+    const answers = [];
+    for (const { day, greetings, due, said } of work) {
+      const named = new Map(); // the day's own record: a house's name that day, and which house it was
+      for (const g of greetings) if (g.house_id) named.set(g.house, new Set([...(named.get(g.house) ?? []), g.house_id]));
+      for (const g of greetings) {
+        g.payee = handleNow(g.greeter, registry.pins);
+        g.key = engine.householdOn(base, revisions, g.payee, day).key;
+        const approval = approvals.get(g.id);
+        if (!approval || !g.unread) continue;
+        const house = g.house_id ? { id: g.house_id } : houseThatDay(approval.house, g, { day, said, named, households: rows.households, houseIdOf, keyOfSlug });
+        g.unread = house.why;
+        if (house.key) { g.house_id = house.id; g.house = house.key; }
+      }
+      for (const g of greetings) g.counts = [...new Set([g.house_id, ...(named.get(g.key) ?? [])])];
+      // every stamp the day already has, by the house it was earned in; where one can't be told, nothing more is paid for that day
+      const already = onLedger.filter((c) => c.day === day).map((c) => greetings.find((g) => g.visitor === c.say && g.payee === handleNow(c.handle, registry.pins)));
+      if (!already.every((g) => g?.house_id)) for (const g of due) g.unread = "a stamp already paid for that day can't be matched to its house, so no house's five can be counted";
+      // a meep's hearing neither earns nor uses a greeting; one a person approved says so
+      const meep = (g) => isMeep(g.payee, day) || isMeep(g.payee, date);
+      const cannot = (g) => g.unread ?? (meep(g) ? `${g.payee} is a meep` : onRoll.has(g.payee) ? undefined : `${g.payee} is not on the town's roll now`);
+      const theirs = due.filter((g) => g.approved || !meep(g)).map((g) => ({ ...g, unread: cannot(g) }));
+      const { paid, over, refused } = payDay(theirs, { perHouse: terms.per_day, visitorsPaid, already: already.map((g) => g?.counts ?? []), mint: (g) => {
         const args = ["--greet-mint", g.payee, "--household", g.key, "--visitor", g.visitor, "--greeted-at", g.at, "--date", date];
         if (dryRun) { log(`[greet-pass] would pay ${args.slice(1).join(" ")}`); return { status: 0 }; }
         return spawn(town, townToolArgv(town, "stamp-mint.mjs", [...args, "--key", keyPath, "--registry", registryFile, "--repo", town]));
@@ -241,11 +265,12 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       for (const g of paid) log(`[greet-pass] ${dryRun ? "(dry run) " : ""}paid ${terms.amount} → ${g.payee} · ${g.house} · ${day} · say ${g.id} greeted say ${g.visitor}`);
       const line = (g) => `say ${g.id} by ${g.greeter} (${g.house ?? "no house recorded"}, ${day}), greeting visit say-${g.visitor}: ${g.why}`;
       for (const g of over) log(`[greet-pass] over a limit: ${line(g)}`);
-      for (const g of refused) log(`[greet-pass] NOT PAID, for a person to look at: ${line(g)}`);
-      forAPerson.push(...refused.map((g) => ({ day, visitor: g.visitor, say: g.id, greeter: g.greeter, house: g.house, house_id: g.house_id, why: g.why })));
+      for (const g of refused) log(`[greet-pass] NOT PAID, for a person to look at: ${g.approved ? "approved, and still not paid: " : ""}${line(g)}`);
+      answers.push(...over.filter((g) => g.approved).map((g) => ({ handled: g.id, by: "greet-pass", why: `approved, and not paid: ${g.why}` })),
+        ...refused.filter((g) => !g.approved).map((g) => ({ day, visitor: g.visitor, say: g.id, greeter: g.greeter, house: g.house, house_id: g.house_id, why: g.why })));
       log(`[greet-pass] ${day}: ${paid.length} paid, ${over.length} over a limit, ${refused.length} for a person to look at`);
     }
-    if (refusedFile && !dryRun && forAPerson.length) addLines(refusedFile, forAPerson);
+    if (refusedFile && !dryRun && answers.length) addLines(refusedFile, answers);
     return done();
   } catch (e) {
     if (before !== null && !dryRun && readFileSync(join(town, LEDGER), "utf8") !== before) writeFileSync(join(town, LEDGER), before);
