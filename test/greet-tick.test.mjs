@@ -153,6 +153,29 @@ test("a landing the town's main refuses is unmade, and the next tick pays the wh
   await fx.holds(fx.owed);
 });
 
+test("with STAMP_LINES=store, as prod runs: the day lands through the store's own transaction, and the store holds the town's lines one for one", { skip }, async () => {
+  const fx = await fixture();
+  const { writeMintInputs } = await import("../src/mint-inputs.mjs");
+  const { syncStampLinesVia, verifyStampLinesVia } = await import("../src/stamp-lines.mjs");
+  // the real runners, reached by the path the tick names
+  for (const p of ["world2/tools/stamp-mint-run.mjs", "world2/tools/stamp-lines.mjs"]) {
+    mkdirSync(dirname(join(fx.office, p)), { recursive: true });
+    writeFileSync(join(fx.office, p), `import { spawnSync } from "node:child_process";
+const r = spawnSync(process.execPath, [${JSON.stringify(join(OFFICE, p))}, ...process.argv.slice(2)], { stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+  }
+  const engine = await fx.t.engine();
+  await record.c.query("BEGIN"); await writeMintInputs(record.c, fx.t.repo); await syncStampLinesVia(record.c, fx.t.repo, { engine }); await record.c.query("COMMIT");
+  const store = { STAMP_LINES: "store", TOWN_PUSH: "1", BOT_NAME: "fixture", BOT_EMAIL: "f@postmark.invalid" };
+  const r = fx.tick(store);
+  await fx.holds(fx.owed, r.stderr);
+  assert.deepEqual((await verifyStampLinesVia(record.c, fx.t.repo, { engine })).problems, []);
+  assert.equal((await record.c.query("SELECT count(*)::int AS n FROM stamp_lines WHERE canonical LIKE '%for: greet:%'")).rows[0].n, fx.owed.length);
+  fx.tick(store);
+  await fx.holds(fx.owed);
+});
+
 test("eight ticks at once under the real town lock: every greeting is paid once and no line is lost", { skip: noFlock }, async () => {
   const fx = await fixture();
   const runs = await Promise.all(Array.from({ length: 8 }, () => new Promise((ok) => {

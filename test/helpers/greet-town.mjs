@@ -90,7 +90,7 @@ export async function greetRecord() {
       [randomUUID(), slug, JSON.stringify({ at: { x, y } }), x, y]);
   const r = { c, url: store.url("office_api") };
   r.use = () => { process.env.WORLD2_PG = "1"; process.env.WORLD2_PG_URL = r.url; };
-  r.clear = async () => { for (const t of ["acts", "oauth_berths", "households", "household_pins"]) await c.query(`TRUNCATE ${t} CASCADE`); };
+  r.clear = async () => { for (const t of ["acts", "oauth_berths", "households", "household_pins", "stamp_lines", "town_rooms", "town_mail_lines"]) await c.query(`TRUNCATE ${t} CASCADE`); };
   /** One say, and its act id. `at` an ISO instant; it was spoken `dx` metres east of `anchor`. */
   r.say = async (actor, at, { answers = null, house = null, anchor = QUAY, dx = 0, text = "hello" } = {}) => {
     const { rows } = await c.query(`INSERT INTO acts (at, crossing, actor, action, at_anchor, at_dx, at_dy, class, payload, household)
