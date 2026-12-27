@@ -566,13 +566,15 @@ keep_hearth_apply() {
     # (deploy/greet-pass.mjs). AFTER the mint (the town refuses an unsettled tail), BEFORE the verify, like the passes above. A
     # pass that refused or was killed part way must leave none of its lines, or a day would land in part and read as paid: so
     # whatever it left goes back to the bytes it started from. Closed, it is one line in the journal and ok. Greetings it leaves unpaid
-    # that may be a stamp somebody earned are kept beside the receipt log, for a person. While a mail crossing plans, it pays nothing
+    # that may be a stamp somebody earned are kept beside the receipt log, for a person; while one waits (exit 4) the step reads refused,
+    # which the roll-call alarms on, and everything else, the greetings paid included, lands as ever. While a mail crossing plans, it pays nothing
     # (exit 3), and greetings already on the plan do not land under one (§ THE LANDING).
     cp "$LEDGER" "$SNAP/ledger.ungreeted" || { keep_step greet refused prep-failed; exit 1; }
     greet_rc=0
     node /srv/postmark-office/deploy/greet-pass.mjs --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem \
         --refused "${KEEP_LOG%/*}/greet-refused.jsonl" --crossing "$KEEP_CROSSING" || greet_rc=$?
-    if [ "$greet_rc" -eq 0 ]; then keep_step greet ok
+    if [ "$greet_rc" -eq 0 ] || [ "$greet_rc" -eq 4 ]; then
+      if [ "$greet_rc" -eq 4 ]; then keep_step greet refused owed:greeting; else keep_step greet ok; fi
       cmp -s "$LEDGER" "$SNAP/ledger.ungreeted" || : > "$SNAP/greeted"
     elif [ "$greet_rc" -eq 3 ]; then keep_step greet skip prereq:crossing
     else keep_step greet refused "exit:$greet_rc"

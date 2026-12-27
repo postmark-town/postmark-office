@@ -23,6 +23,7 @@
 
 import { composeAnchor } from "./world-journal.mjs";
 import { placedCentreOfRow } from "./held.mjs";
+import { humanHandHouse } from "./households.mjs";
 import { BERTH_PREFIX, isBerthHandle } from "./speaker-standing.mjs";
 
 export const QUAY_MARK_ID = "the-town/the-quay";
@@ -46,7 +47,7 @@ function atTheQuay(say, { stone, centreOf }) {
 
 /**
  * The greetings among `answers`, oldest first: `{ id, at, greeter, house, visitor }`, `visitor` being the act id of the visitor's
- * first say at the quay. PURE. One that may be a greeting but for a fact the record does not hold also carries `unread`, that fact in words.
+ * first say at the quay: each resident's FIRST answer to that visitor, however many they gave, and never a household's human. PURE. One that may be a greeting but for a fact the record does not hold also carries `unread`, that fact in words.
  *
  *   answers      says that carry a reply_to, as acts rows
  *   visitorSays  every say of each berth those answers name, up to the newest of them
@@ -58,17 +59,21 @@ export function greetingsAmong({ answers, visitorSays, boardings, stone, centreO
   const place = { stone, centreOf };
   const says = [...visitorSays].map((s) => ({ ...s, id: idOf(s.id), ms: ms(s.at) })).sort((a, b) => Number(a.id) - Number(b.id));
   const byId = new Map(says.map((s) => [s.id, s]));
-  const greetings = [];
+  const greetings = [], answered = new Set();
   for (const a of [...answers].sort((x, y) => Number(x.id) - Number(y.id))) {
     const first = byId.get(idOf(a.payload?.reply_to));
-    if (!first || !answersVisitor(a.actor, first.actor)) continue;
+    if (!first || !answersVisitor(a.actor, first.actor) || humanHandHouse(a.actor)) continue;
     if (!String(a.payload?.text ?? "").trim()) continue;
     const at = ms(a.at);
     if (!(at >= first.ms && at - first.ms <= GREET_WITHIN_MS)) continue;
     if (!openAt(at) || !openAt(first.ms)) continue;
     const here = atTheQuay(a, place), there = atTheQuay(first, place);
     if (here === false || there === false) continue;
-    const found = (unread = null) => greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household ?? null, visitor: first.id, ...(unread ? { unread } : {}) });
+    const found = (unread = null) => {
+      if (answered.has(`${a.actor} ${first.id}`)) return;
+      answered.add(`${a.actor} ${first.id}`);
+      greetings.push({ id: idOf(a.id), at: new Date(at).toISOString(), greeter: a.actor, house: a.household ?? null, visitor: first.id, ...(unread ? { unread } : {}) });
+    };
     if (here === null || there === null) { found("the record does not say where one of the two says was spoken"); continue; }
     // the visit: this slug's newest boarding at or before the say
     const boarded = Math.max(...boardings.filter((b) => b.slug === slugOf(first.actor) && b.at <= first.ms).map((b) => b.at));

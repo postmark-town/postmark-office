@@ -178,7 +178,8 @@ if (process.env.STUB_OTHER_WRITER) {
   // the quay greetings' pass (CORE-344): STUB_GREET is a line it had written when it refused
   "deploy/greet-pass.mjs": plain("greet", `
 import { join } from "node:path";
-if (process.env.STUB_GREET) appendFileSync(join(process.argv[process.argv.indexOf("--town") + 1], ${JSON.stringify(LEDGER)}), process.env.STUB_GREET + "\\n");`),
+if (process.env.STUB_GREET) appendFileSync(join(process.argv[process.argv.indexOf("--town") + 1], ${JSON.stringify(LEDGER)}), process.env.STUB_GREET + "\\n");
+if (process.env.STUB_GREET_RC) process.exit(Number(process.env.STUB_GREET_RC));`),
   "tools/bug-stage-plan.mjs": plain("bugstage"),
   "tools/ballots-backfill.mjs": plain("ballots"),
   // The event-sparks pass (POS-1035), after the mint's commit and before the snapshot. Its one guard is the real pass's: a stamp
@@ -565,6 +566,8 @@ const SOFT = [
   ["welcome (its row still lands, a later success)", { STUB_FAIL: "welcome", STUB_WELCOME: "welcome row 4" }, { welcome: "refused:exit:7" }],
   ["invite", { STUB_FAIL: "invite" }, { invite: "refused:exit:7" }],
   ["greet (the line it left RED is put back, so the verify after it is green)", { STUB_FAIL: "greet", STUB_GREET: "a greeting RED" }, { greet: "refused:exit:7" }],
+  ["greet (a greeting waits for a person: the step is not ok, and the welcome and the greetings paid land all the same)", { STUB_GREET_RC: "4", STUB_WELCOME: "welcome row 4", STUB_GREET: "greeting row 5" }, { greet: "refused:owed:greeting" }],
+  ["greet (a mail crossing is under way)", { STUB_GREET_RC: "3", STUB_WELCOME: "welcome row 4" }, { greet: "skip:prereq:crossing" }],
   ["bugstage", { STUB_FAIL: "bugstage" }, { bugstage: "refused:exit:7" }],
   ["ballots", { STUB_FAIL: "ballots" }, { ballots: "refused:exit:7" }],
   // POS-1035: the event-sparks pass refused (a completion it could not finish), or met a ledger nobody committed (exit 3)

@@ -23,9 +23,16 @@
 // ── WHAT IS LEFT UNPAID, AND WHAT A PERSON SHOULD SEE ────────────────────────
 //
 // A visitor already greeted for pay, and a house that already has its five, are the rule at work: one ordinary line each. Every other
-// greeting left unpaid MAY BE A STAMP SOMEBODY EARNED (a house whose record is split, a key the town rejects, a house or a place the record
-// can't tell), so it has a line of its own, `NOT PAID, for a person to look at`, with the visit, the house and the reason, and is counted
-// apart. It is not asked again: the line is kept in --refused <file>, one JSON object each, which the next pass reads.
+// greeting left unpaid MAY BE A STAMP SOMEBODY EARNED (a house whose record is split, a key the town rejects, a greeter who has left the
+// roll, a house or a place the record can't tell), so it has a line of its own, `NOT PAID, for a person to look at`, with the visit, the
+// house and the reason: one for each visit and house, however many answered. It is not asked again: the line is kept in --refused <file>,
+// one JSON object each, which the next pass reads. (A household's human is no resident, and a meep takes no part: they have no line.)
+//
+// THE LINE WAITS UNTIL A PERSON MARKS IT HANDLED. While one waits this answers 4, everything payable paid all the same, and the tick's
+// `greet` step does not read ok, so the roll-call's alarm says it after three ticks. To mark one, having paid it by hand or decided not
+// to, add a line to the same file naming its `say` (nothing in the file is ever edited or taken out):
+//
+//   echo '{"handled":"<say>","by":"<you>","did":"<what you did>"}' >> /srv/postmark-harbor/greet-refused.jsonl
 //
 // ── NEVER UNDER A MAIL CROSSING ──────────────────────────────────────────────
 //
@@ -48,7 +55,7 @@
 // --base is handed to the verb, since the verifier takes none.
 //
 // EXIT: 0 closed, nothing to pay, or every payable greeting paid; 1 nothing was paid and the next tick asks again; 3 the same, because a
-// mail crossing is under way.
+// mail crossing is under way; 4 as 0, and a greeting left unpaid waits for a person.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -77,6 +84,8 @@ export function daysToPay({ engine, now, paidDays }) {
 /** The town's words when it declines ONE greeting; any other failure is the pass's. */
 const DECLINED = /^FATAL: (?!recorded ledger diverges)(.*) — (?:nothing minted|a greeting pays a resident)$/m;
 
+const visitAndHouse = (g) => `${g.visitor} ${g.house}`;
+
 /**
  * Pay one day's greetings, in the order they were said. `mint(greeting)` answers `{ status, stderr }`, the town's verb's own.
  * `paid`; `over`, what a limit left out; and `refused`, everything else left out, each with why. Throws when the pass must be undone.
@@ -93,7 +102,10 @@ export function payDay(greetings, { perHouse, visitorsPaid, mint }) {
     if (!declined) throw new Error(`the town's --greet-mint failed on say ${g.id} (${(r.stderr ?? "").trim().split(/\r?\n/)[0] || `exit ${r.status}${r.signal ? `, ${r.signal}` : ""}`})`);
     refused.push({ ...g, why: `the town declined it: ${declined[1]}` });
   }
-  return { paid, over, refused };
+  // one line for a person for each visit and house, and none where that house was paid for the visit after all
+  const lines = new Map();
+  for (const g of refused) if (!lines.has(visitAndHouse(g)) && !paid.some((p) => visitAndHouse(p) === visitAndHouse(g))) lines.set(visitAndHouse(g), g);
+  return { paid, over, refused: [...lines.values()] };
 }
 
 /** A renamed resident is paid under the handle they carry now; the town's record of the rename says which. */
@@ -103,10 +115,12 @@ function handleNow(handle, pins) {
   return handle;
 }
 
-/** The say ids already left for a person, from --refused's lines. A line that doesn't read is skipped: the worst it costs is a second asking. */
-function alreadyRefused(file) {
-  if (!file || !existsSync(file)) return new Set();
-  return new Set(readFileSync(file, "utf8").split("\n").map((l) => { try { return JSON.parse(l).say; } catch { return null; } }).filter(Boolean));
+/** What --refused holds: `asked`, each visit and house already left for a person, and `waiting`, what no person has marked handled. A line that doesn't read waits too. */
+function leftForAPerson(file) {
+  const lines = file && existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim()) : [];
+  const rows = lines.map((l) => { try { return JSON.parse(l) ?? {}; } catch { return {}; } });
+  const handled = new Set(rows.map((r) => r.handled).filter(Boolean).map(String));
+  return { asked: new Set(rows.filter((r) => r.say).map(visitAndHouse)), waiting: rows.filter((r) => !r.handled && !handled.has(r.say)).map((r) => (r.say ? `say ${r.say}` : "a line that doesn't read")) };
 }
 
 async function storeRecord(span, env) {
@@ -123,6 +137,13 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
   const town = arg("--town", argv), keyPath = arg("--key", argv), refusedFile = arg("--refused", argv), crossing = arg("--crossing", argv), dryRun = argv.includes("--dry-run");
   if (!town || !existsSync(town)) { err("greet-pass: --town <town-clone> is required and must exist"); return 1; }
   let before = null, scratch = null;
+  /** 0, or 4 with its line in the journal while a greeting waits for a person. */
+  const done = () => {
+    const { waiting } = leftForAPerson(refusedFile);
+    if (!waiting.length) return 0;
+    err(`greet-pass: ${waiting.length} greeting(s) left unpaid wait for a person (${waiting.join(", ")}) in ${refusedFile}; how to mark one handled is in the header of deploy/greet-pass.mjs`);
+    return 4;
+  };
   try {
     const engine = await importTownTool(town, "stamp-mint.mjs"); // the office's pinned copy, checked against the clone
     const terms = engine.GREET_PAY;
@@ -133,16 +154,16 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     const entries = engine.parseStampLedger(ledger);
     const onLedger = entries.map((e) => engine.classifyEntry(e.canonical)).filter((c) => c.kind === "greet");
     const days = daysToPay({ engine, now, paidDays: new Set(onLedger.map((c) => c.day)) });
-    if (!days.length) { log("[greet-pass] nothing to pay: every ended day is paid"); return 0; }
+    if (!days.length) { log("[greet-pass] nothing to pay: every ended day is paid"); return done(); }
 
     // a town day lies inside its UTC day and the next; the town's own clock says which day each say is
     const dayOf = (at) => engine.greetDayOf(new Date(at).toISOString());
     const read = await record({ from: `${days[0]}T00:00:00Z`, until: `${dayPlus(days.at(-1), 2)}T00:00:00Z` }, env);
     const { greetingsAmong } = await import("../src/quay-greetings.mjs");
     const greetings = read ? greetingsAmong({ ...read, openAt: (at) => engine.questOpenOn(terms, dayOf(at)) }) : [];
-    const asked = alreadyRefused(refusedFile);
-    const due = greetings.filter((g) => days.includes(dayOf(g.at)) && !asked.has(g.id));
-    if (!due.length) { log(`[greet-pass] nothing to pay for ${days.join(", ")}`); return 0; }
+    const { asked } = leftForAPerson(refusedFile);
+    const due = greetings.filter((g) => days.includes(dayOf(g.at)) && !asked.has(visitAndHouse(g)));
+    if (!due.length) { log(`[greet-pass] nothing to pay for ${days.join(", ")}`); return done(); }
 
     if (!dryRun && crossing && existsSync(crossing)) { log(`[greet-pass] a mail crossing is under way: nothing is paid for ${days.join(", ")} yet, and a later tick asks again`); return 3; }
 
@@ -160,9 +181,10 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
     before = ledger;
     const forAPerson = [];
     for (const day of days) {
-      // a meep's hearing neither earns nor uses a greeting, and whoever is not on the roll (a household's human) is no resident
+      // a meep's hearing neither earns nor uses a greeting
       const theirs = due.filter((g) => dayOf(g.at) === day).map((g) => ({ ...g, payee: handleNow(g.greeter, registry.pins) }))
-        .filter((g) => onRoll.has(g.payee) && !isMeep(g.payee, day) && !isMeep(g.payee, date));
+        .filter((g) => !isMeep(g.payee, day) && !isMeep(g.payee, date))
+        .map((g) => (onRoll.has(g.payee) || g.unread ? g : { ...g, unread: `${g.payee} is not on the town's roll now` }));
       const { paid, over, refused } = payDay(theirs, { perHouse: terms.per_day, visitorsPaid, mint: (g) => {
         const args = ["--greet-mint", g.payee, "--household", engine.householdOn(base, revisions, g.payee, day).key, "--visitor", g.visitor, "--greeted-at", g.at, "--date", date];
         if (dryRun) { log(`[greet-pass] would pay ${args.slice(1).join(" ")}`); return { status: 0 }; }
@@ -172,11 +194,11 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       const line = (g) => `say ${g.id} by ${g.greeter} (${g.house ?? "no house recorded"}, ${day}), greeting visit say-${g.visitor}: ${g.why}`;
       for (const g of over) log(`[greet-pass] over a limit: ${line(g)}`);
       for (const g of refused) log(`[greet-pass] NOT PAID, for a person to look at: ${line(g)}`);
-      forAPerson.push(...refused.map((g) => ({ day, visit: `say-${g.visitor}`, say: g.id, greeter: g.greeter, house: g.house, why: g.why })));
+      forAPerson.push(...refused.map((g) => ({ day, visitor: g.visitor, say: g.id, greeter: g.greeter, house: g.house, why: g.why })));
       log(`[greet-pass] ${day}: ${paid.length} paid, ${over.length} over a limit, ${refused.length} for a person to look at`);
     }
     if (refusedFile && !dryRun && forAPerson.length) appendFileSync(refusedFile, forAPerson.map((r) => JSON.stringify(r) + "\n").join(""));
-    return 0;
+    return done();
   } catch (e) {
     if (before !== null && !dryRun && readFileSync(join(town, LEDGER), "utf8") !== before) writeFileSync(join(town, LEDGER), before);
     err(`greet-pass: ${String(e?.message ?? e).split("\n")[0]}: nothing was paid, and the next tick asks again`);

@@ -15,7 +15,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { greetRecord, greetTown, LEDGER } from "./helpers/greet-town.mjs";
@@ -168,6 +168,19 @@ test("a mail crossing takes its snapshot while the tick plans, and moves no head
     await fx.holds([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
   fx.tick();
+  await fx.holds(fx.owed);
+});
+
+test("a greeting that waits for a person never stops the rest: the day's others land, the step is not ok until it is marked handled, and the next tick is ok", { skip }, async () => {
+  const fx = await fixture();
+  await record.greeted("carol", "hh:ch", at(25), { exact: false });
+  const r = fx.tick();
+  await fx.holds(fx.owed, r.stderr);
+  const refused = join(fx.root, "greet-refused.jsonl"), { say } = JSON.parse(readFileSync(refused, "utf8"));
+  fx.tick();
+  appendFileSync(refused, `{"handled":"${say}","by":"a person","did":"decided not to pay"}\n`);
+  fx.tick();
+  assert.deepEqual(fx.receipts().map((s) => [s.greet, s.verify, s.commit, s.push]), [["refused", "ok", "ok", "ok"], ["refused", "ok", "ok", "ok"], ["ok", "ok", "ok", "ok"]]);
   await fx.holds(fx.owed);
 });
 

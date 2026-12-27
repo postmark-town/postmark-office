@@ -1,7 +1,7 @@
 // greet-town.mjs — an invented town and record for the quay greetings' tests (CORE-344). Everyone here is invented, every key is thrown away.
 //
 // THE TOWN is built from the office's OWN pins (src/town-pins/), so what runs is the reviewed minter and verifier the office ships, with
-// one edit: the quest's opening day, which those pins leave null. `from: null` keeps the shipped bytes. The fixture is pinned to itself
+// one edit: the quest's opening day, set to the fixture's whatever the pins say, so these tests hold before the launch and after. The fixture is pinned to itself
 // (pinned-town.mjs § pinTown) and named in TOWN_PINS_DIR.
 //
 // THE RECORD is a real Postgres (embedded-store.mjs). Says are inserted as the say door writes them: an anchor and an offset, the say
@@ -18,10 +18,11 @@ import { pinTown } from "./pinned-town.mjs";
 import { tempDir } from "./temp-dir.mjs";
 
 export const LEDGER = "WHITE_PAGES/stamp-ledger.md";
-const CLOSED = "per_day: 5, from: null";
+const OPENING = /(GREET_PAY = Object\.freeze\(\{[^}]*\bfrom: )(?:null|'[^']*')(, until: )(?:null|'[^']*')/;
 
 /**
  * A founded town. `houses` is { slug: [resident, …] }; every resident is pinned to their house's account unless `accounts` names another.
+ * `from` is the quest's opening day, null for closed.
  * `sealed` writes `registry: <resident> = hh:<slug>` for each, as admission does; `meeps` are named by the town's law.
  */
 export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = true, accounts = {} }) {
@@ -29,9 +30,9 @@ export function greetTown({ houses, from = "2026-12-01", meeps = [], sealed = tr
   const put = (p, s) => { mkdirSync(join(repo, p, ".."), { recursive: true }); writeFileSync(join(repo, p), s); };
   for (const p of Object.keys(JSON.parse(readFileSync(join(PIN_ROOT, "PINS.json"), "utf8")).files)) {
     let s = readFileSync(join(PIN_ROOT, p), "utf8");
-    if (p === "tools/stamp-mint.mjs" && from !== null) {
-      if (s.split(CLOSED).length !== 2) throw new Error("the pinned GREET_PAY is not closed where this fixture opens it");
-      s = s.replace(CLOSED, `per_day: 5, from: '${from}'`);
+    if (p === "tools/stamp-mint.mjs") {
+      if (!OPENING.test(s)) throw new Error("the pinned GREET_PAY names its opening day in a shape this fixture doesn't know");
+      s = s.replace(OPENING, (_, a, b) => `${a}${from === null ? "null" : `'${from}'`}${b}null`);
     }
     put(p, s);
   }

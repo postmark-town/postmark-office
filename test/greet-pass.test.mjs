@@ -17,7 +17,7 @@
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { greetRecord, greetTown, INLAND, SHIP } from "./helpers/greet-town.mjs";
@@ -83,6 +83,7 @@ test("what counts, and what doesn't: each case is its own visitor and its own ho
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(paidSays(t), expected, r.out);
   for (const [a, why] of said) { const line = r.out.split("\n").find((l) => l.includes(`say ${a} `)) ?? ""; assert.match(line, /NOT PAID, for a person to look at/); assert.match(line, why); }
+  assert.match(r.out, new RegExp(`${expected.length} paid, 0 over a limit, ${said.length} for a person to look at`), "and nobody else is a person's to look at: not a household's human, not a visitor");
   await green(t);
 });
 
@@ -96,6 +97,15 @@ test("a meep's hearing neither earns nor uses the visitor: the resident who answ
   assert.equal(t.greets().length, 1);
   assert.equal(r.mints.length, 1, "the meep's was never asked of the town");
   await green(t);
+});
+
+test("a resident who became a meep between the greeting and the pay is out of it quietly", async () => {
+  const t = greetTown({ houses: { ah: ["alice"], town: ["ferry"] } });
+  await record.greeted("ferry", "hh:town", NOON);
+  t.mint("--declare-rules", "stamps-v2", "--meeps", "ferry", "--date", "2026-12-11");
+  const r = await pay(t);
+  assert.deepEqual([r.code, r.mints.length], [0, 0]);
+  assert.match(r.out, /0 paid, 0 over a limit, 0 for a person to look at/);
 });
 
 test("the visitor is that visit's first word: a berth name boarded again is a new visitor, and the same visitor is never paid for twice", async () => {
@@ -226,19 +236,56 @@ test("what may be a stamp somebody earned is kept for a person, apart from the l
   const r = await pay(t, { argv });
   assert.match(r.out, /2026-12-10: 0 paid, 0 over a limit, 2 for a person to look at/);
   const kept = readFileSync(refused, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(kept.map(({ day, visit, greeter, house }) => [day, visit, greeter, house]), [["2026-12-10", `say-${split}`, "alice", "hh:ah"], ["2026-12-10", `say-${unread}`, "carol", "hh:ch"]]);
+  assert.deepEqual(kept.map(({ day, visitor, greeter, house }) => [day, visitor, greeter, house]), [["2026-12-10", split, "alice", "hh:ah"], ["2026-12-10", unread, "carol", "hh:ch"]]);
   // nothing of the day is on the ledger, and the house is put right: it is still not asked again
   for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", "2026-12-11");
   const again = await pay(t, { argv });
-  assert.deepEqual([again.code, again.mints.length, t.greets().length], [0, 0, 0], again.out);
+  assert.deepEqual([again.mints.length, t.greets().length], [0, 0], again.out);
   assert.equal(readFileSync(refused, "utf8").trim().split("\n").length, 2);
+  // it says so, tick after tick, until a person marks each one handled, as the pass's header shows
+  assert.deepEqual([r.code, again.code], [4, 4]);
+  assert.match(again.err, new RegExp(`2 greeting\\(s\\) left unpaid wait for a person \\(say ${kept[0].say}, say ${kept[1].say}\\)`));
+  const handle = (say) => appendFileSync(refused, `{"handled":"${say}","by":"a person","did":"paid by hand"}\n`);
+  handle(kept[0].say);
+  assert.match((await pay(t, { argv })).err, new RegExp(`1 greeting\\(s\\) left unpaid wait for a person \\(say ${kept[1].say}\\)`));
+  handle(kept[1].say);
+  const over = await pay(t, { argv });
+  assert.deepEqual([over.code, over.err, over.mints.length], [0, "", 0], "handled: quiet, and still not asked again");
 
   await record.clear();
   const u = greetTown({ houses: { ah: ["alice"], bh: ["bob"] } });
   for (let i = 0; i < 7; i++) await record.greeted("alice", "hh:ah", at(i * 2));
   rmSync(refused);
-  assert.match((await pay(u, { argv })).out, /5 paid, 2 over a limit, 0 for a person to look at/);
+  const limits = await pay(u, { argv });
+  assert.equal(limits.code, 0);
+  assert.match(limits.out, /5 paid, 2 over a limit, 0 for a person to look at/);
   assert.equal(existsSync(refused), false, "a limit's refusal is nobody's to look at");
+});
+
+test("a greeter who left the roll before the pay has a line for a person; a housemate who also answered is paid, and then there is none", async () => {
+  for (const mate of [false, true]) {
+    await record.clear();
+    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] } });
+    const first = await record.greeted("alice", "hh:ah", NOON);
+    if (mate) await record.say("bob", at(3), { answers: first, house: "hh:ah" });
+    t.houses.ah.residents = ["bob"]; t.print();
+    const r = await pay(t);
+    assert.deepEqual(paidSays(t), mate ? [first] : [], r.out);
+    if (mate) assert.doesNotMatch(r.out, /NOT PAID/);
+    else assert.match(r.out, /NOT PAID, for a person to look at: say \d+ by alice \(hh:ah, 2026-12-10\), greeting visit say-\d+: alice is not on the town's roll now/);
+  }
+});
+
+test("one visit and one house make one line for a person, however many answers the house gave", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"), argv = ["--refused", refused];
+  const first = await record.greeted("alice", "hh:ah", NOON);
+  for (let i = 1; i <= 12; i++) await record.say(i % 2 ? "bob" : "alice", at(i), { answers: first, house: "hh:ah" });
+  const r = await pay(t, { argv });
+  assert.equal(r.mints.length, 2, "each resident's first answer, and no other, is asked of the town");
+  assert.match(r.out, /0 paid, 0 over a limit, 1 for a person to look at/);
+  assert.equal(readFileSync(refused, "utf8").trim().split("\n").length, 1);
+  assert.equal((await pay(t, { argv })).mints.length, 0, "nor is any of them asked on the next tick");
 });
 
 test("while a mail crossing is under way nothing is paid, and the day is paid once it is over; closed, a crossing changes nothing", async () => {
@@ -269,9 +316,8 @@ test("the town's verb is handed the answer's recorded instant, the dated key the
 
 // ── it ships closed ─────────────────────────────────────────────────────────
 
-test("closed, as the office's own pins ship it: the real command pays nothing, reads no store, asks for no key, and says nothing on stderr", async () => {
+test("closed: the real command pays nothing, reads no store, asks for no key, and says nothing on stderr", async () => {
   const t = greetTown({ houses: { ah: ["alice"], bh: ["bob"] }, from: null });
-  assert.equal((await t.engine()).GREET_PAY.from, null, "the pinned quest names no opening day");
   await record.greeted("alice", "hh:ah", NOON);
   const before = t.ledger();
   const never = async () => { throw new Error("a closed pass read the store"); };
