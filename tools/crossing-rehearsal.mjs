@@ -199,6 +199,40 @@ async function run(engine, port, base, { id, tree, mode }) {
   return res;
 }
 
+// ── the box's commands, tried here first (tools/beside-dev) ──────────────────────────────────────────────────────────
+// A machine shaped like the box: a live office at its own path with its sandboxes listening, a dev office beside it with
+// its own clone, key, pins, env files and store, and Postgres reached by a password (on the box it is the postgres user).
+async function tryBesideDev(tree, port, check, out) {
+  const DEV = "/srv/postmark-office-dev", KIT = "/srv/crossing-rehearsal";
+  await copyStore(port, "world2_dev"); await copyStore(port, "w2_devsandbox_20260925");
+  placeOffice(tree, port, "world2_dev");
+  const url = (role) => `postgres://${role}:${PW}@localhost:${port}/w2_devsandbox_20260925`;
+  sh(`mkdir -p ${DEV} ${KIT}; cp -a ${tree}/node_modules ${tree}/package-lock.json ${DEV}/
+    git clone -q ${BUILD}/town ${DEV}/town-clone; cp -a ${BUILD}/town-pins ${DEV}/town-pins-dev; cp ${BUILD}/stamp-key.pem ${DEV}/stamp-key.pem
+    git -C ${ROOT} archive ${CFG.head} > ${KIT}/office.tar; echo ${CFG.head} > ${KIT}/office.sha; cp ${ROOT}/tools/beside-dev/run.sh ${ROOT}/tools/beside-dev/drive.mjs ${KIT}/
+    chown -R meepo:meepo ${DEV} ${KIT}; chmod 0600 ${DEV}/stamp-key.pem
+    printf 'WORLD2_PG_URL=%s\n' '${url("office_api")}' > /etc/postmark-office-dev.env; printf 'WORLD2_INGEST_URL=%s\n' '${url("law_ingester")}' > /etc/postmark-dev-rehearsal.env; chmod 0600 /etc/postmark-office-dev.env /etc/postmark-dev-rehearsal.env
+    printf '[Service]\nExecStart=/bin/sleep infinity\n' > /etc/systemd/system/postmark-office-dev.service; systemctl daemon-reload; systemctl start postmark-office-dev.service`, { user: "root" });
+  const since = Math.floor(Date.now() / 1000);
+  sh(`touch ${BUILD}/mark`);
+  await sleep(1100);
+  const step = (verb) => {
+    const r = spawnSync("sudo", ["-n", "-u", "meepo", "env", "ANY_HOUR=1", `PG_SUPER=env PGPASSWORD=${PW} psql -h 127.0.0.1 -p ${port} -U postgres`, "bash", `${KIT}/run.sh`, verb], { encoding: "utf8", maxBuffer: 1 << 28 });
+    out.push(`\n### run.sh ${verb}: exit ${r.status}`, ...`${r.stdout}${r.stderr}`.trim().split("\n").map((l) => `    ${l}`));
+    return r;
+  };
+  for (const v of ["check", "copy", "go", "after", "drop"]) {
+    const s0 = Date.now(), r = step(v);
+    check(`run.sh ${v} ended well`, r.status === 0, `${Math.round((Date.now() - s0) / 1000)} s`);
+    if (v === "after") check("nothing of it is in the live town or store, or dev's", (r.stdout.match(/: +0 \(want 0\)/g) ?? []).length === 4 && /the copy: +[1-9]/.test(r.stdout));
+  }
+  const touched = sh(`find /srv/postmark-office /srv/world2-lab ${DEV} -newer ${BUILD}/mark | head -20`, { user: "root" }).out.trim();
+  check("no file of the live office, the lab or dev changed", touched === "", touched.replace(/\n/g, " ").slice(0, 300));
+  const woke = sh(`journalctl --since @${since} -o cat --no-pager -u 'postmark-town-tool@*' -u 'postmark-town-verify-snapshot@*' -u 'postmark-town-seal@*' | grep -vc '^-- ' || true`, { user: "root" }).out.trim();
+  check("the live sandboxes were never called", woke === "0", `${woke} lines`);
+  check("nothing is left in /tmp", sh("ls -d /tmp/systemd-private-*crossing-rehearsal* 2>/dev/null | wc -l", { user: "root", ok: true }).out.trim() === "0");
+}
+
 // ── the whole of it ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** It removes and remakes /srv/postmark-office, so it runs on a GitHub runner that never held one, and nowhere else. */
@@ -255,6 +289,7 @@ export async function main({ report }) {
     }
     const both = CFG.runs.filter((r) => r.expect === "finishes").map((r) => R[r.id]);
     if (both.length > 1) { out.push("\n## the two that finished, side by side"); check("they minted the same lines", sameSet(both[0].mints, both[1].mints), `${both[0].mints.length} and ${both[1].mints.length}`); }
+    if (CFG.beside_dev) { out.push("\n## the box's commands, beside a dev office, tried on a machine shaped like it"); await tryBesideDev(trees.head, port, check, out); }
   } catch (e) { error = String(e?.stack ?? e); out.push(`\nIT TRIPPED: ${error}`); }
   const good = !error && checks.length > 0 && checks.every(Boolean);
   const text = [`# crossing rehearsal (not the stamp sandbox): ${good ? "every check held" : "NOT every check held"}`,
