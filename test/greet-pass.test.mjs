@@ -490,7 +490,7 @@ const moves = {
   "in the evening, dated the next": (t) => t.move("gail", "ah", LATER),
   // keyed to ah before she moved, so the move writes no line of its own; and ah, split that day, has its five under another key
   "told only by the roll": (t) => {
-    t.rekey("gail", "hh:ah", "2026-12-09"); t.rekey("alice", "gh:777", D); t.rekey("alice", "hh:ah", LATER);
+    t.rekey("gail", "hh:ah", "2026-12-05"); t.rekey("alice", "gh:777", D); t.rekey("alice", "hh:ah", LATER);
     t.houses.bh.residents = ["dana"]; t.houses.ah.residents.push("gail"); t.print();
   },
   "and back again since": (t) => { t.move("gail", "ah", D); t.move("gail", "bh", LATER); },
