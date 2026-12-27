@@ -167,6 +167,9 @@ const SOURCE_OF = {
   // A quest the town pays by hand-reviewed pass (POS-632): one line per quest
   // and household, written by tools/quest-pay-plan.mjs.
   "quest-pay": "quests",
+  // Greeting a visitor at the quay (CORE-343): one line per visitor greeted, written
+  // by the keeping tick's greeting pass (deploy/greet-pass.mjs).
+  greet: "quests",
   // A bug stage paid again to the right resident (POS-649), `for:
   // post:<post>/<stage>-recredit`. Its twin, the burn of the wrong mint, mints
   // nothing, so it never reaches this table; it is the supply's `burned`.

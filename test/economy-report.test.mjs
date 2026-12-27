@@ -180,6 +180,19 @@ test("every shape the live ledger mints through has a source, by name (POS-552)"
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("a greeting at the quay counts under quests, never as unclassified (CORE-344)", { skip }, () => {
+  const root = tempDir("econ-"), pins = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = PIN_ROOT; // the office's own pins: the suite's town clone is older than the greeting's grammar
+  try {
+    const { data } = run(buildTown(root, { extraLines: ["- 2026-12-11 · MINT → ada · 1 · for: greet:gh:1001/2026-12-10/say-90 · by: the-town"] }), buildWorld(root), join(root, "out"));
+    assert.equal(data.issuance.totals.quests, 1);
+    assert.deepEqual(data.issuance.unclassified, {});
+  } finally {
+    if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // ── THE FALSIFIERS: each guard is shown going red ────────────────────────────
 
 test("FALSIFIER — an unknown mint class turns issuance RED rather than shrinking every share", { skip }, () => {

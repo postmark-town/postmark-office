@@ -478,7 +478,7 @@ const BOUND = {
   "src/report-store.mjs": "reports", "src/save-emissions.mjs": "saveEmissions", "src/set-pieces.mjs": "setPieces", "src/stamp-lines.mjs": "stampLines",
   "src/town-index-store.mjs": "townIndex", "src/town-posts.mjs": "townPosts", "src/unread-store.mjs": "unread", "src/world-hold.mjs": "worldHold",
   "src/world-stake.mjs": "worldStake", "src/world-units.mjs": "worldUnits", "src/world.mjs": "world", "src/world2-guards.mjs": "guards",
-  "deploy/welcome-pass.mjs": "welcomePass", "deploy/event-sparks-pass.mjs": "eventSparksPass",
+  "deploy/welcome-pass.mjs": "welcomePass", "deploy/greet-pass.mjs": "greetPass", "deploy/event-sparks-pass.mjs": "eventSparksPass",
   "world2/tools/stamp-mint-run.mjs": "stampMintRun", "world2/tools/stamp-lines.mjs": "stampLinesTool", "world2/tools/stamp-mint-parity.mjs": "stampMintParity",
   "world2/tools/quest-snapshot-run.mjs": "questSnapshotRun", "tools/ballots-backfill.mjs": "ballotsBackfill", "tools/bug-stage-plan.mjs": "bugStagePlan",
   "tools/convert-idea-marks.mjs": "convertIdeaMarks", "tools/post-award-plan.mjs": "postAwardPlan", "tools/quest-pay-plan.mjs": "questPayPlan", "tools/admit-hand-join.mjs": "admitHandJoin",

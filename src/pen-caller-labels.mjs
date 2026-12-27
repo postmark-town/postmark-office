@@ -64,6 +64,7 @@ export const PEN_CALLERS = Object.freeze({
   // The production callers outside src/, each its own process: the deploy passes on their timers, the box tools and the operator
   // tools. Each names itself, so a session one of them holds is not one of eleven `unnamed`s.
   welcomePass: "welcome-pass",
+  greetPass: "greet-pass",
   eventSparksPass: "event-sparks-pass",
   stampMintRun: "stamp-mint-run",
   stampLinesTool: "stamp-lines-tool",

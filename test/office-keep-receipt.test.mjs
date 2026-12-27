@@ -175,6 +175,11 @@ if (process.env.STUB_OTHER_WRITER) {
   g("-C", w, "commit", "-qam", "bugcatcher: another writer's line");
   g("-C", w, "push", "-q");
 }`),
+  // the quay greetings' pass (CORE-344): STUB_GREET is a line it had written when it refused
+  "deploy/greet-pass.mjs": plain("greet", `
+import { join } from "node:path";
+if (process.env.STUB_GREET) appendFileSync(join(process.argv[process.argv.indexOf("--town") + 1], ${JSON.stringify(LEDGER)}), process.env.STUB_GREET + "\\n");
+if (process.env.STUB_GREET_RC) process.exit(Number(process.env.STUB_GREET_RC));`),
   "tools/bug-stage-plan.mjs": plain("bugstage"),
   "tools/ballots-backfill.mjs": plain("ballots"),
   // The event-sparks pass (POS-1035), after the mint's commit and before the snapshot. Its one guard is the real pass's: a stamp
@@ -511,7 +516,7 @@ const steps = (r) => Object.fromEntries(Object.entries(r.steps).map(([k, v]) => 
 // The quiet tick with one row owed: everything ok, the switch off.
 const GREEN = {
   lock: "ok", pull: "ok", fetch: "ok", registry: "ok", settle: "ok", standing: "ok", gangway: "ok",
-  mint: "ok", welcome: "ok", invite: "ok", bugstage: "ok", ballots: "ok", verify: "ok", commit: "ok", push: "ok",
+  mint: "ok", welcome: "ok", invite: "ok", greet: "ok", bugstage: "ok", ballots: "ok", verify: "ok", commit: "ok", push: "ok",
   sync: "ok:switch-off", rollback: "ok:not-needed", sparks: "ok", hearth_joins: "ok", snapshot: "ok", settlements: "ok", carried: "ok", chests: "ok", amends: "ok", drops: "ok", endings: "ok", positions: "ok", rooms: "ok",
   hhkeys: "ok", hhkeys_log: "ok", world: "ok", bluesky: "ok", publish: "ok",
 };
@@ -560,6 +565,9 @@ const SOFT = [
   ["gangway", { STUB_FAIL: "gangway" }, { gangway: "refused:exit:7" }],
   ["welcome (its row still lands, a later success)", { STUB_FAIL: "welcome", STUB_WELCOME: "welcome row 4" }, { welcome: "refused:exit:7" }],
   ["invite", { STUB_FAIL: "invite" }, { invite: "refused:exit:7" }],
+  ["greet (the line it left RED is put back, so the verify after it is green)", { STUB_FAIL: "greet", STUB_GREET: "a greeting RED" }, { greet: "refused:exit:7" }],
+  ["greet (a greeting waits for a person: the step is not ok, and the welcome and the greetings paid land all the same)", { STUB_GREET_RC: "4", STUB_WELCOME: "welcome row 4", STUB_GREET: "greeting row 5" }, { greet: "refused:owed:greeting" }],
+  ["greet (a mail crossing is under way)", { STUB_GREET_RC: "3", STUB_WELCOME: "welcome row 4" }, { greet: "skip:prereq:crossing" }],
   ["bugstage", { STUB_FAIL: "bugstage" }, { bugstage: "refused:exit:7" }],
   ["ballots", { STUB_FAIL: "ballots" }, { ballots: "refused:exit:7" }],
   // POS-1035: the event-sparks pass refused (a completion it could not finish), or met a ledger nobody committed (exit 3)
@@ -617,7 +625,7 @@ test("mint · a ledger that arrives red: mint refused ledger-red (exit 0 is not 
   const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:ledger-red", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:ledger-red", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   // POS-1035: the sparks pass runs (nothing is due here, so it judges no ledger; with an event due it refuses a red one, exit 4)
@@ -635,7 +643,7 @@ test("mint · the plan cannot make its snapshot of the arrival commit: mint refu
   const r = run(fx, { ...OWED, STUB_SNAPSHOT_FAIL: "1" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:prep-failed", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:prep-failed", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   assert.equal(calls(fx).includes("mint"), false, "nothing was minted without an arrival copy");
@@ -650,7 +658,7 @@ test("mint · the mint itself fails: mint-failed, nothing after it in the pass, 
   const r = run(fx, { ...OWED, STUB_FAIL: "mint" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:mint-failed", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:mint-failed", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   assert.equal(status(fx), "", "the appended row was only ever in the plan's snapshot");
@@ -672,7 +680,7 @@ test("mint · POS-994: the town's verifier is not the pinned copy: the arrival c
   const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:town-pin-mismatch", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:town-pin-mismatch", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   assert.match(r.stderr, /the town's code is not the office's pinned copy/);
@@ -715,7 +723,7 @@ test("mint · POS-994: the office's pins carry no public key: the arrival check 
   const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:prep-failed", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:prep-failed", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
   });
   assert.match(r.stderr, /the office could not prepare the arrival check/);
@@ -986,7 +994,7 @@ test("POS-1030 · another writer's commit on top of the unlanded one is never ta
   const r2 = run(fx, PAYMENTS);
   assert.equal(r2.status, 0, r2.stderr);
   assert.deepEqual(steps(receipts(fx)[1]), {
-    ...GREEN, mint: "refused:prereq:unlanded", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:prereq:unlanded", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun",
     hearth_joins: "refused:prereq:clean_clone", // POS-1327: nor is a Hearth join planned onto it
   });
@@ -1317,7 +1325,7 @@ test("POS-1166 · a clone holding changes nobody committed at arrival: mint refu
   const r = run(fx, { ...OWED, STUB_WELCOME: "a welcome" });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), {
-    ...GREEN, mint: "refused:prereq:clean_clone", welcome: "notrun", invite: "notrun", bugstage: "notrun", ballots: "notrun",
+    ...GREEN, mint: "refused:prereq:clean_clone", welcome: "notrun", invite: "notrun", greet: "notrun", bugstage: "notrun", ballots: "notrun",
     verify: "notrun", commit: "notrun", push: "notrun", sync: "notrun", rollback: "ok:not-needed",
     hearth_joins: "refused:prereq:clean_clone", // POS-1327: the Hearth's plan, likewise, is only ever read from a commit
   });

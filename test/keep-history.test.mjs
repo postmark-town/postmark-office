@@ -54,16 +54,18 @@ const alarmsFor = (alarms, step) => alarms.filter((a) => a.startsWith(`${step} `
 // 31 since POS-904: the Bluesky publisher, after the world step.
 // 32 since POS-1203: the durable rooms pass (closed rooms and ended events fixed as records), after positions.
 // 33 since STAR-237 (hotfix w48.6, taken by the train): the Hearth joins, right after the sparks and before the snapshot (it writes the town clone the snapshot copies).
-test("the step list is the script's: 33 steps, 5 fatal and 28 soft, no step twice", () => {
-  assert.equal(STEPS.length, 33);
-  assert.equal(new Set(STEPS).size, 33);
+// 34 since CORE-344: the quay greetings' pass, right after the invite pass.
+test("the step list is the script's: 34 steps, 5 fatal and 29 soft, no step twice", () => {
+  assert.equal(STEPS.length, 34);
+  assert.equal(new Set(STEPS).size, 34);
+  assert.deepEqual(STEPS.slice(STEPS.indexOf("invite"), STEPS.indexOf("invite") + 3), ["invite", "greet", "bugstage"]);
   assert.deepEqual(STEPS.slice(STEPS.indexOf("positions"), STEPS.indexOf("positions") + 2), ["positions", "rooms"], "the durable rooms pass runs in the tick, after positions");
   assert.deepEqual(STEPS.slice(STEPS.indexOf("settlements"), STEPS.indexOf("settlements") + 7), ["settlements", "carried", "chests", "amends", "drops", "endings", "positions"]);
   assert.deepEqual([...STEPS].sort(), [...FATAL_STEPS, ...SOFT_STEPS].sort());
   assert.deepEqual(STEPS.slice(0, 3), ["lock", "pull", "fetch"]);
-  assert.equal(STEPS[19], "snapshot", "after the sixteen locked soft steps (the invite pass among them since POS-816, the event-sparks pass since POS-1035, the Hearth joins since STAR-237)");
-  assert.equal(STEPS[17], "sparks", "the event-sparks pass runs under the lock after the mint's commit, before the snapshot");
-  assert.equal(STEPS[18], "hearth_joins", "the Hearth joins run right after the sparks, still under the lock, before the snapshot copies the town clone");
+  assert.equal(STEPS[20], "snapshot", "after the seventeen locked soft steps (the invite pass among them since POS-816, the event-sparks pass since POS-1035, the Hearth joins since STAR-237)");
+  assert.equal(STEPS[18], "sparks", "the event-sparks pass runs under the lock after the mint's commit, before the snapshot");
+  assert.equal(STEPS[19], "hearth_joins", "the Hearth joins run right after the sparks, still under the lock, before the snapshot copies the town clone");
   assert.deepEqual(STEPS.slice(-4), ["hhkeys_log", "world", "bluesky", "publish"]);
 });
 

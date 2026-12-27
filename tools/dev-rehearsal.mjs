@@ -500,6 +500,9 @@ export const CROSSING = [
   // Bring a neighbour (POS-816): after the welcome, as the keep tick runs it
   { phase: "keep", name: "invite", box: "deploy/invite-pass.mjs", nonFatal: true,
     run: (ctx) => officeJob(ctx, "deploy/invite-pass.mjs", ["--town", ctx.t.townClone, "--key", ctx.stampKey, "--date", ctx.today]) },
+  // greetings at the quay (CORE-344): after the invite pass, as the keep tick runs it
+  { phase: "keep", name: "greet", box: "deploy/greet-pass.mjs", nonFatal: true,
+    run: (ctx) => officeJob(ctx, "deploy/greet-pass.mjs", ["--town", ctx.t.townClone, "--key", ctx.stampKey]) },
   { phase: "keep", name: "bug-stages", box: "tools/bug-stage-plan.mjs", nonFatal: true,
     run: (ctx) => officeJob(ctx, "tools/bug-stage-plan.mjs", ["--town", ctx.t.townClone, "--apply", "--quiet", "--key", ctx.stampKey]) },
   { phase: "keep", name: "ballots-in", box: "tools/ballots-backfill.mjs", nonFatal: true,

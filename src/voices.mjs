@@ -1383,7 +1383,7 @@ export function createVoices({
       // POS-1035: a pen that writes answers `{ id }`, the act number — the say's id from here on.
       pending.add(voice); // POS-1185: a say arriving while this one is penned still hears it (never two founders for one opening)
       let penned;
-      try { penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) }); }
+      try { penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}), ...(link ? { answers: link.handle } : {}) }); } // CORE-344: whose say this answers, for the pen
       catch (e) { pending.delete(voice); throw e; }
       if (penned?.error) { pending.delete(voice); return penned; }
       const id = sayIdOf(penned?.id);
