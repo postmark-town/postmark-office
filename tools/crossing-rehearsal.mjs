@@ -225,6 +225,8 @@ async function tryBesideDev(tree, port, check, out) {
     chown -R meepo:meepo ${DEV} ${KIT}; chmod 0600 ${DEV}/stamp-key.pem
     printf 'WORLD2_PG_URL=%s\n' '${url("office_api")}' > /etc/postmark-office-dev.env; printf 'WORLD2_INGEST_URL=%s\n' '${url("law_ingester")}' > /etc/postmark-dev-rehearsal.env; chmod 0600 /etc/postmark-office-dev.env /etc/postmark-dev-rehearsal.env
     printf '[Service]\nExecStart=/bin/sleep infinity\n' > /etc/systemd/system/postmark-office-dev.service; systemctl daemon-reload; systemctl start postmark-office-dev.service`, { user: "root" });
+  // on the box the person at the keys is meepo, who may sudo
+  sh("echo 'meepo ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/meepo; chmod 0440 /etc/sudoers.d/meepo", { user: "root" });
   const since = Math.floor(Date.now() / 1000);
   sh(`touch ${BUILD}/mark`);
   await sleep(1100);

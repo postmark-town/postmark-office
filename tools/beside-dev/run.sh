@@ -66,11 +66,13 @@ go() {
 }
 
 after() {
-  echo "commits by the rehearsal in the live town: $(sudo -n -u meepo git -C "$LIVE_CLONE" log --all --since='1 day ago' --author=crossing-rehearsal --oneline | wc -l) (want 0)"
-  echo "commits by the rehearsal in dev's town:    $(sudo -n -u meepo git -C "$DEV/town-clone" log --all --since='1 day ago' --author=crossing-rehearsal --oneline | wc -l) (want 0)"
-  echo "its letters in the live store: $(sql "$LIVE_DB" "SELECT count(*) FROM town_mail_lines t WHERE t::text LIKE '%crossing-rehearsal%'") (want 0)"
-  echo "its letters in dev's store:    $(sql "$SRC" "SELECT count(*) FROM town_mail_lines t WHERE t::text LIKE '%crossing-rehearsal%'") (want 0)"
-  if there; then echo "its letters in the copy:       $(sql "$DB" "SELECT count(*) FROM town_mail_lines t WHERE t::text LIKE '%crossing-rehearsal%'") (the control: above 0 once it has run)"; fi
+  # each read is a statement of its own, so one that fails stops the script and never reads as a 0
+  local letters="SELECT count(*) FROM town_mail_lines t WHERE t::text LIKE '%crossing-rehearsal%'" log="log --all --since=1.day.ago --author=crossing-rehearsal --oneline" n
+  n=$(git -C "$LIVE_CLONE" $log | wc -l);      echo "commits by the rehearsal in the live town: $n (want 0)"
+  n=$(git -C "$DEV/town-clone" $log | wc -l);  echo "commits by the rehearsal in dev's town: $n (want 0)"
+  n=$(sql "$LIVE_DB" "$letters");              echo "its letters in the live store: $n (want 0)"
+  n=$(sql "$SRC" "$letters");                  echo "its letters in dev's store: $n (want 0)"
+  if there; then n=$(sql "$DB" "$letters");    echo "its letters in the copy: $n (the control: above 0 once it has run)"; fi
   echo "the unit: $(systemctl is-active crossing-rehearsal.service || true) (want inactive)"
   df -h / | tail -1
 }
