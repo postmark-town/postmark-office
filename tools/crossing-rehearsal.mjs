@@ -185,7 +185,19 @@ async function run(engine, port, base, { id, tree, mode }) {
   const verify = asOffice(`/usr/bin/node src/town-tool.mjs run stamp-verify.mjs --clone ${CLONE} --`);
   const store = asOffice(`/usr/bin/node world2/tools/stamp-lines.mjs --verify --clone ${CLONE}`);
   const last = (r) => `exit ${r.code}: ${r.all.trim().split("\n").filter((l) => !/Warning|trace-warnings/.test(l)).slice(-2).join(" | ").slice(0, 400)}`;
+  // THE SECOND INSTRUMENT FOR A COMPLETE MINT: the town's own --append, which reads only the town's files and never the store, run
+  // on a twin standing where the mint found the record. The lines it writes are the lines the crossing should have minted.
+  let own = null;
+  const mintAt = git(CLONE, "log", "--format=%H %s", `${base}..HEAD`).split("\n").find((l) => / mint: crossing pass$/.test(l))?.split(" ")[0];
+  if (mintAt) {
+    const twin = `${BUILD}/twin-${id}`;
+    sh(`git clone -q --shared --no-checkout ${CLONE} ${twin} && git -C ${twin} checkout -q --detach ${mintAt}~1`);
+    const held = engine.parseStampLedger(readFileSync(`${twin}/${LEDGER}`, "utf8")).length;
+    sh(`cd ${twin} && TOWN_TZ=America/New_York node tools/stamp-mint.mjs --append --key ${BUILD}/stamp-key.pem --repo ${twin}`);
+    own = engine.parseStampLedger(readFileSync(`${twin}/${LEDGER}`, "utf8")).slice(held).map((e) => e.raw);
+  }
   const res = {
+    own, raw: now.slice(before).filter((e) => !isStake(e.canonical)).map((e) => e.raw),
     id, mode, status, took, acts, lines,
     commits: git(CLONE, "log", "--reverse", "--format=%s", `${base}..HEAD`).split("\n").filter(Boolean),
     pushed: git(ORIGIN, "rev-parse", "main") === git(CLONE, "rev-parse", "HEAD"),
@@ -242,6 +254,7 @@ function onlyOnARunner() {
 }
 
 const undated = (c) => c.replace(/\d{4}-\d{2}-\d{2}/g, "DATE");
+const holdsAll = (big, small) => { const n = new Map(); for (const v of big.map(undated)) n.set(v, (n.get(v) ?? 0) + 1); return small.map(undated).filter((v) => { const k = n.get(v) ?? 0; n.set(v, k - 1); return k < 1; }); };
 const sameSet = (a, b) => { const x = a.map(undated).sort(), y = b.map(undated).sort(); return x.length === y.length && x.every((v, i) => v === y[i]); };
 
 export async function main({ report }) {
@@ -278,7 +291,9 @@ export async function main({ report }) {
         check("the crossing finished, exit 0", x.status === "0");
         check(r.mode === "stake" ? "it planned again, once, from a new snapshot" : "it planned once", again === (r.mode === "stake" ? 1 : 0), `${again} time(s) again`);
         if (r.mode === "stake") check("the stake is kept, exactly once", x.stakes === 1, `${x.stakes}`);
-        check("the mint is complete: the same lines the real town minted after crossing 396, dates aside", x.mints.length > 0 && sameSet(x.mints, realMints), `${x.mints.length} here, ${realMints.length} there`);
+        check("the mint is complete: line for line, signatures and order too, what the town's own --append writes from its files alone", x.raw.length > 0 && x.own?.length === x.raw.length && x.raw.every((l, i) => l === x.own[i]), `${x.raw.length} minted, ${x.own?.length ?? "none"} by --append`);
+        const missing = holdsAll(x.mints, realMints);
+        check("every line the real town minted after crossing 396 is among them, dates aside", missing.length === 0, `${realMints.length - missing.length} of ${realMints.length}${missing.length ? `; first missing: ${missing[0]}` : ""}`);
         check("the leaderboard and the seal ran", x.commits.some((c) => /^quests:/.test(c)) && x.commits.some((c) => /^seal:/.test(c)));
         check("the town's own verifier is green over the whole ledger", x.verifyOk, x.verify);
         check("the store and the ledger hold the same lines", x.storeOk, x.store);
