@@ -401,6 +401,24 @@ test("a stamp paid by hand before the day's others landed doesn't close the day:
   assert.equal((await pay(t, { argv, now: NEXT_TICK + 24 * 3600_000 })).mints.length, 0, "and now the day is done");
 });
 
+test("a stamp paid by hand counts for the house its line names, though its record was split that day and its name has changed since", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"), argv = ["--refused", refused];
+  const byHand = await record.greeted("alice", "hh:ah", NOON, { exact: false });
+  const says = [];
+  for (let i = 1; i <= 6; i++) says.push(await record.greeted("bob", "hh:ah", at(i * 2)));
+  const before = t.ledger();
+  for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
+  await pay(t, { argv });
+  writeFileSync(join(t.repo, LEDGER), before);                                       // the landing is lost
+  for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
+  t.mint("--greet-mint", "alice", "--household", "gh:100", "--visitor", byHand, "--greeted-at", NOON, "--date", LATER);
+  t.renameHouse("ah", "new", "2026-12-12");
+  await pay(t, { argv, now: NEXT_TICK + 24 * 3600_000 });
+  assert.deepEqual(paidSays(t), [byHand, ...says.slice(0, 4)]);
+  await green(t);
+});
+
 // A hand payment is known by its line in the refusals' file: the same visitor AND the same greeter, under whatever handle they carry now.
 for (const [what, { rename, to = "alice", other, open }] of Object.entries({
   "the greeter and the visitor its line names": { open: true },
