@@ -196,7 +196,7 @@ KEEP_MINT_PLAN="$SNAP/mint-plan.json"
 KEEP_WORK="$SNAP/work"
 # There exactly while a mail crossing plans off the lock: ferry-crossing.sh names its snapshot's commit here and removes it at its end,
 # both under the town lock. A crossing that was killed leaves it until the next one ends; the greetings (CORE-344) wait, and their step says so.
-KEEP_CROSSING="$(dirname "$TOWN_CLONE")/crossing-snapshot/commit"
+KEEP_CROSSING="${TOWN_CLONE%/*}/crossing-snapshot/commit"
 # A scratch checkout (about 540 MiB on the box's town) is let go the moment nothing reads it any more, off the lock: the plan's
 # once its candidate and plan files are written, each sparks round's once its verdict is saved. So SNAP holds ONE checkout at a
 # time (the plan's, then each round's, then the panes'), never one per round. Only paths under SNAP, as keep_finish's own.
@@ -571,7 +571,7 @@ keep_hearth_apply() {
     cp "$LEDGER" "$SNAP/ledger.ungreeted" || { keep_step greet refused prep-failed; exit 1; }
     greet_rc=0
     node /srv/postmark-office/deploy/greet-pass.mjs --town "$KEEP_WORK" --key /srv/postmark-office/stamp-key.pem \
-        --refused "$(dirname "$KEEP_LOG")/greet-refused.jsonl" --crossing "$KEEP_CROSSING" || greet_rc=$?
+        --refused "${KEEP_LOG%/*}/greet-refused.jsonl" --crossing "$KEEP_CROSSING" || greet_rc=$?
     if [ "$greet_rc" -eq 0 ]; then keep_step greet ok
       cmp -s "$LEDGER" "$SNAP/ledger.ungreeted" || : > "$SNAP/greeted"
     elif [ "$greet_rc" -eq 3 ]; then keep_step greet skip prereq:crossing
