@@ -385,6 +385,7 @@ test("a line that doesn't read waits by its number and can be marked, and hides 
 // ── a person approves a line, and the next pass pays it on the same road ────
 //
 // `left` is a town and a day the pass has been over once, with one line left for a person, and what that person writes under it.
+const dayOfTick = (ms) => new Date(ms).toISOString().slice(0, 10);
 const answer = (file, row) => appendFileSync(file, JSON.stringify(row) + "\n");
 const linesOf = (file) => readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const refusals = () => { const refused = join(tempDir("greet-refused-"), "greet-refused.jsonl"); return { refused, argv: ["--refused", refused] }; };
@@ -430,14 +431,16 @@ for (const [what, since] of Object.entries({
   "the greeters moved apart": (t) => { t.move("alice", "bh", "2026-12-12"); t.move("bob", "ch", "2026-12-12"); },
   "a greeter has another handle": (t) => { t.rename("alice", "alicia", "2026-12-12"); t.rekey("alicia", "hh:ah", "2026-12-12"); },
   "another house has its name": (t) => { t.renameHouse("ah", "new", "2026-12-12"); t.renameHouse("ch", "ah", "2026-12-12"); },
+  "a greeter had another handle before any was paid": null,
 }))
   test(`approved greetings of a house at its five, where ${what}: five, never six`, async () => {
     const { t, refused, argv, visitors, says, repair, approve } = await declinedByTheTown(7);
     repair();
+    if (!since) { t.rename("alice", "alicia", LATER); t.rekey("alicia", "hh:ah", LATER); }
     approve(...says.slice(0, 5));
     await pay(t, { argv });
     assert.deepEqual(paidSays(t), visitors.slice(0, 5));
-    since(t);
+    since?.(t);
     approve(...says.slice(5));
     const r = await pay(t, { argv, now: NEXT_TICK + 2 * 24 * 3600_000 });
     assert.deepEqual([r.code, r.mints.length, paidSays(t)], [0, 0, visitors.slice(0, 5)], r.out);
@@ -504,28 +507,45 @@ test("a greeter who answered one visitor from two houses, under two handles, use
 
 // CAN AN APPROVAL PAY A VISITOR TWICE? The ground a say was spoken on can be moved by its owner, so which say was the visitor's first at the quay
 // can change between passes, and change back.
-test("a visitor paid for by one of their says isn't paid for again by another, though the ground under the first was moved away and back", async () => {
-  const ground = (x, y) => record.c.query("UPDATE marks SET geometry = $2 WHERE slug = $1", [INLAND, JSON.stringify({ at: { x, y } })]);
-  try {
-    await ground(190, -145);
-    const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
-    const { refused, argv } = refusals();
-    await record.board("once", at(-9));
-    const one = await record.say("berth-once", at(-2), { anchor: INLAND }), two = await record.say("berth-once", at(-1));
-    await record.say("alice", at(0), { answers: one, house: "hh:ah" });
-    await record.say("carol", at(1), { answers: two, house: "hh:ch" });
-    await pay(t, { argv });
-    assert.deepEqual([paidSays(t), linesOf(refused).map((l) => l.visitor)], [[], [one]]);
-    await ground(5000, 5000);
-    await pay(t, { argv });
-    assert.deepEqual(paidSays(t), [two]);
-    await ground(190, -145);
-    for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
-    answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
-    const r = await pay(t, { argv });
-    assert.deepEqual([r.code, r.mints.length, paidSays(t)], [0, 0, [two]], r.out);
-    assert.match(linesOf(refused).at(-1).why, /the visitor was already greeted for pay/);
-  } finally { await ground(5000, 5000); }
+for (const later of [0, 2])
+  test(`a visitor paid for by one of their says${later ? ", spoken two days later," : ""} isn't paid for again by another, though the ground under the first was moved away and back`, async () => {
+    const ground = (x, y) => record.c.query("UPDATE marks SET geometry = $2 WHERE slug = $1", [INLAND, JSON.stringify({ at: { x, y } })]);
+    const then = later * 24 * 60, now = NEXT_TICK + then * 60_000;
+    try {
+      await ground(190, -145);
+      const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+      const { refused, argv } = refusals();
+      await record.board("once", at(-9));
+      const one = await record.say("berth-once", at(-2), { anchor: INLAND }), two = await record.say("berth-once", at(then - 1));
+      await record.say("alice", at(0), { answers: one, house: "hh:ah" });
+      await record.say("carol", at(then + 1), { answers: two, house: "hh:ch" });
+      await pay(t, { argv });
+      assert.deepEqual([paidSays(t), linesOf(refused).map((l) => l.visitor)], [[], [one]]);
+      await ground(5000, 5000);
+      await pay(t, { argv, now });
+      assert.deepEqual(paidSays(t), [two]);
+      await ground(190, -145);
+      for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", dayOfTick(now));
+      answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+      const r = await pay(t, { argv, now });
+      assert.deepEqual([r.code, r.mints.length, paidSays(t)], [0, 0, [two]], r.out);
+      assert.match(linesOf(refused).at(-1).why, /the visitor was already greeted for pay/);
+    } finally { await ground(5000, 5000); }
+  });
+
+test("a berth name boarded again is another visitor: one paid for doesn't stop an approval for the visitor before them", async () => {
+  const t = greetTown({ houses: { ah: ["alice", "bob"], ch: ["carol"] }, sealed: false, accounts: { bob: 777 } });
+  const { refused, argv } = refusals();
+  await record.board("again~1765378000", at(-9)); // the earlier visit's row, kept under its archive name
+  const before = await record.say("berth-again", at(-1));
+  await record.say("alice", at(0), { answers: before, house: "hh:ah" });
+  const next = await record.greeted("carol", "hh:ch", at(60), { berth: "again" });
+  await pay(t, { argv });
+  assert.deepEqual(paidSays(t), [next]);
+  for (const h of ["alice", "bob"]) t.rekey(h, "hh:ah", LATER);
+  answer(refused, { approve: linesOf(refused)[0].say, by: "a person" });
+  assert.deepEqual([(await pay(t, { argv })).code, paidSays(t)], [0, [next, before]]);
+  await green(t);
 });
 
 // What a person can approve: what the town declined, once it is put right. `how` is the greeting, `then` what changes before the approval.
