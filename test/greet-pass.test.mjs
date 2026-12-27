@@ -622,6 +622,30 @@ test("an approval that names nobody pays nothing: it waits by its number, alone,
   assert.deepEqual([(await pay(t, { argv })).code, paidSays(t)], [0, [visitors[1], visitors[0]]]);
 });
 
+test("a line marked handled by nobody still waits, and so does the mark, by its number", async () => {
+  const { t, refused, argv, says: [a] } = await declinedByTheTown();
+  answer(refused, { handled: a });
+  const r = await pay(t, { argv });
+  assert.equal(r.code, 4);
+  assert.ok(r.err.includes(`(say ${a}, line 2, which marks ${a} handled and names nobody in "by")`), r.err);
+  writeFileSync(refused, readFileSync(refused, "utf8").replace(`{"handled":"${a}"}`, `{"handled":"${a}","by":"a person"}`));
+  assert.deepEqual([(await pay(t, { argv })).code, t.greets().length], [0, 0]);
+});
+
+for (const [when, min] of [["two minutes later", 7], ["an hour later, as no greeting at all", 65]])
+  test(`a paid greeter speaks to the visitor again ${when}, and that reading fails: another house's approved greeting is paid all the same`, async () => {
+    const { t, argv, visitors: [hers], says, repair, approve } = await declinedByTheTown();
+    const carols = await record.greeted("carol", "hh:ch", at(5));
+    await record.say("carol", at(min), { answers: carols, house: "hh:ch", exact: false });
+    repair();
+    await pay(t, { argv });
+    assert.deepEqual(paidSays(t), [carols]);
+    approve(...says);
+    const r = await pay(t, { argv });
+    assert.deepEqual([r.code, paidSays(t)], [0, [carols, hers]], r.out);
+    await green(t);
+  });
+
 test("an approval of a say that has no line does nothing, and the log says it matched nothing", async () => {
   const t = greetTown({ houses: { ah: ["alice"], ch: ["carol"] } });
   const { refused, argv } = refusals();

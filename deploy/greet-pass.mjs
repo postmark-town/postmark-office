@@ -46,7 +46,7 @@
 // DAY IS PAID COSTS THAT DAY'S OTHER GREETINGS THEIR STAMPS. The pass then leaves one line for the day, whose `say` is "day <the day>" and
 // which names them; it can only be marked handled.
 //
-// A line that doesn't read (a quote missing), or approves without a name in `by`, waits too, by its number in the file: correct it, or
+// A line that doesn't read (a quote missing), or answers without a name in `by`, waits too, by its number in the file: correct it, or
 // answer it with "handled":"line <number>".
 // Every other line stands on its own. This file affects pay: add answers, correct a broken line, and change nothing else.
 //
@@ -144,7 +144,7 @@ function refusals(file) {
   const rows = (file && existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).map((l, i) => {
     let r = null;
     try { r = JSON.parse(l); } catch { /* named by its number below */ }
-    if (r?.approve && !(typeof r.by === "string" && r.by.trim())) return { broken: `line ${i + 1}, which approves say ${r.approve} and names nobody in "by"`, at: `line ${i + 1}` };
+    if ((r?.approve || r?.handled) && !(typeof r.by === "string" && r.by.trim())) return { broken: `line ${i + 1}, which ${r.approve ? `approves say ${r.approve}` : `marks ${r.handled} handled`} and names nobody in "by"`, at: `line ${i + 1}` };
     return r?.say || r?.handled || r?.approve ? r : l.trim() ? { broken: `line ${i + 1}, which doesn't read`, at: `line ${i + 1}` } : null;
   }).filter(Boolean);
   const handled = new Set(rows.map((r) => String(r.handled ?? "")));
@@ -242,7 +242,7 @@ export async function main(argv = process.argv.slice(2), { record = storeRecord,
       // counts it. Where a house can't be told, nothing more is paid for that day.
       const stamps = onLedger.filter((c) => c.day === day), carried = (h) => handleNow(h, registry.pins);
       const already = stamps.flatMap((c) => {
-        const theirs = answers.filter((a) => String(a.payload.reply_to) === c.say && carried(a.actor) === carried(c.handle)).map((a) => a.payload.house_id);
+        const theirs = answers.filter((a) => String(a.payload.reply_to) === c.say && carried(a.actor) === carried(c.handle)).map((a) => a.payload.house_id).filter(Boolean); // the one paid was read
         return theirs.length ? [...new Set(theirs)] : [null];
       });
       if (!already.every(Boolean)) for (const g of due) g.unread = "a stamp already paid for that day can't be matched to its house, so no house's five can be counted";
