@@ -248,6 +248,40 @@ async function tryBesideDev(tree, port, check, out) {
   check("nothing is left in /tmp", left === "", left.replace(/\n/g, " ; ").slice(0, 900));
 }
 
+// ── the start-up test's commands (tools/dev-start), their mechanics only: a stand-in server, no office, no town, no store ──
+function tryDevStart(check, out) {
+  const DEV = "/srv/postmark-office-dev", KIT = "/var/tmp/dev-start", OLD = CFG.dev_now;
+  sh(`git -C ${ROOT} cat-file -e ${OLD}^{commit} 2>/dev/null || git -C ${ROOT} fetch -q --depth 1 origin ${OLD}; git -C ${ROOT} cat-file -e ${CFG.head}^{commit} 2>/dev/null || git -C ${ROOT} fetch -q --depth 1 origin ${CFG.head}`);
+  writeFileSync(`${BUILD}/stub.mjs`, `import { createServer } from "node:http"; import { existsSync, readFileSync } from "node:fs";
+const s = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], "utf8")) : { sha: "live" }; const isNew = s.sha === "${CFG.head.slice(0, 7)}";
+createServer((q, r) => { const at = q.url.includes("at="); const sick = isNew && existsSync("${BUILD}/sick") && q.url === "/town";
+  r.writeHead(sick ? 500 : at && !isNew ? 422 : 200); r.end(q.url === "/release" ? JSON.stringify({ deployed: true, ...s }) : "x"); }).listen(Number(process.argv[2]), "127.0.0.1");\n`);
+  sh(`mkdir -p ${DEV} ${KIT}; git -C ${ROOT} archive ${OLD} | tar -x -C ${DEV}; sed -i 's/$/\\r/' ${DEV}/package-lock.json
+    mkdir -p ${DEV}/node_modules ${DEV}/town-clone; sha256sum ${DEV}/package-lock.json | cut -d' ' -f1 > ${DEV}/node_modules/.postmark-lock-sha
+    echo box-only > ${DEV}/src/box-only.txt; echo box-only > ${DEV}/voices-log.jsonl; echo a > ${DEV}/town-clone/a
+    echo '{ "tag": "train/2026-w53", "sha": "${OLD.slice(0, 7)}", "target": "dev" }' > ${DEV}/release.json
+    git -C ${ROOT} -c core.autocrlf=false archive ${CFG.head} > ${KIT}/office.tar; cp ${ROOT}/tools/dev-start/dev-start.sh ${KIT}/; chown -R meepo:meepo ${DEV} ${KIT}
+    echo 'meepo ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/meepo; chmod 0440 /etc/sudoers.d/meepo
+    printf '[Service]\\nUser=meepo\\nExecStart=/usr/bin/node ${BUILD}/stub.mjs 4381 ${DEV}/release.json\\n' > /etc/systemd/system/postmark-office-dev.service
+    printf '[Service]\\nExecStart=/usr/bin/node ${BUILD}/stub.mjs 4380\\n' > /etc/systemd/system/live-stub.service
+    systemctl daemon-reload; systemctl start postmark-office-dev live-stub; sleep 2`, { user: "root" });
+  const whole = () => sh(`cd ${DEV} && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum`, { user: "root" }).out.trim();
+  const step = (verb, kit = KIT) => { const t = Date.now(); const r = spawnSync("sudo", ["-n", "-u", "meepo", "env", "ANY_HOUR=1", "SETTLE=3", "bash", `${kit}/dev-start.sh`, verb], { encoding: "utf8", maxBuffer: 1 << 26 });
+    out.push(`\n### dev-start.sh ${verb}: exit ${r.status}, ${Math.round((Date.now() - t) / 1000)} s`, ...`${r.stdout}${r.stderr}`.trim().split("\n").map((l) => `    ${l}`)); return r; };
+  const was = whole();
+  check("check says yes", step("check").status === 0);
+  check("carry ends well", step("carry").status === 0);
+  check("dev's files changed, and its packages and its box-only root files did not", whole() !== was && existsSync(`${DEV}/voices-log.jsonl`) && !existsSync(`${DEV}/src/box-only.txt`));
+  check("look says all answered", step("look").status === 0);
+  check("back ends well", step("back").status === 0);
+  check("every file under dev's root is byte for byte what it was, the box-only ones too", whole() === was);
+  check("look says no on the old code, so it can say no", step("look").status === 1);
+  // a head that starts and can't answer the town
+  sh(`touch ${BUILD}/sick; mkdir ${KIT}-2; cp ${KIT}/office.tar ${KIT}/dev-start.sh ${KIT}-2/; chown -R meepo:meepo ${KIT}-2`, { user: "root" });
+  const sick = step("carry", `${KIT}-2`);
+  check("a head that can't answer fails the carry, and dev is put back by itself", sick.status !== 0 && /back: dev runs train\/2026-w53/.test(sick.stdout) && whole() === was);
+}
+
 // ── the whole of it ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** It removes and remakes /srv/postmark-office, so it runs on a GitHub runner that never held one, and nowhere else. */
@@ -268,6 +302,7 @@ export async function main({ report }) {
   try {
     onlyOnARunner();
     machine();
+    if (CFG.only_dev_start) { out.push("\n## the start-up test's commands, mechanics only"); tryDevStart(check, out); throw Object.assign(new Error("done"), { fine: true }); }
     const trees = { before: officeTree("before", CFG.before), head: officeTree("head", CFG.head) };
     const b = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--build"], { stdio: "inherit", env: { ...process.env, OFFICE_STORE_SERVER: "own" } });
     if (b.status !== 0) throw new Error(`the town and the store could not be made (exit ${b.status})`);
@@ -308,7 +343,7 @@ export async function main({ report }) {
     const both = CFG.runs.filter((r) => r.expect === "finishes").map((r) => R[r.id]);
     if (both.length > 1) { out.push("\n## the two that finished, side by side"); check("they minted the same lines", sameSet(both[0].mints, both[1].mints), `${both[0].mints.length} and ${both[1].mints.length}`); }
     if (CFG.beside_dev) { out.push("\n## the box's commands, beside a dev office, tried on a machine shaped like it"); await tryBesideDev(trees.head, port, check, out); }
-  } catch (e) { error = String(e?.stack ?? e); out.push(`\nIT TRIPPED: ${error}`); }
+  } catch (e) { if (!e?.fine) error = String(e?.stack ?? e); if (error) out.push(`\nIT TRIPPED: ${error}`); }
   const good = !error && checks.length > 0 && checks.every(Boolean);
   const text = [`# crossing rehearsal (not the stamp sandbox): ${good ? "every check held" : "NOT every check held"}`,
     `before ${CFG.before} · head ${CFG.head} · town ${CFG.town_start} · ${Math.round((Date.now() - t0) / 1000)} s`, ...out, "",
