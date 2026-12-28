@@ -3,6 +3,10 @@
 //
 //   node --test test/stamp-mint-run.test.mjs
 //
+// Main's POS-1912 cases and the Project branch's POS-1543 cases meet in this file, and each run of the command waits out
+// pg's ten idle seconds until POS-1784 (on week 54's train) arrives. Past npm test's 180 s for that; POS-1784 makes it short.
+// suite-file-timeout: 600000
+//
 // Two copies of one fixture town, built from the pinned town-clone's own files:
 // every room and its ADDRESS, the pins, the first 3,000 lines of the live mail
 // ledger, and the first 200 canonicals of the live stamp ledger RE-SIGNED under a
