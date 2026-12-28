@@ -150,7 +150,7 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
     const welcome = law.open !== false || mine;
     const wholeInside = inside.get(m.id) ?? [];
     const room = roomIn({ capacity: law.capacity, fold, holder: m.id, things: wholeLoadOf({ up, holder: m.id, unitsOf: (h) => totalOf(fold, h) }) });
-    if (welcome && atIt && slots(me) > 0) {
+    if (welcome && law.keeps !== true && atIt && slots(me) > 0) { // one that keeps what goes in gives nothing back, to anyone (world-kinds § refuseIfKept)
       // take from it, by kind or pot luck; and each whole mark inside carries its own take (11:55)
       const free = (t) => takeable(t) && movable(t);
       if (freeKinds(m.id).length || wholeInside.some(free)) add("take", m.id);

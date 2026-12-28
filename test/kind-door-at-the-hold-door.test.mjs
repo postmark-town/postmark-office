@@ -568,13 +568,18 @@ test("POS-1804 · A BOX THAT KEEPS WHAT GOES IN still gives nothing back, to the
     for (const [thing, whos] of [[lamp, ["sbx-eve", "sbx-eve-jr", "sbx-gus", "sbx-gus-jr"]], [coin, ["sbx-gus", "sbx-gus-jr"]]]) for (const who of whos) for (const [route, args] of ROUTES)
       await refusedUnchanged(who, args(thing, STRONGBOX), [lamp, coin, STRONGBOX], (e, m) => { assert.equal(e.code, 403, m); assert.equal(e.defect, `${STRONGBOX} keeps what it holds`, m); }, `${state} · ${who} ${route} ${thing}`);
   };
+  // the close look agrees with the door: no take, with the box out of view or in it
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const looks = async (state) => { for (const who of ["sbx-eve", "sbx-eve-jr", "sbx-gus"]) for (const markIds of [[lamp], [lamp, STRONGBOX]])
+    assert.deepEqual(canOn(await usableAt({ actor: who, here: { x: 0, y: 0 }, markIds, residents: [{ handle: "sbx-gus", distance_m: 0 }] }), lamp), [], `${state} · ${who} looks at ${markIds.join(" and ")}`); };
   try {
-    await kept("open");
-    publish({}, { open: false }); await kept("shut");
+    await kept("open"); await looks("open");
+    publish({}, { open: false }); await kept("shut"); await looks("shut");
     // a stranger at a shut box that keeps is not told a thing of theirs would come out
     await refusedUnchanged("sbx-hal", { from: STRONGBOX }, [lamp], (e, m) => { assert.equal(e.code, 403, m); assert.doesNotMatch(e.hint, /by its name/, m); }, "a stranger's draw");
-    await hold("sbx-gus", { thing: STRONGBOX }); await kept("shut and carried");
-    publish(); await kept("carried");
+    await hold("sbx-gus", { thing: STRONGBOX }); await kept("shut and carried"); await looks("shut and carried");
+    publish(); await kept("carried"); await looks("carried");
   } finally { publish(); }
 });
 
@@ -596,6 +601,40 @@ test("POS-1804 · THE READ SAYS SO TOO: looking at your own thing in a shut or a
     for (const thing of [shutIn, carried]) assert.deepEqual(await look("sbx-hal", thing), [[], false], `a stranger · ${thing}`);
     assert.deepEqual(await look("sbx-eve", carried, 61), [[], false], "its carrier 61 m off");
   } finally { publish(); }
+});
+
+test("POS-1804 · A ROOM YOU HAVE NOT ENTERED: your thing in a shut box in a dungeon room, set down there or made there: from outside or from the next room the look shows no take and the door refuses; from inside, both allow it", { skip }, async () => {
+  const world = await import("../src/world.mjs");
+  const { __setOccupancyForTest } = await import("../src/creature-sight.mjs");
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const KEEP = "sbx-gus/a-keep", HALL = "sbx-gus/a-hall", CELLAR = "sbx-gus/a-cellar", CHEST = "sbx-gus/a-chest-in-the-hall";
+  const m = (id, kind, x, y, w, h, more = {}) => ({ id, by: id.split("/")[0], household: id.split("/")[0], slug: id.split("/")[1], kind, tier: "market", at: { x, y }, extent: { w, h }, body: id, ...more });
+  const marks = (open) => [m(KEEP, "dungeon", 2000, 2000, 400, 400), m(HALL, "sited", 2000, 2000, 60, 60), m(CELLAR, "sited", 2150, 2150, 60, 60), m(CHEST, "sited", 2005, 2005, 1, 1, { class: "thing", holder: true, open })];
+  const stands = (...stack) => __setOccupancyForTest(() => new Map([["sbx-eve", stack], ["sbx-gus", [KEEP, HALL]]]));
+  const here = { x: 2010, y: 2005 };
+  const looks = async (thing) => canOn(await usableAt({ actor: "sbx-eve", here, markIds: [thing] }), thing);
+  const refused = (e, m) => { assert.equal(e.code, 409, m); assert.equal(e.defect, "you are not standing where " + CHEST + " stands", m); };
+  HOMES["sbx-eve"] = here; HOMES["sbx-gus"] = here;
+  try {
+    for (const made of [true, false]) {
+      world.__setWorldForTest({ marks: marks(true) });
+      stands(KEEP, HALL);
+      const lamp = await make("sbx-eve", "a-lamp-in-the-hall-" + made);
+      await hold("sbx-eve", { thing: lamp, to: CHEST });
+      if (!made) { await hold("sbx-gus", { thing: CHEST }); await setDown("sbx-gus", CHEST); }
+      world.__setWorldForTest({ marks: marks(false) });
+      const where = made ? "made there" : "set down there";
+      for (const [note, stack] of [["outside", []], ["in the next room", [KEEP, CELLAR]]]) {
+        stands(...stack);
+        assert.deepEqual(await looks(lamp), [], `${where} · ${note}: the look`);
+        for (const [route, args] of ROUTES) await refusedUnchanged("sbx-eve", args(lamp, CHEST), [lamp], refused, `${where} · ${note} ${route}`);
+      }
+      stands(KEEP, HALL);
+      assert.deepEqual(await looks(lamp), ["take"], where + " · in the hall: the look");
+      await comesBack(WAYS("sbx-eve")[made ? 0 : 2], lamp, CHEST, "sbx-eve");
+    }
+  } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); delete HOMES["sbx-eve"]; delete HOMES["sbx-gus"]; }
 });
 
 test("POS-1804 · DECIDED IN THE TURN: a thing given away while your take waits its turn is not taken back on the answer from before the wait", { skip }, async () => {

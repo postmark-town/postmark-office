@@ -144,8 +144,27 @@ test("22 · POS-1804: your own thing in a shut or carried box carries its take, 
     await both("your housemate's", true, { owner: "eve", householdOf: mate });
     await both("made by you and given away", false, { owner: "eli" });
     await both("a box that keeps", false, { box: { keeps: true } });
+    await both("a box that keeps, the lamp's own mark not in view", false, { box: { keeps: true }, inView: false });
     await both("61 m off", false, { at: 61 });
     await both("full hands", false, { units: [make("cy", 24, "thing")] });
+  }
+});
+
+test("22 · a box that keeps what goes in offers no take, open or shut, of itself or of what is in it, to anyone; and it still takes things in", async () => {
+  const BOX = "ana/a-keeping-box", LAMP = "cy/a-lamp", SPOON = "ana/a-spoon", CUP = "cy/a-cup";
+  for (const over of [{}, { open: false }]) for (const inView of [true, false]) for (const keeps of [true, false]) {
+    const box = mk(BOX, { holder: true, portable: false, keeps, ...over }), inside = [mk(LAMP), mk(SPOON)].map((m) => ({ ...m, at: { x: 900, y: 900 } }));
+    const room = { marks: [box, ...inside, mk(CUP)], units: [make(BOX, 2)], residents: [], attachments: [held(LAMP, BOX), held(SPOON, BOX), held(CUP, "cy")] };
+    const owners = new Map([LAMP, SPOON, BOX, CUP].map((id) => [id, { owner: id.split("/")[0], outing: null }]));
+    const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf: house, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [box, mk(CUP)], residents: [] });
+    const lands_ = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), ownerOf: async (id) => owners.get(id).owner }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
+    const open = over.open !== false, says = { [LAMP]: !keeps, [SPOON]: !keeps && open, [BOX]: !keeps && open };
+    for (const id of [LAMP, SPOON, BOX]) {
+      const note = `${JSON.stringify({ ...over, keeps, inView })} · ${id}`;
+      assert.equal(canOn(p, id).includes("take"), says[id], note + ": the matrix");
+      assert.equal(id === BOX ? await lands_("take", { from: BOX }) : await lands_("thing-from-holder", { thing: id, from: BOX }), says[id], note + ": the door");
+    }
+    assert.equal(canOn(p, BOX).includes("give"), open, "what it takes in is unchanged");
   }
 });
 
@@ -212,6 +231,8 @@ function busyRoom(seed) {
     holders.push(id);
     if (r() < 0.5) units.push(make(id, 1 + Math.floor(r() * 5), pick(["pocket-comet", "thing"])));
   }
+  // one of the eight keeps what goes in, in some rooms (read off the seed, so every other draw of the room is as it was)
+  if (seed % 3 === 0) marks.find((m) => m.id === holders[6]).keeps = true;
   // whole marks: in a holder, or in cy's hands (never on the ground: the ground take is the thing door's)
   for (let i = 0; i < 5; i++) {
     const id = `${pick(["cy", "ana"])}/w${i}`;
