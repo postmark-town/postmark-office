@@ -1024,6 +1024,17 @@ export function peopleOf(conversations = [], handle, pairs = null) {
   return rows.map(({ _ord, ...r }) => r);
 }
 
+// The pairs of one letters array, once: a page held to its byte cap composes the view again at each smaller limit over the same
+// letters (town-index-store.mjs § mailAwaitingHeld and the doorstep's segment), and the pairs do not change with the limit
+const pairsMemo = new WeakMap();
+function pairsOnce(letters, handle) {
+  const held = pairsMemo.get(letters);
+  if (held?.handle === handle) return held.pairs;
+  const pairs = correspondentPairsOf(letters, handle);
+  pairsMemo.set(letters, { handle, pairs });
+  return pairs;
+}
+
 /** The person counts beside the law's thread counts: people, how many of them each way the last word fell, and the queued and bounced. */
 export function peopleSummaryOf(people = []) {
   const n = (f) => people.filter(f).length;
@@ -1182,7 +1193,7 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
   const yoursTotal = all.filter((c) => c.next_actor === "you").length;
 
   // POS-1544: one row per person, over the whole ledger before any page is cut (§ ONE ROW PER PERSON)
-  const peopleAll = peopleOf(all, handle, Array.isArray(letters) ? correspondentPairsOf(letters, handle) : null); // null: unknown
+  const peopleAll = peopleOf(all, handle, Array.isArray(letters) ? pairsOnce(letters, handle) : null); // null: unknown
   const lastWordOf = new Map((peopleAll ?? []).map((p) => [p.handle, p.last_word]));
   const threadsAll = all
     .filter((c) => c.attention_state === "new_inbound" || c.attention_state === "they_spoke_again")

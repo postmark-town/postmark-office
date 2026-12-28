@@ -48,7 +48,7 @@ import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
-import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
+import { holdPage, pageAsked, pageRows, holdByLimit } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
 import { actionFields, declareStanceAtOffice, nameTypeRefusal, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
@@ -2134,8 +2134,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         }
         // POS-732 (Rivet's Settled, 2026-12-10: "Mail awaiting keeps its prefixed fields, each list held and walked"): its lists share one
         // `limit` (default 20), so a view over the cap is asked again at a smaller one (page-rows.mjs § holdByLimit), measured before the
-        // notes ride, as the doorstep's segment is (town-index-store.mjs § the doorstep's awaiting): the segment stays this read.
-        const awaiting = await holdByLimitAsync((limit) => fromStore((c) => tis.mailAwaiting(c, handle, { ...awaitingOpts, limit })), pageAsked(f).limit);
+        // notes ride, as the doorstep's segment is (town-index-store.mjs § the doorstep's awaiting): the segment stays this read. Its rows
+        // are read once and each smaller limit composes them again (town-index-store.mjs § mailAwaitingHeld, POS-1544's fix).
+        const awaiting = await fromStore((c) => tis.mailAwaitingHeld(c, handle, awaitingOpts, pageAsked(f).limit));
         // POS-730: the household's private notes ride the key that holds the resident, and nobody else's read.
         if (key?.handles?.has?.(handle) !== true || !awaiting || awaiting.error) return awaiting;
         const { notesFor, inScope, annotateAwaiting } = await import("./letter-notes.mjs");

@@ -53,7 +53,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
   NOT_INSTALLED, NOT_BUILT, noResident, resetNote } from "./town-discovery.mjs"; // POS-497: discovery's bounds, cursor and words
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
-import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { holdByLimit, holdByLimitAsync, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -1368,6 +1368,18 @@ export async function mailAwaiting(q, handle, opts = {}) {
   return opts.resends?.size ? withResends(q, out, handle, opts.resends) : out;
 }
 /**
+ * The awaiting read held to the page's byte cap (POS-732, page-rows.mjs § holdByLimit) from ONE read of its rows: a page over the cap
+ * is composed again at a smaller `limit`, never read again (POS-1544's fix: the people's letter read made each re-read cost a query).
+ * Measured as before, the resent bounces joined, before the notes ride.
+ */
+export async function mailAwaitingHeld(q, handle, opts = {}, limit = PAGE_DEFAULT) {
+  const rows = await mailAwaitingRows(q, handle, opts);
+  return holdByLimitAsync(async (n) => {
+    const out = mailAwaitingFrom(rows, handle, { ...opts, limit: n });
+    return opts.resends?.size ? withResends(q, out, handle, opts.resends) : out;
+  }, limit);
+}
+/**
  * The SQL half of mailAwaiting: the law's row, the standing letters' roots and the ledger's newest day. The standing roots are read when the row exists
  * (a bent law is learned only when the row is parsed, after the connection is back; its roots are then dropped, as they always were).
  */
@@ -1376,12 +1388,16 @@ async function mailAwaitingRows(q, handle, opts = {}) {
   const standing = row ? await standingRoots(q, opts.standing) : [];
   return { row, standing, newest: await ledgerNewest(q), letters: await sharedLetterRows(q, handle) };
 }
+// the edge rows as letters, once per read: a held page composes again at each smaller limit over the same rows
+const deliveredOnce = new WeakMap();
 function mailAwaitingFrom({ row, standing, newest, letters = null }, handle, opts = {}) {
   // a bent law (json that does not parse) is no law: null
   let law = null;
   try { law = row ? JSON.parse(row.json) : null; } catch { law = null; }
   const { resends: _resends, ...rest } = opts;
-  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [], letters: letters ? deliveredLettersOf(letters) : null });
+  let delivered = null;
+  if (letters) { delivered = deliveredOnce.get(letters); if (!delivered) deliveredOnce.set(letters, (delivered = deliveredLettersOf(letters))); }
+  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [], letters: delivered });
 }
 
 /**
