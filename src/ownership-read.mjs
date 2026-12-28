@@ -16,7 +16,7 @@
 //   world-stance.mjs § ownerHouseLookup  ground judgment: null for a maker-owned or unread record, as before
 //   world-units.mjs  § liveUnitDeps      `ownerOf`, the closed holder's reader: throws when unread, as before (the door 503s)
 //   world-kinds.mjs  § takeOwnsNow       a different question (does this take pass title?); it shares the snapshot only
-//   world.mjs        sight, the lens's line and the portfolio's `owned` shelf
+//   world.mjs        sight, the lens's line, search's `owner` and the portfolio's `owned` shelf
 //
 // EACH CALLER KEEPS ITS OWN FAILURE CONTRACT. "Unread" is never "no transfer": this file answers `{ unreadable }` and the
 // caller decides, exactly where it decided before, whether that is a refusal, a disclosure, a null or the maker.
