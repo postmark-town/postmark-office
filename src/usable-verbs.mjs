@@ -62,6 +62,7 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *            such a holder; and your own household's thing, by its name, inside
  *            one that is shut or in the hands of someone beside you, unless it
  *            keeps what goes in — and only while you have a slot to carry it in
+ *            (`apart`: whoever a dungeon room's wall stands between; no take goes through it)
  *   give     you carry something, to a resident beside you with a slot, or into
  *            a holder in reach (or in your hands, or beside you in another's
  *            hands) that lets you and has room
@@ -69,7 +70,7 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *   consume  a consumable kind in your hands
  *   refill   a holder whose class affords it, its maker you, within reach, with room
  */
-export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null }) {
+export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null, apart = null }) {
   const me = String(actor);
   // THE HOLD ROWS, READ ONCE: the last row per thing decides who holds it
   // (world-hold.mjs § liveHolder)
@@ -155,7 +156,7 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
       const free = (t) => takeable(t) && movable(t);
       if (freeKinds(m.id).length || wholeInside.some(free)) add("take", m.id);
       for (const t of wholeInside) if (free(t)) add("take", t);
-    } else if (toIt && law.keeps !== true && slots(me) > 0) {
+    } else if (toIt && !(heldBy != null && apart?.has(heldBy)) && law.keeps !== true && slots(me) > 0) {
       // YOUR OWN THING COMES BACK OUT (POS-1804; the door's rule, world-kinds § isOwnThing): the thing carries its own take, and
       // the holder none, since a draw out of it is still refused
       for (const t of wholeInside) if (isOwn(t) && takeable(t) && movable(t)) add("take", t);

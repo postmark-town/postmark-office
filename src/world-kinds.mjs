@@ -25,7 +25,7 @@ import { holdingsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./worl
 import { MAKE_FACE, CONSUME_FACE, WITHDRAW_FACE, madeWords, eatenWords, withdrawnWords, madeIdTaken } from "./named-making.mjs"; // POS-766: one named thing, made into a holder
 import { liveHolders, weightOf, refuseNesting } from "./holder-tree.mjs"; // the walks, cycle-safe; counts confer up
 import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
-import { inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
+import { inOneRoom, inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
 import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
 import { ownerIn, printedOwnerOf } from "./ownership.mjs"; // whose a thing is in a snapshot; the printed `owned_by`, else the maker (pure, no I/O; POS-1783)
@@ -217,6 +217,24 @@ function refuseIfKept({ id, law }) {
 const carryOf = (view) => holderLawOf({ holder: "resident", view }).capacity;
 
 /**
+ * What to say of a holder that is inside another: take it out first, where the outer one lets this taker do that by the rules above,
+ * and otherwise why not. Words only (POS-1804): nothing is reached through a holder, and the take they name is judged at its own door.
+ */
+async function outOfTheOuter(id, mark, outer, actor, deps) {
+  const first = `take ${id} out of ${outer} first.`;
+  const outerMark = await deps.markById(outer).catch(() => null);
+  const law = outerMark ? holderLawOf({ holder: outer, mark: outerMark, view: deps.classes() }) : null;
+  if (!law?.holder) return first;
+  if (law.keeps === true) return `${outer} keeps what it holds, so ${id} does not come back out of it, and nothing is reached through it.`;
+  const ours = async (x, m) => { try { return sameHousehold(await ownerNow(deps, m, x), actor, deps.householdOf).same; } catch { return null; } };
+  if (await ours(id, mark)) return first; // your own household's: it comes back out of a shut or carried one (§ isOwnThing)
+  const carrier = (deps.holderPlace ? await deps.holderPlace(outer, outerMark).catch(() => null) : null)?.holder ?? null;
+  if (carrier != null && !isHolderId(carrier) && carrier !== String(actor)) return `${outer} is in ${carrier}'s hands, and what it holds is theirs to give from: ${id} is not yours to take out of it, and nothing is reached through it.`;
+  if (law.open !== false || await ours(outer, outerMark)) return first;
+  return `${outer} is not open to other households, so only its owner's household can take ${id} out of it, and nothing is reached through it.`;
+}
+
+/**
  * THE REACH OF A HOLDER, where it is NOW (review-610 B1): "refill: at, or
  * carrying" (10:30); the Bag's "fill it at chests, share from it" (12:34). A
  * holder in your own hands is in reach wherever you stand. One in another
@@ -233,7 +251,7 @@ async function reachHolder(id, mark, actor, deps, { verb = "take", thing = null,
   const me = String(actor);
   if (place.holder === me) return { stands: true, how: "in hand" };
   if (place.holder != null && isHolderId(place.holder))
-    throw bounce(409, `${id} is inside ${place.holder}`, `take ${id} out of ${place.holder} first. Nothing was changed.`);
+    throw bounce(409, `${id} is inside ${place.holder}`, `${await outOfTheOuter(id, mark, place.holder, actor, deps)} Nothing was changed.`);
   if (place.holder != null) {
     // SETTLED (the lead, 2026-10-17): making into another resident's carried holder is refused, as making
     // into another resident is — make into yourself, then give. A give into it at arm's length stands.
@@ -816,7 +834,11 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   const ids = [...new Set([...markIds.map(String), ...boxes, ...holdingsOf(attachments, String(actor))])];
   const marks = (await Promise.all(ids.map((id) => world.worldMarkById(id).then((r) => r.mark, () => null)))).filter(Boolean);
   const pointWithinMark = await world.pointWithinMarkFn().catch(() => null);
-  return usablePairs({ actor, here, marks, residents, fold, attachments, places,
+  // whoever carries one of these behind a dungeon room's wall from this reader, or where that can't be told: out of a take's reach (WLD-74)
+  const apart = new Set();
+  for (const by of new Set(ids.map((id) => liveHolder(attachments, id)).filter((h) => h != null && !isHolderId(h) && h !== String(actor))))
+    if (!(await inOneRoom(actor, by).catch(() => false))) apart.add(by);
+  return usablePairs({ actor, here, marks, residents, fold, attachments, places, apart,
     view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });
 }
 

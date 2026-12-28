@@ -130,13 +130,14 @@ test("22 · POS-1804: your own thing in a shut or carried box carries its take, 
   const rooms = { shut: [{ open: false }, null], carried: [{}, "dee"], "shut and carried": [{ open: false }, "dee"] };
   for (const [state, [over, carrier]] of Object.entries(rooms)) {
     // `says`: does the lamp carry a take. Each is asked of the matrix and of the door, over one room
-    const both = async (note, says, { box = {}, owner = "cy", at = 3, units = [], householdOf = house, inView = true } = {}) => {
+    const both = async (note, says, { box = {}, owner = "cy", at = 3, units = [], householdOf = house, inView = true, apart = null } = {}) => {
       const mark = mk(BOX, { holder: true, portable: false, at: { x: at, y: 0 }, ...over, ...box }), lamp = mk(LAMP, { at: { x: 900, y: 900 } });
       const room = { marks: [mark, lamp], units: [make(BOX, 2), ...units], residents: [{ handle: "dee", x: at, y: 0 }], attachments: [held(LAMP, BOX), ...(carrier ? [held(BOX, carrier)] : [])] };
       const owners = new Map([[LAMP, { owner, outing: null }], [BOX, { owner: "ana", outing: null }]]);
-      const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [mark], residents: presenceOf(room.residents) });
+      const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [mark], residents: presenceOf(room.residents), apart });
       assert.deepEqual([canOn(p, LAMP), canOn(p, BOX).includes("take"), canVerbs(p).includes("take")], [says ? ["take"] : [], false, says], `${state} · ${note}: the matrix`);
-      const door = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), householdOf, ownerOf: async (id) => owners.get(id).owner }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
+      const door = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), householdOf, ownerOf: async (id) => owners.get(id).owner,
+        ...(apart ? { reachCarrier: async ({ carrier: by }) => { if (apart.has(by)) throw Object.assign(new Error("walled"), { code: 409, defect: "not in the same room" }); return { stands: true }; } } : {}) }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
       assert.deepEqual([await door("thing-from-holder", { thing: LAMP, from: BOX }), await door("take", { from: BOX }), await door("take", { from: BOX, kind: "thing" })], [says, false, false], `${state} · ${note}: the doors`);
     };
     await both("yours", true);
@@ -145,6 +146,7 @@ test("22 · POS-1804: your own thing in a shut or carried box carries its take, 
     await both("made by you and given away", false, { owner: "eli" });
     await both("a box that keeps", false, { box: { keeps: true } });
     await both("a box that keeps, the lamp's own mark not in view", false, { box: { keeps: true }, inView: false });
+    await both("its carrier behind a dungeon room's wall", !carrier, { apart: new Set(["dee"]) });
     await both("61 m off", false, { at: 61 });
     await both("full hands", false, { units: [make("cy", 24, "thing")] });
   }

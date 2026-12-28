@@ -156,6 +156,14 @@ test("KEEPS, AND YOUR OWN THING (POS-1804): a box that keeps gives nothing back 
   }
 });
 
+test("KEEPS, FROM INSIDE: a box in a box that keeps is said not to come back out", async () => {
+  const pouch = "tw-ana/a-pouch";
+  const r = rig({ things: [held(pouch, OTHER), held(DOOR, pouch)] });
+  const base = r.deps.markById; r.deps.markById = async (id) => (id === pouch ? { id: pouch, by: "tw-ana", kind: "thing", holder: true, at: { x: 5, y: 6 } } : base(id));
+  r.deps.holderPlace = async (id) => ({ holder: id === pouch ? DOOR : null, at: null, moved: false });
+  await assert.rejects(go(r, "thing-from-holder", { thing: OTHER, from: pouch }, "tw-ana"), (e) => e.code === 409 && e.hint === `${DOOR} keeps what it holds, so ${pouch} does not come back out of it, and nothing is reached through it. Nothing was changed.`);
+});
+
 test("a holder without them is untouched: a box takes anything and gives it back", async () => {
   const r = rig({ things: [held("tw-bo", OTHER)] });
   assert.equal((await go(r, "thing-into-holder", { thing: OTHER, to: BOX })).did, "give");

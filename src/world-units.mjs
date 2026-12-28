@@ -135,6 +135,18 @@ export function classViewOf(snap, { restored = restoredClass } = {}) {
   };
 }
 
+/**
+ * Are these two residents in one dungeon room, or both outside every one (WLD-74)? "Reach follows sight" (LOGOS § A dungeon): what is
+ * in a room you have not entered is out of reach, and so is what is outside the one you are in. Rejects when it can't be told, so a
+ * take never goes through a wall on a guess (world.mjs § roomOfNowStrict, § insidersHiddenFrom: the town's own two answers).
+ */
+export async function inOneRoom(a, b) {
+  const world = await import("./world.mjs");
+  if (await world.roomOfNowStrict(a) !== await world.roomOfNowStrict(b)) return false;
+  const [fromA, fromB] = await Promise.all([world.insidersHiddenFrom(String(a)), world.insidersHiddenFrom(String(b))]);
+  return !fromA.has(String(b)) && !fromB.has(String(a));
+}
+
 /** The live collaborators. Every one is injectable; a falsifier hands in its own. */
 export async function liveUnitDeps() {
   const [{ lawSnapshot }, world, guards, journal, penModule, hold, stake, branches, crossings] = await Promise.all([
@@ -157,8 +169,12 @@ export async function liveUnitDeps() {
       const s = await world.residentStandpoint(String(actor)).catch(() => null);
       return hold.armsLengthOrThrow({ thing: "units", to, here: s?.placed ? { x: s.x, y: s.y } : null, actor });
     },
-    // Your own thing, out of a box someone carries (POS-1804): the same measure, to the carrier, in a take's words.
+    // Your own thing, out of a box someone carries (POS-1804): the room first, as any take asks it, then the same measure, to the carrier.
     reachCarrier: async ({ thing, box, carrier }, actor) => {
+      const together = await inOneRoom(actor, carrier).catch(() => null);
+      if (together === null) throw bounce(503, `whether you and ${carrier} are in the same room could not be read`, "the record of who has entered which room did not answer. Nothing was changed; try again shortly.");
+      if (!together) throw bounce(409, `you and ${carrier}, who is carrying ${box}, are not in the same room`,
+        `${thing} is yours, so you can take it back out of ${box} while ${carrier} carries it, and you need nobody's word. But a dungeon room's walls end your reach, however near they stand: be in the same room as them, then world { do: "take", args: { thing: "${thing}" } }. Nothing was changed.`);
       const s = await world.residentStandpoint(String(actor)).catch(() => null);
       return hold.armsLengthOrThrow({ thing, box, to: carrier, here: s?.placed ? { x: s.x, y: s.y } : null, actor });
     },

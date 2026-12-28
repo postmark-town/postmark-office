@@ -596,9 +596,11 @@ household's take (`403`), and one in a resident's hands refuses everyone else's 
 the taker's household owns NOW, as `{ thing }` or `{ thing, from }`. The owner is the hold record's, never the maker as such, so a thing
 given away comes back to whoever it was given to. The reach is the hold's own 60 m, to the holder, or to the resident carrying it; the
 refusal (`409`) says how far to walk, or that the record does not place one of the two, and never sends the owner to ask the carrier.
+No take goes through a dungeon room's wall: the two must be in the same room, or both outside every one (`409`; `503` when that cannot
+be read).
 A holder with `keeps: true` still gives nothing back, to anyone (`403`). When the record cannot say whose the thing is, the take is
 refused (`503`). A take that names no thing (a draw, or a count of a kind) is refused as before. Every refusal here writes nothing. A
-holder inside another holder is still reached only by taking it out first.
+holder inside another holder is still reached only by taking it out first, and the refusal says so only where the outer one allows it.
 
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`

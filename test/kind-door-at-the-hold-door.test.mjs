@@ -637,6 +637,64 @@ test("POS-1804 · A ROOM YOU HAVE NOT ENTERED: your thing in a shut box in a dun
   } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); delete HOMES["sbx-eve"]; delete HOMES["sbx-gus"]; }
 });
 
+test("POS-1804 · THE SAME ROOM: a box somebody carries in a dungeon room gives your thing back to whoever has entered that room, within 60 m; to anyone who has not, 55 m away or beside it, the door refuses, nothing written, and the look shows no take", { skip }, async () => {
+  const world = await import("../src/world.mjs");
+  const { __setOccupancyForTest, __setOccupancyReaderForTest, forgetOccupancy } = await import("../src/creature-sight.mjs");
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const KEEP = "sbx-gus/a-second-keep", HALL = "sbx-gus/a-second-hall", CELLAR = "sbx-gus/a-second-cellar";
+  const m = (id, kind, x, y, w, h) => ({ id, by: "sbx-gus", household: "sbx-gus", slug: id.split("/")[1], kind, tier: "market", at: { x, y }, extent: { w, h }, body: id });
+  const pouch = await make("sbx-gus", "a-pouch-in-the-hall", { holder: true });
+  const lamps = []; for (const n of [1, 2, 3, 4]) lamps.push(await make("sbx-eve", `a-lamp-carried-in-${n}`));
+  for (const l of lamps) await hold("sbx-eve", { thing: l, to: pouch });
+  world.__setWorldForTest({ marks: [m(KEEP, "dungeon", 3000, 3000, 400, 400), m(HALL, "sited", 3000, 3000, 120, 120), m(CELLAR, "sited", 3150, 3150, 60, 60)] });
+  const rooms = (gus, eve) => __setOccupancyForTest(() => new Map([["sbx-gus", gus], ["sbx-eve", eve], ["sbx-eve-jr", eve]]));
+  const at = (d) => { HOMES["sbx-gus"] = { x: 3000, y: 3000 }; HOMES["sbx-eve"] = HOMES["sbx-eve-jr"] = { x: 3000 + d, y: 3000 }; };
+  const looks = async (who, thing, d) => canOn(await usableAt({ actor: who, here: { x: 3000 + d, y: 3000 }, markIds: [thing], residents: [{ handle: "sbx-gus", distance_m: d }] }), thing);
+  const walled = (e, note) => { assert.equal(e.code, 409, note); assert.equal(e.defect, "you and sbx-gus, who is carrying " + pouch + ", are not in the same room", note);
+    assert.match(e.hint, /is yours, so you can take it back out .* you need nobody's word\. .*be in the same room as them/, note); assert.match(e.hint, /Nothing was changed\.$/, note); assert.doesNotMatch(e.hint, /ask them/, note); };
+  try {
+    for (const [note, gus, eve] of [["not entered", [KEEP, HALL], []], ["in the next room", [KEEP, HALL], [KEEP, CELLAR]], ["entered the keep and no room", [KEEP, HALL], [KEEP]], ["he entered the keep alone, she nothing", [KEEP], []], ["she is in, he is out", [], [KEEP, HALL]]])
+      for (const d of [55, 2]) { rooms(gus, eve); at(d);
+        for (const who of ["sbx-eve", "sbx-eve-jr"]) { for (const [route, args] of ROUTES) await refusedUnchanged(who, args(lamps[0], pouch), [lamps[0], pouch], walled, `${note} · ${d} m · ${who} ${route}`);
+          assert.deepEqual(await looks(who, lamps[0], d), [], `${note} · ${d} m · ${who}: the look`); } }
+    // who has entered which room can't be read: no take through a wall on a guess
+    __setOccupancyForTest(null); __setOccupancyReaderForTest(() => { throw new Error("no answer (test)"); }); forgetOccupancy(); at(2);
+    await refusedUnchanged("sbx-eve", { thing: lamps[0] }, [lamps[0]], (e, note) => { assert.equal(e.code, 503, note); assert.match(e.hint, /try again shortly/, note); }, "unread");
+    assert.deepEqual(await looks("sbx-eve", lamps[0], 2), [], "unread: the look");
+    __setOccupancyReaderForTest(null); forgetOccupancy();
+    // the same room: and the 60 m stays
+    rooms([KEEP, HALL], [KEEP, HALL]); at(61);
+    await refusedUnchanged("sbx-eve", { thing: lamps[0] }, [lamps[0]], (e, note) => assert.match(e.defect, /61 m W of you; walk 1 m W/, note), "61 m, in the hall");
+    assert.deepEqual(await looks("sbx-eve", lamps[0], 61), [], "61 m: the look");
+    at(55);
+    for (const [i, way] of WAYS("sbx-eve").entries()) { assert.deepEqual(await looks(way.who, lamps[i], 55), ["take"], "in the hall, 55 m: the look"); await comesBack(way, lamps[i], pouch, "sbx-eve"); }
+  } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); __setOccupancyReaderForTest(null); forgetOccupancy(); for (const h of Object.keys(HOMES)) delete HOMES[h]; }
+});
+
+test("POS-1804 · A BOX INSIDE A BOX: the refusal says to take the inner one out first only where the outer one lets you, and otherwise why not; nothing is reached through it", { skip }, async () => {
+  const lamp = await make("sbx-eve", "a-lamp-two-deep"), bag = await make("sbx-gus", "an-inner-bag", { holder: true });
+  await hold("sbx-eve", { thing: lamp, to: bag });
+  await hold("sbx-gus", { thing: bag, to: CABINET });
+  const says = async (who, thing, inner, hint, note) => { for (const [route, args] of ROUTES) await refusedUnchanged(who, args(thing, inner), [thing, inner], (e, m) => { assert.equal(e.code, 409, m); assert.equal(e.defect, `${inner} is inside ${e.defect.split(" is inside ")[1]}`, m); assert.match(e.hint, hint, m); assert.match(e.hint, /Nothing was changed\.$/, m); }, `${note} ${route}`); };
+  const first = (inner, outer) => new RegExp("^take " + inner + " out of " + outer + " first\\.");
+  try {
+    await says("sbx-eve", lamp, bag, first(bag, CABINET), "an open cabinet");
+    publish({ open: false });
+    await says("sbx-eve", lamp, bag, /^sbx-gus\/a-cabinet is not open to other households, so only its owner's household can take sbx-gus\/an-inner-bag out of it, and nothing is reached through it\./, "his shut cabinet");
+    publish();
+    await hold("sbx-gus", { thing: CABINET });
+    await says("sbx-eve", lamp, bag, /^sbx-gus\/a-cabinet is in sbx-gus's hands, and what it holds is theirs to give from/, "a cabinet he carries");
+    await setDown("sbx-gus", CABINET);
+    // her own bag in his shut cabinet: that take is hers to make, so the refusal still says so, and it is true
+    const own = await make("sbx-eve", "a-bag-of-hers", { holder: true }), pin = await make("sbx-eve", "a-pin-in-her-bag");
+    await hold("sbx-eve", { thing: pin, to: own }); await hold("sbx-eve", { thing: own, to: CABINET });
+    publish({ open: false });
+    await says("sbx-eve", pin, own, first(own, CABINET), "her own bag in his shut cabinet");
+    await comesBack(WAYS("sbx-eve")[2], own, CABINET, "sbx-eve");
+  } finally { publish(); }
+});
+
 test("POS-1804 · DECIDED IN THE TURN: a thing given away while your take waits its turn is not taken back on the answer from before the wait", { skip }, async () => {
   const { holdTurn } = await import("../src/world-hold.mjs");
   const units = await import("../src/world-units.mjs");
