@@ -14,8 +14,9 @@
 //       every act still names its fields, and its sentence is read: "<act>".
 //   D2  the house's human is "<House>'s human", from `humanPhrase` alone, so
 //       the human's own town name (POS-721) slots in at one place.
-//   D7  mail says `new_inbound`, the awaiting view's own key: the last word is
-//       a fact of order, never debt.
+//   D7  mail carries one count to act on, `to_answer`, and names the awaiting
+//       view for who wrote last: the last word is a fact of order, never debt
+//       (POS-1544: never `new_inbound`, which counted threads of any age).
 //
 // The deep shapes stay typed (Darko's 21:55 question): a member's typed row is
 // house-bundle.mjs § memberRow, the one the house read pages; this file only
@@ -427,7 +428,7 @@ export function unansweredOf(letters = [], { mine, house = mine, noted = null } 
 }
 
 /** The mail block's key (eval rounds 1 and 2): what each count is, and the read that lists the letters; about 100 characters. */
-export const MAIL_KEY = 'to_answer: household-wide, last 14 days, no reply · boat: next crossing · list: read "mail", view "awaiting" (what you owe)';
+export const MAIL_KEY = 'to_answer: household-wide, last 14 days, no reply · boat: next crossing · list: read "mail", view "awaiting" (who wrote last)';
 
 /**
  * D7, eval round 2: one count to act on, `to_answer` (the ledger's: no

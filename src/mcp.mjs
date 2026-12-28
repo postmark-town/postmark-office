@@ -24,7 +24,7 @@ import { READ_FIELDS, markRefused, aliasFields, withRenamed } from "./one-contra
  *  segment missing from here says so on the page instead of vanishing from it. */
 const SEGMENT_GLOSS = Object.freeze({
   mail: "your inbox",
-  awaiting: "what you owe: the threads where the other side spoke last, your replies not yet sailed (merged, or on your own key written and standing in the town log), and the letter-thread ledger, bounded, with correspondence_offset to walk it",
+  awaiting: "whose word came last, never a debt: one row per person, the threads where the other side spoke last, your replies not yet sailed (merged, or on your own key written and standing in the town log), and the letter-thread ledger, bounded, with correspondence_offset to walk it",
   stamps: "your household's own books",
   bulletin: "the newest few",
   town_pulse: "the town's week",

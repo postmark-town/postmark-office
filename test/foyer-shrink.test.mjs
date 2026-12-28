@@ -1459,6 +1459,20 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  30763 -> 31302 (+539) · slim  28324 (unchanged) · the file 59249 -> 59788 B,
   //   sha256 fd1dad55f4f07999f0d6b1453457459a02368719487963e5d2aa51100323de63
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-NINTH TIME, 2026-12-28 (lane POS-1544, on train/y1-w31 at d2432ed2): the awaiting segment answers one
+  // row per person beside its threads (queries.mjs § ONE ROW PER PERSON), and its words stop calling first-unanswered threads new
+  // mail. Captured with tools/capture-doorstep-golden.mjs, unchanged at GOLDEN_NOW_MS, exit 0, on the pool tree's pinned clones (town
+  // 3cce44ba; world at its pin 9ae5cf39 in a scratch clone carrying only the settlement tags merged into it, as CI's fetch does).
+  // Diffed leaf by leaf against the twenty-eighth golden: 1390 paths -> 1411, NONE removed, 21 added, 7 changed, all `awaiting`:
+  //   added   full: people_summary (people, their_word_last, your_word_last, reply_queued, bounced), people_total, people_scope,
+  //           people_shown, people_complete, and the one person row (limen: last_word "theirs", last_id, last_date, thread_of, threads);
+  //           slim: people_summary and people_total only (the slim skin drops the people rows, as it drops `threads`)
+  //   changed full: conversations_order, conversations_summary_scope, new_inbound_moved; slim: letter_threads_order,
+  //           letter_threads_summary_scope, new_inbound_moved, abridged (it names the dropped people rows)
+  //
+  //   full  31290 -> 31898 (+608) · slim  28312 -> 28616 (+304) · the file 59764 -> 60676 B,
+  //   sha256 d95c5037b2ed1ecce9b5ef8bb04fd7595561756d2c97ba4d1db492b995cabf95
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,

@@ -920,7 +920,90 @@ const BULLETIN_PAGE = 10;
 // The compat line on `summary.new_inbound` (POS-286, ruled 2026-09-27: it
 // "keeps answering for one release, saying where the count moved"). Unread
 // itself is src/unread-store.mjs, attached behind the doorstep's owner gate.
-export const NEW_INBOUND_NOTE = "not new mail: whose letter came last, however old. New mail is `unread` on your own doorstep. Kept one more release (POS-286)";
+// POS-1947's agent run read it as fresh mail and as a count of people, and it is
+// neither: the town law's `new_inbound` is a letter thread holding no delivered
+// word of yours yet, however old (tools/mail-state.mjs: "a letter with no word of
+// yours in the conversation yet"). POS-1544 says that, and where the people are.
+export const NEW_INBOUND_NOTE = "the town law's old name for a thread with no delivered word of yours yet, however old: first unanswered, not new or unread mail (that is your doorstep's `unread`). It counts threads; people_summary counts people";
+
+// ── ONE ROW PER PERSON (POS-1544; Wright: "a person expects one per person") ─
+//
+// WHAT AN AGENT SAW: the awaiting view's rows and counts are the town law's,
+// one per letter thread (tools/mail-state.mjs derives one row per thread root,
+// and `spokeBefore` is local to that thread). So an old thread from a
+// correspondent still read "they spoke last" after a newer, separate thread
+// where the resident had written last to the same person, and "900
+// conversations" read as 900 people.
+//
+// THE RULE IS NOT NEW. It is correspondentsOf's, above: one row per other
+// party, and the last word is whoever wrote the latest delivered letter between
+// you. Here it is read over the law's own rows, which already hold, per
+// thread, its parties (`others`), its latest delivered letter and its sender,
+// and its place in the ledger (`latest_event.ordinal`, the order every row is
+// already sorted by): a person's state is their newest thread's, newest by that
+// ordinal, ties broken on the thread id so an unchanged index answers the same.
+// No letter is re-read, so this costs the doorstep no query.
+//
+// WHAT IS KEPT, NOT FOLDED: a reply of yours still waiting for the boat
+// (`reply_queued`, the letters), a letter of yours that came back (`bounced`,
+// how many threads), and the older threads with this person whose last delivered
+// letter is still theirs (`other_threads_theirs`, how many: each is a `threads`
+// row with the letter `thread` takes, and answering a letter still needs the
+// letter). A thread
+// written among several people counts for each of them, as on correspondents,
+// and `last_from` names who wrote last when it was neither of you.
+// Sequence, never debt: `last_word` is a fact of order, not a balance.
+export function peopleOf(conversations = [], handle) {
+  const by = new Map();
+  const ord = (c) => (Number.isFinite(c?.latest_event?.ordinal) ? c.latest_event.ordinal : -1);
+  const newer = (a, b) => ord(a) > ord(b) || (ord(a) === ord(b) && String(a.conversation) > String(b.conversation));
+  for (const c of conversations) {
+    if (!c?.latest_delivered_id) continue; // a thread no delivered letter stands in (a new letter still standing) names nobody's last word
+    for (const p of new Set(c.others ?? [])) {
+      if (!p || p === handle) continue;
+      const cur = by.get(p) ?? { threads: [], newest: null };
+      cur.threads.push(c);
+      if (!cur.newest || newer(c, cur.newest)) cur.newest = c;
+      by.set(p, cur);
+    }
+  }
+  const theirs = (c) => c.latest_delivered_from !== handle;
+  const rows = [...by.entries()].map(([p, { threads, newest }]) => {
+    const queued = threads.map((c) => c.queued_reply_id).filter(Boolean);
+    const bounced = threads.filter((c) => c.attention_state === "bounced").length;
+    const older = threads.filter((c) => c !== newest && theirs(c)).sort((a, b) => (newer(a, b) ? -1 : 1));
+    return {
+      handle: p,
+      last_word: theirs(newest) ? "theirs" : "yours",
+      ...(newest.latest_delivered_from !== p && newest.latest_delivered_from !== handle ? { last_from: newest.latest_delivered_from } : {}),
+      last_id: newest.latest_delivered_id,
+      last_date: newest.latest_event?.date ?? null,
+      thread_of: newest.conversation,
+      threads: threads.length,
+      ...(queued.length ? { reply_queued: queued } : {}),
+      ...(bounced ? { bounced } : {}),
+      // a count, not a list: one long correspondence would otherwise fill the page; each such thread is a `threads` row, marked
+      // person_last_word "yours" when this person's newest word is yours
+      ...(older.length ? { other_threads_theirs: older.length } : {}),
+      _ord: ord(newest),
+    };
+  });
+  // their word last first, as the threads are; within each, the newest first; then the handle, so the order is total
+  rows.sort((a, b) => ((b.last_word === "theirs") - (a.last_word === "theirs")) || (b._ord - a._ord) || a.handle.localeCompare(b.handle));
+  return rows.map(({ _ord, ...r }) => r);
+}
+
+/** The person counts beside the law's thread counts: people, and how many of them each way the last word fell. */
+export function peopleSummaryOf(people = []) {
+  const n = (f) => people.filter(f).length;
+  return {
+    people: people.length,
+    their_word_last: n((p) => p.last_word === "theirs"),
+    your_word_last: n((p) => p.last_word === "yours"),
+    reply_queued: n((p) => p.reply_queued?.length),
+    bounced: n((p) => p.bounced),
+  };
+}
 
 // ── A WRITTEN REPLY IS A QUEUED REPLY (POS-375; Mari, postmark#3016) ────────
 //
@@ -1015,7 +1098,9 @@ export function lawWithStanding(law, standing) {
  * `standing` is the sender's own standing letters with their roots (§ A WRITTEN
  * REPLY IS A QUEUED REPLY), or null.
  */
-export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, offset = 0, hide_bounces_older_than_days = null, standing = null } = {}) {
+// `peopleRows: false` is the doorstep segment's (town-index-store.mjs § the awaiting segment): the person counts ride and the rows are
+// one read away, so a page held under the byte cap does not spend the conversations' room on them (bounded-reads.test.mjs).
+export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, offset = 0, hide_bounces_older_than_days = null, standing = null, peopleRows = true } = {}) {
   const law = lawWithStanding(lawRead, standing);
   const standingIds = new Set(law?.reply_queued_standing?.letters ?? []);
   const ledgerOrder = law?.conversations ?? [];
@@ -1061,10 +1146,18 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
   const complete = next >= all.length;
   const yoursTotal = all.filter((c) => c.next_actor === "you").length;
 
+  // POS-1544: one row per person, over the whole ledger before any page is cut (§ ONE ROW PER PERSON)
+  const peopleAll = peopleOf(all, handle);
+  const lastWordOf = new Map(peopleAll.map((p) => [p.handle, p.last_word]));
   const threadsAll = all
     .filter((c) => c.attention_state === "new_inbound" || c.attention_state === "they_spoke_again")
     .map((c) => ({ thread_of: c.conversation, last_from: c.latest_delivered_from, last_id: c.latest_delivered_id,
-      last_date: c.latest_event?.date ?? null, state: c.attention_state }));
+      last_date: c.latest_event?.date ?? null, state: c.attention_state,
+      // an older thread whose person has a later delivered word of yours in another: said, so the row is not read as theirs to answer
+      ...(lastWordOf.get(c.latest_delivered_from) === "yours" ? { person_last_word: "yours" } : {}) }));
+  const pStart = Math.min(Math.max(wholeNumber(offset) || 0, 0), peopleAll.length);
+  const people = peopleAll.slice(pStart, pStart + n);
+  const pNext = pStart + people.length;
   // ── THE THREADS WALK ON THE SAME OFFSET THEIR NOTE NAMES (lupi, 2026-10-06) ─
   //
   // WHAT A RESIDENT SAW: 24 threads where the other side spoke last, 20 shown,
@@ -1171,8 +1264,11 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     // (the common morning) must not pay a byte for a cursor it does not use
     // (foyer-shrink.test.mjs § F7c5).
     ...(tStart > 0 || threadsAll.length > threads.length ? { threads_offset: tStart } : {}),
+    // POS-1544: an empty page names no rows. It said "threads 33–33 of 33" past the end, a range with a thread in it
     ...(threadsAll.length > threads.length
-      ? { threads_note: `threads ${threads.length ? tStart + 1 : tStart}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and household { read: "mail", args: { view: "inbox" } } reads the box itself` }
+      ? { threads_note: threads.length
+        ? `threads ${tStart + 1}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and household { read: "mail", args: { view: "inbox" } } reads the box itself`
+        : `no threads on this page: offset ${tStart} is at or past the end of the ${threadsAll.length} thread${threadsAll.length === 1 ? "" : "s"} where the other side spoke last — offset: 0 starts them again, and household { read: "mail", args: { view: "inbox" } } reads the box itself` }
       : {}),
     ...(tNext < threadsAll.length ? { threads_next_offset: tNext,
       threads_more_note: `${threadsAll.length - tNext} further thread${threadsAll.length - tNext === 1 ? "" : "s"} where the other side spoke last — call again with offset: ${tNext}` } : {}),
@@ -1186,12 +1282,26 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     // THE PAGE SAYS HOW IT IS ORDERED, and how many of the whole it is drawn
     // from await you — so a reader can tell a short page from a quiet ledger
     // without paging to find out, which is the whole of walk #1's complaint.
-    conversations_order: "next_actor: \"you\" first (bounced, they spoke again, new inbound — the town's own word), then the ledger's newest-first order within each group",
+    conversations_order: "next_actor: \"you\" first (bounced, they spoke again, and first unanswered — the town law's new_inbound), then the ledger's newest-first order within each group",
     conversations_awaiting_you: yoursTotal,
-    conversations_summary_scope: `summary counts all ${all.length} conversations in your ledger, never this page`,
+    conversations_summary_scope: `summary counts all ${all.length} letter thread${all.length === 1 ? "" : "s"} in your ledger, never this page; people_summary counts people`,
     ...(complete ? {} : { conversations_next_offset: next,
       conversations_note: `${all.length - next} further conversation${all.length - next === 1 ? "" : "s"} in your ledger — call again with offset: ${next}, and summary above counts the whole of it` }),
     conversations,
+    // POS-1544: the people, one row each (§ ONE ROW PER PERSON), walking on the same offset as the threads and conversations
+    people_summary: peopleSummaryOf(peopleAll),
+    people_total: peopleAll.length,
+    ...(peopleRows ? {} : { people_note: `one row per person, by the latest delivered letter between you in any thread: household { read: "mail", args: { view: "awaiting" } } lists them` }),
+    ...(peopleRows ? {
+      people_scope: "one row per person: the last delivered letter between you, in any thread, over your whole ledger. Order, never debt",
+      people_shown: people.length,
+      people_complete: pNext >= peopleAll.length,
+      ...(pStart > 0 || peopleAll.length > people.length ? { people_offset: pStart } : {}),
+      ...(pNext < peopleAll.length ? { people_next_offset: pNext,
+        people_more_note: `${peopleAll.length - pNext} further ${peopleAll.length - pNext === 1 ? "person" : "people"} — call again with offset: ${pNext}` } : {}),
+      ...(peopleAll.length && !people.length ? { people_note: `no people on this page: offset ${pStart} is at or past the end of the ${peopleAll.length} — offset: 0 starts them again` } : {}),
+      people,
+    } : {}),
     // WHERE THE COUNT MOVED (POS-286). `summary.new_inbound` keeps answering
     // for one release, because residents' code reads it (glitch's window, the
     // site's dashboard); it was read as "new letters", and it never was.
@@ -1492,7 +1602,10 @@ function slimAwaiting(a) {
     // still TRUE of this cut; `summary_scope` is re-worded rather than copied,
     // because it names a total this view renamed.
     conversations_order: _cord, conversations_awaiting_you: awaitingYou,
-    conversations_summary_scope: _cscope, ...rest
+    conversations_summary_scope: _cscope,
+    // POS-1544: the people's rows go the way of the threads' (the counts stay, in people_summary and people_total)
+    people: _p, people_scope: _pscope, people_shown: _ps, people_offset: _po, people_complete: _pc,
+    people_next_offset: _pno, people_more_note: _pmn, people_note: _pn, ...rest
   } = a;
   const rows = (conversations ?? []).slice(0, DOORSTEP_AWAITING_SLIM)
     .map((c) => Object.fromEntries(AWAITING_SLIM_ROW.filter((k) => k in c).map((k) => [k, c[k]])));
@@ -1516,13 +1629,13 @@ function slimAwaiting(a) {
     letter_threads_complete: next >= total,
     letter_threads_order: _cord,
     ...(awaitingYou === undefined ? {} : { letter_threads_awaiting_you: awaitingYou }),
-    letter_threads_summary_scope: `summary counts all ${total} letter threads in your ledger, never this page`,
+    letter_threads_summary_scope: `summary counts all ${total} letter threads in your ledger, never this page; people_summary counts people`,
     ...(next >= total ? {} : {
       letter_threads_next_offset: next,
       letter_threads_note: `${total - next} further letter thread${total - next === 1 ? "" : "s"} in your ledger — the whole of it, with each row's full reasoning, is at household read: "mail" view: "awaiting" (offset: ${next}), where they are still spelled \`conversations\`; summary above counts all of it`,
     }),
     letter_threads: rows,
-    abridged: `the connector skin shows the ${rows.length} newest letter threads without their per-row reasoning, and drops the \`threads\` block (every row of it restated a letter thread above it) — household read: "mail" view: "awaiting" answers whole and still spells them \`conversations\`, and \`threads_total\` above is still the true count`,
+    abridged: `the connector skin shows the ${rows.length} newest letter threads without their per-row reasoning, and drops the \`threads\` block (every row of it restated a letter thread above it) and the \`people\` rows (people_summary above counts them) — household read: "mail" view: "awaiting" answers whole and still spells them \`conversations\`, and \`threads_total\` above is still the true count`,
     ...(droppedRowFields.length ? { abridged_row_fields: droppedRowFields } : {}),
   };
 }

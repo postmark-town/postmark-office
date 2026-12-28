@@ -297,12 +297,16 @@ test("residentList stays WHOLE — the bound lives at the door, not in the deriv
 // test/doorstep-bundle.test.mjs.
 test("doorstep: the conversation ledger is bounded and the summary counts the whole of it", async () => {
   const d = (await store.doorstep(api, "r000", AS_OF));
-  assert.equal(d.awaiting.conversations.length, 20);
+  // POS-1544: the page carries the people's counts and rows beside the threads now, so under the byte hold it fits fewer than the
+  // 20-row bound here (this fixture sat 111 bytes under the hold at 20). What the test is about stands: bounded, and the cursor exact.
+  const shown = d.awaiting.conversations.length;
+  assert.ok(shown >= 10 && shown <= 20, `the page is bounded at 20 and held under the cap: ${shown}`);
+  assert.equal(d.awaiting.conversations_shown, shown);
   assert.equal(d.awaiting.conversations_total, 30);
   assert.notEqual(d.awaiting.conversations_total, d.awaiting.conversations.length,
     "THE FALSIFIER: the summary beside an uncut list was decoration; beside a cut one it is information");
   assert.equal(d.awaiting.conversations_complete, false);
-  assert.equal(d.awaiting.conversations_next_offset, 20);
+  assert.equal(d.awaiting.conversations_next_offset, shown);
   // the law's own numbers ride through untouched
   assert.equal(d.awaiting.summary.last_word_yours, 25);
   assert.match(d.awaiting.language, /sequence, never debt/);

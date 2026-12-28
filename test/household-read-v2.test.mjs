@@ -237,7 +237,9 @@ test("D7 · mail carries one count to act on, to_answer (the 14 days its key nam
   assert.equal(unread.key, key);
   assert.ok(!("new_inbound" in g.mail), "eval round 2: one actionable count in the glance; any-age threads are read mail");
   assert.match(key, /boat: next crossing/, "every count says what it is");
-  assert.match(key, /list: read "mail", view "awaiting" \(what you owe\)/, "eval round 3: the count's name meets the view's");
+  // POS-1544: the view is named for an order, never a debt ("what you owe" said the sequence law's opposite)
+  assert.match(key, /list: read "mail", view "awaiting" \(who wrote last\)/, "eval round 3: the count's name meets the view's");
+  assert.doesNotMatch(key, /owe/);
   assert.match(key, /read "mail", view "awaiting"/, "and the read that lists it");
   for (const k of [g.house.members_key]) assert.ok(k.length <= 104, `a key of about 100 characters: ${k.length}`);
   assert.ok(g.stamps.key.length <= 112, `the stamps key, with "your residents' stamps, summed": ${g.stamps.key.length}`);
