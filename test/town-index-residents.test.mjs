@@ -26,7 +26,7 @@ import { fixtureTown, putValues } from "./fixture.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutTeaserPager, withoutPeople } from "./helpers/twin-golden.mjs";
 import { overlayStakes, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { INVENTED_WORLD, INVENTED_STAKE_ROWS } from "./fixtures/pos896-invented-world.mjs";   // POS-896: a made-up world for two asks, below
 import { PSA_SLUG } from "../src/queries.mjs";
@@ -170,6 +170,8 @@ const TEASER_LABEL = (label) => /^(doorstep |residentSegments |houseBundle|ask [
 const same = async (label, newAnswer) => {
   let n = await inRecordForm(steady(bytes(await newAnswer) ?? "undefined"));
   if (TEASER_LABEL(label) && n.includes('"entries"')) n = withoutTeaserPager(label, n);
+  // POS-1544: an awaiting answer's people, and its four re-worded sentences, set aside (twin-golden.mjs § withoutPeople)
+  if (n.includes('"thread_field"')) n = withoutPeople(label, n).out;
   const o = expectedFor(label);
   if (n !== o) assert.fail(`${label}: ${firstDiff(JSON.parse(n), JSON.parse(o))}`);
 };
@@ -236,6 +238,7 @@ test("every moved REST door answers as the unswitched office did", async (t) => 
     }
     let got = steady({ status: b.status, body: steady(text) });
     if (door.startsWith("/doorstep/") && b.status === 200) got = withoutTeaserPager(`REST ${door}`, got); // POS-732: the bulletin segment's two new keys
+    if (got.includes('"thread_field"')) got = withoutPeople(`REST ${door}`, got).out; // POS-1544: the awaiting segment's people
     const was = TWINS.of(`REST ${door}`, { dark: DARK.has(`REST ${door}`) });
     if (got !== was) assert.fail(`${door}: ${firstDiff(JSON.parse(got), JSON.parse(was))}`);
   }
