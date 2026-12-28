@@ -834,6 +834,48 @@ export const townClock = () => {
 const CORRESPONDENTS_PAGE = 50;
 
 /**
+ * THE PAIR RULE, ONE COPY (correspondents, and the awaiting view's people, POS-1544): for every other party of `handle`'s letters, how
+ * many letters they share and the LATEST of them, `{ count, last: { id, at, from } }`, unpaged. A letter is `{ id, from, recipients,
+ * at }`, `at` its delivery instant where the record has one and its own day where it does not; the latest is the greatest `at`, ties
+ * broken on id, as the store's `NEWEST` orders every other mail read, so the last word cannot flip between two calls over an unchanged
+ * index. Every party of a letter to several is paired with `handle`, and `from` says who wrote it.
+ */
+export function correspondentPairsOf(letters, handle) {
+  const byOther = new Map();
+  for (const l of letters) {
+    const parties = [l.from, ...(l.recipients ?? [])].filter(Boolean);
+    if (!parties.includes(handle)) continue;
+    const at = l.at ?? null;
+    for (const other of new Set(parties)) {
+      if (other === handle) continue;
+      const cur = byOther.get(other) ?? { count: 0, last: null };
+      cur.count += 1;
+      if (!cur.last || String(at) > String(cur.last.at)
+          || (String(at) === String(cur.last.at) && l.id > cur.last.id)) {
+        cur.last = { id: l.id, at, from: l.from };
+      }
+      byOther.set(other, cur);
+    }
+  }
+  return byOther;
+}
+
+/**
+ * The delivered letters `handle` is a party of, as correspondentPairsOf takes them, from the store's letter-edge rows
+ * (`{ id, sender, recipient, date, delivered_at }`, one per letter and recipient, every row a delivered letter:
+ * town-index-store.mjs § sharedLetterRows). Recipients come from the edges, never from a letter's own file.
+ */
+export function deliveredLettersOf(edgeRows = []) {
+  const byId = new Map();
+  for (const r of edgeRows) {
+    const l = byId.get(r.id) ?? { id: r.id, from: r.sender, recipients: [], at: r.delivered_at ?? r.date ?? null };
+    if (r.recipient && !l.recipients.includes(r.recipient)) l.recipients.push(r.recipient);
+    byId.set(r.id, l);
+  }
+  return [...byId.values()];
+}
+
+/**
  * mailCorrespondents' answer from every letter's (id, from_h, to_h, date,
  * delivered_at, multi) row, where `multi` is the letter's json when it may
  * carry a toList and null otherwise. Called by the store's mailCorrespondents
@@ -843,9 +885,7 @@ export function correspondentsOf(rows, handle, { limit, offset } = {}) {
   const n = Math.min(Math.max(wholeNumber(limit) || CORRESPONDENTS_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
 
-  // handle -> { count, last: { id, at, from } }
-  const byOther = new Map();
-  for (const r of rows) {
+  const letters = rows.map((r) => {
     let recipients = r.to_h ? [r.to_h] : [];
     if (r.multi) {
       try {
@@ -853,25 +893,13 @@ export function correspondentsOf(rows, handle, { limit, offset } = {}) {
         if (Array.isArray(l?.toList) && l.toList.length) recipients = l.toList.filter(Boolean);
       } catch { /* a bent blob keeps the column's own recipient */ }
     }
-    const parties = [r.from_h, ...recipients].filter(Boolean);
-    if (!parties.includes(handle)) continue;
     // The ledger's own tense, and the same one the store's `NEWEST`
     // (town-index-store.mjs) orders every other mail read by: a delivery date
     // where the record has one, the letter's own day where it does not.
-    const at = r.delivered_at ?? r.date ?? null;
-    for (const other of new Set(parties)) {
-      if (other === handle) continue;
-      const cur = byOther.get(other) ?? { count: 0, last: null };
-      cur.count += 1;
-      // Ties break on id, as the store's `NEWEST` does, so the "last word" cannot
-      // flip between two calls over an unchanged index.
-      if (!cur.last || String(at) > String(cur.last.at)
-          || (String(at) === String(cur.last.at) && r.id > cur.last.id)) {
-        cur.last = { id: r.id, at, from: r.from_h };
-      }
-      byOther.set(other, cur);
-    }
-  }
+    return { id: r.id, from: r.from_h, recipients, at: r.delivered_at ?? r.date ?? null };
+  });
+  // handle -> { count, last: { id, at, from } }
+  const byOther = correspondentPairsOf(letters, handle);
 
   const list = [...byOther.entries()]
     .map(([h, d]) => ({
@@ -935,71 +963,76 @@ export const NEW_INBOUND_NOTE = "the town law's old name for a thread with no de
 // where the resident had written last to the same person, and "900
 // conversations" read as 900 people.
 //
-// THE RULE IS NOT NEW. It is correspondentsOf's, above: one row per other
-// party, and the last word is whoever wrote the latest delivered letter between
-// you. Here it is read over the law's own rows, which already hold, per
-// thread, its parties (`others`), its latest delivered letter and its sender,
-// and its place in the ledger (`latest_event.ordinal`, the order every row is
-// already sorted by): a person's state is their newest thread's, newest by that
-// ordinal, ties broken on the thread id so an unchanged index answers the same.
-// No letter is re-read, so this costs the doorstep no query.
+// THE RULE IS NOT NEW. It is correspondentsOf's, above, and the same code
+// (§ correspondentPairsOf): one row per other party, and the last word is
+// whoever wrote the latest DELIVERED letter the two of you share, by its
+// delivery instant (else its own day), ties on its id. Its input is the
+// delivered letters `handle` is a party of, read from the store's letter edges
+// (town-index-store.mjs § sharedLetterRows): one indexed metadata read, no
+// letter's body, no read per person. Not the law's thread rows: a thread's
+// latest EVENT can be a bounce, and its latest delivered letter can be between
+// two other parties of it, so a thread cannot say what passed between you two
+// (Truey's review of #1738: both read a person's own latest letter as yours).
 //
-// WHAT IS KEPT, NOT FOLDED: a reply of yours still waiting for the boat
-// (`reply_queued`, the letters), a letter of yours that came back (`bounced`,
-// how many threads), and the older threads with this person whose last delivered
-// letter is still theirs (`other_threads_theirs`, how many: each is a `threads`
-// row with the letter `thread` takes, and answering a letter still needs the
-// letter). A thread
-// written among several people counts for each of them, as on correspondents,
-// and `last_from` names who wrote last when it was neither of you.
+// WHAT IS KEPT, NOT FOLDED, from the law's thread rows: a reply of yours still
+// waiting for the boat (`reply_queued`, the letters), a letter of yours that came
+// back (`bounced`, how many threads), and the other threads with this person
+// whose last delivered letter is theirs (`other_threads_theirs`, how many: each
+// is a `threads` row with the letter `thread` takes). `thread_of` names the
+// thread whose latest delivered letter is the pair's, when a thread row does; a
+// letter to several pairs `handle` with each party, and `last_from` names its
+// writer when it was neither of you. A person the law gives a thread but no
+// delivered letter is shared with (a letter that only came back) has
+// `last_word: null`. No letters read (`pairs` null) is unknown: null, never none.
 // Sequence, never debt: `last_word` is a fact of order, not a balance.
-export function peopleOf(conversations = [], handle) {
-  const by = new Map();
-  const ord = (c) => (Number.isFinite(c?.latest_event?.ordinal) ? c.latest_event.ordinal : -1);
-  const newer = (a, b) => ord(a) > ord(b) || (ord(a) === ord(b) && String(a.conversation) > String(b.conversation));
-  for (const c of conversations) {
-    if (!c?.latest_delivered_id) continue; // a thread no delivered letter stands in (a new letter still standing) names nobody's last word
-    for (const p of new Set(c.others ?? [])) {
-      if (!p || p === handle) continue;
-      const cur = by.get(p) ?? { threads: [], newest: null };
-      cur.threads.push(c);
-      if (!cur.newest || newer(c, cur.newest)) cur.newest = c;
-      by.set(p, cur);
-    }
+export function peopleOf(conversations = [], handle, pairs = null) {
+  if (!(pairs instanceof Map)) return null;
+  const threadsOf = new Map();
+  for (const c of conversations) for (const p of new Set(c?.others ?? [])) {
+    if (!p || p === handle) continue;
+    threadsOf.set(p, [...(threadsOf.get(p) ?? []), c]);
   }
-  const theirs = (c) => c.latest_delivered_from !== handle;
-  const rows = [...by.entries()].map(([p, { threads, newest }]) => {
+  const ord = (c) => (Number.isFinite(c?.latest_event?.ordinal) ? c.latest_event.ordinal : -1);
+  const people = new Set([...pairs.keys(), ...threadsOf.keys()]);
+  const rows = [...people].map((p) => {
+    const last = pairs.get(p)?.last ?? null;
+    const threads = threadsOf.get(p) ?? [];
+    const home = last ? threads.find((c) => c.latest_delivered_id === last.id) ?? null : null;
     const queued = threads.map((c) => c.queued_reply_id).filter(Boolean);
     const bounced = threads.filter((c) => c.attention_state === "bounced").length;
-    const older = threads.filter((c) => c !== newest && theirs(c)).sort((a, b) => (newer(a, b) ? -1 : 1));
+    const others = threads.filter((c) => c !== home && c.latest_delivered_id && c.latest_delivered_from !== handle);
     return {
       handle: p,
-      last_word: theirs(newest) ? "theirs" : "yours",
-      ...(newest.latest_delivered_from !== p && newest.latest_delivered_from !== handle ? { last_from: newest.latest_delivered_from } : {}),
-      last_id: newest.latest_delivered_id,
-      last_date: newest.latest_event?.date ?? null,
-      thread_of: newest.conversation,
+      last_word: !last ? null : last.from === handle ? "yours" : "theirs",
+      ...(last && last.from !== p && last.from !== handle ? { last_from: last.from } : {}),
+      last_id: last?.id ?? null,
+      last_at: last?.at ?? null,
+      ...(home ? { thread_of: home.conversation } : {}),
       threads: threads.length,
       ...(queued.length ? { reply_queued: queued } : {}),
       ...(bounced ? { bounced } : {}),
-      // a count, not a list: one long correspondence would otherwise fill the page; each such thread is a `threads` row, marked
-      // person_last_word "yours" when this person's newest word is yours
-      ...(older.length ? { other_threads_theirs: older.length } : {}),
-      _ord: ord(newest),
+      // a count, not a list: one long correspondence would otherwise fill the page; each such thread is a `threads` row
+      ...(others.length ? { other_threads_theirs: others.length } : {}),
+      _ord: Math.max(-1, ...threads.map(ord)),
     };
   });
-  // their word last first, as the threads are; within each, the newest first; then the handle, so the order is total
-  rows.sort((a, b) => ((b.last_word === "theirs") - (a.last_word === "theirs")) || (b._ord - a._ord) || a.handle.localeCompare(b.handle));
+  // their word last first, as the threads are; then yours; then no delivered word; within each the latest letter first (the law's order
+  // where no letter is shared), then the handle, so the order is total
+  const rank = (r) => (r.last_word === "theirs" ? 2 : r.last_word === "yours" ? 1 : 0);
+  rows.sort((a, b) => (rank(b) - rank(a)) || String(b.last_at ?? "").localeCompare(String(a.last_at ?? ""))
+    || String(b.last_id ?? "").localeCompare(String(a.last_id ?? "")) || (b._ord - a._ord) || a.handle.localeCompare(b.handle));
   return rows.map(({ _ord, ...r }) => r);
 }
 
-/** The person counts beside the law's thread counts: people, and how many of them each way the last word fell. */
+/** The person counts beside the law's thread counts: people, how many of them each way the last word fell, and the queued and bounced. */
 export function peopleSummaryOf(people = []) {
   const n = (f) => people.filter(f).length;
+  const none = n((p) => p.last_word == null);
   return {
     people: people.length,
     their_word_last: n((p) => p.last_word === "theirs"),
     your_word_last: n((p) => p.last_word === "yours"),
+    ...(none ? { no_delivered_letter: none } : {}),
     reply_queued: n((p) => p.reply_queued?.length),
     bounced: n((p) => p.bounced),
   };
@@ -1098,9 +1131,11 @@ export function lawWithStanding(law, standing) {
  * `standing` is the sender's own standing letters with their roots (§ A WRITTEN
  * REPLY IS A QUEUED REPLY), or null.
  */
-// `peopleRows: false` is the doorstep segment's (town-index-store.mjs § the awaiting segment): the person counts ride and the rows are
-// one read away, so a page held under the byte cap does not spend the conversations' room on them (bounded-reads.test.mjs).
-export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, offset = 0, hide_bounces_older_than_days = null, standing = null, peopleRows = true } = {}) {
+// `letters` is the delivered letters `handle` is a party of (§ deliveredLettersOf), the people's input; null when they could not be
+// read, and then the people are unknown (null), never none. `peopleRows: false` is an optional selector: the person counts ride and
+// the rows are left to this read. No caller passes it today: the doorstep's segments carry the rows, and under their byte hold they
+// show fewer conversations for it, every cursor exact (bounded-reads.test.mjs).
+export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, offset = 0, hide_bounces_older_than_days = null, standing = null, peopleRows = true, letters = null } = {}) {
   const law = lawWithStanding(lawRead, standing);
   const standingIds = new Set(law?.reply_queued_standing?.letters ?? []);
   const ledgerOrder = law?.conversations ?? [];
@@ -1147,16 +1182,17 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
   const yoursTotal = all.filter((c) => c.next_actor === "you").length;
 
   // POS-1544: one row per person, over the whole ledger before any page is cut (§ ONE ROW PER PERSON)
-  const peopleAll = peopleOf(all, handle);
-  const lastWordOf = new Map(peopleAll.map((p) => [p.handle, p.last_word]));
+  const peopleAll = peopleOf(all, handle, Array.isArray(letters) ? correspondentPairsOf(letters, handle) : null); // null: unknown
+  const lastWordOf = new Map((peopleAll ?? []).map((p) => [p.handle, p.last_word]));
   const threadsAll = all
     .filter((c) => c.attention_state === "new_inbound" || c.attention_state === "they_spoke_again")
     .map((c) => ({ thread_of: c.conversation, last_from: c.latest_delivered_from, last_id: c.latest_delivered_id,
       last_date: c.latest_event?.date ?? null, state: c.attention_state,
-      // an older thread whose person has a later delivered word of yours in another: said, so the row is not read as theirs to answer
+      // a thread whose writer's latest delivered letter with you is yours, in another thread: said, so the row is not read as theirs
+      // to answer. Only when the people were read: unknown says nothing
       ...(lastWordOf.get(c.latest_delivered_from) === "yours" ? { person_last_word: "yours" } : {}) }));
-  const pStart = Math.min(Math.max(wholeNumber(offset) || 0, 0), peopleAll.length);
-  const people = peopleAll.slice(pStart, pStart + n);
+  const pStart = Math.min(Math.max(wholeNumber(offset) || 0, 0), peopleAll?.length ?? 0);
+  const people = (peopleAll ?? []).slice(pStart, pStart + n);
   const pNext = pStart + people.length;
   // ── THE THREADS WALK ON THE SAME OFFSET THEIR NOTE NAMES (lupi, 2026-10-06) ─
   //
@@ -1289,11 +1325,13 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
       conversations_note: `${all.length - next} further conversation${all.length - next === 1 ? "" : "s"} in your ledger — call again with offset: ${next}, and summary above counts the whole of it` }),
     conversations,
     // POS-1544: the people, one row each (§ ONE ROW PER PERSON), walking on the same offset as the threads and conversations
-    people_summary: peopleSummaryOf(peopleAll),
-    people_total: peopleAll.length,
-    ...(peopleRows ? {} : { people_note: `one row per person, by the latest delivered letter between you in any thread: household { read: "mail", args: { view: "awaiting" } } lists them` }),
-    ...(peopleRows ? {
-      people_scope: "one row per person: the last delivered letter between you, in any thread, over your whole ledger. Order, never debt",
+    // unknown when the letters could not be read: null counts and a sentence, never a zero (the threads above are the law's, read anyway)
+    ...(peopleAll ? {} : { people_summary: null, people_total: null,
+      people_note: "the people could not be read just now (the store's letter edges did not answer), so no one is counted and no thread is marked; the threads above are the law's own" }),
+    ...(peopleAll ? { people_summary: peopleSummaryOf(peopleAll), people_total: peopleAll.length } : {}),
+    ...(peopleAll && !peopleRows ? { people_note: `one row per person, by the latest delivered letter the two of you share: household { read: "mail", args: { view: "awaiting" } } lists them` } : {}),
+    ...(peopleAll && peopleRows ? {
+      people_scope: "one row per person: the latest delivered letter the two of you share, in any thread, over your whole ledger. Order, never debt",
       people_shown: people.length,
       people_complete: pNext >= peopleAll.length,
       ...(pStart > 0 || peopleAll.length > people.length ? { people_offset: pStart } : {}),

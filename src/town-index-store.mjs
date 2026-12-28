@@ -40,7 +40,7 @@ import {
   stampsRosterPage, stampsDetailOf, stampParties,
   potBoardOf, questBoardWith, withGivers,
   excerpt, deliveryOf, LETTER_READING_LAW_LINE, withWhole, MAIL_PAGE, SEARCH_LETTERS, SEARCH_RESIDENTS,
-  mailListOf, letterListNoRegion, letterListPage, letterPageCap, correspondentsOf, mailAwaitingOf, searchPage, metricsMailOf,
+  mailListOf, letterListNoRegion, letterListPage, letterPageCap, correspondentsOf, mailAwaitingOf, deliveredLettersOf, searchPage, metricsMailOf,
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
@@ -1374,14 +1374,37 @@ export async function mailAwaiting(q, handle, opts = {}) {
 async function mailAwaitingRows(q, handle, opts = {}) {
   const row = (await q.query("SELECT json FROM town_mail_state WHERE handle = $1", [handle])).rows[0];
   const standing = row ? await standingRoots(q, opts.standing) : [];
-  return { row, standing, newest: await ledgerNewest(q) };
+  return { row, standing, newest: await ledgerNewest(q), letters: await sharedLetterRows(q, handle) };
 }
-function mailAwaitingFrom({ row, standing, newest }, handle, opts = {}) {
+function mailAwaitingFrom({ row, standing, newest, letters = null }, handle, opts = {}) {
   // a bent law (json that does not parse) is no law: null
   let law = null;
   try { law = row ? JSON.parse(row.json) : null; } catch { law = null; }
   const { resends: _resends, ...rest } = opts;
-  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [] });
+  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [], letters: letters ? deliveredLettersOf(letters) : null });
+}
+
+/**
+ * THE PEOPLE'S INPUT (POS-1544): every edge of every DELIVERED letter `handle` sent or received, `{ id, sender, recipient, date,
+ * delivered_at }`, for queries.mjs § correspondentPairsOf. Metadata only, from the letter edges (097: one row per letter and
+ * recipient, by the town law's own recipients) and the letter's index row (its box and two dates); no letter's json is read. A letter
+ * is delivered when it stands in an inbox: one still in an outbox is unsent or came back. One read, not one per person: the letter
+ * ids `handle` is a party of, then every edge of those letters, so a letter to several pairs `handle` with each party. A store without
+ * the edges answers null, and the view says the people are unknown.
+ */
+async function sharedLetterRows(q, handle) {
+  try {
+    return (await q.query(`WITH mine AS (
+        SELECT letter_id FROM town_letter_edges WHERE sender COLLATE "C" = $1::text
+        UNION SELECT letter_id FROM town_letter_edges WHERE recipient COLLATE "C" = $1::text)
+      SELECT e.letter_id AS id, e.sender, e.recipient, l.date, l.delivered_at
+        FROM mine JOIN town_letter_edges e ON e.letter_id = mine.letter_id
+        JOIN town_letters l ON l.id = e.letter_id
+       WHERE l.box = 'inbox'`, [handle])).rows;
+  } catch (e) {
+    if (e?.code === "42P01") return null; // 097 not applied here: the people are unknown, not none
+    throw e;
+  }
 }
 
 /**
