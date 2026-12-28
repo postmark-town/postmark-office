@@ -134,18 +134,24 @@ export function withoutPeriod(label, text) {
 // full doorstep, `people_scope`, `people_shown`, `people_complete`, the cursor pair and `people`; a threads row may carry
 // `person_last_word`. And four sentences now say they count threads, and what `new_inbound` is, and an empty page's threads note names
 // no range. This takes exactly those keys out of every awaiting answer on the LIVE side (an object with `thread_field`) and words those
-// sentences back to the record's; every other key and word stays to be compared. A strip that finds no awaiting answer is stale.
+// sentences back to the record's; every other key and word stays to be compared. A sentence is worded back only when it is EXACTLY
+// the approved new one (AWAITING_NOW, or its pattern), so a sentence that changed again stays visible in the diff. A strip that finds
+// no awaiting answer is stale.
 export const AWAITING_RECORDED = Object.freeze({
   new_inbound_moved: "not new mail: whose letter came last, however old. New mail is `unread` on your own doorstep. Kept one more release (POS-286)",
   order: "next_actor: \"you\" first (bounced, they spoke again, new inbound — the town's own word), then the ledger's newest-first order within each group",
+});
+export const AWAITING_NOW = Object.freeze({
+  new_inbound_moved: "the town law's old name for a thread with no delivered word of yours yet, however old: first unanswered, not new or unread mail (that is your doorstep's `unread`). It counts threads; people_summary counts people",
+  order: "next_actor: \"you\" first (bounced, they spoke again, and first unanswered — the town law's new_inbound), then the ledger's newest-first order within each group",
 });
 const PEOPLE_KEYS = ["people_summary", "people_total", "people_scope", "people_shown", "people_complete", "people_offset", "people_next_offset", "people_more_note", "people_note", "people"];
 export function withoutPeople(label, text) {
   let found = 0;
   const back = (v) => {
     const o = { ...v };
-    if (typeof o.new_inbound_moved === "string") o.new_inbound_moved = AWAITING_RECORDED.new_inbound_moved;
-    for (const k of ["conversations_order", "letter_threads_order"]) if (typeof o[k] === "string") o[k] = AWAITING_RECORDED.order;
+    if (o.new_inbound_moved === AWAITING_NOW.new_inbound_moved) o.new_inbound_moved = AWAITING_RECORDED.new_inbound_moved;
+    for (const k of ["conversations_order", "letter_threads_order"]) if (o[k] === AWAITING_NOW.order) o[k] = AWAITING_RECORDED.order;
     if (typeof o.conversations_summary_scope === "string")
       o.conversations_summary_scope = o.conversations_summary_scope.replace(/^summary counts all (\d+) letter threads? in your ledger, never this page; people_summary counts people$/, "summary counts all $1 conversations in your ledger, never this page");
     if (typeof o.letter_threads_summary_scope === "string")

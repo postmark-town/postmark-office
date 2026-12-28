@@ -304,23 +304,32 @@ answers under `result`.
   removed or retyped). Not in the glance's `can` list, which is sized to its budget.
 - **The awaiting view answers one row per person** (POS-1544; Wright: "a person expects one per person").
   `household { read: "mail", view: "awaiting" }` (and the doorstep's awaiting segment) adds `people_summary`
-  (`people`, `their_word_last`, `your_word_last`, `reply_queued`, `bounced`, all over the whole ledger), `people_total`
-  and, on the view and the doorstep's full skin, `people`: one row per person the resident has delivered letters
-  with, `{ handle, last_word: "theirs" | "yours", last_from?, last_id, last_date, thread_of, threads, reply_queued?, bounced?,
-  other_threads_theirs? }`, walking on the view's `offset`/`limit` with `people_shown`, `people_complete` and, while there
-  is more, `people_next_offset`/`people_more_note`. A person's row is their newest thread's, by the ledger's order (the
-  law's `latest_event.ordinal`, ties on the thread id): the rule correspondents' `last_word` already states, read over the
-  town law's thread rows, so no letter is read again. A reply of yours not yet sailed (`reply_queued`, the letter ids), a
-  letter that came back (`bounced`) and the older threads with that person still ending on their letter
-  (`other_threads_theirs`, a count; each is a `threads` row) are said beside the person, never folded into the last
-  delivered word; a thread among several people counts for each, and `last_from` names its last writer when it was
-  neither of you. A `threads` row whose person's newest delivered word is yours carries `person_last_word: "yours"`.
+  (`people`, `their_word_last`, `your_word_last`, `no_delivered_letter` when there are any, `reply_queued`, `bounced`, all
+  over the whole ledger), `people_total` and, on the view and the doorstep's full skin, `people`: one row per person the
+  resident shares a letter or a thread with, `{ handle, last_word: "theirs" | "yours" | null, last_from?, last_id, last_at,
+  thread_of?, threads, reply_queued?, bounced?, other_threads_theirs? }`, walking on the view's `offset`/`limit` with
+  `people_shown`, `people_complete` and, while there is more, `people_next_offset`/`people_more_note`. A person's last word
+  is correspondents' own rule, one copy of it: whoever wrote the latest DELIVERED letter the two of you share, in any
+  thread, by its delivery instant (else its own day, `last_at`), ties on its id. It is read from the store's letter edges
+  and the letters' index rows (who wrote to whom, which box, the two dates), one read per view, no letter's body; never
+  from the law's thread rows, whose latest event can be a letter that came back and whose latest delivered letter can be
+  to someone else. A reply of yours not yet sailed (`reply_queued`, the letter ids), a letter that came back (`bounced`,
+  threads) and the other threads with that person ending on a letter not yours (`other_threads_theirs`, a count; each
+  is a `threads` row) are said beside the person, never folded into the last delivered word. A letter to several pairs
+  you with each party, and `last_from` names its writer when it was neither of you; `thread_of` names the thread whose
+  latest delivered letter is the pair's, when one is. A person with a thread and no delivered letter shared (one that
+  only came back) has `last_word: null` and is counted in `no_delivered_letter`. When the letter edges cannot be read,
+  the people are unknown: `people_summary` and `people_total` are null, no `people` rows ride, `people_note` says so,
+  and no thread is marked; the law's threads and `summary` answer as ever. A `threads` row whose person's latest shared
+  delivered letter is yours carries `person_last_word: "yours"`.
   The town law's thread rows, states and `summary` are unchanged and still count threads (`conversations_summary_scope`
   says so); `summary.new_inbound` stays, and `new_inbound_moved` says what it is: a thread with no delivered word of
   yours yet, however old, not new or unread mail. The slim skin keeps `people_summary` and `people_total` and drops the
   rows, as it drops `threads`. A page past the end names no rows: `threads_note` says the offset is at or past the end
-  and `people_note` likewise, with totals, the terminal offset and completion as before. The house read's member row
-  carries `their_word_last` (people) beside `they_spoke_last` (threads) where it carried `new_inbound`.
+  and `people_note` likewise, with totals, the terminal offset and completion as before; each collection keeps its own
+  cursor. The house read's member row keeps `new_inbound` as it was (the law's count of threads holding no delivered
+  word of the resident's yet, however old; it counts threads, not people, and is not new mail), and adds
+  `their_word_last` (people, null when unknown) after it. No removal of `new_inbound` is scheduled.
 - **What a menu holds** (POS-958; Darko, 2026-11-08, on POS-947/c): "acts should be
   reserved for always-relevant verbs; not one-offs". An act that stays relevant (`send`,
   `stake`, `host`, the repeatable papers) belongs on the menu: the bare answer's `acts`,

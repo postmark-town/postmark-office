@@ -402,11 +402,11 @@ export const memberRead = (handle) => `household { read: "doorstep", handle: "${
  *
  *   at                  the mark they stand on, else "x, y" in metres (the walkers roll); null when the roll places them nowhere
  *   moving              true while a walk carries them (absent otherwise)
- *   their_word_last     people whose latest delivered letter with this resident is theirs, one each (POS-1544, the awaiting view's
- *                       people_summary). It stands where `new_inbound` stood: that was a count of letter threads holding no word of the
- *                       resident's yet, however old, read as new letters; no reader of this row was found, and the count stays on the
- *                       resident's own awaiting view (summary.new_inbound, with its note)
  *   they_spoke_last     letter threads where the other side spoke last (the mail law's thread summary; one person can have several)
+ *   new_inbound         the mail law's own count, kept as it was: letter threads holding no delivered word of the resident's yet,
+ *                       however old. Its name reads as new letters and it counts threads, not people; the people are their_word_last
+ *   their_word_last     people whose latest delivered letter shared with this resident is theirs, one each (POS-1544, the awaiting
+ *                       view's people_summary); null when the people could not be read, as when the law could not
  *   bounced             letters that never arrived (absent at 0)
  *   stamps, staked      liquid and escrowed stamps (the stamps detail's tenses)
  *   unread              the owner-only count, on a key that holds this resident (absent otherwise; null when unreadable)
@@ -423,8 +423,10 @@ export function memberRow(handle, { stands = null, awaiting = null, stamps = nul
     handle,
     at: !stands ? null : stands.mark_id ? stands.mark_id : `${round(stands.x)}, ${round(stands.y)}`,
     ...(stands?.moving ? { moving: true } : {}),
-    their_word_last: s ? awaiting.people_summary?.their_word_last ?? 0 : null, // no law read: null, as its siblings
     they_spoke_last: s ? s.they_spoke_last ?? 0 : null,
+    new_inbound: s ? s.new_inbound ?? 0 : null,
+    // unknown people (no letter edges read) are null, never a count of none
+    their_word_last: s && awaiting.people_summary ? awaiting.people_summary.their_word_last ?? 0 : null,
     ...(s?.bounced ? { bounced: s.bounced } : {}),
     stamps: t ? t.liquid ?? 0 : null,
     staked: t ? t.staked ?? 0 : null,

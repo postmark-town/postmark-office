@@ -1473,6 +1473,18 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  31290 -> 31898 (+608) · slim  28312 -> 28616 (+304) · the file 59764 -> 60676 B,
   //   sha256 d95c5037b2ed1ecce9b5ef8bb04fd7595561756d2c97ba4d1db492b995cabf95
   //
+  // ⚠ AND RE-CAPTURED A THIRTIETH TIME, 2026-12-28 (lane POS-1544's fix, on its branch at 9096f53b): a person's last word is the
+  // latest delivered letter the two share, read from the store's letter edges (queries.mjs § correspondentPairsOf), not from the
+  // newest thread. The fixture town now carries discovery's edges and generation as the ingest derives them (fixture.mjs §
+  // withDiscovery). Captured the same way (exit 0, same pinned clones), and diffed leaf by leaf against the twenty-ninth golden: NONE
+  // removed or added beyond one renamed key, all in `full.awaiting`:
+  //   changed people_scope ("the latest delivered letter the two of you share"); the person row's last_date "2026-07-03" is now
+  //           last_at "2026-07-03T08:00:00.000Z" (the letter's delivery instant, correspondents' own tense); limen's word, letter and
+  //           thread are unchanged
+  //
+  //   full  31898 -> 31921 (+23) · slim  28616 (unchanged) · the file 60676 -> 60699 B,
+  //   sha256 e9246199ea8e7add8c3d4cf3471cd7ac585d2ffb4b1bc8d209dd7cb0eaa9228b
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,

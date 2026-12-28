@@ -34,7 +34,7 @@ import { poolFromClone, RECORD_ON } from "./registry-pool-stub.mjs";
 const FRAME_LIMIT = "This reads the world as of the last settlement. A thing set down since then can change what the next sweep takes.";
 import { __setPoolForTest } from "../src/world2-acts.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
-import { putValues, emptyTown } from "./fixture.mjs";
+import { putValues, emptyTown, withDiscovery } from "./fixture.mjs";
 
 const AS_OF = "housefixture0000000000000000000000000000";
 const HOUSE = "fixture-house";
@@ -68,7 +68,7 @@ function houseDb() {
     unplaced_bounces: [{ date: "2026-06-16", path: "WHITE_PAGES/r000/outbox/x.md", reason: "no resident \"nobody\"" }],
     summary: { they_spoke_last: 0, new_inbound: 0, they_spoke_again: 0, reply_queued: 0, last_word_yours: 0, bounced: 1 },
   })]);
-  return db;
+  return withDiscovery(db); // the letters' edges, as the ingest derives them (POS-1544: the awaiting view's people read them)
 }
 
 const db = houseDb();
@@ -562,18 +562,19 @@ test("THE PAGE (POS-720): one typed row per member, each the doorstep's own numb
     const s = d.awaiting?.summary ?? null;
     const t = d.stamps?.tenses ?? null;
     // POS-1544: the person count beside the law's thread count, each the doorstep's own
-    assert.deepEqual([m.their_word_last, m.they_spoke_last, m.bounced], s ? [d.awaiting.people_summary.their_word_last, s.they_spoke_last, s.bounced || undefined] : [null, null, undefined], `${m.handle}'s mail is the doorstep's summary`);
-    assert.ok(!("new_inbound" in m), "the member row no longer calls first-unanswered threads new inbound");
+    assert.deepEqual([m.they_spoke_last, m.new_inbound, m.their_word_last, m.bounced],
+      s ? [s.they_spoke_last, s.new_inbound, d.awaiting.people_summary?.their_word_last ?? null, s.bounced || undefined] : [null, null, null, undefined],
+      `${m.handle}'s mail is the doorstep's summary, the law's legacy count kept beside the people`);
     assert.deepEqual([m.stamps, m.staked], t ? [t.liquid, t.staked] : [null, null], `${m.handle}'s stamps are the doorstep's tenses`);
     assert.equal(m.read, `household { read: "doorstep", handle: "${m.handle}" }`);
     assert.ok(!("unread" in m), "no key, no owner-only count");
   }
-  assert.deepEqual([p.members[0].their_word_last, p.members[0].they_spoke_last, p.members[0].bounced], [0, 0, 1]);
+  assert.deepEqual([p.members[0].they_spoke_last, p.members[0].new_inbound, p.members[0].bounced], [0, 0, 1]);
   assert.equal(p.members[0].at, "the-town/quay");
   assert.ok(!("moving" in p.members[0]));
   assert.deepEqual([p.members[0].last_active, p.members[0].last_active_crossing], ["2026-09-26T08:00:00.000Z", 213]);
   assert.equal(p.members[1].at, null);
-  assert.deepEqual(Object.keys(p.members[0]), ["handle", "at", "last_active", "last_active_crossing", "their_word_last", "they_spoke_last", "bounced", "stamps", "staked", "read"]);
+  assert.deepEqual(Object.keys(p.members[0]), ["handle", "at", "last_active", "last_active_crossing", "they_spoke_last", "new_inbound", "their_word_last", "bounced", "stamps", "staked", "read"]);
   assert.equal(memberRow("x", { stands: { x: -606.5, y: 161.7, mark_id: null, moving: true } }).at, "-606, 162", "open ground reads as metres");
 });
 
@@ -639,7 +640,11 @@ test("THE PAGE (POS-720): a member row is about 300 characters as served", async
     unread: 576,
   });
   Object.assign(busy, { last_active: "2026-10-20T01:06:25.633Z", last_active_crossing: 260 });
-  assert.ok(served(busy) <= 340, `a busy row is ${served(busy)} characters as served`);
+  // 340 held before POS-1544 added `their_word_last` beside the kept `new_inbound` (each accepted, neither dropped or clamped):
+  // measured with every field present, the busy row is 354 characters, 330 without the person count
+  assert.equal(served(busy), 354, `a busy row is ${served(busy)} characters as served`);
+  const { their_word_last: _people, ...before } = busy;
+  assert.ok(served(before) <= 340, `without the additive person count the row is ${served(before)} characters, as before`);
   const { readers } = worldReaders();
   const p = await housePage({ household: HOUSE }, ctx({ readers }));
   for (const m of p.members) assert.ok(served(m) <= 320, `${m.handle}'s row is ${served(m)} characters`);

@@ -1390,21 +1390,22 @@ function mailAwaitingFrom({ row, standing, newest, letters = null }, handle, opt
  * recipient, by the town law's own recipients) and the letter's index row (its box and two dates); no letter's json is read. A letter
  * is delivered when it stands in an inbox: one still in an outbox is unsent or came back. One read, not one per person: the letter
  * ids `handle` is a party of, then every edge of those letters, so a letter to several pairs `handle` with each party. A store without
- * the edges answers null, and the view says the people are unknown.
+ * the edges, or whose edges have not been derived yet (no discovery generation, as `discover` reads it), answers null, and the view
+ * says the people are unknown: an empty table there is not a resident with no letters. That is asked first, not caught: this read
+ * runs inside the caller's one snapshot, and a failed statement would end it for every read after.
  */
 async function sharedLetterRows(q, handle) {
-  try {
-    return (await q.query(`WITH mine AS (
-        SELECT letter_id FROM town_letter_edges WHERE sender COLLATE "C" = $1::text
-        UNION SELECT letter_id FROM town_letter_edges WHERE recipient COLLATE "C" = $1::text)
-      SELECT e.letter_id AS id, e.sender, e.recipient, l.date, l.delivered_at
-        FROM mine JOIN town_letter_edges e ON e.letter_id = mine.letter_id
-        JOIN town_letters l ON l.id = e.letter_id
-       WHERE l.box = 'inbox'`, [handle])).rows;
-  } catch (e) {
-    if (e?.code === "42P01") return null; // 097 not applied here: the people are unknown, not none
-    throw e;
-  }
+  const built = (await q.query(`SELECT to_regclass('town_letter_edges') IS NOT NULL AS present,
+    (SELECT value FROM town_meta WHERE key = 'discovery_epoch') AS epoch, (SELECT value FROM town_meta WHERE key = 'discovery_revision') AS revision`)).rows[0];
+  if (built?.present !== true) return null; // 097 not applied here: the people are unknown, not none
+  if (generationOf(built.epoch, built.revision) == null) return null; // the edges are not derived yet: unknown, not none
+  return (await q.query(`WITH mine AS (
+      SELECT letter_id FROM town_letter_edges WHERE sender COLLATE "C" = $1::text
+      UNION SELECT letter_id FROM town_letter_edges WHERE recipient COLLATE "C" = $1::text)
+    SELECT e.letter_id AS id, e.sender, e.recipient, l.date, l.delivered_at
+      FROM mine JOIN town_letter_edges e ON e.letter_id = mine.letter_id
+      JOIN town_letters l ON l.id = e.letter_id
+     WHERE l.box = 'inbox'`, [handle])).rows;
 }
 
 /**
