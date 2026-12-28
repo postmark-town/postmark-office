@@ -136,6 +136,9 @@ test("2 · [pin] each door POS-1783 found asking its own way now asks the one lo
     ["src/world-stance.mjs", "export async function ownerHouseLookup(", /ownersSnapshot\(/],
     ["src/world-units.mjs", "ownerOf: async (id) => {", /ownerLookup\(/],
     ["src/world-kinds.mjs", "async function takeOwnsNow(", /ownersSnapshot\(/],
+    // search (postmark#5773) reached main with its own read of the kept record; joined here, it asks the one lookup
+    ["src/world.mjs", "export async function worldFind(", /titleNow\(/],
+    ["src/world-find.mjs", "export function findMarks(", /owner: ownerOfMark\(m, owners\)/],
   ];
   for (const [file, head, asks] of doors) {
     const b = strip(body(read(file), head));
@@ -214,7 +217,6 @@ const MAKER_USES = [
   ["ownership.mjs", "return same(st.putIn.by, st.owner)", "THE RULE: who put the thing in the open holder"],
   ["ownership.mjs", "export const printedOwnerOf = (m, id = m?.id) => ownedBy(m) ?? String(m?.by ?? makerOf(id));", "THE RULE: the printed owner, else the maker (D-O1: owned_by only when not the maker)"],
   ["town-stance.mjs", "const own = ownerHouse?.(mark) ?? houseOf(householdOf, mark.by);", "ownerHouse answers null for a maker-owned thing by contract (POS-1316), so the maker's house is the owner's there"],
-  ["world-find.mjs", "owner: m.by ?? null,", "KNOWN WRONG, kept out of this piece on its own fix road: search's `owner` label is town #5773 (Jetto, 2026-12-23), a live-town bug"],
   ["world-settlement.mjs", "return dh && m.by !== \"the-town\" && dh !== householdOf(m.by) ? dh : null;", "a comparison with the maker: the served owner house only when it is not the maker's (POS-1316)"],
   ["world-stance.mjs", "o.owner === m?.by ? null : houseOf(householdOf, String(o.owner))", "a comparison with the maker: null for a maker-owned thing (ownerHouseLookup's contract)"],
   ["world-stance.mjs", "was set down by ${act.by}. This set-down word does not record a gift", "`act.by` is who set it down"],
