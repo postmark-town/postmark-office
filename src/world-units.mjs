@@ -157,6 +157,11 @@ export async function liveUnitDeps() {
       const s = await world.residentStandpoint(String(actor)).catch(() => null);
       return hold.armsLengthOrThrow({ thing: "units", to, here: s?.placed ? { x: s.x, y: s.y } : null, actor });
     },
+    // Your own thing, out of a box someone carries (POS-1804): the same measure, to the carrier, in a take's words.
+    reachCarrier: async ({ thing, box, carrier }, actor) => {
+      const s = await world.residentStandpoint(String(actor)).catch(() => null);
+      return hold.armsLengthOrThrow({ thing, box, to: carrier, here: s?.placed ? { x: s.x, y: s.y } : null, actor });
+    },
     // WHERE A HOLDER IS NOW (LOGOS v2, O2; review-610 B1): in someone's hands, set down, or where it was made.
     // The one answer (held.mjs § placeOf, POS-688): this was its own fourth copy of holder → set-down → canon.
     holderPlace: async (id, mark) => {

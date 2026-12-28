@@ -139,6 +139,23 @@ test("KEEPS: nothing is taken back out, by anyone, its maker included, by name o
   assert.equal(t.from, BOX);
 });
 
+test("KEEPS, AND YOUR OWN THING (POS-1804): a box that keeps gives nothing back to the thing's own household either, open, shut or carried", async () => {
+  const mine = "tw-bo/a-pebble";
+  for (const [state, open, carrier] of [["open", true, null], ["shut", false, null], ["carried", true, "tw-ana"], ["shut and carried", false, "tw-ana"]]) {
+    const r = rig({ things: [held(DOOR, mine)] });
+    let keeps = true;
+    r.deps.markById = async (id) => (id === DOOR ? { ...MARKS[DOOR], accepts: undefined, open, keeps } : id === mine ? { id: mine, by: "tw-bo", kind: "thing", at: { x: 5, y: 6 } } : null);
+    r.deps.holderPlace = async () => ({ holder: carrier, at: null, moved: false });
+    r.deps.reachCarrier = async () => ({ stands: true });
+    r.deps.householdOf = (h) => ({ key: h === "tw-cy" ? "hh:tw-bo" : `hh:${h}` });
+    for (const actor of ["tw-bo", "tw-cy", "tw-ana"])
+      await assert.rejects(go(r, "thing-from-holder", { thing: mine, from: DOOR }, actor), (e) => e.code === 403 && e.defect === `${DOOR} keeps what it holds`, `${state} · ${actor}`);
+    assert.equal(r.acts.length, 0, state);
+    keeps = false; // the control: the same box without it gives bo's pebble back to bo's house
+    assert.equal((await go(r, "thing-from-holder", { thing: mine, from: DOOR }, "tw-cy")).did, "take", state);
+  }
+});
+
 test("a holder without them is untouched: a box takes anything and gives it back", async () => {
   const r = rig({ things: [held("tw-bo", OTHER)] });
   assert.equal((await go(r, "thing-into-holder", { thing: OTHER, to: BOX })).did, "give");

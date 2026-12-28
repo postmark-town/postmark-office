@@ -156,15 +156,37 @@ async function holderOrThrow(deps, id, view) {
  * Another household at a holder that is not open: refused at the door (16:02 item 7). The household let in is its
  * OWNER's, so a closed box given away opens to the one it was given to and no longer to its maker. A record that cannot
  * say whose it is lets nobody in on a guess, and the refusal says so.
+ *
+ * `own` (a named take alone hands it in): the thing named is the taker's own household's, and comes back out all the same
+ * (§ YOUR OWN THING COMES BACK OUT). It is asked only once the box itself has said no.
  */
-async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
+async function refuseIfClosed({ mark, id, law, actor, deps, verb, own = null }) {
   if (law.open !== false) return;
   let owner;
   try { owner = await ownerNow(deps, mark, id); } catch {
     throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
   }
   const same = sameHousehold(owner, actor, deps.householdOf);
-  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
+  if (same.same || await own?.(`${id} is not open to your household`)) return;
+  const yours = verb === "take from" && law.keeps !== true ? `; ${YOURS_BY_NAME}` : "";
+  throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it${yours}. Nothing was changed.`);
+}
+
+/**
+ * YOUR OWN THING COMES BACK OUT (POS-1804; Darko, 2026-12-23, "8-11 yes", of: "An owner's household can always take its own thing
+ * out of a box, unless the box is one that keeps what goes in"). A box that is shut, or in someone else's hands, refuses a take out
+ * of it. A take that NAMES a thing of the taker's own household passes that refusal and nothing else: `keeps`, the reach, the
+ * carry, and that the box still holds the thing are asked as of any take, and a draw names nothing, so it never passes. Whose the
+ * thing is NOW is the one question the closed box itself is judged by (§ ownerNow): never its maker, and a record that cannot say
+ * gives nothing back.
+ */
+const YOURS_BY_NAME = "a thing of your own in it you can still take back, by its name";
+async function isOwnThing({ thing, mark, actor, deps, why }) {
+  let owner;
+  try { owner = await ownerNow(deps, mark, thing); } catch {
+    throw bounce(503, `whose ${thing} is could not be read`, `${why}, so only the household that owns ${thing} may take it back out, and the record of who owns it did not answer. Nothing was changed; try again shortly.`);
+  }
+  return sameHousehold(owner, actor, deps.householdOf).same;
 }
 
 /** A holder that names what it takes in (`accepts`, WLD-5 B): anything else is refused at the
@@ -197,13 +219,14 @@ const carryOf = (view) => holderLawOf({ holder: "resident", view }).capacity;
  * carrying" (10:30); the Bag's "fill it at chests, share from it" (12:34). A
  * holder in your own hands is in reach wherever you stand. One in another
  * resident's hands is at them: you give into it at arm's length, and you do not
- * take out of it — they give from it. One inside another holder is reached by
- * taking it out first. One set down is judged where it was set down (the hold
+ * take out of it — they give from it — unless what you name is your own household's
+ * (`own`, POS-1804): that you take back at the same arm's length. One inside another
+ * holder is reached by taking it out first. One set down is judged where it was set down (the hold
  * lane's drop act), never where it was made; one never moved is judged by the
  * thing door's own reach at its canon place. `deps.holderPlace` answers
  * `{ holder, at, moved }`; absent (a test's hand-built record), the canon reach stands.
  */
-async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
+async function reachHolder(id, mark, actor, deps, { verb = "take", thing = null, own = null } = {}) {
   const place = deps.holderPlace ? await deps.holderPlace(String(id), mark) : { holder: null, at: mark?.at ?? null, moved: false };
   const me = String(actor);
   if (place.holder === me) return { stands: true, how: "in hand" };
@@ -214,8 +237,10 @@ async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
     // into another resident is — make into yourself, then give. A give into it at arm's length stands.
     if (verb === "make") throw bounce(422, `${id} is in ${place.holder}'s hands: make into yourself, then give`,
       `leave-mark { kind, count, to } makes into you or a holder at hand; one another resident carries is given into, at arm's length. Nothing was made.`);
-    // FOR DARKO'S CALL (new law, the conservative reading): never take out of a holder in another's hands, even an open one
-    if (verb !== "give") throw bounce(409, `${id} is in ${place.holder}'s hands`, `a holder someone carries is theirs to give from; ask them, or give into it at arm's length. Nothing was changed.`);
+    // FOR DARKO'S CALL (new law, the conservative reading): never take out of a holder in another's hands, even an open one;
+    // your own thing is his exception (POS-1804, 2026-12-23)
+    if (verb === "take" && await own?.(`${id} is in ${place.holder}'s hands`)) return deps.reachCarrier({ thing, box: String(id), carrier: place.holder }, actor);
+    if (verb !== "give") throw bounce(409, `${id} is in ${place.holder}'s hands`, `a holder someone carries is theirs to give from; ask them, or give into it at arm's length; ${YOURS_BY_NAME}. Nothing was changed.`);
     return deps.reachGive(place.holder, actor);
   }
   if (!place.moved || !place.at) return deps.reachTake(String(id), actor);
@@ -476,19 +501,24 @@ async function takeOwnsNow(thing, from, actor, law) {
   } catch { return false; }
 }
 
-/** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open, the carry. */
+/** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open (or your own: POS-1804), the carry. */
 export async function thingFromHolder({ args, key, actor, deps, view }) {
   const thing = String(args.thing), from = String(args.from);
   const { mark: holderMark, law } = await holderOrThrow(deps, from, view);
-  await refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from" });
-  refuseIfKept({ id: from, law });
   const mark = await deps.markById(thing);
-  await reachHolder(from, holderMark, actor, deps, { verb: "take" });
+  let whyOwn = null; // why the box said no, once this take rests on the thing being the taker's own
+  const own = (why) => isOwnThing({ thing, mark, actor, deps, why: whyOwn = why });
+  await refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from", own });
+  refuseIfKept({ id: from, law });
+  await reachHolder(from, holderMark, actor, deps, { verb: "take", thing, own });
   return holdTurn(async () => {
     const inFlight = await inFlightFor(actor, deps); // BEFORE the rows
     const { units, attachments } = await deps.readRows();
     const holder = liveHolder(attachments, thing);
     if (holder !== from) throw bounce(409, `${from} is not holding ${thing}`, holder ? `${holder} is. Nothing was changed.` : "it stands on the ground. Nothing was changed.");
+    // asked again in the turn that writes: it may have been given away, and put back in, while this take waited
+    if (whyOwn && !(await isOwnThing({ thing, mark, actor, deps, why: whyOwn })))
+      throw bounce(409, `${thing} is not yours any more`, `it changed hands while your take waited, and ${whyOwn}, so only its owner's household may take it back out. Nothing was changed.`);
     refuseIfAnyStolenNow(deps, await carriedClasses({ thing, mark, fold: foldUnits(units), attachments, markById: deps.markById }));
     refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: holdingsOf(attachments, actor).length, adding: 1, cap: carryOf(view) });
     await refuseSecondHolder({ who: actor, actor, adding: [thing], held: holdingsOf(attachments, actor), markById: deps.markById, view });
