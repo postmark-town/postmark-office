@@ -979,12 +979,20 @@ export const NEW_INBOUND_NOTE = "the town law's old name for a thread with no de
 // back (`bounced`, how many threads), and the other threads with this person
 // whose last delivered letter is theirs (`other_threads_theirs`, how many: each
 // is a `threads` row with the letter `thread` takes). `thread_of` names the
-// thread whose latest delivered letter is the pair's, when a thread row does; a
-// letter to several pairs `handle` with each party, and `last_from` names its
-// writer when it was neither of you. A person the law gives a thread but no
-// delivered letter is shared with (a letter that only came back) has
-// `last_word: null`. No letters read (`pairs` null) is unknown: null, never none.
-// Sequence, never debt: `last_word` is a fact of order, not a balance.
+// thread whose latest delivered letter is the pair's, when a thread row does.
+//
+// "THEIRS" IS NOT "THEY WROTE IT": a letter to several pairs `handle` with each
+// party, so a co-recipient's latest shared letter can be a third person's, and
+// `last_from` names that writer. One delivered letter from A to `handle` and C
+// gives `handle` two people, A and C, each `theirs`: `their_word_last` counts
+// PEOPLE whose last shared letter came in to `handle`, not writers.
+//
+// `last_word: null` is a person the law gives a thread with you but no
+// delivered letter shared with you, in either of two ways: every letter between
+// you only came back or never sailed, or they are a party of a thread whose
+// delivered letters never included the two of you together. Each is counted in
+// `no_delivered_letter`. No letters read (`pairs` null) is unknown: null, never
+// none. Sequence, never debt: `last_word` is a fact of order, not a balance.
 export function peopleOf(conversations = [], handle, pairs = null) {
   if (!(pairs instanceof Map)) return null;
   const threadsOf = new Map();
@@ -1199,8 +1207,9 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     .filter((c) => c.attention_state === "new_inbound" || c.attention_state === "they_spoke_again")
     .map((c) => ({ thread_of: c.conversation, last_from: c.latest_delivered_from, last_id: c.latest_delivered_id,
       last_date: c.latest_event?.date ?? null, state: c.attention_state,
-      // a thread whose writer's latest delivered letter with you is yours, in another thread: said, so the row is not read as theirs
-      // to answer. Only when the people were read: unknown says nothing
+      // a thread whose last writer's latest delivered letter shared with you is yours: said, so the row is not read as theirs to answer.
+      // It says only that: that letter can be in this thread or another, and earlier than this thread's last letter (theirs, to
+      // someone else). Only when the people were read: unknown says nothing
       ...(lastWordOf.get(c.latest_delivered_from) === "yours" ? { person_last_word: "yours" } : {}) }));
   const pStart = Math.min(Math.max(wholeNumber(offset) || 0, 0), peopleAll?.length ?? 0);
   const people = (peopleAll ?? []).slice(pStart, pStart + n);

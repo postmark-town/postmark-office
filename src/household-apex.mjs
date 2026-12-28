@@ -2243,7 +2243,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         };
       }
       return bounce(422, `"${view}" is not a mail view`,
-        `view: "inbox" | "outbox" | "pending" | "awaiting" | "correspondents" — pending is what you have written that has not sailed (your own, never anyone else's); awaiting is whose word came last, never a debt: one row per person you have letters with (people), the threads where the other side spoke last, your replies merged but not yet sailed, and the ledger they come from; correspondents is WHO you have exchanged letters with, how many each, and whether the last word was yours. The town's public letter index is elsewhere: town { read: "letters" }`);
+        `view: "inbox" | "outbox" | "pending" | "awaiting" | "correspondents" — pending is what you have written that has not sailed (your own, never anyone else's); awaiting is whose word came last, never a debt: one row per person you share a letter or a thread with (people, by the latest delivered letter you share, which a letter to several can make a third writer's), the threads where the other side spoke last, your replies merged but not yet sailed, and the ledger they come from; correspondents is WHO you have exchanged letters with, how many each, and whether the last word was yours. The town's public letter index is elsewhere: town { read: "letters" }`);
     }
     // Your own pane's hand-set state — past-you's note to present-you. The
     // doorstep has handed this back since window-as-channel (2026-07-13) and it

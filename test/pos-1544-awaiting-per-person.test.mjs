@@ -103,6 +103,9 @@ const DARA = [
   L("cato-g1", "cato", ["dara", "eli"], "2026-08-01"),
   L("dara-g2", "dara", "cato", "2026-08-05", "cato-g1"),
 ];
+// THE CO-RECIPIENT (Facet's source pass, the copy fix): one delivered letter from cato to ivy and eli. For ivy that is two people
+// whose last shared letter came in, cato and eli, though only cato wrote: their_word_last counts people, not writers.
+const IVY = [L("cato-h1", "cato", ["ivy", "eli"], "2026-08-10")];
 
 test("THE OLD BRANCH · a person whose later delivered letter is yours is not shown as theirs to answer; one row per person", { skip: SKIP }, () => {
   const law = lawFor("pena", PENA);
@@ -167,6 +170,16 @@ test("RECIPIENT SUBSETS · a letter to several pairs every party; an answer to o
   // the same pairs as correspondents', person for person
   const c = correspondentsAll("dara", DARA);
   for (const p of v.people) assert.deepEqual([p.last_word, p.last_id, p.last_at], [c.get(p.handle).last_word, c.get(p.handle).last_letter_id, c.get(p.handle).last_at], p.handle);
+});
+
+test("THE CO-RECIPIENT · one letter from cato to ivy and eli makes two people whose last shared letter came in, and one writer", { skip: SKIP }, () => {
+  const v = readFor("ivy", IVY);
+  assert.deepEqual(v.people.map((p) => [p.handle, p.last_word, p.last_id, p.last_from ?? null]),
+    [["cato", "theirs", "cato-h1", null], ["eli", "theirs", "cato-h1", "cato"]], "eli's row names cato, the one writer");
+  assert.deepEqual(v.people_summary, { people: 2, their_word_last: 2, your_word_last: 0, reply_queued: 0, bounced: 0 },
+    "2 people whose last shared letter came in, though only cato wrote: a count of people, not of writers");
+  const writers = new Set(v.people.filter((p) => p.last_word === "theirs").map((p) => p.last_from ?? p.handle));
+  assert.deepEqual([...writers], ["cato"]);
 });
 
 test("THE TIES · the delivery instant first, a legacy letter's own day where it has none, then the id: correspondents' rule, one copy", () => {
@@ -311,9 +324,9 @@ test("ALL 300 PEOPLE OVER 900 THREADS · every person once, by correspondents' o
 // The same letters held in an embedded index store as the box holds them (letter rows, their edges as the ingest derives them,
 // and each resident's mail_state, the law's answer), read through household-apex.mjs by a key that holds the residents.
 const HOUSE = "pena-house";
-const MEMBERS = ["pena", "bram", "cleo"];
+const MEMBERS = ["pena", "bram", "cleo", "ivy"];
 const KEY = { household: HOUSE, handles: new Set(MEMBERS) };
-const ALL = [...PENA, ...BRAM, ...CLEO];
+const ALL = [...PENA, ...BRAM, ...CLEO, ...IVY];
 let IX = null, restore = null, owner = null, su = null, skip = SKIP;
 const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
 const scratch = mkdtempSync(join(tmpdir(), "pos1544-door-"));
@@ -324,7 +337,7 @@ before(async () => {
   putValues(t, "meta", ["as_of", AS_OF_SHA]);
   putValues(t, "meta", ["town_path", "fixture"]);
   putValues(t, "meta", ["hydrated_counts", JSON.stringify({})]);
-  for (const h of ["pena", "bram", "cleo", "mosk", "ruel", "tova"])
+  for (const h of ["pena", "bram", "cleo", "ivy", "mosk", "ruel", "tova"])
     putValues(t, "residents", [h, JSON.stringify({ handle: h, is_office: false, address: { data: { since: "2026-01-01", joined: "2026-06-01" } } })]);
   for (const l of ALL) {
     const owner = l.box === "inbox" ? l.to : l.from;
@@ -362,6 +375,7 @@ const WANT = {
   pena: [["ruel", "theirs", "ruel-d1"], ["tova", "theirs", "tova-e3"], ["mosk", "yours", "pena-b1"]],
   bram: [["mosk", "theirs", "mosk-2026-09-05-news"]],
   cleo: [["mosk", "theirs", "mosk-f1"], ["ruel", "yours", "cleo-f2"]],
+  ivy: [["cato", "theirs", "cato-h1"], ["eli", "theirs", "cato-h1"]],   // the co-recipient: two people, one writer
 };
 
 test("THE REAL DOOR · the awaiting read, the doorstep and the house page read each person's latest shared letter, REST and MCP", async (t) => {
@@ -391,7 +405,10 @@ test("THE REAL DOOR · the awaiting read, the doorstep and the house page read e
     const page = await householdApex({ read: "house", args: { household: HOUSE } }, KEY, ctx);
     const row = (h) => page.members?.find((m) => m.handle === h);
     assert.deepEqual(MEMBERS.map((h) => [row(h)?.they_spoke_last, row(h)?.new_inbound, row(h)?.their_word_last]),
-      [[3, 2, 2], [1, 1, 1], [0, 0, 1]], `${door}: ${JSON.stringify(page.members).slice(0, 400)}`);
+      [[3, 2, 2], [1, 1, 1], [0, 0, 1], [1, 1, 2]], `${door}: ${JSON.stringify(page.members).slice(0, 400)}`);
+    // ivy's 2 is two people whose last shared letter came in, one writer (cato): the member row counts people, as its doc says
+    const ivy = await householdApex({ read: "mail", handle: "ivy", args: { view: "awaiting" } }, KEY, ctx);
+    assert.equal(ivy.people.find((p) => p.handle === "eli")?.last_from, "cato", door);
   }
 });
 

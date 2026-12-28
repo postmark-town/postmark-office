@@ -317,11 +317,17 @@ answers under `result`.
   threads) and the other threads with that person ending on a letter not yours (`other_threads_theirs`, a count; each
   is a `threads` row) are said beside the person, never folded into the last delivered word. A letter to several pairs
   you with each party, and `last_from` names its writer when it was neither of you; `thread_of` names the thread whose
-  latest delivered letter is the pair's, when one is. A person with a thread and no delivered letter shared (one that
-  only came back) has `last_word: null` and is counted in `no_delivered_letter`. When the letter edges cannot be read,
-  the people are unknown: `people_summary` and `people_total` are null, no `people` rows ride, `people_note` says so,
-  and no thread is marked; the law's threads and `summary` answer as ever. A `threads` row whose person's latest shared
-  delivered letter is yours carries `person_last_word: "yours"`.
+  latest delivered letter is the pair's, when one is. So `"theirs"` means the latest shared letter came in to you, not
+  that this person wrote it: one delivered letter from A to you and C gives you two people, A and C, both `"theirs"`
+  (C's row naming A in `last_from`), and `their_word_last` counts 2 though only A wrote. It counts people, not writers.
+  `last_word` is null, and the person is counted in `no_delivered_letter`, when the law gives you a thread with them but
+  no delivered letter is shared with them, in either of two ways: every letter between you only came back or never
+  sailed, or they are a party of a thread whose delivered letters never had the two of you on one letter. When the
+  letter edges cannot be read, or have not been derived yet, the people are unknown: `people_summary` and
+  `people_total` are null, no `people` rows ride, `people_note` says so, and no thread is marked; the law's threads and
+  `summary` answer as ever. A `threads` row whose last writer's latest shared delivered letter is yours carries
+  `person_last_word: "yours"`; it says only that, and that letter can be in this thread or another, and earlier than
+  this thread's last letter.
   The town law's thread rows, states and `summary` are unchanged and still count threads (`conversations_summary_scope`
   says so); `summary.new_inbound` stays, and `new_inbound_moved` says what it is: a thread with no delivered word of
   yours yet, however old, not new or unread mail. The slim skin keeps `people_summary` and `people_total` and drops the
