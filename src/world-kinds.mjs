@@ -459,18 +459,20 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
 /**
  * Does this take out of `from` pass ownership (POS-688)? The holder open, and the
  * thing put in it by its owner's house: the kept record's fold says who put it in.
- * False when the record or the household map cannot say: a take is a borrow
- * unless the record proves the bowl.
+ * False when the record holds nothing on it: a take is a borrow unless the
+ * record proves the bowl. When whose it is can't be read, the take waits
+ * (POS-1977): a 503, nothing written, try again.
  */
 async function takeOwnsNow(thing, from, actor, law) {
-  try {
-    const [{ ownershipOf, takeOwns }, { householdLookup }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs")]);
-    const rec = await holdRecordNow();
-    const st = rec?.owners?.get(String(thing));
-    if (!st) return false;
-    const look = await householdLookup().catch(() => null);
-    return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look?.(h)?.key ?? `solo:${h}` });
-  } catch { return false; }
+  if (law?.open === false) return false; // shut: nothing taken out of it changes hands, whoever owns it
+  const [{ ownershipOf, takeOwns }, { householdLookup }, { world2Enabled }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs"), import("./world2-acts.mjs")]);
+  if (!world2Enabled()) return false; // this office keeps no hold record
+  const [rec, look] = await Promise.all([holdRecordNow({ owners: true }).catch(() => null), householdLookup().catch(() => null)]);
+  if (!rec?.owners || !look) throw bounce(503, `whose ${thing} is could not be read`,
+    `a thing taken out of ${from} may become yours or stay its owner's, and the record that says which did not answer. Nothing was changed; try again shortly.`);
+  const st = rec.owners.get(String(thing));
+  if (!st) return false;
+  return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look(h)?.key ?? `solo:${h}` });
 }
 
 /** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open, the carry. */
@@ -797,10 +799,11 @@ async function keeper() {
     readHolding: ({ afterId = null } = {}) => guards.storeHoldingRows(afterId != null ? { afterId } : {}),
     readAttachments: ({ afterId = null } = {}) => guards.storeAttachmentRows(afterId != null ? { afterId } : {}),
     // the owner's words (POS-688), and the household map they are folded by
-    readWords: async ({ afterId = null } = {}) => (await actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]).catch(() => null)) ?? [],
+    // (unread is said as unread: hold-record § WHO OWNS WHAT, OR UNREAD)
+    readWords: ({ afterId = null } = {}) => actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]),
     houses: async () => {
-      const look = await (await import("./households.mjs")).householdLookup().catch(() => null);
-      return (h) => look?.(h)?.key ?? `solo:${h}`;
+      const look = await (await import("./households.mjs")).householdLookup();
+      return look && ((h) => look(h)?.key ?? `solo:${h}`);
     },
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
@@ -817,7 +820,8 @@ async function keeper() {
   });
   return _keeper;
 }
-export async function holdRecordNow() { return (await keeper()).now(); }
+/** The kept record. `owners`: the caller needs whose a thing is, and waits while unread owners are asked again; null is still "could not be read". */
+export async function holdRecordNow({ owners = false } = {}) { return (await keeper()).now({ owners }); }
 /** The production keeper's own counters (rebuilds, full reads, the epoch it stands in), for the falsifier that pins its wiring. */
 export async function holdRecordStats() { return (await keeper()).stats(); }
 

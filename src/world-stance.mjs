@@ -1537,8 +1537,9 @@ export async function ownershipFor(thing, deps = {}) {
   try {
     if (deps.ownership) return await deps.ownership(String(thing));
     const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    if (!rec?.owners) return { unreadable: "the holding record is not kept by this office" };
+    const rec = await holdRecordNow({ owners: true });
+    if (!rec) return { unreadable: "the holding record is not kept by this office" };
+    if (!rec.owners) return { unreadable: "the record did not answer" };
     return ownershipOf(rec.owners, thing);
   } catch (e) {
     return { unreadable: plainReason(e, "record", "a thing's owner") };
@@ -1712,7 +1713,7 @@ export async function wordsAwaiting(handles, { marks = null, deps = {} } = {}) {
   if (!deps.record && !(await import("./world2-acts.mjs")).world2Enabled())
     return { rows: [], unavailable: "this office cannot read the holding record — not an answer that nothing waits" };
   let rec;
-  try { rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow(); }
+  try { rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow({ owners: true }); }
   catch (e) { return { rows: [], unavailable: `the holding record could not be read (${plainReason(e, "record", "your house's things")}) — this is not an answer that nothing waits` }; }
   if (!rec?.owners) return { rows: [], unavailable: "this office cannot read the holding record — not an answer that nothing waits" };
   const [hold, { awaitsWord, latestOutingAct, makerOf }] = await Promise.all([import("./world-hold.mjs"), import("./ownership.mjs")]);
