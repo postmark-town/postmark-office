@@ -172,6 +172,9 @@ async function refuseIfClosed({ mark, id, law, actor, deps, verb, own = null }) 
   throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it${yours}. Nothing was changed.`);
 }
 
+/** What a box's refusal still tells a taker who named nothing, or a thing not theirs (POS-1804). */
+const YOURS_BY_NAME = "a thing of your own in it you can still take back, by its name";
+
 /**
  * YOUR OWN THING COMES BACK OUT (POS-1804; Darko, 2026-12-23, "8-11 yes", of: "An owner's household can always take its own thing
  * out of a box, unless the box is one that keeps what goes in"). A box that is shut, or in someone else's hands, refuses a take out
@@ -180,7 +183,6 @@ async function refuseIfClosed({ mark, id, law, actor, deps, verb, own = null }) 
  * thing is NOW is the one question the closed box itself is judged by (§ ownerNow): never its maker, and a record that cannot say
  * gives nothing back.
  */
-const YOURS_BY_NAME = "a thing of your own in it you can still take back, by its name";
 async function isOwnThing({ thing, mark, actor, deps, why }) {
   let owner;
   try { owner = await ownerNow(deps, mark, thing); } catch {
