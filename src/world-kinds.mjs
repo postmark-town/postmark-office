@@ -28,7 +28,7 @@ import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
 import { inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
 import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
-import { printedOwnerOf } from "./ownership.mjs"; // the printed `owned_by`, else the maker (pure, no I/O; POS-1783)
+import { ownerIn, printedOwnerOf } from "./ownership.mjs"; // whose a thing is in a snapshot; the printed `owned_by`, else the maker (pure, no I/O; POS-1783)
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
   oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder,
@@ -801,10 +801,20 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
     import("./law-snapshot.mjs"), import("./world.mjs"), import("./usable-verbs.mjs"), import("./world-units.mjs"),
   ]);
   const { fold, attachments, places, made, owners } = await holdRecordNow();
-  const ids = [...new Set([...markIds.map(String), ...holdingsOf(attachments, String(actor))])];
-  const marks = (await Promise.all(ids.map((id) => world.worldMarkById(id).then((r) => r.mark, () => null)))).filter(Boolean);
   let householdOf = null;
   try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
+  // YOUR OWN THING, LOOKED AT WHILE IT IS IN A BOX (POS-1804): the matrix judges it through its box, and a box someone carries stands
+  // nowhere, so it is never among the marks in view. The box joins them; one on the ground only where this reader can reach it at
+  // all, as its door asks (WLD-74). The matrix still decides whether the take is shown.
+  const boxes = [];
+  for (const id of new Set(markIds.map(String))) {
+    const box = owners ? liveHolder(attachments, id) : null;
+    if (box == null || !isHolderId(box) || markIds.includes(box) || !sameHousehold(ownerIn(owners, id).owner, actor, householdOf).same) continue;
+    const reachable = liveHolder(attachments, box) == null ? await world.reachableBy(String(actor)).catch(() => () => false) : null;
+    if (!reachable || reachable(box)) boxes.push(box);
+  }
+  const ids = [...new Set([...markIds.map(String), ...boxes, ...holdingsOf(attachments, String(actor))])];
+  const marks = (await Promise.all(ids.map((id) => world.worldMarkById(id).then((r) => r.mark, () => null)))).filter(Boolean);
   const pointWithinMark = await world.pointWithinMarkFn().catch(() => null);
   return usablePairs({ actor, here, marks, residents, fold, attachments, places,
     view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });

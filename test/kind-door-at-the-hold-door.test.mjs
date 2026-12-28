@@ -578,6 +578,26 @@ test("POS-1804 · A BOX THAT KEEPS WHAT GOES IN still gives nothing back, to the
   } finally { publish(); }
 });
 
+test("POS-1804 · THE READ SAYS SO TOO: looking at your own thing in a shut or a carried box shows its take, by the real hold record; a stranger's look and the thing's former maker's show none", { skip }, async () => {
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const pouch = await make("sbx-gus", "a-pouch-looked-at", { holder: true });
+  const [shutIn, carried, given] = [await make("sbx-eve", "a-lamp-looked-at-1"), await make("sbx-eve", "a-lamp-looked-at-2"), await make("sbx-eve", "a-lamp-looked-at-3")];
+  await hold("sbx-eve", { thing: shutIn, to: CABINET }); await hold("sbx-eve", { thing: carried, to: pouch });
+  await hold("sbx-eve", { thing: given, to: "sbx-ivy" }); await hold("sbx-ivy", { thing: given, to: pouch });
+  publish({ open: false });
+  try {
+    // the close look hands the matrix the thing looked at; the box is not among the marks in view
+    const look = async (who, thing, gus = 0) => { const p = await usableAt({ actor: who, here: { x: 0, y: 0 }, markIds: [thing], residents: [{ handle: "sbx-gus", distance_m: gus }] });
+      return [canOn(p, thing), canOn(p, pouch).includes("take")]; };
+    for (const who of ["sbx-eve", "sbx-eve-jr"]) for (const thing of [shutIn, carried]) assert.deepEqual(await look(who, thing), [["take"], false], `${who} · ${thing}`);
+    assert.deepEqual(await look("sbx-ivy", given), [["take"], false], "whoever it was given to");
+    assert.deepEqual(await look("sbx-eve", given), [[], false], "its maker, who gave it away");
+    for (const thing of [shutIn, carried]) assert.deepEqual(await look("sbx-hal", thing), [[], false], `a stranger · ${thing}`);
+    assert.deepEqual(await look("sbx-eve", carried, 61), [[], false], "its carrier 61 m off");
+  } finally { publish(); }
+});
+
 test("POS-1804 · DECIDED IN THE TURN: a thing given away while your take waits its turn is not taken back on the answer from before the wait", { skip }, async () => {
   const { holdTurn } = await import("../src/world-hold.mjs");
   const units = await import("../src/world-units.mjs");

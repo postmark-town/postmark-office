@@ -43,7 +43,7 @@ const VIEW = classViewOf(lawSnapshotFromRows([
   prop("resident", "holder", true, "constitution"), prop("resident", "capacity", 24, "constitution", "holder"),
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"),
   prop("thing", "min", 1, "constitution", "capacity"), prop("thing", "max", 120, "constitution", "capacity"),
-  prop("thing", "open", true, "sovereign", "holder"),
+  prop("thing", "open", true, "sovereign", "holder"), prop("thing", "keeps", false, "sovereign", "holder"),
   prop("thing", "portable", true, "sovereign"), prop("halloween-candy-bowl", "holder", true, "constitution"),
 ]));
 
@@ -121,6 +121,32 @@ test("22 · a closed holder given away offers give and take to its owner and not
   assert.deepEqual(can("ana", { owners: ownedBy("cy") }), [], "and ana, who gave it away, is offered nothing");
   assert.deepEqual(can("cy", { mark: { ...box, owned_by: "cy" } }), ["take", "give"], "with no record handed in, the printed owner answers");
   assert.deepEqual([can("ana"), can("cy")], [["take", "give"], []], "never given: its maker's, as before");
+});
+
+// POS-1804 (Darko, 2026-12-23): "An owner's household can always take its own thing out of a box, unless the box is one that keeps
+// what goes in". The thing carries its take; the box never does, since a take that names nothing is still refused.
+test("22 · POS-1804: your own thing in a shut or carried box carries its take, the box none, as the doors answer; not a stranger's, one given away, from a box that keeps, out of reach, or with full hands", async () => {
+  const LAMP = "cy/a-lamp", BOX = "ana/a-box", mate = (h) => ({ key: h === "cy" ? "hh:eve" : `hh:${h}` });
+  const rooms = { shut: [{ open: false }, null], carried: [{}, "dee"], "shut and carried": [{ open: false }, "dee"] };
+  for (const [state, [over, carrier]] of Object.entries(rooms)) {
+    // `says`: does the lamp carry a take. Each is asked of the matrix and of the door, over one room
+    const both = async (note, says, { box = {}, owner = "cy", at = 3, units = [], householdOf = house, inView = true } = {}) => {
+      const mark = mk(BOX, { holder: true, portable: false, at: { x: at, y: 0 }, ...over, ...box }), lamp = mk(LAMP, { at: { x: 900, y: 900 } });
+      const room = { marks: [mark, lamp], units: [make(BOX, 2), ...units], residents: [{ handle: "dee", x: at, y: 0 }], attachments: [held(LAMP, BOX), ...(carrier ? [held(BOX, carrier)] : [])] };
+      const owners = new Map([[LAMP, { owner, outing: null }], [BOX, { owner: "ana", outing: null }]]);
+      const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [mark], residents: presenceOf(room.residents) });
+      assert.deepEqual([canOn(p, LAMP), canOn(p, BOX).includes("take"), canVerbs(p).includes("take")], [says ? ["take"] : [], false, says], `${state} · ${note}: the matrix`);
+      const door = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), householdOf, ownerOf: async (id) => owners.get(id).owner }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
+      assert.deepEqual([await door("thing-from-holder", { thing: LAMP, from: BOX }), await door("take", { from: BOX }), await door("take", { from: BOX, kind: "thing" })], [says, false, false], `${state} · ${note}: the doors`);
+    };
+    await both("yours", true);
+    await both("yours, the lamp's own mark not in view", true, { inView: false });
+    await both("your housemate's", true, { owner: "eve", householdOf: mate });
+    await both("made by you and given away", false, { owner: "eli" });
+    await both("a box that keeps", false, { box: { keeps: true } });
+    await both("61 m off", false, { at: 61 });
+    await both("full hands", false, { units: [make("cy", 24, "thing")] });
+  }
 });
 
 test("22 · refill shows only at, or carrying, a holder you made whose class affords it, and with room", () => {
@@ -263,6 +289,7 @@ function doorsOf(room) {
     // THE REAL REACH: the thing door's measures, over the room's own geometry
     reachTake: async (id) => { const r = standsWithin(HERE, byId[id]); if (!r.stands) throw Object.assign(new Error("out of reach"), { code: 409, defect: `${id} is out of reach` }); return r; },
     reachGive: async (to) => { const p = posOf(to); const r = p ? withinArmsLength(HERE, p) : { stands: false }; if (!r.stands) throw Object.assign(new Error("not beside"), { code: 409, defect: `${to} is not within arm's length` }); return r; },
+    reachCarrier: async ({ carrier }) => { const p = posOf(carrier); const r = p ? withinArmsLength(HERE, p) : { stands: false }; if (!r.stands) throw Object.assign(new Error("not beside"), { code: 409, defect: `${carrier} is out of reach` }); return r; },
     holderPlace: async (id) => {
       const h = liveHolder(room.attachments, id);
       if (h != null) return { holder: String(h), at: null, moved: false };
@@ -282,7 +309,7 @@ const lands = async (route, args, room) => {
 };
 
 test("B3 · THE DIFFERENTIAL over busy rooms: every verb the matrix shows lands at its door, and every verb it hides is refused there", async () => {
-  let driven = 0;
+  let driven = 0, back = 0;
   for (let seed = 1; seed <= 120; seed++) {
     const room = busyRoom(seed);
     const p = pairsOf(gathered(room));
@@ -296,6 +323,7 @@ test("B3 · THE DIFFERENTIAL over busy rooms: every verb the matrix shows lands 
       const take = holderIds.has(m.id) ? await lands("take", { from: m.id }, room)
         : container && container.includes("/") ? await lands("thing-from-holder", { thing: m.id, from: container }, room) : null;
       if (take !== null) { assert.equal(take, canOn(p, m.id).includes("take"), `seed ${seed}: take on ${m.id}`); driven++; }
+      if (take && !holderIds.has(m.id) && !canOn(p, container).includes("take")) back++; // its box gives nothing, and it comes back out (POS-1804)
       if (holderIds.has(m.id)) {
         const giveArgs = kinds.length ? ["give", { to: m.id, kind: kinds[0], count: 1 }] : things.find((t) => t !== m.id) ? ["thing-into-holder", { thing: things.find((t) => t !== m.id), to: m.id }] : null;
         if (giveArgs) { assert.equal(await lands(...giveArgs, room), canOn(p, m.id).includes("give"), `seed ${seed}: give into ${m.id}`); driven++; }
@@ -311,6 +339,7 @@ test("B3 · THE DIFFERENTIAL over busy rooms: every verb the matrix shows lands 
     driven++;
   }
   assert.ok(driven > 1000, `the differential drove ${driven} doors`);
+  assert.ok(back >= 5, `the rooms hold cy's own things in boxes that give nothing else (${back})`);
 });
 
 test("25 + 26 · the read's actions are trimmed to what is usable; the always-on roster and every other act pass untouched", () => {
