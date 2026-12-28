@@ -1485,6 +1485,16 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  31898 -> 31921 (+23) · slim  28616 (unchanged) · the file 60676 -> 60699 B,
   //   sha256 e9246199ea8e7add8c3d4cf3471cd7ac585d2ffb4b1bc8d209dd7cb0eaa9228b
   //
+  // ⚠ AND RE-CAPTURED A THIRTY-FIRST TIME, 2026-12-28 (lane POS-1544's owner fix, on its branch at 572bd832): a person row's
+  // reply_queued is a count of threads, no longer a list of letter ids (one person's 900 queued replies made a row the page hold
+  // could not shrink), and people_scope says where the ids are. Captured the same way (exit 0, same pinned clones), diffed leaf by
+  // leaf against the thirtieth golden: ONE leaf changed, none added or removed: full.awaiting.people_scope gains "reply_queued counts
+  // that person's threads holding a reply of yours not yet sailed; each one's id is its conversations row's queued_reply_id, and
+  // offset: walks them all". The fixture's one person has no queued reply, so no row changed.
+  //
+  //   full  31921 -> 32090 (+169) · slim  28616 (unchanged) · the file 60699 -> 60868 B,
+  //   sha256 afefcbd92f15fd4b95b52b8394677556a0c7c986ce6d9e0316cd6a8ef6f95e5c
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,

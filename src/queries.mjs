@@ -975,11 +975,19 @@ export const NEW_INBOUND_NOTE = "the town law's old name for a thread with no de
 // (Truey's review of #1738: both read a person's own latest letter as yours).
 //
 // WHAT IS KEPT, NOT FOLDED, from the law's thread rows: a reply of yours still
-// waiting for the boat (`reply_queued`, the letters), a letter of yours that came
-// back (`bounced`, how many threads), and the other threads with this person
+// waiting for the boat (`reply_queued`, how many threads with this person hold
+// one), a letter of yours that came back (`bounced`, how many threads), and the other threads with this person
 // whose last delivered letter is theirs (`other_threads_theirs`, how many: each
 // is a `threads` row with the letter `thread` takes). `thread_of` names the
 // thread whose latest delivered letter is the pair's, when a thread row does.
+//
+// EVERY ONE A COUNT, never a list (Rivet's owner read of #1738): a list of one
+// person's queued letter ids grew with their threads, and the page hold, which
+// shrinks the page's rows, could not shrink a list inside one row (one person
+// with 900 queued replies made a 32 KB answer at limit 1). The ids are where they
+// always were: each `conversations` row of a queued thread carries its
+// `queued_reply_id`, and `others` names the person; that ledger walks with
+// `offset:` to `conversations_next_offset` until `conversations_complete`.
 //
 // "THEIRS" IS NOT "THEY WROTE IT": a letter to several pairs `handle` with each
 // party, so a co-recipient's latest shared letter can be a third person's, and
@@ -998,7 +1006,8 @@ export function peopleOf(conversations = [], handle, pairs = null) {
   const threadsOf = new Map();
   for (const c of conversations) for (const p of new Set(c?.others ?? [])) {
     if (!p || p === handle) continue;
-    threadsOf.set(p, [...(threadsOf.get(p) ?? []), c]);
+    const held = threadsOf.get(p);
+    if (held) held.push(c); else threadsOf.set(p, [c]);
   }
   const ord = (c) => (Number.isFinite(c?.latest_event?.ordinal) ? c.latest_event.ordinal : -1);
   const people = new Set([...pairs.keys(), ...threadsOf.keys()]);
@@ -1006,7 +1015,7 @@ export function peopleOf(conversations = [], handle, pairs = null) {
     const last = pairs.get(p)?.last ?? null;
     const threads = threadsOf.get(p) ?? [];
     const home = last ? threads.find((c) => c.latest_delivered_id === last.id) ?? null : null;
-    const queued = threads.map((c) => c.queued_reply_id).filter(Boolean);
+    const queued = threads.filter((c) => c.queued_reply_id).length;
     const bounced = threads.filter((c) => c.attention_state === "bounced").length;
     const others = threads.filter((c) => c !== home && c.latest_delivered_id && c.latest_delivered_from !== handle);
     return {
@@ -1017,9 +1026,10 @@ export function peopleOf(conversations = [], handle, pairs = null) {
       last_at: last?.at ?? null,
       ...(home ? { thread_of: home.conversation } : {}),
       threads: threads.length,
-      ...(queued.length ? { reply_queued: queued } : {}),
+      // counts, not lists: one long correspondence would otherwise fill the page (the ids: each queued thread's conversations row;
+      // each such thread is a `threads` row)
+      ...(queued ? { reply_queued: queued } : {}),
       ...(bounced ? { bounced } : {}),
-      // a count, not a list: one long correspondence would otherwise fill the page; each such thread is a `threads` row
       ...(others.length ? { other_threads_theirs: others.length } : {}),
       _ord: Math.max(-1, ...threads.map(ord)),
     };
@@ -1052,7 +1062,7 @@ export function peopleSummaryOf(people = []) {
     their_word_last: n((p) => p.last_word === "theirs"),
     your_word_last: n((p) => p.last_word === "yours"),
     ...(none ? { no_delivered_letter: none } : {}),
-    reply_queued: n((p) => p.reply_queued?.length),
+    reply_queued: n((p) => p.reply_queued > 0), // people with a queued reply, not the replies
     bounced: n((p) => p.bounced),
   };
 }
@@ -1351,7 +1361,7 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     ...(peopleAll ? { people_summary: peopleSummaryOf(peopleAll), people_total: peopleAll.length } : {}),
     ...(peopleAll && !peopleRows ? { people_note: `one row per person, by the latest delivered letter the two of you share: household { read: "mail", args: { view: "awaiting" } } lists them` } : {}),
     ...(peopleAll && peopleRows ? {
-      people_scope: "one row per person: the latest delivered letter the two of you share, in any thread, over your whole ledger. Order, never debt",
+      people_scope: "one row per person: the latest delivered letter the two of you share, in any thread, over your whole ledger. Order, never debt. reply_queued counts that person's threads holding a reply of yours not yet sailed; each one's id is its conversations row's queued_reply_id, and offset: walks them all",
       people_shown: people.length,
       people_complete: pNext >= peopleAll.length,
       ...(pStart > 0 || peopleAll.length > people.length ? { people_offset: pStart } : {}),

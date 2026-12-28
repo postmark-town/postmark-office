@@ -283,9 +283,11 @@ test("THE GATE, ON THE STORE: a threaded standing reply turns r000's thread queu
       "the page row is r000's own doorstep, the queued reply and all");
     assert.equal(pr.they_spoke_last, 0, "the queued reply took the thread off they_spoke_last");
     // POS-1544: the person's last DELIVERED word is still theirs (the reply has not sailed); the queued reply is said beside it, not folded
-    const person = (await householdApex({ read: "mail", view: "awaiting", handle: "r000" }, key, sctx())).people?.find((p) => p.reply_queued?.includes(reply));
-    assert.ok(person, "the person row names the queued reply");
+    const own = await householdApex({ read: "mail", view: "awaiting", handle: "r000" }, key, sctx());
+    const person = own.people?.find((p) => p.handle === "r001");
+    assert.equal(person?.reply_queued, 1, "the person row counts the queued reply (a count: its id is the thread's own row)");
     assert.equal(person.last_word, "theirs");
+    assert.equal(own.conversations.find((c) => c.conversation === answering)?.queued_reply_id, reply, "the id, on its conversations row");
 
     const anon = await houseBundle({ household: HOUSE }, sctx({}));
     assert.equal(JSON.stringify(anon).includes(reply), false, "no key: no trace of the standing reply");

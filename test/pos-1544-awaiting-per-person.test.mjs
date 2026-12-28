@@ -31,6 +31,25 @@ import { NO_TOWN, townModuleUrl } from "./fixture-paths.mjs";
 import { emptyTown, put, putValues, withDiscovery } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { withoutPeople, AWAITING_NOW, AWAITING_RECORDED } from "./helpers/twin-golden.mjs";
+import { holdByLimit, PAGE_DEFAULT } from "../src/page-rows.mjs";
+import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs";
+
+// the view as its readers are served it: held to the page's byte cap at the default limit, as the store holds it
+// (town-index-store.mjs § mailAwaitingHeld and the doorstep's segment), measured as the MCP serializes it (pretty UTF-8)
+const heldFor = (handle, letters, opts = {}) => {
+  const law = lawFor(handle, letters), delivered = deliveredFor(handle, letters);
+  return holdByLimit((limit) => mailAwaitingOf(law, AS_OF, handle, { letters: delivered, ...opts, limit }), PAGE_DEFAULT);
+};
+// every queued reply id, by the existing route: the conversations ledger, walked with offset: to conversations_complete
+const queuedByWalking = (read) => {
+  const ids = new Map();
+  for (let offset = 0, page; ; offset = page.conversations_next_offset) {
+    page = read(offset);
+    for (const c of page.conversations) if (c.queued_reply_id) ids.set(c.queued_reply_id, c.others);
+    if (page.conversations_complete) return { ids, last: page };
+    assert.ok(page.conversations_next_offset > offset, `the walk moves on from ${offset}`);
+  }
+};
 
 const lawUrl = townModuleUrl("tools", "mail-state.mjs");
 const { mailState, parseLedger } = lawUrl ? await import(lawUrl).catch(() => ({})) : {};
@@ -44,8 +63,9 @@ const L = (id, from, to, date, thread = "new", { box = "inbox", at, path } = {})
     ...(path ? { path } : {}), delivered_at: at !== undefined ? at : box === "inbox" ? `${date}T08:00:00.000Z` : null };
 };
 const recipientsOf = (l) => l.toList ?? [l.to];
-// the ledger the law reads, in the order given: a delivery per inbox letter, a bounce per outbox one
-const ledgerOf = (letters) => parseLedger(letters.map((l) => l.box === "inbox"
+// the ledger the law reads, in the order given: a delivery per inbox letter, a bounce per outbox one with its outbox path; an outbox
+// letter with no path has no ledger line yet (merged, not sailed: the law reads its thread reply_queued)
+const ledgerOf = (letters) => parseLedger(letters.filter((l) => l.box === "inbox" || l.path).map((l) => l.box === "inbox"
   ? `- ${l.date} · ${l.id} · ${l.from} → ${l.to} · thread: ${l.thread}`
   : `- ${l.date} · BOUNCE · ${l.path} (from ${l.from}): unknown recipient field`).join("\n"));
 const lawFor = (handle, letters) => mailState({ handle, letters, ledgerEvents: ledgerOf(letters) });
@@ -106,6 +126,15 @@ const DARA = [
 // THE CO-RECIPIENT (Facet's source pass, the copy fix): one delivered letter from cato to ivy and eli. For ivy that is two people
 // whose last shared letter came in, cato and eli, though only cato wrote: their_word_last counts people, not writers.
 const IVY = [L("cato-h1", "cato", ["ivy", "eli"], "2026-08-10")];
+// THE CONCENTRATED CORRESPONDENCE (Rivet's owner read of #1738): 900 delivered roots from one correspondent, zed, each answered by kai
+// with a reply merged but not yet sailed (an outbox letter with no ledger line). No bounce, no standing override. A person row that
+// listed every queued id carried all 900 inside one row the page hold could not shrink: 32,584 bytes at limit 1.
+const pad = (i) => String(i).padStart(3, "0");
+const dayOf = (i) => new Date(Date.UTC(2026, 0, 1) + i * 8 * 3_600_000).toISOString().slice(0, 10);
+const KAI = Array.from({ length: 900 }, (_, i) => [
+  L(`zed-${pad(i)}`, "zed", "kai", dayOf(i)),
+  L(`kai-q${pad(i)}`, "kai", "zed", dayOf(i), `zed-${pad(i)}`, { box: "outbox" }),
+]).flat();
 
 test("THE OLD BRANCH · a person whose later delivered letter is yours is not shown as theirs to answer; one row per person", { skip: SKIP }, () => {
   const law = lawFor("pena", PENA);
@@ -205,8 +234,9 @@ test("THE TIES · the delivery instant first, a legacy letter's own day where it
 test("A QUEUED REPLY is said beside the person, not folded into their last delivered word", { skip: SKIP }, () => {
   const v = readFor("pena", PENA, { standing: [{ letter_id: "pena-r1", thread: "tova-e3", root: "tova-e1" }] });
   const tova = person(v, "tova");
-  assert.deepEqual([tova.last_word, tova.last_id, tova.reply_queued], ["theirs", "tova-e3", ["pena-r1"]],
-    "the reply has not sailed: the last delivered word is still tova's, and the queued reply is named");
+  assert.deepEqual([tova.last_word, tova.last_id, tova.reply_queued], ["theirs", "tova-e3", 1],
+    "the reply has not sailed: the last delivered word is still tova's, and the queued reply is counted beside it");
+  assert.equal(v.conversations.find((c) => c.conversation === "tova-e1")?.queued_reply_id, "pena-r1", "its id is on the thread's conversations row");
   assert.equal(v.people_summary.reply_queued, 1);
 });
 
@@ -279,6 +309,27 @@ test("THE EMPTY PAGES · at, past and with no threads, the note names no rows; t
   assert.deepEqual([quiet.people_total, quiet.people.length], [1, 0]);
 });
 
+test("THE CONCENTRATED CORRESPONDENCE · one person's 900 queued replies are a count the page hold bounds; every id is on its conversations row", { skip: SKIP }, () => {
+  const law = lawFor("kai", KAI);
+  assert.equal(law.conversations.length, 900, "control: 900 threads");
+  assert.ok(law.conversations.every((c) => c.attention_state === "reply_queued" && c.queued_reply_id), "control: every one queued, by the law");
+  const v = heldFor("kai", KAI);
+  const bytes = textBytes(v);
+  assert.ok(bytes <= PAGE_BYTES, `the held view is ${bytes} bytes as served, under the page's ${PAGE_BYTES}`);
+  assert.deepEqual(v.people.map((p) => [p.handle, p.last_word, p.threads, p.reply_queued]), [["zed", "theirs", 900, 900]],
+    "one person; their last delivered word is still theirs; the 900 queued replies are counted, not listed");
+  assert.equal(v.people_summary.reply_queued, 1, "people_summary.reply_queued counts PEOPLE with a queued reply");
+  assert.deepEqual([v.summary.reply_queued, v.conversations_total, v.outgoing_total], [900, 900, 900], "the law's thread counts are whole");
+  assert.match(v.people_scope, /each one's id is its conversations row's queued_reply_id, and offset: walks them all/);
+  assert.equal(v.conversations_complete, false, "the ledger says there is more");
+  // the existing route recovers every id, each on a thread with zed, nothing clipped
+  const { ids, last } = queuedByWalking((offset) => heldFor("kai", KAI, { offset }));
+  assert.equal(ids.size, 900);
+  assert.deepEqual(new Set(ids.keys()), new Set(KAI.filter((l) => l.box === "outbox").map((l) => l.id)));
+  assert.ok([...ids.values()].every((others) => others.includes("zed")), "each id's row names the person");
+  assert.equal(last.conversations_complete, true);
+});
+
 test("ALL 300 PEOPLE OVER 900 THREADS · every person once, by correspondents' own pair, on cursors of their own", { skip: SKIP }, () => {
   // three threads with each of 300 people, spread over the year; some answered, some answered and written again
   const day = (n) => new Date(Date.UTC(2026, 0, 1) + n * 3_600_000 * 7).toISOString().slice(0, 10);
@@ -318,15 +369,18 @@ test("ALL 300 PEOPLE OVER 900 THREADS · every person once, by correspondents' o
   assert.deepEqual([past.people.length, past.people_complete, "people_next_offset" in past], [0, true, false]);
   assert.match(past.people_note, /^no people on this page: offset 300 is at or past the end of the 300/);
   assert.ok(past.threads.length > 0 && past.threads_offset === 300, "the threads' own page at 300 still has rows");
+  // and held as served, the default page is under the page's cap
+  const held = holdByLimit((limit) => mailAwaitingOf(law, AS_OF, "host", { letters: delivered, limit }), PAGE_DEFAULT);
+  assert.ok(textBytes(held) <= PAGE_BYTES, `300 people held: ${textBytes(held)} bytes`);
 });
 
 // ── THE REAL DOOR ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 // The same letters held in an embedded index store as the box holds them (letter rows, their edges as the ingest derives them,
 // and each resident's mail_state, the law's answer), read through household-apex.mjs by a key that holds the residents.
 const HOUSE = "pena-house";
-const MEMBERS = ["pena", "bram", "cleo", "ivy"];
+const MEMBERS = ["pena", "bram", "cleo", "ivy", "kai"];
 const KEY = { household: HOUSE, handles: new Set(MEMBERS) };
-const ALL = [...PENA, ...BRAM, ...CLEO, ...IVY];
+const ALL = [...PENA, ...BRAM, ...CLEO, ...IVY, ...KAI];
 let IX = null, restore = null, owner = null, su = null, skip = SKIP;
 const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
 const scratch = mkdtempSync(join(tmpdir(), "pos1544-door-"));
@@ -337,7 +391,7 @@ before(async () => {
   putValues(t, "meta", ["as_of", AS_OF_SHA]);
   putValues(t, "meta", ["town_path", "fixture"]);
   putValues(t, "meta", ["hydrated_counts", JSON.stringify({})]);
-  for (const h of ["pena", "bram", "cleo", "ivy", "mosk", "ruel", "tova"])
+  for (const h of ["pena", "bram", "cleo", "ivy", "kai", "zed", "mosk", "ruel", "tova"])
     putValues(t, "residents", [h, JSON.stringify({ handle: h, is_office: false, address: { data: { since: "2026-01-01", joined: "2026-06-01" } } })]);
   for (const l of ALL) {
     const owner = l.box === "inbox" ? l.to : l.from;
@@ -376,6 +430,7 @@ const WANT = {
   bram: [["mosk", "theirs", "mosk-2026-09-05-news"]],
   cleo: [["mosk", "theirs", "mosk-f1"], ["ruel", "yours", "cleo-f2"]],
   ivy: [["cato", "theirs", "cato-h1"], ["eli", "theirs", "cato-h1"]],   // the co-recipient: two people, one writer
+  kai: [["zed", "theirs", "zed-899"]],                                    // the concentrated correspondence: one person, 900 queued
 };
 
 test("THE REAL DOOR · the awaiting read, the doorstep and the house page read each person's latest shared letter, REST and MCP", async (t) => {
@@ -405,10 +460,42 @@ test("THE REAL DOOR · the awaiting read, the doorstep and the house page read e
     const page = await householdApex({ read: "house", args: { household: HOUSE } }, KEY, ctx);
     const row = (h) => page.members?.find((m) => m.handle === h);
     assert.deepEqual(MEMBERS.map((h) => [row(h)?.they_spoke_last, row(h)?.new_inbound, row(h)?.their_word_last]),
-      [[3, 2, 2], [1, 1, 1], [0, 0, 1], [1, 1, 2]], `${door}: ${JSON.stringify(page.members).slice(0, 400)}`);
+      [[3, 2, 2], [1, 1, 1], [0, 0, 1], [1, 1, 2], [0, 0, 1]], `${door}: ${JSON.stringify(page.members).slice(0, 400)}`);
     // ivy's 2 is two people whose last shared letter came in, one writer (cato): the member row counts people, as its doc says
     const ivy = await householdApex({ read: "mail", handle: "ivy", args: { view: "awaiting" } }, KEY, ctx);
     assert.equal(ivy.people.find((p) => p.handle === "eli")?.last_from, "cato", door);
+  }
+});
+
+test("THE REAL DOOR, CONCENTRATED · kai's 900 queued replies to one person: served under the cap at REST and MCP, every id recovered by offset", async (t) => {
+  if (skip) return t.skip(skip);
+  const { householdApex } = await import("../src/household-apex.mjs");
+  const CONNECTOR_CAP = 10_000; // what the connector carries (Rivet's read: the unbounded row made 32,584 bytes)
+  for (const door of ["rest", "mcp"]) {
+    const ctx = ctxOf(door);
+    const read = (offset) => householdApex({ read: "mail", handle: "kai", args: { view: "awaiting", ...(offset ? { offset } : {}) } }, KEY, ctx);
+    const v = await read(0);
+    assert.ok(v && !v.error, `${door}: ${JSON.stringify(v).slice(0, 300)}`);
+    const bytes = textBytes(v);
+    assert.ok(bytes <= CONNECTOR_CAP && bytes <= PAGE_BYTES, `${door}: the awaiting read is ${bytes} bytes as served`);
+    assert.deepEqual(v.people.map((p) => [p.handle, p.reply_queued, p.threads]), [["zed", 900, 900]], door);
+    assert.deepEqual([v.people_summary.reply_queued, v.summary.reply_queued, v.conversations_total], [1, 900, 900], door);
+    // the doorstep's segment is held the same way
+    const d = await householdApex({ read: "doorstep", handle: "kai" }, KEY, ctx);
+    assert.ok(d && !d.error && textBytes(d.awaiting ?? d) <= PAGE_BYTES, `${door}: the doorstep's awaiting segment is held`);
+    if (door !== "mcp") continue;
+    // every id, by the existing route, through the apex
+    const ids = new Map();
+    for (let offset = 0, page = v; ; ) {
+      for (const c of page.conversations) if (c.queued_reply_id) ids.set(c.queued_reply_id, c.others);
+      if (page.conversations_complete) break;
+      assert.ok(page.conversations_next_offset > offset, `${door}: the walk moves on from ${offset}`);
+      offset = page.conversations_next_offset;
+      page = await read(offset);
+      assert.ok(textBytes(page) <= PAGE_BYTES, `${door}: page at ${offset} is held`);
+    }
+    assert.equal(ids.size, 900, `${door}: every queued id recovered, none clipped`);
+    assert.ok([...ids.values()].every((o) => o.includes("zed")), door);
   }
 });
 

@@ -313,9 +313,14 @@ answers under `result`.
   thread, by its delivery instant (else its own day, `last_at`), ties on its id. It is read from the store's letter edges
   and the letters' index rows (who wrote to whom, which box, the two dates), one read per view, no letter's body; never
   from the law's thread rows, whose latest event can be a letter that came back and whose latest delivered letter can be
-  to someone else. A reply of yours not yet sailed (`reply_queued`, the letter ids), a letter that came back (`bounced`,
-  threads) and the other threads with that person ending on a letter not yours (`other_threads_theirs`, a count; each
-  is a `threads` row) are said beside the person, never folded into the last delivered word. A letter to several pairs
+  to someone else. A reply of yours not yet sailed (`reply_queued`, how many threads with that person hold one), a letter
+  that came back (`bounced`, threads) and the other threads with that person ending on a letter not yours
+  (`other_threads_theirs`; each is a `threads` row) are said beside the person, never folded into the last delivered
+  word. All three are counts, never lists, so one person's row stays one row's size however many threads they hold and
+  the page hold bounds it. The queued letters' ids are where they always were: each queued thread's `conversations` row
+  carries its `queued_reply_id` (and `others`, the people on it), and that ledger walks with `offset:` to
+  `conversations_next_offset` until `conversations_complete`; `people_scope` says so. `people_summary.reply_queued`
+  counts people with a queued reply, not the replies (`summary.reply_queued` counts the threads). A letter to several pairs
   you with each party, and `last_from` names its writer when it was neither of you; `thread_of` names the thread whose
   latest delivered letter is the pair's, when one is. So `"theirs"` means the latest shared letter came in to you, not
   that this person wrote it: one delivered letter from A to you and C gives you two people, A and C, both `"theirs"`
