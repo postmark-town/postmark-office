@@ -8346,7 +8346,7 @@ export const WORLD_TOOLS = [
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word
       holder: { type: "boolean", description: "a thing only: whether it holds other things (sovereign on thing, default false) — a bag, a bowl, a crate" },
       capacity: { type: "number", description: "a holder only: how many it holds, a whole number within its class's bounds (thing: 1–120, default 30); out of bounds is refused, never clamped" },
-      open: { type: "boolean", description: "a holder only: whether other households may give into and take from it (default true)" },
+      open: { type: "boolean", description: "a holder only: whether other households may give into and take from it (default true); shut or not, a household can take its own thing back out by its name, unless the box keeps what goes in" },
       portable: { type: "boolean", description: "a thing only: whether it can be taken and carried (default true)" },
       accepts: { type: "array", items: { type: "string" }, description: "a holder only (POS-1422): the mark ids it takes in, a list like [\"<by>/<slug>\"] — a give of anything else into it is refused at the door; leave it off to take whatever its room allows. Sovereign on thing; a list of id strings and nothing else, never coerced" },
       // POS-1035 (WLD-173's office half): a class the World declares carries its own properties by name

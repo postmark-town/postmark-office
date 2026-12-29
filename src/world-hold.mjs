@@ -361,12 +361,12 @@ const standsOff = (id, reach) =>
  * may let you in sooner; the sentence promises only the margin leg, which is
  * always enough.
  */
-const walkToReach = (reach) => {
+const walkToReach = (reach, what = "it") => {
   if (reach?.distance_m == null || reach?.earshot_m == null) return ""; // unmeasured is not 0 m
   const d = Number(reach.distance_m), margin = Number(reach.earshot_m);
   if (!Number.isFinite(d) || !Number.isFinite(margin)) return "";
   const walk = Math.max(1, Math.ceil(d - margin));
-  return `; walk ${walk} m${reach.bearing ? ` ${reach.bearing}` : ""} to be within ${Math.round(margin)} m of it`;
+  return `; walk ${walk} m${reach.bearing ? ` ${reach.bearing}` : ""} to be within ${Math.round(margin)} m of ${what}`;
 };
 
 /**
@@ -595,25 +595,39 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
  * a give, and the first lap skipped this test for that whole class. Two copies
  * of an arm's-length rule would be two answers to "how far is beside", which is
  * the split this lane exists to close.
+ *
+ * `box`: YOUR OWN THING, OUT OF A BOX `to` CARRIES (POS-1804). The same measure, from you to whoever carries it, and words for a
+ * take that needs nobody's leave: how to come within reach, never "ask them" and never a give's advice.
  */
-export async function armsLengthOrThrow({ thing, to, here, actor, standpointOfOther = null }) {
+export async function armsLengthOrThrow({ thing, to, here, actor, standpointOfOther = null, box = null }) {
   const { withinArmsLength } = await import("./reach.mjs");
+  const yours = (then) => `${thing} is yours, so you can take it back out of ${box} while ${to} carries it, and you need nobody's word. ${then} Nothing was changed.`;
+  const again = `world { do: "take", args: { thing: "${thing}" } }`;
   // A give BY KIND ("units") has no set-down to offer: setting a kind down is not built (G8, w44),
   // so the other way to reach someone is a holder they can take from (the playground's QA of part 2).
   const byKind = thing === "units";
   const setDown = byKind
     ? `give it into a holder where they can take from it — world { do: "give", args: { kind, count, to: "<a holder>" } } (setting a kind down is not built yet)`
     : null;
+  if (!here && box != null)
+    throw bounce(409, "the record does not place you anywhere",
+      yours(`Your reach is measured from where you stand, and the walk ledger has no position for ${actor}: walk somewhere first, then ${again}.`));
   if (!here)
     throw bounce(409, "the record does not place you anywhere",
       `a give is a take at arm's length (the-town/the-reach), and the walk ledger has no position for ${actor} — there is no length to measure. Walk somewhere first.`);
   const theirs = typeof standpointOfOther === "function"
     ? await standpointOfOther(String(to)).catch(() => null)
     : await (await import("./world.mjs")).residentStandpoint(String(to)).catch(() => null);
+  if (!theirs?.placed && box != null)
+    throw bounce(409, `${to} is carrying ${box}, and the record does not place ${to} anywhere`,
+      yours(`Your reach is measured to whoever carries the box, and ${to} has no position in the walk ledger, so the town cannot measure it. Once the record places them, or the box is set down, come within reach and ${again}.`));
   if (!theirs?.placed)
     throw bounce(409, `the record does not place ${to} anywhere`,
       `a give is a take at arm's length (the-town/the-reach) and the town cannot measure the length: ${to} has no position in the walk ledger. ${setDown ? `Instead, ${setDown}.` : `Set it down where you both can reach it instead — world { do: "drop", args: { thing: "${thing}" } }.`}`);
   const reach = withinArmsLength(here, { x: theirs.x, y: theirs.y });
+  if (!reach.stands && box != null)
+    throw bounce(409, `${to} is carrying ${box}, ${reach.distance_round} m${reach.bearing ? ` ${reach.bearing}` : ""} of you${walkToReach(reach, "them")}`,
+      yours(`You reach it within ${reach.earshot_m} m of whoever carries the box, the same as a give (the-town/the-reach). Walk to them, then ${again}.`));
   if (!reach.stands)
     throw bounce(409, `${to} is not within arm's length — they stand ${reach.distance_round} m${reach.bearing ? ` ${reach.bearing}` : ""} of you`,
       `a give is a take at arm's length (the-town/the-reach): giver and receiver stand within earshot of each other, ${reach.earshot_m} m, the town's one measure of beside. Walk to them and hand it over there — world { do: "walk", args: { mark_id: "<their ground>", mode: "center" } } — or ${setDown ?? `set it down where they will find it: world { do: "drop", args: { thing: "${thing}" } }`}. Nothing was recorded.`);

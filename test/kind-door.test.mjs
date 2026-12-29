@@ -23,7 +23,7 @@ const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind:
 const prop = (klass, name, dflt, tier, parent = null) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "property",
   key: parent ? `${klass}/${parent}/${name}` : `${klass}/${name}`, data: { class: klass, parent, name, tier, default: dflt, id: `the-town/${klass}-${name}` } });
 const BOWL_ACTIONS = [{ action: "refill", who: "maker", from: "reach", effect: "leave-mark { kind, count, to: this bowl }", residue: "the-town/leave-mark" }];
-const SNAP = lawSnapshotFromRows([
+const LAW_ROWS = [
   cls("postmark-node"), cls("mark", { extends: "postmark-node" }), cls("sited", { extends: "mark" }), cls("note", { extends: "sited" }),
   cls("thing", { extends: "sited" }), cls("consumable", { extends: "thing" }), cls("candy", { extends: "consumable" }),
   cls("pocket-comet", { extends: "candy" }), cls("carbon-ghost", { extends: "candy" }), cls("toaster", { extends: "thing" }),
@@ -39,7 +39,8 @@ const SNAP = lawSnapshotFromRows([
   prop("halloween-candy-bag", "holder", true, "constitution"), prop("halloween-candy-bag", "capacity", 200, "sovereign", "holder"),
   prop("halloween-candy-bag", "max", 200, "constitution", "capacity"),
   prop("halloween-candy-bowl", "holder", true, "constitution"),
-]);
+];
+const SNAP = lawSnapshotFromRows(LAW_ROWS);
 
 const BOWL = "sbx-ana/the-bowl", BOWL2 = "sbx-bo/the-other-bowl", CRATE = "sbx-ana/a-crate", BAG = "sbx-cy/my-bag";
 const MARKS = {
@@ -176,6 +177,67 @@ test("7d · an unread owner opens no closed holder, and an open one never asks",
     assert.equal(w.acts.length, before);
   }
   await go(blind({ open: true }), ...PUT_IN, "sbx-ana");
+});
+
+// YOUR OWN THING COMES BACK OUT (POS-1804; Darko, 2026-12-23: "An owner's household can always take its own thing out of a box, unless
+// the box is one that keeps what goes in" — "8-11 yes"). Driven whole through the real hold door, with the real reach and record, in
+// kind-door-at-the-hold-door.test.mjs; here are the answers a real record can't be made to give on demand. CRATE is sbx-ana's and shut.
+const KITE = "sbx-cy/a-kite";
+const inCrate = ({ carrier = null, open = false, snap = SNAP, kite = {} } = {}) => {
+  const w = world({ snap, marks: { ...MARKS, [CRATE]: { ...MARKS[CRATE], open }, [KITE]: { id: KITE, by: "sbx-cy", kind: "thing", at: { x: 5, y: 6 }, ...kite } },
+    things: [{ entity: CRATE, target: KITE, policy: "cascade", born_at: "2026-10-17T00:00:00Z" }] });
+  w.deps.holderPlace = async () => ({ holder: carrier, at: null, moved: false });
+  w.asked = [];
+  w.deps.reachCarrier = async (what, actor) => { w.asked.push([what, actor]); return { stands: true }; };
+  return w;
+};
+const takeKite = (w, who = "sbx-cy") => go(w, "thing-from-holder", { thing: KITE, from: CRATE }, who);
+const SAID_NO = [["shut", {}], ["carried", { open: true, carrier: "sbx-ana" }], ["shut and carried", { carrier: "sbx-ana" }]];
+
+test("7e · your own thing out of a shut or carried box: the owner's take lands, the reach asked is the carrier's, and only when it is carried", async () => {
+  for (const [state, how] of SAID_NO) {
+    const w = inCrate(how);
+    assert.deepEqual([(await takeKite(w)).holder, w.acts.length], ["sbx-cy", 1], state);
+    assert.deepEqual(w.asked, how.carrier ? [[{ thing: KITE, box: CRATE, carrier: "sbx-ana" }, "sbx-cy"]] : [], state);
+  }
+});
+
+test("7f · an unread owner gives nothing back: a 503 naming the thing, nothing written; and a box that never said no never asks", async () => {
+  for (const [state, how] of SAID_NO) for (const who of ["sbx-cy", "sbx-dee"]) {
+    const w = inCrate(how);
+    w.deps.ownerOf = async (id) => { if (id === KITE) throw new Error("the record could not be reached (test)"); return "sbx-ana"; };
+    await assert.rejects(takeKite(w, who), (e) => e.code === 503 && e.defect === `whose ${KITE} is could not be read` && /Nothing was changed; try again shortly/.test(e.hint), `${state} · ${who}`);
+    assert.equal(w.acts.length, 0, state);
+  }
+  const open = inCrate({ open: true });
+  open.deps.ownerOf = async () => { throw new Error("asked"); };
+  assert.equal((await takeKite(open)).did, "take", "an open box on the ground asks nobody whose it is");
+});
+
+test("7g · an unread household map lets back only the owner themself, never a guessed housemate", async () => {
+  for (const [state, how] of SAID_NO) {
+    const mates = (h) => ({ key: h === "sbx-dee" ? "hh:sbx-cy" : `hh:${h}` });
+    const known = inCrate(how); known.deps.householdOf = mates;
+    assert.equal((await takeKite(known, "sbx-dee")).holder, "sbx-dee", `${state}: a housemate, with the map read`);
+    const w = inCrate(how); w.deps.householdOf = null;
+    await assert.rejects(takeKite(w, "sbx-dee"), (e) => e.code === (how.open ? 409 : 403), state);
+    assert.equal(w.acts.length, 0);
+    assert.equal((await takeKite(w)).holder, "sbx-cy", `${state}: the owner`);
+  }
+});
+
+test("7h · it passes the box's refusal and no other: full hands, a class the town has taken, and a box that no longer holds it refuse as before", async () => {
+  const taken = lawSnapshotFromRows([...LAW_ROWS.filter((r) => r.key !== "toaster"), cls("toaster", { extends: "thing", dials: { stolen: true } })]);
+  for (const [state, how] of SAID_NO) {
+    const full = inCrate(how); full.seed([{ from: null, to: "sbx-cy", kind: "pocket-comet", n: 24 }]);
+    await assert.rejects(takeKite(full), (e) => e.code === 409 && e.carried === 24 && e.cap === 24, `${state}: full hands`);
+    assert.equal(full.acts.length, 1, "the seed alone");
+    const stolen = inCrate({ ...how, snap: taken, kite: { kind: "toaster" } });
+    await assert.rejects(takeKite(stolen), (e) => e.stolen === "toaster", `${state}: a taken class`);
+    const gone = inCrate(how); gone.deps.readRows = async () => ({ units: [], attachments: [{ entity: "sbx-dee", target: KITE, policy: "cascade", born_at: "2026-10-17T00:00:01Z" }] });
+    await assert.rejects(takeKite(gone), (e) => e.code === 409 && e.defect === `${CRATE} is not holding ${KITE}` && /^sbx-dee is\./.test(e.hint), `${state}: not in there`);
+    assert.equal(stolen.acts.length + gone.acts.length, 0);
+  }
 });
 
 test("a holder must be published and must hold: a draft and a plain thing refuse, nothing made", async () => {

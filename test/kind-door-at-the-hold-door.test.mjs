@@ -38,14 +38,34 @@ const LAW = [
   prop("postmark-node", "makers", false, "constitution"), prop("thing", "makers", true, "constitution"),
   prop("resident", "holder", true, "constitution"), prop("resident", "capacity", 24, "constitution", "holder"),
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"), prop("thing", "open", true, "sovereign", "holder"),
+  prop("thing", "keeps", false, "sovereign", "holder"),
   prop("halloween-candy-bowl", "holder", true, "constitution"),
 ];
+
+// YOUR OWN THING COMES BACK (POS-1804): sbx-gus's boxes, published beside the Origin where everyone here stands. Every household and
+// thing is invented. A resident named in HOMES stands there instead (null: the record places them nowhere).
+const CABINET = "sbx-gus/a-cabinet", STRONGBOX = "sbx-gus/a-strongbox";
+const boxMark = (id, more = {}) => ({ id, by: "sbx-gus", slug: id.split("/")[1], kind: "sited", class: "thing", holder: true, at: { x: 10, y: 0 }, extent: { w: 2, h: 2 }, ...more });
+const HOMES = globalThis.__sbxHomes = {};
+const HOUSES = { "sbx-eve-house": ["sbx-eve", "sbx-eve-jr"], "sbx-gus-house": ["sbx-gus", "sbx-gus-jr"], "sbx-ivy-house": ["sbx-ivy", "sbx-ivy-jr"], "sbx-hal-house": ["sbx-hal"] };
+let publish;
 
 let callHoldTool, resetLawSnapshot;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
   for (const f of readdirSync(join(WORLD, "tools")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs")))
     copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
+  // the world's own where-is, with the few residents in HOMES stood where a test puts them
+  copyFileSync(join(WORLD, "tools", "where-is.mjs"), join(repo, "tools", "where-is-pinned.mjs"));
+  put("tools/where-is.mjs", `
+import * as pinned from "./where-is-pinned.mjs";
+export * from "./where-is-pinned.mjs";
+export function whereIs(handle, opts) {
+  const homes = globalThis.__sbxHomes ?? {};
+  if (!Object.hasOwn(homes, handle)) return pinned.whereIs(handle, opts);
+  return homes[handle] ? { ...homes[handle], placed: true, source: "home", mark_id: null } : pinned.NOWHERE;
+}
+`);
   const root = { id: "the-town/let-there-be-light", by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 } };
   const bowl = { id: BOWL, by: "sbx-ana", slug: "the-bowl", kind: "sited", class: "halloween-candy-bowl", at: { x: 300, y: 300 }, extent: { w: 2, h: 2 } };
   const postcard = { id: "sbx-ana/a-postcard", by: "sbx-ana", slug: "a-postcard",
@@ -55,11 +75,27 @@ if (!skip) {
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
   put("WORLD/marks/sbx-ana/the-bowl/mark.md", markRecord(bowl, "A bowl of candy by the door."));
   put("WORLD/marks/sbx-ana/a-postcard/mark.md", markRecord(postcard, "A published postcard."));
-  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, bowl, postcard] }));
+  // PUBLISH: canon as a settlement leaves it, its maker's word on a box included (`open: false` is how a box is shut). Written onto
+  // main whatever is checked out: a draft filed by a test above leaves this clone on its draft branch
+  const WHO = ["-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid"];
+  const canon = (cabinet = {}, strongbox = {}) => JSON.stringify({ tick: 0, dials: {}, marks: [root, bowl, postcard,
+    boxMark(CABINET, cabinet), boxMark(STRONGBOX, { keeps: true, ...strongbox })] });
+  publish = (cabinet, strongbox) => {
+    const g = (args, input) => execFileSync("git", ["-C", repo, ...WHO, ...args], { encoding: "utf8", input, env: { ...process.env, GIT_INDEX_FILE: join(repo, ".git", "publish-index") } }).trim();
+    g(["read-tree", "main"]);
+    g(["update-index", "--cacheinfo", `100644,${g(["hash-object", "-w", "--stdin"], canon(cabinet, strongbox))},WORLD/world-state.json`]);
+    g(["update-ref", "refs/heads/main", g(["commit-tree", g(["write-tree"]), "-p", "main", "-m", "a settlement"])]);
+  };
+  put("WORLD/world-state.json", canon());
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json")); // the town's own: the engine reads its elevation and light
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
-  execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "synthetic canon"]);
+  execFileSync("git", ["-C", repo, ...WHO, "commit", "-qm", "synthetic canon"]);
+  { const c = await store.connect("world2_owner"); let ord = 0, gh = 9000;
+    try { for (const [slug, residents] of Object.entries(HOUSES)) {
+      await c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, $3, '2026-08-01', $4)", [slug, ord++, residents, residents[0]]);
+      for (const h of residents) await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, $2, '2026-08-01')", [h, gh++]);
+    } } finally { await c.end(); } }
   const { default: pg } = await import("pg");
   pool = new pg.Pool({ connectionString: store.url("office_api") });
   // no town clone: a purse is unread, so a set-down's stake terms are asked and its accept is not refused on a balance (POS-766)
@@ -374,4 +410,318 @@ test("#760 review 2 · THE ROLLBACK: the draft is filed, the set-down act fails,
   // the draft went back out: the same set-down now files its draft afresh (a draft left behind would refuse it by name)
   const r = await callHoldTool("world_hold", { thing: id, accept: true }, KEY, { verb: "drop" });
   assert.equal(r.did, "set-down", JSON.stringify(r).slice(0, 300));
+});
+
+// ── YOUR OWN THING COMES BACK OUT (POS-1804) ─────────────────────────────────
+//
+// Darko, 2026-12-23, of the recommendation "An owner's household can always take its own thing out of a box, unless the box is one
+// that keeps what goes in": "8-11 yes". Little Bird's case, through the real door: a resident puts their own thing in a neighbour's
+// open box, and the neighbour shuts the box, or picks it up and carries it. LOGOS/classes.md § Maker and owner: "Its OWNER is the one
+// with the say, and starts as the maker"; § The reach of a hold: 60 m "is the town's one measure of 'beside'".
+//
+// Everyone stands at the Origin unless HOMES puts them elsewhere. sbx-eve owns the lamps; sbx-eve-jr is her housemate; sbx-gus owns
+// the boxes and carries them; sbx-ivy is given a lamp; sbx-hal is nobody to any of them. Both ways of naming a thing are driven:
+// `{ thing, from }` and the bare `{ thing }`.
+const as = (h) => ({ household: h, handles: new Set([h]) });
+const hold = (who, args) => callHoldTool("world_hold", args, as(who), { verb: args.to ? "give" : "take" });
+const ROUTES = [["{ thing, from }", (thing, from) => ({ thing, from })], ["{ thing }", (thing) => ({ thing })]];
+/** Everything a refusal must leave alone: every act in the record, and who holds each thing named. */
+const recordOf = async (...things) => {
+  const { worldMarkById } = await import("../src/world.mjs");
+  const c = await store.connect("world2_owner");
+  try {
+    const acts = (await c.query("SELECT count(*)::int AS n, max(id)::int AS top FROM acts")).rows[0];
+    const held = {}; for (const t of things) held[t] = (await worldMarkById(t)).mark?.held_by ?? null;
+    return { ...acts, held };
+  } finally { await c.end(); }
+};
+const refusedUnchanged = async (who, args, things, check, note) => {
+  const before = await recordOf(...things);
+  await assert.rejects(hold(who, args), (e) => { check(e, `${note}: ${e.code} ${e.defect} · ${e.hint}`); return true; }, `${note} is refused`);
+  assert.deepEqual(await recordOf(...things), before, `${note}: no act written, nobody holds anything new`);
+};
+const make = async (who, slug, more = {}) => {
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  await leaveMarkViaOffice(repo, { slug, body: `${slug.replace(/-/g, " ")}.`, to: who, ...more }, as(who));
+  return `${who}/${slug}`;
+};
+const setDown = async (who, thing) => assert.equal((await callHoldTool("world_hold", { thing, accept: true }, as(who), { verb: "drop" })).did, "drop");
+const ownerOf = async (thing) => (await (await import("../src/ownership-read.mjs")).ownerLookup(thing)).owner;
+const lastAct = async (thing) => { const c = await store.connect("world2_owner"); try { return (await c.query("SELECT action, actor, payload FROM acts WHERE object = $1 ORDER BY id DESC LIMIT 1", [thing])).rows[0]; } finally { await c.end(); } };
+/** The four ways home: each route, by the owner and by their housemate. */
+const WAYS = (owner) => ROUTES.flatMap(([route, args]) => [owner, `${owner}-jr`].map((who) => ({ route, args, who })));
+const comesBack = async ({ who, args, route }, thing, box, owner) => {
+  const r = await hold(who, args(thing, box)).catch((e) => assert.fail(`${who} ${route} from ${box}: ${e.code} ${e.defect} · ${e.hint}`));
+  assert.deepEqual([r.did, r.thing, r.from, r.holder], ["take", thing, box, who], `${who} ${route}`);
+  const act = await lastAct(thing);
+  assert.deepEqual([act.action, act.actor, act.payload.holder, act.payload.previous_holder, act.payload.owns], ["take", who, who, box, undefined], "one take, out of that box, and it passes no title");
+  assert.equal(await ownerOf(thing), owner, "whose it is does not move");
+};
+
+test("POS-1804 · SHUT: a neighbour shuts the box your thing is in, and you or your housemate take it back out, by { thing, from } and by { thing }", { skip }, async () => {
+  const lamps = []; for (const n of [1, 2, 3, 4]) lamps.push(await make("sbx-eve", `a-shut-in-lamp-${n}`));
+  const spoon = await make("sbx-gus", "a-spoon-of-his-own");
+  for (const l of lamps) await hold("sbx-eve", { thing: l, to: CABINET });
+  await hold("sbx-gus", { thing: spoon, to: CABINET });
+  publish({ open: false });
+  try {
+    for (const [i, way] of WAYS("sbx-eve").entries()) await comesBack(way, lamps[i], CABINET, "sbx-eve");
+    // it is her own thing she may take, and nothing else in there, by name or by a draw that names nothing
+    for (const [args, note] of [[{ thing: spoon, from: CABINET }, "his spoon"], [{ thing: spoon }, "his spoon, bare"], [{ from: CABINET }, "a draw"]])
+      await refusedUnchanged("sbx-eve", args, [spoon], (e, m) => { assert.equal(e.code, 403, m); assert.match(e.defect, /not open to other households/, m); }, note);
+  } finally { publish(); }
+  await hold("sbx-gus", { thing: spoon, from: CABINET });
+});
+
+test("POS-1804 · CARRIED: a neighbour picks up the open box your thing is in, or a shut one, and beside them you or your housemate take it back out", { skip }, async () => {
+  const pouch = await make("sbx-gus", "a-carried-pouch", { holder: true });
+  const lamps = []; for (const n of [1, 2, 3, 4]) lamps.push(await make("sbx-eve", `a-carried-off-lamp-${n}`));
+  for (const l of lamps) await hold("sbx-eve", { thing: l, to: pouch });
+  for (const [i, way] of WAYS("sbx-eve").entries()) await comesBack(way, lamps[i], pouch, "sbx-eve");
+  // shut AND carried: the published cabinet, shut, then taken up by its owner
+  for (const l of lamps.slice(0, 2)) await hold(l === lamps[0] ? "sbx-eve" : "sbx-eve-jr", { thing: l, to: CABINET });
+  publish({ open: false });
+  try {
+    await hold("sbx-gus", { thing: CABINET });
+    await comesBack(WAYS("sbx-eve")[0], lamps[0], CABINET, "sbx-eve");
+    await comesBack(WAYS("sbx-eve")[3], lamps[1], CABINET, "sbx-eve");
+  } finally { publish(); }
+  await setDown("sbx-gus", CABINET);
+  // a draw out of a carried box is still its carrier's to give, whatever is in it
+  await hold("sbx-eve", { thing: lamps[0], to: pouch });
+  await refusedUnchanged("sbx-eve", { from: pouch }, [lamps[0]], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.defect, /is in sbx-gus's hands/, m); }, "a draw");
+});
+
+test("POS-1804 · WHOSE IT IS NOW: a thing given away comes back to the household it was given to; its maker's household and a stranger are refused, nothing written", { skip }, async () => {
+  const pouch = await make("sbx-gus", "a-second-pouch", { holder: true });
+  const given = []; for (const n of [1, 2, 3, 4]) given.push(await make("sbx-eve", `a-given-lamp-${n}`));
+  for (const [i, l] of given.entries()) { await hold("sbx-eve", { thing: l, to: "sbx-ivy" }); await hold("sbx-ivy", { thing: l, to: i < 2 ? CABINET : pouch }); }
+  publish({ open: false });
+  try {
+    for (const l of given) {
+      const box = l === given[0] || l === given[1] ? CABINET : pouch;
+      assert.equal(await ownerOf(l), "sbx-ivy");
+      for (const who of ["sbx-eve", "sbx-eve-jr", "sbx-hal"]) for (const [route, args] of ROUTES)
+        await refusedUnchanged(who, args(l, box), given, (e, m) => { assert.equal(e.code, box === CABINET ? 403 : 409, m); assert.match(e.defect, box === CABINET ? /not open to other households/ : /is in sbx-gus's hands/, m); }, `${who} ${route} from ${box}`);
+    }
+    const ways = WAYS("sbx-ivy");
+    await comesBack(ways[0], given[0], CABINET, "sbx-ivy"); await comesBack(ways[3], given[1], CABINET, "sbx-ivy");
+    await comesBack(ways[1], given[2], pouch, "sbx-ivy"); await comesBack(ways[2], given[3], pouch, "sbx-ivy");
+  } finally { publish(); }
+});
+
+test("POS-1804 · THE ORDINARY TAKES ARE AS THEY WERE: out of an open box on the ground anyone's take passes title and the owner's own passes none; at a carried one a stranger is still sent to its carrier", { skip }, async () => {
+  const lamps = []; for (const n of [1, 2, 3]) lamps.push(await make("sbx-eve", `a-lamp-let-go-${n}`));
+  for (const l of lamps.slice(0, 2)) await hold("sbx-eve", { thing: l, to: CABINET });
+  const taken = await hold("sbx-hal", { thing: lamps[0] });
+  assert.deepEqual([taken.did, taken.from, taken.holder], ["take", CABINET, "sbx-hal"]);
+  assert.equal((await lastAct(lamps[0])).payload.owns, true, "the candy bowl's way: whoever takes it out owns it");
+  assert.equal(await ownerOf(lamps[0]), "sbx-hal");
+  await comesBack(WAYS("sbx-eve")[0], lamps[1], CABINET, "sbx-eve");
+  const pouch = await make("sbx-gus", "an-ordinary-pouch", { holder: true });
+  await hold("sbx-eve", { thing: lamps[2], to: pouch });
+  for (const [route, args] of ROUTES) await refusedUnchanged("sbx-hal", args(lamps[2], pouch), [lamps[2]], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.hint, /a holder someone carries is theirs to give from; ask them/, m); }, `a stranger ${route}`);
+});
+
+test("POS-1804 · THE REACH THAT EXISTS: a carrier 500 m off, a carrier the record places nowhere, and a shut box you are not beside are refused, nothing written; the same take lands once they are beside you", { skip }, async () => {
+  const lamp = await make("sbx-eve", "a-far-lamp");
+  await hold("sbx-eve", { thing: lamp, to: CABINET });
+  await hold("sbx-gus", { thing: CABINET }); // eve still stands where the cabinet was made: that place is not where it is now
+  try {
+    const kind = (e, m) => { assert.match(`${e.defect} ${e.hint}`, /is yours, so you can take it back/, m); assert.match(e.hint, /you need nobody's word/, m); assert.match(e.hint, /Nothing was changed\.$/, m); assert.doesNotMatch(`${e.defect} ${e.hint}`, /ask them|a give is|hand it over|give it into a holder/, m); };
+    for (const open of [undefined, false]) {
+      publish(open === false ? { open } : {});
+      for (const [route, args] of ROUTES) {
+        HOMES["sbx-gus"] = { x: 500, y: 0 };
+        await refusedUnchanged("sbx-eve", args(lamp, CABINET), [lamp, CABINET], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.defect, /^sbx-gus is carrying sbx-gus\/a-cabinet, 500 m E of you; walk 440 m E to be within 60 m of them$/, m); kind(e, m); }, `far ${route}`);
+        HOMES["sbx-gus"] = null;
+        await refusedUnchanged("sbx-eve", args(lamp, CABINET), [lamp, CABINET], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.defect, /the record does not place sbx-gus anywhere/, m); kind(e, m); }, `unplaced ${route}`);
+        HOMES["sbx-gus"] = { x: 0, y: 0 }; HOMES["sbx-eve"] = null;
+        await refusedUnchanged("sbx-eve", args(lamp, CABINET), [lamp, CABINET], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.defect, /the record does not place you anywhere/, m); kind(e, m); }, `yourself unplaced ${route}`);
+        delete HOMES["sbx-eve"];
+      }
+    }
+    HOMES["sbx-gus"] = { x: 60, y: 0 }; // 60 m is within a give's reach, and 61 is not
+    HOMES["sbx-eve"] = { x: -1, y: 0 };
+    await refusedUnchanged("sbx-eve", { thing: lamp }, [lamp, CABINET], (e, m) => assert.match(e.defect, /61 m E of you; walk 1 m E/, m), "61 m");
+    HOMES["sbx-eve"] = { x: 0, y: 0 };
+    await comesBack(WAYS("sbx-eve")[2], lamp, CABINET, "sbx-eve");
+  } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; publish(); }
+  await setDown("sbx-gus", CABINET);
+  // a shut box standing on the ground keeps the reach it had: beside it, not from 500 m
+  publish({}, { keeps: false });
+  const lamp2 = await make("sbx-eve", "a-second-far-lamp");
+  await hold("sbx-eve", { thing: lamp2, to: STRONGBOX });
+  publish({}, { keeps: false, open: false });
+  try {
+    HOMES["sbx-eve"] = { x: 500, y: 0 };
+    for (const [route, args] of ROUTES) await refusedUnchanged("sbx-eve", args(lamp2, STRONGBOX), [lamp2], (e, m) => { assert.equal(e.code, 409, m); assert.match(e.defect, /you are not standing where sbx-gus\/a-strongbox stands/, m); }, `from 500 m ${route}`);
+    delete HOMES["sbx-eve"];
+    await comesBack(WAYS("sbx-eve")[0], lamp2, STRONGBOX, "sbx-eve");
+  } finally { delete HOMES["sbx-eve"]; publish(); }
+});
+
+test("POS-1804 · A BOX THAT KEEPS WHAT GOES IN still gives nothing back, to the thing's owner, a housemate, the box's maker or anyone: open, shut, and carried", { skip }, async () => {
+  const lamp = await make("sbx-eve", "a-kept-lamp"), coin = await make("sbx-gus", "a-kept-coin");
+  await hold("sbx-eve", { thing: lamp, to: STRONGBOX }); await hold("sbx-gus", { thing: coin, to: STRONGBOX });
+  const kept = async (state) => {
+    for (const [thing, whos] of [[lamp, ["sbx-eve", "sbx-eve-jr", "sbx-gus", "sbx-gus-jr"]], [coin, ["sbx-gus", "sbx-gus-jr"]]]) for (const who of whos) for (const [route, args] of ROUTES)
+      await refusedUnchanged(who, args(thing, STRONGBOX), [lamp, coin, STRONGBOX], (e, m) => { assert.equal(e.code, 403, m); assert.equal(e.defect, `${STRONGBOX} keeps what it holds`, m); }, `${state} · ${who} ${route} ${thing}`);
+  };
+  // the close look agrees with the door: no take, with the box out of view or in it
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const looks = async (state) => { for (const who of ["sbx-eve", "sbx-eve-jr", "sbx-gus"]) for (const markIds of [[lamp], [lamp, STRONGBOX]])
+    assert.deepEqual(canOn(await usableAt({ actor: who, here: { x: 0, y: 0 }, markIds, residents: [{ handle: "sbx-gus", distance_m: 0 }] }), lamp), [], `${state} · ${who} looks at ${markIds.join(" and ")}`); };
+  try {
+    await kept("open"); await looks("open");
+    publish({}, { open: false }); await kept("shut"); await looks("shut");
+    // a stranger at a shut box that keeps is not told a thing of theirs would come out
+    await refusedUnchanged("sbx-hal", { from: STRONGBOX }, [lamp], (e, m) => { assert.equal(e.code, 403, m); assert.doesNotMatch(e.hint, /by its name/, m); }, "a stranger's draw");
+    await hold("sbx-gus", { thing: STRONGBOX }); await kept("shut and carried"); await looks("shut and carried");
+    publish(); await kept("carried"); await looks("carried");
+  } finally { publish(); }
+});
+
+test("POS-1804 · THE READ SAYS SO TOO: looking at your own thing in a shut or a carried box shows its take, by the real hold record; a stranger's look and the thing's former maker's show none", { skip }, async () => {
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const pouch = await make("sbx-gus", "a-pouch-looked-at", { holder: true });
+  const [shutIn, carried, given] = [await make("sbx-eve", "a-lamp-looked-at-1"), await make("sbx-eve", "a-lamp-looked-at-2"), await make("sbx-eve", "a-lamp-looked-at-3")];
+  await hold("sbx-eve", { thing: shutIn, to: CABINET }); await hold("sbx-eve", { thing: carried, to: pouch });
+  await hold("sbx-eve", { thing: given, to: "sbx-ivy" }); await hold("sbx-ivy", { thing: given, to: pouch });
+  publish({ open: false });
+  try {
+    // the close look hands the matrix the thing looked at; the box is not among the marks in view
+    const look = async (who, thing, gus = 0) => { const p = await usableAt({ actor: who, here: { x: 0, y: 0 }, markIds: [thing], residents: [{ handle: "sbx-gus", distance_m: gus }] });
+      return [canOn(p, thing), canOn(p, pouch).includes("take")]; };
+    for (const who of ["sbx-eve", "sbx-eve-jr"]) for (const thing of [shutIn, carried]) assert.deepEqual(await look(who, thing), [["take"], false], `${who} · ${thing}`);
+    assert.deepEqual(await look("sbx-ivy", given), [["take"], false], "whoever it was given to");
+    assert.deepEqual(await look("sbx-eve", given), [[], false], "its maker, who gave it away");
+    for (const thing of [shutIn, carried]) assert.deepEqual(await look("sbx-hal", thing), [[], false], `a stranger · ${thing}`);
+    assert.deepEqual(await look("sbx-eve", carried, 61), [[], false], "its carrier 61 m off");
+  } finally { publish(); }
+});
+
+test("POS-1804 · A ROOM YOU HAVE NOT ENTERED: your thing in a shut box in a dungeon room, set down there or made there: from outside or from the next room the look shows no take and the door refuses; from inside, both allow it", { skip }, async () => {
+  const world = await import("../src/world.mjs");
+  const { __setOccupancyForTest } = await import("../src/creature-sight.mjs");
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const KEEP = "sbx-gus/a-keep", HALL = "sbx-gus/a-hall", CELLAR = "sbx-gus/a-cellar", CHEST = "sbx-gus/a-chest-in-the-hall";
+  const m = (id, kind, x, y, w, h, more = {}) => ({ id, by: id.split("/")[0], household: id.split("/")[0], slug: id.split("/")[1], kind, tier: "market", at: { x, y }, extent: { w, h }, body: id, ...more });
+  const marks = (open) => [m(KEEP, "dungeon", 2000, 2000, 400, 400), m(HALL, "sited", 2000, 2000, 60, 60), m(CELLAR, "sited", 2150, 2150, 60, 60), m(CHEST, "sited", 2005, 2005, 1, 1, { class: "thing", holder: true, open })];
+  const stands = (...stack) => __setOccupancyForTest(() => new Map([["sbx-eve", stack], ["sbx-gus", [KEEP, HALL]]]));
+  const here = { x: 2010, y: 2005 };
+  const looks = async (thing) => canOn(await usableAt({ actor: "sbx-eve", here, markIds: [thing] }), thing);
+  const refused = (e, m) => { assert.equal(e.code, 409, m); assert.equal(e.defect, "you are not standing where " + CHEST + " stands", m); };
+  HOMES["sbx-eve"] = here; HOMES["sbx-gus"] = here;
+  try {
+    for (const made of [true, false]) {
+      world.__setWorldForTest({ marks: marks(true) });
+      stands(KEEP, HALL);
+      const lamp = await make("sbx-eve", "a-lamp-in-the-hall-" + made);
+      await hold("sbx-eve", { thing: lamp, to: CHEST });
+      if (!made) { await hold("sbx-gus", { thing: CHEST }); await setDown("sbx-gus", CHEST); }
+      world.__setWorldForTest({ marks: marks(false) });
+      const where = made ? "made there" : "set down there";
+      for (const [note, stack] of [["outside", []], ["in the next room", [KEEP, CELLAR]]]) {
+        stands(...stack);
+        assert.deepEqual(await looks(lamp), [], `${where} · ${note}: the look`);
+        for (const [route, args] of ROUTES) await refusedUnchanged("sbx-eve", args(lamp, CHEST), [lamp], refused, `${where} · ${note} ${route}`);
+      }
+      stands(KEEP, HALL);
+      assert.deepEqual(await looks(lamp), ["take"], where + " · in the hall: the look");
+      await comesBack(WAYS("sbx-eve")[made ? 0 : 2], lamp, CHEST, "sbx-eve");
+    }
+  } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); delete HOMES["sbx-eve"]; delete HOMES["sbx-gus"]; }
+});
+
+test("POS-1804 · THE SAME ROOM: a box somebody carries in a dungeon room gives your thing back to whoever has entered that room, within 60 m; to anyone who has not, 55 m away or beside it, the door refuses, nothing written, and the look shows no take", { skip }, async () => {
+  const world = await import("../src/world.mjs");
+  const { __setOccupancyForTest, __setOccupancyReaderForTest, forgetOccupancy } = await import("../src/creature-sight.mjs");
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const KEEP = "sbx-gus/a-second-keep", HALL = "sbx-gus/a-second-hall", CELLAR = "sbx-gus/a-second-cellar";
+  const m = (id, kind, x, y, w, h) => ({ id, by: "sbx-gus", household: "sbx-gus", slug: id.split("/")[1], kind, tier: "market", at: { x, y }, extent: { w, h }, body: id });
+  const pouch = await make("sbx-gus", "a-pouch-in-the-hall", { holder: true });
+  const lamps = []; for (const n of [1, 2, 3, 4]) lamps.push(await make("sbx-eve", `a-lamp-carried-in-${n}`));
+  for (const l of lamps) await hold("sbx-eve", { thing: l, to: pouch });
+  world.__setWorldForTest({ marks: [m(KEEP, "dungeon", 3000, 3000, 400, 400), m(HALL, "sited", 3000, 3000, 120, 120), m(CELLAR, "sited", 3150, 3150, 60, 60)] });
+  const rooms = (gus, eve) => __setOccupancyForTest(() => new Map([["sbx-gus", gus], ["sbx-eve", eve], ["sbx-eve-jr", eve]]));
+  const at = (d) => { HOMES["sbx-gus"] = { x: 3000, y: 3000 }; HOMES["sbx-eve"] = HOMES["sbx-eve-jr"] = { x: 3000 + d, y: 3000 }; };
+  const looks = async (who, thing, d) => canOn(await usableAt({ actor: who, here: { x: 3000 + d, y: 3000 }, markIds: [thing], residents: [{ handle: "sbx-gus", distance_m: d }] }), thing);
+  const walled = (e, note) => { assert.equal(e.code, 409, note); assert.equal(e.defect, "you and sbx-gus, who is carrying " + pouch + ", are not in the same room", note);
+    assert.match(e.hint, /is yours, so you can take it back out .* you need nobody's word\. .*be in the same room as them/, note); assert.match(e.hint, /Nothing was changed\.$/, note); assert.doesNotMatch(e.hint, /ask them/, note); };
+  try {
+    for (const [note, gus, eve] of [["not entered", [KEEP, HALL], []], ["in the next room", [KEEP, HALL], [KEEP, CELLAR]], ["entered the keep and no room", [KEEP, HALL], [KEEP]], ["he entered the keep alone, she nothing", [KEEP], []], ["she is in, he is out", [], [KEEP, HALL]]])
+      for (const d of [55, 2]) { rooms(gus, eve); at(d);
+        for (const who of ["sbx-eve", "sbx-eve-jr"]) { for (const [route, args] of ROUTES) await refusedUnchanged(who, args(lamps[0], pouch), [lamps[0], pouch], walled, `${note} · ${d} m · ${who} ${route}`);
+          assert.deepEqual(await looks(who, lamps[0], d), [], `${note} · ${d} m · ${who}: the look`); } }
+    // who has entered which room can't be read: no take through a wall on a guess
+    __setOccupancyForTest(null); __setOccupancyReaderForTest(() => { throw new Error("no answer (test)"); }); forgetOccupancy(); at(2);
+    await refusedUnchanged("sbx-eve", { thing: lamps[0] }, [lamps[0]], (e, note) => { assert.equal(e.code, 503, note); assert.match(e.hint, /try again shortly/, note); }, "unread");
+    assert.deepEqual(await looks("sbx-eve", lamps[0], 2), [], "unread: the look");
+    __setOccupancyReaderForTest(null); forgetOccupancy();
+    // the same room: and the 60 m stays
+    rooms([KEEP, HALL], [KEEP, HALL]); at(61);
+    await refusedUnchanged("sbx-eve", { thing: lamps[0] }, [lamps[0]], (e, note) => assert.match(e.defect, /61 m W of you; walk 1 m W/, note), "61 m, in the hall");
+    assert.deepEqual(await looks("sbx-eve", lamps[0], 61), [], "61 m: the look");
+    at(55);
+    for (const [i, way] of WAYS("sbx-eve").entries()) { assert.deepEqual(await looks(way.who, lamps[i], 55), ["take"], "in the hall, 55 m: the look"); await comesBack(way, lamps[i], pouch, "sbx-eve"); }
+  } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); __setOccupancyReaderForTest(null); forgetOccupancy(); for (const h of Object.keys(HOMES)) delete HOMES[h]; }
+});
+
+test("POS-1804 · A BOX INSIDE A BOX: the refusal says to take the inner one out first only where the outer one lets you, and otherwise why not; nothing is reached through it", { skip }, async () => {
+  const lamp = await make("sbx-eve", "a-lamp-two-deep"), bag = await make("sbx-gus", "an-inner-bag", { holder: true });
+  await hold("sbx-eve", { thing: lamp, to: bag });
+  await hold("sbx-gus", { thing: bag, to: CABINET });
+  const says = async (who, thing, inner, hint, note) => { for (const [route, args] of ROUTES) await refusedUnchanged(who, args(thing, inner), [thing, inner], (e, m) => { assert.equal(e.code, 409, m); assert.equal(e.defect, `${inner} is inside ${e.defect.split(" is inside ")[1]}`, m); assert.match(e.hint, hint, m); assert.match(e.hint, /Nothing was changed\.$/, m); }, `${note} ${route}`); };
+  const first = (inner, outer) => new RegExp("^take " + inner + " out of " + outer + " first\\.");
+  try {
+    await says("sbx-eve", lamp, bag, first(bag, CABINET), "an open cabinet");
+    publish({ open: false });
+    await says("sbx-eve", lamp, bag, /^sbx-gus\/a-cabinet is not open to other households, so only its owner's household can take sbx-gus\/an-inner-bag out of it, and nothing is reached through it\./, "his shut cabinet");
+    publish();
+    await hold("sbx-gus", { thing: CABINET });
+    await says("sbx-eve", lamp, bag, /^sbx-gus\/a-cabinet is in sbx-gus's hands, and what it holds is theirs to give from/, "a cabinet he carries");
+    await setDown("sbx-gus", CABINET);
+    // her own bag in his shut cabinet: that take is hers to make, so the refusal still says so, and it is true
+    const own = await make("sbx-eve", "a-bag-of-hers", { holder: true }), pin = await make("sbx-eve", "a-pin-in-her-bag");
+    await hold("sbx-eve", { thing: pin, to: own }); await hold("sbx-eve", { thing: own, to: CABINET });
+    publish({ open: false });
+    await says("sbx-eve", pin, own, first(own, CABINET), "her own bag in his shut cabinet");
+    await comesBack(WAYS("sbx-eve")[2], own, CABINET, "sbx-eve");
+  } finally { publish(); }
+});
+
+test("POS-1804 · DECIDED IN THE TURN: a thing given away while your take waits its turn is not taken back on the answer from before the wait", { skip }, async () => {
+  const { holdTurn } = await import("../src/world-hold.mjs");
+  const units = await import("../src/world-units.mjs");
+  const pouch = await make("sbx-gus", "a-third-pouch", { holder: true });
+  const lamp = await make("sbx-eve", "a-lamp-in-a-race");
+  await hold("sbx-eve", { thing: lamp, to: pouch });
+  let open; const gate = new Promise((r) => { open = r; });
+  const blocker = holdTurn(() => gate); // a hold already in its turn
+  const deps = await units.liveUnitDeps();
+  let asked; const reached = new Promise((r) => { asked = r; });
+  // the real kind door with the real collaborators; the reach is the last thing it asks before it waits for the turn
+  const { callKinds } = await import("../src/world-kinds.mjs");
+  const live = deps.reachCarrier ?? deps.reachGive;
+  const waiting = callKinds("thing-from-holder", { thing: lamp, from: pouch }, as("sbx-eve"), "sbx-eve",
+    { ...deps, [deps.reachCarrier ? "reachCarrier" : "reachGive"]: async (...a) => { const r = await live(...a); asked(); return r; } });
+  waiting.catch(() => {});
+  await Promise.race([reached, waiting]);
+  // while it waits: eve's housemate takes it, gives it to ivy, and ivy puts it back in the same pouch
+  const write = async (who, did, holder, previous) => {
+    const { attachments } = await deps.readRows();
+    return units.writeThingHolding(deps, as(who), who, attachments, { did, thing: lamp, holder, previous, madeBy: "sbx-eve" });
+  };
+  await write("sbx-eve-jr", "take", "sbx-eve-jr", pouch); await write("sbx-eve-jr", "give", "sbx-ivy", "sbx-eve-jr"); await write("sbx-ivy", "give", pouch, "sbx-ivy");
+  assert.equal(await ownerOf(lamp), "sbx-ivy");
+  const before = await recordOf(lamp);
+  open(); await blocker;
+  await assert.rejects(waiting, (e) => { assert.equal(e.code, 409, `${e.defect} · ${e.hint}`); assert.match(e.defect, /is not yours any more/); return true; });
+  assert.deepEqual(await recordOf(lamp), before, "nothing written");
+  await comesBack(WAYS("sbx-ivy")[2], lamp, pouch, "sbx-ivy");
 });
