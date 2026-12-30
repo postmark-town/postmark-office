@@ -189,7 +189,7 @@ export async function liveUnitDeps() {
     },
     reachable: async (id, actor) => { const r = await world.reachableBy(String(actor)); return !r || r(id); }, // WLD-74: a room inside a dungeon is out of reach of one who has not entered it
     standpoint: async (actor) => { const s = await world.residentStandpoint(String(actor)).catch(() => null); return s?.placed ? { x: s.x, y: s.y } : null; },
-    householdOf: await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })(),
+    householdOf: await (await import("./world-kinds.mjs")).housesNow().catch(() => null),
     // `also`: further acts that commit in the SAME transaction as this one, or none of them do (O2; review-610 S4)
     append: async (entry, { guard = null, also = [] } = {}) => {
       if (!also.length) return journal.appendActFlipped(null, entry, guard ? { guard } : {});
@@ -227,13 +227,9 @@ export async function liveUnitDeps() {
     onActs: () => pen.laneFlipped("hold"),
     // the things made straight into hands or a holder (POS-766): `Map(id → its mark)`, every make ever, from the kept record
     made: async () => (await (await import("./world-kinds.mjs")).holdRecordNow())?.made ?? new Map(),
-    // who owns a mark now, off the same record (POS-688), through the one lookup (POS-1783, ownership-read.mjs § ownerLookup).
-    // A record that cannot answer throws, and the door that asked says so (world-kinds.mjs § refuseIfClosed: a 503, never a guess)
-    ownerOf: async (id) => {
-      const r = await (await import("./ownership-read.mjs")).ownerLookup(String(id));
-      if (r.unreadable != null) throw r.cause ?? new Error("the hold record carries no owners");
-      return r.owner;
-    },
+    // who owns a mark now, off the same record (POS-688), and the household map it was folded by: { owner, householdOf }. A record that
+    // cannot answer throws, and the door that asked says so
+    ownerOf: (id) => hold.ownerAndHouses(String(id)),
   };
 }
 
