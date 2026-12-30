@@ -1176,7 +1176,7 @@ export async function callTool(name, args, ctx) {
       const ix = tis.storeIndexPooled(clone);
       const { unreadFor } = await import("./unread-store.mjs");
       const { nextStepsFor } = await import("./queries.mjs");
-      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): what needs you, the calendar, the open quests and the votes, read in turn, share about two seconds
+      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): the house's ended events (two of the needs-you lists), the calendar, the open quests and the votes, read in turn, share about two seconds
       const pageWait = (await import("./read-within.mjs")).oneWait();
       const calendar = (await import("./events-store.mjs")).calendarForDoorstep(pageWait); // whole, in one read; the World's part reads the same one
       return doorstepApex(args, key, {

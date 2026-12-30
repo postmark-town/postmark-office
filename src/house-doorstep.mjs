@@ -125,7 +125,7 @@ function hereRow(handle, world) {
  */
 function officeReaders(key, ctx) {
   const { db, clone, odb, pen, rdb, asOf } = ctx;
-  const pageWait = oneWait(); // about two seconds, shared by the open quests, the calendar, the votes and the house's needs, read in turn (POS-1997, POS-2055)
+  const pageWait = oneWait(); // about two seconds, shared by the open quests, the calendar, the votes and the house's ended events (two of its needs-you lists), read in turn (POS-1997, POS-2055)
   let asked = null;
   const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep(pageWait))(); // whole, in one read; every resident's World part reads the same one
   return {
