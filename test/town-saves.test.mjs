@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { heldTown, sh, until } from "./helpers/held-town.mjs";
@@ -22,15 +22,15 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const key = (handle) => ({ household: `house-${handle}`, handles: new Set([handle]) });
 process.env.TOWN_PUSH = "1";
 process.env.TOWN_SINGLE_LOG = "1";
-const homes = [];
-test.after(() => { for (const d of homes) rmSync(d, { recursive: true, force: true, maxRetries: 5 }); });
+const towns = [];
+test.after(async () => { for (const t of towns) { try { t.odb.close(); } catch { /* the test closed it */ } await t.end(); } });
 
 function town() {
   const t = heldTown();
-  homes.push(t.dir);
   const odb = openOauthDb(join(t.dir, "oauth.db"));
   ensureTownJournal(odb);
-  return { ...t, odb };
+  towns.push({ ...t, odb });
+  return towns.at(-1);
 }
 
 test("two households save at the same moment while GitHub is slow: the office goes on, and both land, in the order they came, once each", async () => {
@@ -89,7 +89,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 const [clone, held, go] = process.argv.slice(2);
 const git = (...a) => execFileSync("git", ["-C", clone, ...a], { stdio: "ignore" });
-while (!existsSync(held)) await new Promise((r) => setTimeout(r, 50));
+for (let i = 0; !existsSync(held); i++) { if (i >= 120 || !existsSync(clone)) process.exit(1); await new Promise((r) => setTimeout(r, 500)); }
 writeFileSync(clone + "/WHITE_PAGES/boat.md", "the boat's row\\n");
 git("add", "WHITE_PAGES/boat.md");
 git("commit", "-qm", "boat: crossed");

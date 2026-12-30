@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fixtureTown } from "./fixture.mjs";
@@ -40,7 +40,7 @@ test("while GitHub holds one household's profile, another resident's say and rea
         WORLD_GRAPH_ROWS: rows, WORLD_STORE_DB: join(t.dir, "no-world-db-here.db"), WORLD_DYNAMIC_DB: join(t.dir, "dynamic.db"),
         VOICES_LOG: join(t.dir, "voices.jsonl"), TOWN_CLONE: t.clone, TOWN_SINGLE_LOG: "1", TOWN_PUSH: "1",
         OFFICE_GIT_NET_WAIT_SEC: "120" }, // the hold ends when the test says, not at the office's own bound
-      stdio: ["ignore", "ignore", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     }), { budgetMs: 30_000 });
     office = child;
     const base = `http://127.0.0.1:${port}`;
@@ -69,9 +69,8 @@ test("while GitHub holds one household's profile, another resident's say and rea
     assert.ok(saved.body.commit && saved.body.logged?.seq, "and the household reads the answer it always did");
     assert.equal(t.landed().length, 1);
   } finally {
-    t.letGo();
     if (office && office.exitCode === null) { const gone = new Promise((ok) => office.on("exit", ok)); office.kill(); await gone; }
     await IX.stop();
-    rmSync(t.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await t.end();
   }
 });

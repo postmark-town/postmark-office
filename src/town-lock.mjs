@@ -72,9 +72,12 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 // outside the lock: the office never could start one in the middle of a save. The acts that write the World's copy do not wait.
 export const WORLD_COPY_EXECS = new Set(["walk-exec.mjs", "crossing-exec.mjs", "leave-exec.mjs"]);
 
-export async function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
+export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
   const saves = WORLD_COPY_EXECS.has(basename(exec)) ? null : savesAhead();
-  if (saves) await saves;
+  return saves ? saves.then(() => runLocked(exec, payload, env, note, lock)) : runLocked(exec, payload, env, note, lock);
+}
+
+function runLocked(exec, payload, env, note, lock) {
   const [file, args] = lockArgv(exec, payload, lock);
   const t0 = performance.now();
   return new Promise((res, rej) => {

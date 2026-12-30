@@ -301,6 +301,8 @@ test("6 · ONE HELPER: no write in src/ pulls on its own; the two swallowing rea
   assert.deepEqual(where, ["clone-fresh.mjs", "crossing-exec.mjs", "walk-exec.mjs"].sort(), `unexpected pulls: ${JSON.stringify(pulls.map((p) => `${p.f}:${p.i}`))}`);
   for (const f of ["crossing-exec.mjs", "walk-exec.mjs"]) assert.match(readFileSync(join(src, f), "utf8"), /"pull", "--rebase", "-q"\], \{ encoding: "utf8" \}\)+; \} catch \{ \/\* offline\/behind/, `${f} swallows its pull: a read of what it holds, never a 500`);
   for (const f of readdirSync(src).filter((x) => /-exec\.mjs$/.test(x) && !/^(walk|crossing|leave)-/.test(x))) {
+    // POS-2091: this one runs the office's own page doors, which freshen in edit.mjs (pullIfPush), and the registry's printout, which never pulled
+    if (f === "town-save-exec.mjs") continue;
     const text = readFileSync(join(src, f), "utf8");
     if (/penTransaction\(/.test(text)) assert.match(text, /freshenExec\(CLONE\)/, `${f} freshens through the shared helper`);
   }
