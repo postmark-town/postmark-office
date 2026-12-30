@@ -28,6 +28,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trippedError } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { savesAhead } from "./town-saves.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -66,7 +67,14 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 // `lease=<ms> slot=wt-<n>` through `note`, so the fourth term — how long this
 // write waited for a worktree — is readable on the same line. These lines ARE
 // the write-path instrumentation.
-export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
+//
+// An act that writes the TOWN's copy first waits for the household saves asked for before it (POS-2091, town-saves.mjs), which run
+// outside the lock: the office never could start one in the middle of a save. The acts that write the World's copy do not wait.
+export const WORLD_COPY_EXECS = new Set(["walk-exec.mjs", "crossing-exec.mjs", "leave-exec.mjs"]);
+
+export async function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
+  const saves = WORLD_COPY_EXECS.has(basename(exec)) ? null : savesAhead();
+  if (saves) await saves;
   const [file, args] = lockArgv(exec, payload, lock);
   const t0 = performance.now();
   return new Promise((res, rej) => {

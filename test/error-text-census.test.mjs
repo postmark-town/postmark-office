@@ -90,6 +90,7 @@ const ALLOWED = {
   "town-drain.mjs": [1, `${OPERATOR} (the drain's stalled rows)`],
   "town-lock.mjs": [2, `${OWN}: plumbing (stderr onto the error; the busy test)`],
   "town-posts.mjs": [1, `${OWN}: a refusal's \`cause\` field, never sent`],
+  "town-saves.mjs": [1, `${OWN}: plumbing (the error a save's own process threw, thrown again whole in the office's, POS-2091)`],
   "usdc-witness.mjs": [3, `${OWN}: the RPC's own error, rethrown inside baseRpc; the same text read once to tell a range refusal from any other failure (POS-1080, rangeLimitOf); and EVERY attempted provider's, not only the last, onto "all RPCs failed" (POS-1080; Base unreachable answers BASE_BLIND and logs the RPC's words since POS-617)`],
   "walk-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "snapshot-loads.mjs": [1, `${OWN}: plainRefreshError hands back an ownWordsError's sentence (the office's own words); a store's own text goes to the log only (POS-680, /release is keyless)`],

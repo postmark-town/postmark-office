@@ -1,0 +1,162 @@
+// town-saves.test.mjs — a household's save while GitHub is slow (POS-2091).
+//
+// GitHub here HOLDS a push until the test lets it go (helpers/held-town.mjs), so nothing below waits on a clock. While the push is held,
+// this process must still be running this file: a save on the office's own thread would not come back until the push was over, and
+// every assertion made under the hold would come too late.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { heldTown, sh } from "./helpers/held-town.mjs";
+import { SAVE_DOORS, updateAddressFields, updateHome, updateProfile, updateProfileAvatar } from "../src/edit.mjs";
+import { townSave, savesAhead } from "../src/town-saves.mjs";
+import { execUnderTownLock, WORLD_COPY_EXECS } from "../src/town-lock.mjs";
+import { NOT_LANDED } from "../src/write.mjs";
+import { openOauthDb } from "../src/oauth.mjs";
+import { ensureTownJournal, readTownJournal } from "../src/town-journal.mjs";
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src");
+const key = (handle) => ({ household: `house-${handle}`, handles: new Set([handle]) });
+process.env.TOWN_PUSH = "1";
+process.env.TOWN_SINGLE_LOG = "1";
+const homes = [];
+test.after(() => { for (const d of homes) rmSync(d, { recursive: true, force: true, maxRetries: 5 }); });
+
+function town() {
+  const t = heldTown();
+  homes.push(t.dir);
+  const odb = openOauthDb(join(t.dir, "oauth.db"));
+  ensureTownJournal(odb);
+  return { ...t, odb };
+}
+
+test("two households save at the same moment while GitHub is slow: the office goes on, and both land, in the order they came, once each", async () => {
+  const t = town();
+  t.hold();
+  const settled = [];
+  const first = updateProfile({ handle: "wright", bio: "the first save" }, key("wright"), null, t.clone, t.odb).then((r) => { settled.push("wright"); return r; });
+  const second = updateHome({ handle: "limen", title: "The Sill", body: "The second save." }, key("limen"), null, t.clone, t.odb).then((r) => { settled.push("limen"); return r; });
+  await t.reached();
+
+  // GitHub is holding the first save, and this process is free
+  assert.deepEqual(settled, []);
+  assert.deepEqual(t.landed(), []);
+  assert.equal(existsSync(join(t.clone, "WHITE_PAGES", "limen", "HOME", "HOME.md")), false, "the second save has not begun: one at a time");
+
+  t.letGo();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(settled, ["wright", "limen"]);
+  assert.deepEqual(t.landed().map((s) => s.split(":")[0]), ["wright", "limen"]);
+  assert.equal(sh(t.origin, "rev-parse", "main~1"), a.commit);
+  assert.equal(sh(t.origin, "rev-parse", "main"), b.commit);
+  assert.equal(sh(t.clone, "status", "--porcelain"), "");
+  assert.equal(savesAhead(), null, "and the queue is empty again");
+  assert.deepEqual((await readTownJournal(t.odb)).map((r) => r.handle), ["wright", "limen"], "one row each in the town log");
+  t.odb.close();
+});
+
+test("an act that writes the town's copy is not started in the middle of a save, and one that writes the World's is", async () => {
+  const t = town();
+  t.hold();
+  const counts = (name) => {
+    const exec = join(t.dir, name);
+    writeFileSync(exec, `import { execFileSync } from "node:child_process";\nconsole.log(execFileSync("git", ["-C", process.argv[2], "rev-list", "--count", "main"], { encoding: "utf8" }).trim());\n`);
+    return execUnderTownLock(exec, t.origin, { ...process.env, TOWN_LOCK: join(t.dir, "town.lock") });
+  };
+  const save = updateProfile({ handle: "wright", bio: "held" }, key("wright"), null, t.clone, t.odb);
+  await t.reached();
+  const stake = counts("stake.mjs");
+  assert.equal((await counts("walk-exec.mjs")).trim(), "1", "the walk ran to its end while the save was held");
+  t.letGo();
+  await save;
+  assert.equal((await stake).trim(), "2", "the stake began when the save had landed");
+  t.odb.close();
+});
+
+test("the acts named as the World's own are the ones whose copy is the World's", () => {
+  const worlds = readdirSync(SRC).filter((f) => /-exec\.mjs$/.test(f)
+    && /^const CLONE = process\.env\.WORLD_CLONE/m.test(readFileSync(join(SRC, f), "utf8")));
+  assert.deepEqual([...WORLD_COPY_EXECS].sort(), worlds.sort());
+});
+
+// The boat is another process: it commits in the same copy and pushes it, while the save's push is held. It waits for no save, and a
+// save has never waited for it. The save on the office's own thread and the save in a process of its own must come out the same.
+const BOAT = `
+import { existsSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+const [clone, held, go] = process.argv.slice(2);
+const git = (...a) => execFileSync("git", ["-C", clone, ...a], { stdio: "ignore" });
+while (!existsSync(held)) await new Promise((r) => setTimeout(r, 50));
+writeFileSync(clone + "/WHITE_PAGES/boat.md", "the boat's row\\n");
+git("add", "WHITE_PAGES/boat.md");
+git("commit", "-qm", "boat: crossed");
+writeFileSync(go, "");
+for (let i = 0; i < 20; i++) { try { git("push", "-q"); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+`;
+test("a save beside a boat comes out as it did on the office's own thread", async () => {
+  const beside = async (save) => {
+    const t = town();
+    t.hold();
+    writeFileSync(join(t.dir, "boat.mjs"), BOAT);
+    const boat = spawn(process.execPath, [join(t.dir, "boat.mjs"), t.clone, t.held, t.go], { stdio: "ignore" });
+    const crossed = new Promise((r) => boat.on("exit", r));
+    const out = await save({ handle: "wright", bio: "beside the boat" }, key("wright"), t.clone);
+    assert.equal(await crossed, 0);
+    t.odb.close();
+    return { landed: t.landed(), isMine: sh(t.origin, "log", "-1", "--format=%s", out.commit), clean: sh(t.clone, "status", "--porcelain"),
+      page: sh(t.origin, "show", "main:WHITE_PAGES/wright/PROFILE.md"), answer: { ...out, commit: null } };
+  };
+  const onTheThread = await beside((args, k, clone) => SAVE_DOORS.profile(args, k, null, clone));
+  const ownProcess = await beside((args, k, clone) => townSave(clone, { door: "profile", args, key: k }));
+  assert.deepEqual(ownProcess, onTheThread);
+  assert.equal(ownProcess.landed.length, 2, "both landed, once each");
+});
+
+test("a refusal reads as it always did, every field of it, and the next save goes on", async () => {
+  const t = town();
+  const said = async (fn) => { try { await fn(); } catch (e) { return { message: e.message, ...e }; } assert.fail("it was to be refused"); };
+  for (const [door, args] of [
+    ["address-fields", { handle: "wright", fields: { github: "someone-else" } }],
+    ["home", { handle: "limen", body: "Not mine to write." }],
+    ["window", { handle: "wright", html: "<img src='https://example.com/x.png'>" }],
+  ]) {
+    const here = await said(() => SAVE_DOORS[door](args, key("wright"), null, t.clone));
+    assert.ok(Number.isInteger(here.code), door);
+    assert.deepEqual(await said(() => townSave(t.clone, { door, args, key: key("wright") })), here, door);
+  }
+  // and the pen's own refusal, from a push that cannot land
+  sh(t.clone, "remote", "set-url", "--push", "origin", join(t.dir, "nowhere.git"));
+  const lost = said(() => updateAddressFields({ handle: "wright", fields: { note: "gone fishing" } }, key("wright"), null, t.clone, t.odb));
+  const { code, pen, defect, hint } = await lost;
+  assert.deepEqual({ code, pen, defect }, { code: 503, pen: NOT_LANDED, defect: "the town did not take this write" });
+  assert.match(hint, /nothing was recorded and nothing is left behind/);
+  assert.equal(sh(t.clone, "status", "--porcelain"), "");
+  assert.deepEqual(await readTownJournal(t.odb), [], "a refused save writes no row");
+  sh(t.clone, "remote", "set-url", "--push", "origin", t.origin);
+  assert.ok((await updateProfile({ handle: "wright", bio: "after it" }, key("wright"), null, t.clone, t.odb)).logged.seq);
+  t.odb.close();
+});
+
+test("a save that never ends is ended, and the next one runs", async () => {
+  const t = town();
+  const stuck = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stuck" }, key: key("wright") }, { limitMs: 100 });
+  const next = townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "Next." }, key: key("limen") });
+  const e = await stuck.then(() => assert.fail("it was to be ended"), (e) => e);
+  assert.equal(e.code, undefined, "no code: the door answers it as the office's own fault, as it does a git call that failed");
+  assert.ok((await next).commit);
+  t.odb.close();
+});
+
+test("the picture door uploads here and saves its page in the queue", async () => {
+  const t = town();
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEElEQVR42mMQKHAAIgYIBQAUTgMBVe7jVwAAAABJRU5ErkJggg==";
+  const url = "https://media.postmark.town/media/wright/1a2b.png";
+  const r = await updateProfileAvatar({ handle: "wright", image: PNG }, key("wright"), null, t.clone, t.odb, { upload: async () => ({ url }) });
+  assert.equal(r.avatar_url, url);
+  assert.equal(r.founded, true);
+  assert.match(sh(t.origin, "show", `${r.commit}:WHITE_PAGES/wright/PROFILE.md`), /1a2b\.png/);
+  t.odb.close();
+});

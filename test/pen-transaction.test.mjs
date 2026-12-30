@@ -37,6 +37,7 @@ import {
   updateAddressBody, updateAddressFields, updateHome, updateProfile, updateWindow,
   updateProfileAvatar, updateHomeImage,
 } from "../src/edit.mjs";
+import { setHomePicture } from "../src/home-picture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { seedLetterFields } from "./fixture.mjs"; // POS-1165: a clone that stands for the town carries the reviewed shared field policy
 import { townClone as houseKeyTown, townModuleUrl as houseKeyModule, NO_TOWN as HOUSE_KEY_NO_TOWN } from "./fixture-paths.mjs";
@@ -295,7 +296,8 @@ test("P8 · THE HOME IMAGE DOOR, its push unable to land, answers kept, leaves t
   const before = snapshot(t.clone);
   breakPush(t);
   await withRecordFrom(t.clone, (pool) => withPush(async () => {
-    const r = await updateHomeImage({ handle: "wright", image: PNG, name: "fig.png" }, key, noDb, t.clone, null, { upload: async () => ({ url }) });
+    const r = await updateHomeImage({ handle: "wright", image: PNG, name: "fig.png" }, key, noDb, t.clone, null, { upload: async () => ({ url }),
+      keep: (a, k, o) => setHomePicture(a, k, { ...o, drain: drainRegistry }) }); // in this process, where the stub record is (POS-2091)
     assert.equal(r.picture, url);
     assert.equal(r.registry.rendered, false);
     assert.equal(r.registry.failed, "the town did not take this write");
