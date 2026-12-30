@@ -39,10 +39,18 @@ export function heldTown({ engine = false } = {}) {
   const held = join(dir, "held"), go = join(dir, "go");
   return {
     dir, origin, clone, held, go,
-    hold() {
-      const hook = join(origin, "hooks", "pre-receive");
-      writeFileSync(hook, `#!/bin/sh\n: > "${held.replace(/\\/g, "/")}"\nwhile [ ! -f "${go.replace(/\\/g, "/")}" ]; do sleep 0.1; done\n`);
-      chmodSync(hook, 0o755);
+    /** Hold a save at one of its steps: `pull`, `commit`, `push` (the default), or `fetch` (the one after a push that landed). */
+    hold(step = "push") {
+      const posix = (p) => p.replace(/\\/g, "/");
+      const script = (path, body) => { writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); return posix(path); };
+      const wait = `: > "${posix(held)}"\nwhile [ ! -f "${posix(go)}" ]; do sleep 0.1; done`;
+      const pushed = posix(join(dir, "pushed"));
+      if (step === "push") script(join(origin, "hooks", "pre-receive"), wait);
+      if (step === "commit") script(join(clone, ".git", "hooks", "pre-commit"), wait);
+      if (step === "fetch") script(join(origin, "hooks", "post-receive"), `: > "${pushed}"`);
+      if (step === "pull" || step === "fetch")
+        sh(clone, "config", "remote.origin.uploadpack", script(join(dir, "upload-pack.sh"),
+          `${step === "fetch" ? `if [ -f "${pushed}" ]; then\n${wait}\nfi` : wait}\nexec git-upload-pack "$@"`));
     },
     reached: () => until(() => existsSync(held), "a push reaching GitHub"),
     letGo: () => writeFileSync(go, ""),

@@ -201,6 +201,37 @@ const relTo = (clone, p) => {
 };
 
 /**
+ * What a transaction records before its write: HEAD, and the paths already changed. Null when there is no clone a restore could protect.
+ */
+export function penState(clone) {
+  // No clone, or no git in it, is nothing a restore could protect: the write
+  // either bounces before the clone is touched (a door's own checks) or fails
+  // at the pen the way it always did.
+  try {
+    if (!clone || !existsSync(clone)) throw new Error("no clone");
+    // …and a directory that is not the top of its OWN repository is not a
+    // clone: git would answer for whatever repository encloses it, and a
+    // restore would then put back somebody else's files.
+    const real = (d) => realpathSync.native(resolve(d)).toLowerCase();
+    if (real(git(clone, "rev-parse", "--show-toplevel")) !== real(clone))
+      throw new Error("not a clone's top");
+    return { recorded: git(clone, "rev-parse", "HEAD"), before: changedPaths(clone) };
+  } catch { return null; }
+}
+
+/** A transaction's undo, from what `penState` recorded. Exported for a save whose own process ended before it could run it (town-saves.mjs, POS-2091). */
+export function penUndo(clone, { recorded, before }) {
+  const was = new Set(before);
+  abortRebase(clone);
+  const head = git(clone, "rev-parse", "HEAD");
+  const committed = head !== recorded && !landed(clone, head)
+    ? execFileSync("git", ["-C", clone, "diff", "--name-only", "-z", "--no-renames", recorded, head], { encoding: "utf8" }).split("\0").filter(Boolean)
+    : [];
+  const made = changedPaths(clone).filter((p) => !was.has(p));
+  restore(clone, recorded, [...new Set([...committed, ...made])]);
+}
+
+/**
  * Run one write whole or not at all. `fn` may be sync or async; it answers,
  * throws, or answers `{ error }`. On a throw or an error answer every path it
  * changed is put back (see `restore`), then the throw is rethrown or the
@@ -210,30 +241,9 @@ export function penTransaction(clone, fn) {
   // Inside the drain's batch the act's undo is the batch's (§ THE PEN BATCH):
   // the same promise, kept from snapshots instead of a status per act.
   if (inPenBatch(clone)) return batchTransaction(activeBatch, fn);
-  // No clone, or no git in it, is nothing a restore could protect: the write
-  // either bounces before the clone is touched (a door's own checks) or fails
-  // at the pen the way it always did. Run it as it is.
-  let recorded, before;
-  try {
-    if (!clone || !existsSync(clone)) throw new Error("no clone");
-    // …and a directory that is not the top of its OWN repository is not a
-    // clone: git would answer for whatever repository encloses it, and a
-    // restore would then put back somebody else's files.
-    const real = (d) => realpathSync.native(resolve(d)).toLowerCase();
-    if (real(git(clone, "rev-parse", "--show-toplevel")) !== real(clone))
-      throw new Error("not a clone's top");
-    recorded = git(clone, "rev-parse", "HEAD");
-    before = new Set(changedPaths(clone));
-  } catch { return fn(); }
-  const undo = () => {
-    abortRebase(clone);
-    const head = git(clone, "rev-parse", "HEAD");
-    const committed = head !== recorded && !landed(clone, head)
-      ? execFileSync("git", ["-C", clone, "diff", "--name-only", "-z", "--no-renames", recorded, head], { encoding: "utf8" }).split("\0").filter(Boolean)
-      : [];
-    const made = changedPaths(clone).filter((p) => !before.has(p));
-    restore(clone, recorded, [...new Set([...committed, ...made])]);
-  };
+  const state = penState(clone);
+  if (!state) return fn(); // nothing to protect: run it as it is
+  const undo = () => penUndo(clone, state);
   const settle = (out) => { if (out?.error) undo(); return out; };
   let out;
   try { out = fn(); } catch (e) { undo(); throw e; }

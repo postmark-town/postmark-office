@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { heldTown, sh } from "./helpers/held-town.mjs";
+import { heldTown, sh, until } from "./helpers/held-town.mjs";
 import { SAVE_DOORS, updateAddressFields, updateHome, updateProfile, updateProfileAvatar } from "../src/edit.mjs";
 import { townSave, savesAhead } from "../src/town-saves.mjs";
 import { execUnderTownLock, WORLD_COPY_EXECS } from "../src/town-lock.mjs";
@@ -140,13 +140,63 @@ test("a refusal reads as it always did, every field of it, and the next save goe
   t.odb.close();
 });
 
-test("a save that never ends is ended, and the next one runs", async () => {
+test("a save that never ends is stopped, and the next one runs", async () => {
   const t = town();
-  const stuck = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stuck" }, key: key("wright") }, { limitMs: 100 });
+  const stuck = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stuck" }, key: key("wright") }, { limitMs: 100, settled: () => {} });
   const next = townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "Next." }, key: key("limen") });
-  const e = await stuck.then(() => assert.fail("it was to be ended"), (e) => e);
-  assert.equal(e.code, undefined, "no code: the door answers it as the office's own fault, as it does a git call that failed");
+  await assert.rejects(stuck, /ended without an answer/);
   assert.ok((await next).commit);
+  t.odb.close();
+});
+
+// A save is a pull, a commit, a push, and a fetch to confirm it. It is stopped at each, and the git call it was waiting on is then let go,
+// as GitHub would let it go: that call may still finish what it was doing.
+for (const step of ["pull", "commit", "push", "fetch"]) {
+  test(`a save stopped at its ${step} leaves nothing in the way: another household's save lands`, async () => {
+    const t = town();
+    t.hold(step);
+    const stop = new AbortController();
+    const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal,
+      settled: async () => { t.letGo(); await new Promise((r) => setTimeout(r, 3000)); } });
+    await t.reached();
+    const next = townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") });
+    stop.abort();
+    await assert.rejects(stopped, /ended without an answer/);
+    const { commit } = await next;
+    assert.equal(sh(t.origin, "rev-parse", "main"), commit);
+    assert.equal(sh(t.clone, "rev-parse", "HEAD"), commit, "the copy is the town");
+    assert.equal(sh(t.clone, "status", "--porcelain"), "");
+    // a push that had reached GitHub stands, once; one that had not left nothing
+    assert.deepEqual(t.landed().map((s) => s.split(":")[0]), step === "push" || step === "fetch" ? ["wright", "limen"] : ["limen"]);
+    t.odb.close();
+  });
+}
+
+test("what a stopped save left, beside somebody else's unlanded commit, is said and not unmade", async () => {
+  const t = town();
+  t.hold(); // the save's own commit is made, and its push is still out
+  const stop = new AbortController();
+  const said = [];
+  const real = console.error;
+  console.error = (...a) => said.push(a.join(" "));
+  try {
+    const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal,
+      settled: () => { sh(t.clone, "commit", "-q", "--allow-empty", "-m", "somebody else's row"); } });
+    await t.reached();
+    stop.abort();
+    await assert.rejects(stopped);
+    await savesAhead();
+    assert.ok(said.some((l) => l.includes("STILL in the town's copy") && l.includes("2 commits GitHub does not hold")), said.join("\n"));
+    assert.equal(sh(t.clone, "log", "-1", "--format=%s"), "somebody else's row", "it stands");
+    // it is tried again before the next save, and clears once a person (or the crossing) has tended the copy
+    t.letGo();
+    await until(() => t.landed().length === 1, "the stopped save's push landing after all");
+    sh(t.clone, "fetch", "-q");
+    sh(t.clone, "reset", "-q", "--hard", "origin/main");
+    await townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") });
+    assert.ok(said.some((l) => l.includes("back as it was")));
+    assert.deepEqual(t.landed().map((s) => s.split(":")[0]), ["wright", "limen"]);
+  } finally { console.error = real; }
   t.odb.close();
 });
 
