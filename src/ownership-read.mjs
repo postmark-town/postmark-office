@@ -11,15 +11,15 @@
 // the ACQUISITION: reading the owners off the office's one kept hold record (world-kinds.mjs § holdRecordNow), and saying
 // plainly when it could not. Every door that used to open the keeper itself and fold its own answer asks here instead:
 //
-//   world-hold.mjs   § ownerNow          the drop's owner's-ground stake: silent maker fallback, as before
+//   world-hold.mjs   § ownerAndHouses    the set-down judged on the owner's ground, and the closed holder: unread, the act waits (a 503, POS-1977)
 //   world-stance.mjs § ownershipFor      the owner's word: `{ owner, outing }` or `{ unreadable }`, as before
 //   world-stance.mjs § ownerHouseLookup  ground judgment: null for a maker-owned or unread record, as before
-//   world-units.mjs  § liveUnitDeps      `ownerOf`, the closed holder's reader: throws when unread, as before (the door 503s)
-//   world-kinds.mjs  § takeOwnsNow       a different question (does this take pass title?); it shares the snapshot only
+//   world-units.mjs  § liveUnitDeps      `ownerOf`, the closed holder's reader, asks ownerAndHouses: throws when unread (the door 503s)
+//   world-kinds.mjs  § titleNow          a different question (does this take pass title?); it shares the snapshot only, and waits when unread
 //   world.mjs        sight, the lens's line, search's `owner` and the portfolio's `owned` shelf
 //
 // EACH CALLER KEEPS ITS OWN FAILURE CONTRACT. "Unread" is never "no transfer": this file answers `{ unreadable }` and the
-// caller decides, exactly where it decided before, whether that is a refusal, a disclosure, a null or the maker.
+// caller decides whether that is a refusal, a disclosure or a null. A door about to act asks with `decides`, and waits (POS-1977).
 //
 // BULK CALLERS hand an already-read snapshot (`owners`, the fold's Map), so a read over many marks opens the keeper once.
 

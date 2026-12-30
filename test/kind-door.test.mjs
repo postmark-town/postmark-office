@@ -226,6 +226,18 @@ test("7g · an unread household map lets back only the owner themself, never a g
   }
 });
 
+test("7i · your own thing is judged by the household map its owner was read with, never by the one read before", async () => {
+  const mates = (h) => ({ key: h === "sbx-dee" ? "hh:sbx-cy" : `hh:${h}` }), alone = (h) => ({ key: `hh:${h}` });
+  for (const [state, how] of SAID_NO) for (const [before, withOwner, comesBack] of [[alone, mates, true], [mates, alone, false]]) {
+    const w = inCrate(how);
+    w.deps.householdOf = before;
+    w.deps.ownerOf = async (id) => ({ owner: id === KITE ? "sbx-cy" : "sbx-ana", householdOf: withOwner });
+    if (comesBack) assert.equal((await takeKite(w, "sbx-dee")).holder, "sbx-dee", `${state}: of the owner's household by now`);
+    else await assert.rejects(takeKite(w, "sbx-dee"), (e) => e.code === (how.open ? 409 : 403), `${state}: of it no longer`);
+    assert.equal(w.acts.length, comesBack ? 1 : 0, state);
+  }
+});
+
 test("7h · it passes the box's refusal and no other: full hands, a class the town has taken, and a box that no longer holds it refuse as before", async () => {
   const taken = lawSnapshotFromRows([...LAW_ROWS.filter((r) => r.key !== "toaster"), cls("toaster", { extends: "thing", dials: { stolen: true } })]);
   for (const [state, how] of SAID_NO) {
