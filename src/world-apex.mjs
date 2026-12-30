@@ -3134,9 +3134,9 @@ async function apexRead(args, key, ctx = {}) {
     // Nor does it wait on one (POS-1997): a doorstep hands in the calendar it reads once, and a bare read gives up on its own at the same bound.
     let events = [];
     try {
-      const { calendarAtOffice, CALENDAR_WAIT_MS } = await import("./events-store.mjs");
+      const { calendarAtOffice } = await import("./events-store.mjs"), { oneWait } = await import("./read-within.mjs");
       const ids = new Set([...spine.map((m) => m.id), ...(seen._fov?.rows ?? []).map((r) => r.id)]);
-      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, withinMs: CALENDAR_WAIT_MS })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
+      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, wait: oneWait() })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
     } catch { events = []; }
     // HEARD (W4): the shared ear at your standpoint, marking no one present.
     // On a read worker it hears from the earshot the main thread snapshotted at

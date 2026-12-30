@@ -32,6 +32,7 @@ import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
 import { townDay } from "./invite-pay.mjs"; // the town's day, for a quest's last day
+import { INTAKE_HINT } from "./votes.mjs"; // a ballot not taken in yet is no failed read (§ votesOf)
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
 export const DOORSTEP_BUDGET = 2600;
@@ -160,9 +161,16 @@ export const firstLive = (events) => liveOnes(events)[0] ?? null;
 export const offeredQuests = (read, today) =>
   (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
 
-/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. A `calendar` of null could not be read, and says so. */
+/**
+ * The votes read as § townPart takes it: null when it could not be read (which the page says), nothing when the read has nothing to give and is not
+ * at fault: an office with no ballot engine, or a ballot its next tick has yet to take in.
+ */
+export const votesOf = (r) => (r && !r.error ? r : r && (r.defect === "not-yet-open" || r.hint === INTAKE_HINT) ? undefined : null);
+
+/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. `quests`, `calendar` or `votes` of null could not be read, and says so. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
+  if (quests === null) out.push(item("the open quests could not be read just now", "town.posts"));
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
@@ -175,6 +183,7 @@ export function townPart({ quests, calendar, votes, bulletin, markOf = () => nul
     out.push(item(`on now: ${cut(on.title, 60)}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
   }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
+  if (votes === null) out.push(item("the open votes could not be read just now", "town.votes"));
   const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
   const head = bulletin?.entries?.[0];
@@ -242,7 +251,7 @@ async function doorstepAnswer(args, key, ctx) {
   const parts = {
     you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
-    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar ?? null, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
+    town: townPart({ quests: quests?.error ? null : quests ?? null, calendar: calendar?.error ? null : calendar ?? null, votes: votesOf(votes), bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
   const cursor = encodeDoorstepCursor(nowMs, all);

@@ -22,10 +22,11 @@
 // `state: "not_ashore"`, never a silent omission.
 
 import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
-import { youPart, herePart, townPart, firstLive, liveOnes, offeredQuests } from "./doorstep-apex.mjs";
+import { youPart, herePart, townPart, firstLive, liveOnes, offeredQuests, votesOf } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
 import { townDay } from "./invite-pay.mjs";
+import { oneWait } from "./read-within.mjs"; // one wait for the whole page (POS-2055)
 
 /** The most open quests (and open votes) the town part lists whole; `open` always counts them all. */
 export const TOWN_ROWS = 20;
@@ -53,7 +54,7 @@ export async function townFacts(ctx) {
   const markOf = (id) => (placeRows ?? []).find((r) => r.id === id) ?? null;
   const ok = (r) => (failed(r) ? null : r);
   const today = townDay(ctx.now?.() ?? Date.now());
-  const lines = townPart({ quests: ok(posts), calendar: ok(calendar), votes: ok(votes), bulletin: ok(bulletin), markOf, today });
+  const lines = townPart({ quests: ok(posts), calendar: ok(calendar), votes: votesOf(votes), bulletin: ok(bulletin), markOf, today });
 
   const open = failed(posts) ? null : offeredQuests(posts, today);
   const topics = failed(votes) ? null : openTopics(votes);
@@ -124,10 +125,11 @@ function hereRow(handle, world) {
  */
 function officeReaders(key, ctx) {
   const { db, clone, odb, pen, rdb, asOf } = ctx;
+  const pageWait = oneWait(); // about two seconds, shared by the open quests, the calendar and the votes, read in turn (POS-1997, POS-2055)
   let asked = null;
-  const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep())(); // whole, in one read, given up on after about two seconds; every resident's World part reads the same one (POS-1997)
+  const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep(pageWait))(); // whole, in one read; every resident's World part reads the same one
   return {
-    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar }),
+    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar, pageWait }),
     marksOf: async (ids) => (await import("./world.mjs")).markRows(ids),
     calendar,
     unread: async (handles) => (await import("./unread-store.mjs")).unreadFor(handles, { ix: ctx.ix }),

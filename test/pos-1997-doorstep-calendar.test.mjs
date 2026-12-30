@@ -8,7 +8,10 @@
 //   § 3  GIVEN UP ON IS OVER: with the record still held, no connection of the office's is left on the calendar, and the next doorstep starts fresh.
 //   § 4  IN THE POOL'S LINE: a read whose turn never came is given up on at the same bound, and takes nothing with it.
 //
+//   § 5  ONE WAIT FOR THE PAGE (POS-2055): the open quests, the calendar and the votes are read in turn and share the two seconds; each that has not come says so.
+//
 // The calendar alone is stopped by its second table, `responses`: a denied SELECT (§ 1), and a lock another session holds (§ 2, § 3).
+// All three are stopped by `posts` (§ 5).
 //
 // FLIPS. Take `calendar` out of what mcp.mjs hands the doorstep, or out of what it hands the World's part; stop house-doorstep.mjs passing it on, to either
 // part; drop the World's own bound: § 2 counts a second wait, or one as long as the hold. Drop the statement_timeout: § 3 finds the connections still held.
@@ -87,11 +90,11 @@ const house = () => ask("household", { read: "house", args: { household: "keemin
 const world = () => ask("world", { handle: "wright", read_shape: "v2" });
 const calendarLines = (rows) => rows.filter((l) => l.from === "town.calendar").map((l) => l.what);
 
-/** Run `fn` while another session holds the calendar's second table, let go when `fn` is done, or `HELD_MS` after it was taken. */
-async function held(fn) {
+/** Run `fn` while another session holds `table` (the calendar's second one, unless told), let go when `fn` is done, or `HELD_MS` after it was taken. */
+async function held(fn, table = "responses") {
   const holder = await IX.store.connect("world2_owner");
   await holder.query("BEGIN");
-  await holder.query("LOCK TABLE responses IN ACCESS EXCLUSIVE MODE");
+  await holder.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
   let open = true;
   const release = async () => { if (open) { open = false; await holder.query("ROLLBACK"); } };
   const timer = setTimeout(release, HELD_MS);
@@ -131,8 +134,8 @@ test("§ 1 a calendar that cannot be read is said on both doorsteps, never left 
 });
 
 test("§ 2 a held calendar costs each doorstep ONE wait of about two seconds, and the World's own read the same", { skip }, async (t) => {
-  const { CALENDAR_WAIT_MS } = await import("../src/events-store.mjs");
-  assert.equal(CALENDAR_WAIT_MS, 2_000, "the wait is the two seconds that were approved (POS-1995); the times below are too loose to hold it");
+  const { PAGE_WAIT_MS } = await import("../src/read-within.mjs");
+  assert.equal(PAGE_WAIT_MS, 2_000, "the wait is the two seconds that were approved (POS-1995); the times below are too loose to hold it");
   const usual = { ...(await readable()), w: await world() };
   const now = {};
   for (const [k, name, ask] of [["d", "the doorstep", doorstep], ["h", "the house's doorstep", house], ["w", "the World's read", world]]) {
@@ -163,6 +166,7 @@ test("§ 3 a read given up on is over: nothing of it is left on the store, and t
 
 test("§ 4 a read still in the pool's line is given up on at its bound, and a turn that comes too late asks the calendar nothing", { skip }, async (t) => {
   const { calendarAtOffice } = await import("../src/events-store.mjs");
+  const { oneWait } = await import("../src/read-within.mjs");
   const { officeRead } = await import("../src/world2-pen.mjs");
   const env = { ...process.env, ...IX.env };
   const pens = Array.from({ length: 6 }, () => officeRead((c) => c.query("SELECT pg_sleep(4)"), { env })); // every connection the pen has
@@ -173,7 +177,7 @@ test("§ 4 a read still in the pool's line is given up on at its bound, and a tu
   t.after(() => { pg.Client.prototype.query = query; });
   pg.Client.prototype.query = function (...a) { if (this !== watcher) sent.push(String(a[0]?.text ?? a[0])); return query.apply(this, a); };
   const from = Date.now();
-  await assert.rejects(calendarAtOffice({}, { env, withinMs: 300 }), (e) => e.code === 503 && /cannot be read/.test(e.defect));
+  await assert.rejects(calendarAtOffice({}, { env, wait: oneWait(300) }), (e) => e.code === 503 && /cannot be read/.test(e.defect));
   assert.equal((await busy()).length, 6, `given up on after ${Date.now() - from} ms, once its turn came: the line held it`);
   await Promise.all(pens);
   const closed = () => sent.filter((q) => /^(COMMIT|ROLLBACK)$/.test(q)).length;
@@ -181,5 +185,74 @@ test("§ 4 a read still in the pool's line is given up on at its bound, and a tu
   assert.deepEqual([sent.filter((q) => q === "BEGIN READ ONLY").length, closed()], [1, 7], "its turn, after the six, never came: nothing below is a claim about a late one");
   assert.deepEqual(sent.filter((q) => !/^(BEGIN READ ONLY|COMMIT|ROLLBACK)$|'application_name'/.test(q)), [], "the late turn opened, asked nothing and closed");
   assert.deepEqual(await stillBusy(), []);
-  assert.equal((await calendarAtOffice({}, { env, withinMs: 2_000 })).now[0].id, "wright/lantern-walk", "the pen is whole again");
+  assert.equal((await calendarAtOffice({}, { env, wait: oneWait() })).now[0].id, "wright/lantern-walk", "the pen is whole again");
+});
+
+// ── § 5 · ONE WAIT FOR THE WHOLE PAGE (POS-2055) ─────────────────────────────
+//
+// The house's doorstep is asked with NO key here: a keyless reader gets the town's part alone, which is the three reads this holds and nothing else.
+const QUESTS = "the open quests could not be read just now", VOTES = "the open votes could not be read just now";
+const townOf = async () => {
+  const from = Date.now();
+  const d = await (await fetch(`${base}/household?read=house&household=keemin&doorstep=true`)).json();
+  assert.equal(d.doorstep?.viewer, "town", JSON.stringify(d).slice(0, 300));
+  return { ms: Date.now() - from, town: d.doorstep.town };
+};
+const said = (rows) => rows.filter((l) => l.from !== "town.bulletin").map((l) => l.what);
+
+test("§ 5 a quick store: the page is what it was, and a ballot the office has yet to take in is no failed read", { skip }, async () => {
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_x, place_y, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/light-the-lamp', 'quest', 'Light the lamp', '', 'wright', 'keemin', 0, 0, 'open', '{"quest":"invented"}', 0, 2, 2)`);
+  const { town } = await townOf();
+  assert.deepEqual(said(town.lines), ["quest: Light the lamp", "on now: The lantern walk"]);
+  assert.match(town.votes.unavailable, /has not taken ballot/, "the pinned town's ballot is not in this store: the read refuses, and today's page says nothing of it");
+});
+
+test("§ 5 the three that could not be read are said, each once, on both doorsteps", { skip }, async () => {
+  await owner.query("REVOKE SELECT ON posts FROM office_api");
+  try {
+    const d = await doorstep(), h = await house();
+    assert.deepEqual(said(d.answer.town), [QUESTS, LINE, VOTES]);
+    assert.deepEqual(said(h.answer.doorstep.town.lines), [QUESTS, LINE, VOTES]);
+    for (const k of ["quests", "event", "votes"]) assert.match(h.answer.doorstep.town[k].unavailable, /record cannot be (read|reached)/, `${k} keeps the record's own reason`);
+  } finally { await owner.query("GRANT SELECT ON posts TO office_api"); }
+  assert.deepEqual(said((await townOf()).town.lines), ["quest: Light the lamp", "on now: The lantern walk"]);
+});
+
+test("§ 5 with all three held the page waits once, on one connection, and nothing is left behind it", { skip }, async (t) => {
+  const usual = await townOf();
+  const waits = new Set();
+  let most = 0;
+  const now = await held(async () => {
+    let watching = true;
+    const watch = (async () => { while (watching) { const b = (await busy()).filter((s) => /FROM posts/.test(s.query)); most = Math.max(most, b.length); for (const s of b) waits.add(`${s.pid} ${s.since}`); await sleep(50); } })();
+    try { return await townOf(); } finally { watching = false; await watch; assert.deepEqual(await stillBusy(), []); }
+  }, "posts");
+  t.diagnostic(`the town's part: ${usual.ms} ms with the record answering, ${now.ms} ms with it held`);
+  assert.deepEqual(said(now.town.lines), [QUESTS, LINE, VOTES]);
+  assert.deepEqual([waits.size, most], [1, 1], "the first read used the wait up, and the two after it asked the record nothing");
+  assert.ok(now.ms < HELD_MS / 2, `${now.ms} ms`);
+  assert.deepEqual(said((await townOf()).town.lines), said(usual.town.lines), "the next page starts fresh");
+});
+
+test("§ 5 the wait is shared, and counts only the time spent reading", async () => {
+  const { readWithin, oneWait } = await import("../src/read-within.mjs");
+  const sent = [];
+  const pen = (ms) => (fn) => fn({ query: async (q) => { sent.push(q); if (!/^SET LOCAL/.test(q)) await sleep(ms); return q; } });
+  const wait = oneWait(1_000);
+  assert.equal(await readWithin(wait, pen(300), (c) => c.query("one")), "one");
+  const after = wait.left;
+  assert.ok(after > 0 && after <= 710, `${after} ms left of 1000 after a read of 300`);
+  await sleep(150);
+  assert.equal(wait.left, after, "what the page does between its reads costs the wait nothing");
+  const from = Date.now();
+  await assert.rejects(readWithin(wait, pen(5_000), (c) => c.query("two")), /did not answer in the time/);
+  assert.ok(Date.now() - from < 2_500, "the second read had only what the first left");
+  assert.equal(wait.left, 0);
+  const asked = sent.length;
+  await assert.rejects(readWithin(wait, pen(0), (c) => c.query("three")), /did not answer in the time/);
+  assert.equal(sent.length, asked, "a read with nothing left asks nothing");
+  assert.equal(await readWithin(null, pen(0), (c) => c.query("four")), "four", "and a read with no wait is the plain read");
+  assert.equal(sent.at(-1), "four");
+  assert.equal(sent.filter((q) => /^SET LOCAL statement_timeout = '\d+ms'$/.test(q)).length, 2, "whole milliseconds, never a 0, which would be no limit at all");
 });

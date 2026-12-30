@@ -222,10 +222,11 @@ test("POS-1094: residentOrderOf puts a key's handles in their household's own or
   assert.deepEqual(residentOrderOf(registry, pins, ["stray-b", "stray-a"]), ["stray-b", "stray-a"], "no house: the key's own order");
 });
 
-test("a door that cannot answer drops its lines, and the world says so in one line", async () => {
+// Until 30 December 2026 this asserted that quests which could not be read left no line at all; they say so now (POS-2055).
+test("a door that cannot answer says so in one line: the world, and the town's quests", async () => {
   const d = await doorstepApex({}, KEY, doors({ "world:": { error: "bounce", defect: "the world store is down" }, "town:posts": { error: "bounce" } }).ctx);
   assert.match(d.here[0].what, /the world could not be read here \(the world store is down\)/);
-  assert.ok(!d.town.some((i) => i.from === "town.posts"));
+  assert.deepEqual(d.town.filter((i) => i.from === "town.posts").map((i) => i.what), ["the open quests could not be read just now"]);
 });
 
 test("the doorstep is listed beside the three, and the tutorial starts there", async () => {
@@ -410,4 +411,27 @@ test("POS-1997 — a calendar that could not be read is one plain line, however 
   assert.deepEqual(await town(async () => undefined), LINE, "it answered nothing");
   assert.deepEqual(await town(async () => null, arrivingSteps(7)), LINE, "and a newcomer's doorstep still fits");
   assert.deepEqual(await town(async () => ({ now: [], coming: [], ended: [] })), [], "nothing on and nothing coming is a quiet day");
+});
+
+test("POS-2055 — open quests or votes that could not be read are one plain line each, and an empty list, or a ballot not taken in yet, is none", async () => {
+  const QUESTS = "the open quests could not be read just now", VOTES = "the open votes could not be read just now", CALENDAR = "the calendar could not be read just now";
+  const town = async (answers, steps) => {
+    const { ctx } = doors();
+    if (steps) { const base = ctx.steps; ctx.steps = async () => [...(await base()), ...steps]; }
+    const call = ctx.call;
+    ctx.call = async (tool, a) => (tool === "town" && a.read in answers ? answers[a.read]() : call(tool, a));
+    const d = await doorstepApex({}, KEY, ctx);
+    assert.ok(JSON.stringify(d, null, 1).length <= DOORSTEP_BUDGET, `served ${JSON.stringify(d, null, 1).length}`);
+    return d.town.map((i) => i.what).filter((w) => /could not be read/.test(w));
+  };
+  const threw = () => { throw new Error("x"); }, refused = () => ({ error: "bounce", code: 503, defect: "the record cannot be read", hint: "ask again shortly" });
+  for (const how of [threw, refused, () => undefined]) {
+    assert.deepEqual(await town({ posts: how }), [QUESTS]);
+    assert.deepEqual(await town({ votes: how }), [VOTES]);
+    assert.deepEqual(await town({ posts: how, calendar: how, votes: how }, arrivingSteps(7)), [QUESTS, CALENDAR, VOTES], "all three, on a newcomer's doorstep, which still fits");
+  }
+  assert.deepEqual(await town({ posts: () => ({ rows: [] }), votes: () => ({ topics: [] }) }), [], "none is none");
+  const { INTAKE_HINT } = await import("../src/votes.mjs");
+  assert.deepEqual(await town({ votes: () => ({ error: "bounce", defect: "the office has not taken ballot \"x\" into its record yet", hint: INTAKE_HINT }) }), []);
+  assert.deepEqual(await town({ votes: () => ({ error: "bounce", defect: "not-yet-open", hint: "the office has no town clone with the ballot engine" }) }), []);
 });
