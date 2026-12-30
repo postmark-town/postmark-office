@@ -423,6 +423,27 @@ test("POS-2055 — what needs you: a read under the page's wait that did not com
   assert.deepEqual(await you({ stances_awaiting: { total: 0, rows: [], unavailable: "the stance read has no credential" } }), [], "as before: that list says so where it is read");
 });
 
+test("POS-2055 — a line that says something could not be read is never one already seen: two such pages running both say it, under any cursor", async () => {
+  const { encodeDoorstepCursor, decodeDoorstepCursor, digestOf } = await import("../src/doorstep-apex.mjs");
+  const down = () => doors({ "world:": { error: "bounce", defect: "the world store is down" }, "household:needs-you": null, "town:posts": null, "town:votes": null, "town:calendar": null }).ctx;
+  const UNREAD = ["household.needs-you", "world", "town.posts", "town.calendar", "town.votes"];
+  const page = async (ctx, since) => { const d = await doorstepApex({ ...(since ? { since } : {}) }, KEY, ctx); return { d, lines: ["you", "here", "town"].flatMap((k) => d[k] ?? []) }; };
+  const unread = (p) => p.lines.filter((i) => /could not be read/.test(i.what)).map((i) => i.from);
+  const first = await page(down());
+  assert.deepEqual(unread(first), UNREAD);
+  const held = decodeDoorstepCursor(first.d.cursor).seen;
+  for (const i of first.lines) if (!digestOf(i).includes("-")) assert.equal(held.has(digestOf(i)), !/could not be read/.test(i.what), `the cursor holds what was read, and only that: ${i.what}`);
+  const second = await page(down(), first.d.cursor);
+  assert.equal(second.d.nothing_new, undefined, "a page that could not read is never a page with nothing new");
+  assert.deepEqual(second.lines.map((i) => i.from), UNREAD, "said again, and the lines that did come and did not change are left out as ever");
+  // a cursor from before this change can hold such a line's digest: it shows all the same
+  const old = encodeDoorstepCursor(T0, first.lines);
+  assert.deepEqual(unread(await page(down(), old)), UNREAD);
+  // and once everything is read, what was missing comes, and a page after it has nothing new
+  const read = await page(doors().ctx, second.d.cursor);
+  assert.ok(["household.needs-you", "world.you", "town.posts", "town.calendar", "town.votes"].every((f) => read.lines.some((i) => i.from === f)), JSON.stringify(read.lines.map((i) => i.from)));
+});
+
 test("POS-2055 — open quests or votes that could not be read are one plain line each, and an empty list, or a ballot not taken in yet, is none", async () => {
   const QUESTS = "the open quests could not be read just now", VOTES = "the open votes could not be read just now", CALENDAR = "the calendar could not be read just now";
   const town = async (answers, steps) => {

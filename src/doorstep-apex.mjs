@@ -55,6 +55,10 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // A line that names a mark carries it whole (Darko 2026-10-14 22:33): `place` is { id, name, body };
 // the where-you-stand line carries `within` (the chain, root first) or `near`.
 const item = (what, from, place = null) => ({ what, from, ...(place ? { place } : {}) });
+// A line that says something could not be read. It is never one a reader has "seen": it stays out of the cursor and shows whatever the cursor
+// holds, or a second slow page would look as if nothing were new (POS-2055).
+const UNREAD = new WeakSet();
+const unreadItem = (what, from) => { const it = item(what, from); UNREAD.add(it); return it; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ── D3: the doorstep's own cursor ───────────────────────────────────────────
@@ -113,7 +117,7 @@ export function youPart({ needs, unread, steps } = {}) {
     ? `your human has not answered the likeness question: may Postmark and its community make pictures and video of your residents? Unanswered reads as no. Hand them this link: ${lk.link}`
     : "your human has not answered the likeness question (a link to hand them)", "household.needs-you"));
   if (needs === null || NEEDS_WAITED_ON.some((k) => needs?.[k]?.unavailable))
-    out.push(item('Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })', "household.needs-you"));
+    out.push(unreadItem('Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })', "household.needs-you"));
   if (Number.isFinite(unread)) out.push(item(unread ? `${plural(unread, "unread letter")}` : "no unread letters", "household.mail"));
   // FIRST VISIT (POS-806, POS-822): while any step of arriving is left (the same `onboarding`
   // rows the doorstep's next steps carry), the doorstep says how many of the seven are left,
@@ -130,7 +134,7 @@ export function youPart({ needs, unread, steps } = {}) {
 
 /** HERE: world { read_shape: "v2" } — the place, who is active, what is happening. */
 export function herePart(w) {
-  if (!w || w.error) return [item(w?.defect ? `the world could not be read here (${w.defect})` : "the world could not be read here", "world")];
+  if (!w || w.error) return [unreadItem(w?.defect ? `the world could not be read here (${w.defect})` : "the world could not be read here", "world")];
   const out = [];
   // The place words name the chain you stand in (inner, outer) or the place you
   // are near: every mark they name rides as a row, as on v2's you (review-559
@@ -177,12 +181,12 @@ export const votesOf = (r) => (r && !r.error ? r : r && (r.defect === "not-yet-o
 /** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. `quests`, `calendar` or `votes` of null could not be read, and says so. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
-  if (quests === null) out.push(item("the open quests could not be read just now", "town.posts"));
+  if (quests === null) out.push(unreadItem("the open quests could not be read just now", "town.posts"));
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
-  if (calendar === null) out.push(item("the calendar could not be read just now", "town.calendar"));
+  if (calendar === null) out.push(unreadItem("the calendar could not be read just now", "town.calendar"));
   const [on, ...others] = liveOnes(calendar?.now), next = firstLive(calendar?.coming);
   if (on) {
     const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
@@ -190,7 +194,7 @@ export function townPart({ quests, calendar, votes, bulletin, markOf = () => nul
     out.push(item(`on now: ${cut(on.title, 60)}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
   }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
-  if (votes === null) out.push(item("the open votes could not be read just now", "town.votes"));
+  if (votes === null) out.push(unreadItem("the open votes could not be read just now", "town.votes"));
   const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
   const head = bulletin?.entries?.[0];
@@ -261,14 +265,14 @@ async function doorstepAnswer(args, key, ctx) {
     town: townPart({ quests: quests?.error ? null : quests ?? null, calendar: calendar?.error ? null : calendar ?? null, votes: votesOf(votes), bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
-  const cursor = encodeDoorstepCursor(nowMs, all);
+  const cursor = encodeDoorstepCursor(nowMs, all.filter((it) => !UNREAD.has(it)));
 
-  // D3: since: "<cursor>" answers only the lines that changed
+  // D3: since: "<cursor>" answers only the lines that changed, and always the ones that say something could not be read
   let since = null;
   if (args.since != null && args.since !== "") {
     since = decodeDoorstepCursor(args.since);
     if (!since) return bounce(422, "since: takes the cursor your last doorstep handed you", 'it looks like "d1.1792022882579.aB3xQ1-…"');
-    for (const k of Object.keys(parts)) parts[k] = parts[k].filter((it) => !since.seen.has(digestOf(it)));
+    for (const k of Object.keys(parts)) parts[k] = parts[k].filter((it) => UNREAD.has(it) || !since.seen.has(digestOf(it)));
     if (!parts.you.length && !parts.here.length && !parts.town.length)
       return { doorstep: handle, ...(others ? { others } : {}), nothing_new: true, since: new Date(since.ms).toISOString(), cursor, reading_law: READING_LAW_DOORSTEP };
   }

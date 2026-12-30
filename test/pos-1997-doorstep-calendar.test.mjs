@@ -303,7 +303,7 @@ test("§ 6 with the posts held a resident's own doorstep waits once and says eac
   }
 });
 
-test("§ 6 nothing a jammed doorstep left out is marked as seen: the next one shows all of it, with the jammed one's cursor or without", { skip }, async (t) => {
+test("§ 6 nothing a jammed doorstep left out is marked as seen: the next one shows all of it, with the jammed one's cursor or without", { skip }, async () => {
   // the two places the store keeps what somebody has read or done: a doorstep, jammed or not, writes to neither
   const written = async () => (await owner.query("SELECT (SELECT count(*) FROM letter_opens)::int AS opened, (SELECT count(*) FROM acts)::int AS acts")).rows[0];
   await anEndedSupper();
@@ -323,6 +323,5 @@ test("§ 6 nothing a jammed doorstep left out is marked as seen: the next one sh
   for (const w of left) assert.ok(lines(after).includes(w), `since a jammed page that was itself asked since: ${w}`);
   assert.deepEqual(await written(), before, "no letter opened, no act written");
   const twice = (await held(() => ask("doorstep", { handle: "wright", since: jammed.cursor }), "posts")).answer;
-  // the lines that say something could not be read are lines like any other to the cursor, so they are not said twice running
-  t.diagnostic(`a second jammed page, asked since the first: ${JSON.stringify({ nothing_new: twice.nothing_new, you: twice.you, town: twice.town })}`);
+  assert.deepEqual([twice.nothing_new, whats(twice.you), whats(twice.town)], [undefined, [NEEDS], [QUESTS, LINE, VOTES]], "a second jammed page running says again what did not come, and only that");
 });
