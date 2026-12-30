@@ -138,6 +138,8 @@ const ROSTER = {
   "tools/backfill-home-shelf.mjs": { args: ["--manifest", NOWHERE], code: 2, needle: "no manifest at" },
   // STAR-102: the release train's ship gate reads GitHub; bare, with no repo or token, it says its usage and asks nothing
   "tools/release-train-gate.mjs": { args: [], env: { GITHUB_REPOSITORY: undefined, GH_TOKEN: undefined }, code: 2, needle: "usage: GITHUB_REPOSITORY" },
+  // POS-1881: the town's five Moon Rocks, once; bare, it asks for a mode and loads nothing of the office
+  "tools/town-moon-rocks.mjs": { args: [], env: NO_PG, code: 2, needle: "pass exactly one of --dry-run, --apply or --verify" },
   // POS-606: the town signpost's one amend; bare, it asks for --dry-run or --apply and loads nothing of the office
   "tools/town-signpost-amend.mjs": { args: [], env: {}, code: 2, needle: "pass exactly one of --dry-run or --apply" },
   // POS-219: refuses with neither --dry-run nor --apply before it imports a door or reads anything
