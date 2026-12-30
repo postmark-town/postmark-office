@@ -222,10 +222,10 @@ test("§ 5 the three that could not be read are said, each once, on both doorste
 test("§ 5 with all three held the page waits once, on one connection, and nothing is left behind it", { skip }, async (t) => {
   const usual = await townOf();
   const waits = new Set();
-  let most = 0;
+  let most = 0; // the three reads' statements all begin with the posts' columns
   const now = await held(async () => {
     let watching = true;
-    const watch = (async () => { while (watching) { const b = (await busy()).filter((s) => /FROM posts/.test(s.query)); most = Math.max(most, b.length); for (const s of b) waits.add(`${s.pid} ${s.since}`); await sleep(50); } })();
+    const watch = (async () => { while (watching) { const b = (await busy()).filter((s) => /^SELECT id, class, title/.test(s.query)); most = Math.max(most, b.length); for (const s of b) waits.add(`${s.pid} ${s.since}`); await sleep(50); } })();
     try { return await townOf(); } finally { watching = false; await watch; assert.deepEqual(await stillBusy(), []); }
   }, "posts");
   t.diagnostic(`the town's part: ${usual.ms} ms with the record answering, ${now.ms} ms with it held`);
@@ -238,7 +238,8 @@ test("§ 5 with all three held the page waits once, on one connection, and nothi
 test("§ 5 the wait is shared, and counts only the time spent reading", async () => {
   const { readWithin, oneWait } = await import("../src/read-within.mjs");
   const sent = [];
-  const pen = (ms) => (fn) => fn({ query: async (q) => { sent.push(q); if (!/^SET LOCAL/.test(q)) await sleep(ms); return q; } });
+  let turns = 0;
+  const pen = (ms) => (fn) => (turns++, fn)({ query: async (q) => { sent.push(q); if (!/^SET LOCAL/.test(q)) await sleep(ms); return q; } });
   const wait = oneWait(1_000);
   assert.equal(await readWithin(wait, pen(300), (c) => c.query("one")), "one");
   const after = wait.left;
@@ -249,9 +250,9 @@ test("§ 5 the wait is shared, and counts only the time spent reading", async ()
   await assert.rejects(readWithin(wait, pen(5_000), (c) => c.query("two")), /did not answer in the time/);
   assert.ok(Date.now() - from < 2_500, "the second read had only what the first left");
   assert.equal(wait.left, 0);
-  const asked = sent.length;
+  const asked = [sent.length, turns];
   await assert.rejects(readWithin(wait, pen(0), (c) => c.query("three")), /did not answer in the time/);
-  assert.equal(sent.length, asked, "a read with nothing left asks nothing");
+  assert.deepEqual([sent.length, turns], asked, "a read with nothing left asks nothing, and takes no connection");
   assert.equal(await readWithin(null, pen(0), (c) => c.query("four")), "four", "and a read with no wait is the plain read");
   assert.equal(sent.at(-1), "four");
   assert.equal(sent.filter((q) => /^SET LOCAL statement_timeout = '\d+ms'$/.test(q)).length, 2, "whole milliseconds, never a 0, which would be no limit at all");
