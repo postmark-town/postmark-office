@@ -156,7 +156,7 @@ test("7b · a closed holder given away: its owner puts in, takes out and makes i
 });
 
 test("7c · the hold record's owner decides, before the settlement prints `owned_by` and after it goes stale; a housemate of the owner's passes; the holder in hand is not a claim to it", async () => {
-  const w = (owner, mark = {}) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => owner; return x; };
+  const w = (owner, mark = {}) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => ({ owner, householdOf: x.deps.householdOf }); return x; };
   await go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-bo"); // given this window: nothing printed yet
   await assert.rejects(go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-ana"), shut);
   await go(w("sbx-ana"), ...PUT_IN, "sbx-ana"); // given back since the printout
@@ -205,7 +205,7 @@ test("7e · your own thing out of a shut or carried box: the owner's take lands,
 test("7f · an unread owner gives nothing back: a 503 naming the thing, nothing written; and a box that never said no never asks", async () => {
   for (const [state, how] of SAID_NO) for (const who of ["sbx-cy", "sbx-dee"]) {
     const w = inCrate(how);
-    w.deps.ownerOf = async (id) => { if (id === KITE) throw new Error("the record could not be reached (test)"); return "sbx-ana"; };
+    w.deps.ownerOf = async (id) => { if (id === KITE) throw new Error("the record could not be reached (test)"); return { owner: "sbx-ana", householdOf: w.deps.householdOf }; };
     await assert.rejects(takeKite(w, who), (e) => e.code === 503 && e.defect === `whose ${KITE} is could not be read` && /Nothing was changed; try again shortly/.test(e.hint), `${state} · ${who}`);
     assert.equal(w.acts.length, 0, state);
   }
@@ -223,6 +223,18 @@ test("7g · an unread household map lets back only the owner themself, never a g
     await assert.rejects(takeKite(w, "sbx-dee"), (e) => e.code === (how.open ? 409 : 403), state);
     assert.equal(w.acts.length, 0);
     assert.equal((await takeKite(w)).holder, "sbx-cy", `${state}: the owner`);
+  }
+});
+
+test("7i · your own thing is judged by the household map its owner was read with, never by the one read before", async () => {
+  const mates = (h) => ({ key: h === "sbx-dee" ? "hh:sbx-cy" : `hh:${h}` }), alone = (h) => ({ key: `hh:${h}` });
+  for (const [state, how] of SAID_NO) for (const [before, withOwner, comesBack] of [[alone, mates, true], [mates, alone, false]]) {
+    const w = inCrate(how);
+    w.deps.householdOf = before;
+    w.deps.ownerOf = async (id) => ({ owner: id === KITE ? "sbx-cy" : "sbx-ana", householdOf: withOwner });
+    if (comesBack) assert.equal((await takeKite(w, "sbx-dee")).holder, "sbx-dee", `${state}: of the owner's household by now`);
+    else await assert.rejects(takeKite(w, "sbx-dee"), (e) => e.code === (how.open ? 409 : 403), `${state}: of it no longer`);
+    assert.equal(w.acts.length, comesBack ? 1 : 0, state);
   }
 });
 

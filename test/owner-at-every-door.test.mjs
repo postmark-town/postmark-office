@@ -35,12 +35,13 @@ const householdOf = (h) => HOUSES[h] ?? null;
 
 // ── 1 · each door's own contract ───────────────────────────────────────────────
 
-test("1 · the drop's stake (world-hold § ownerNow): the owner from the fold, and the maker IN SILENCE when the record cannot say", async () => {
-  const { ownerNow } = await import("../src/world-hold.mjs");
-  assert.equal(await ownerNow(THING, { record: async () => ({ owners: given("cy") }) }), "cy", "given: its owner's ground is cy's");
-  assert.equal(await ownerNow(THING, { record: async () => ({ owners: new Map() }) }), "mason", "never given: its maker's");
-  assert.equal(await ownerNow(THING, { record: async () => { throw new Error("store down"); } }), "mason", "unread: the maker, as this door always answered");
-  assert.equal(await ownerNow(THING, { record: async () => ({}) }), "mason", "no owners kept: the maker");
+test("1 · the drop's stake (world-hold § ownerAndHouses): the owner from the fold, and a 503 when the record cannot say (POS-1977)", async () => {
+  const { ownerAndHouses } = await import("../src/world-hold.mjs");
+  const owner = async (record) => (await ownerAndHouses(THING, { record })).owner;
+  assert.equal(await owner(async () => ({ owners: given("cy") })), "cy", "given: its owner's ground is cy's");
+  assert.equal(await owner(async () => ({ owners: new Map() })), "mason", "never given: its maker's");
+  for (const record of [async () => { throw new Error("store down"); }, async () => ({ owners: null }), async () => ({})])
+    await assert.rejects(owner(record), (e) => e.code === 503 && /could not be read/.test(e.defect), "unread: the set-down waits (POS-1977)");
 });
 
 test("1 · the owner's word (world-stance § ownershipFor): { owner, outing } or { unreadable }, never a guessed owner", async () => {
@@ -87,12 +88,12 @@ test("1 · ONE HOUSEHOLD KEY for every fold: a store's own registry resolves hou
   const look = householdLookupOf(registryFromRows(rows), pinsFromRows(rows));
   for (const h of ["mason", "mason-jr"]) assert.equal(keyOf(h), look(h).key, "the registry's own key (households.mjs § householdLookupOf), not a stored spelling");
   const broken = await ownerHouseKeys({ via: { query: async () => { throw new Error("down"); } } });
-  assert.equal(broken("mason"), "solo:mason", "an unread registry: every handle its own house, never a throw");
+  assert.equal(broken, null, "an unread registry: null, and the fold says its owners are unread (POS-1977)");
 });
 
 test("1 · [pin] the office's keeper and the store twin's fold both take their household key from ownerHouseKeys", () => {
   const strip0 = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
-  assert.match(strip0(readFileSync(join(ROOT, "src/world-kinds.mjs"), "utf8")), /houses: async \(\) => \(await import\("\.\/ownership-read\.mjs"\)\)\.ownerHouseKeys\(\)/, "the keeper's");
+  assert.match(strip0(readFileSync(join(ROOT, "src/world-kinds.mjs"), "utf8")), /houses: async \(\) => \{[^\n]*import\("\.\/ownership-read\.mjs"\)\)\.ownerHouseKeys\(\)/, "the keeper's");
   assert.match(strip0(readFileSync(join(ROOT, "src/held-view.mjs"), "utf8")), /ownerHouseKeys\(\{ via: p \}\)/, "the twin's, from its own store");
 });
 
@@ -131,11 +132,11 @@ test("2 · [pin] THE CENSUS: no door folds its own owner answer — `ownershipOf
 
 test("2 · [pin] each door POS-1783 found asking its own way now asks the one lookup, and none opens the keeper for owners itself", () => {
   const doors = [
-    ["src/world-hold.mjs", "export async function ownerNow(", /ownerLookup\(/],
+    ["src/world-hold.mjs", "export async function ownerAndHouses(", /ownersSnapshot\(/],
     ["src/world-stance.mjs", "export async function ownershipFor(", /ownerLookup\(/],
     ["src/world-stance.mjs", "export async function ownerHouseLookup(", /ownersSnapshot\(/],
-    ["src/world-units.mjs", "ownerOf: async (id) => {", /ownerLookup\(/],
-    ["src/world-kinds.mjs", "async function takeOwnsNow(", /ownersSnapshot\(/],
+    ["src/world-units.mjs", "ownerOf: (id) =>", /ownerAndHouses\(/],
+    ["src/world-kinds.mjs", "export const titleNow =", /ownersSnapshot\(/],
     // search (postmark#5773) reached main with its own read of the kept record; joined here, it asks the one lookup
     ["src/world.mjs", "export async function worldFind(", /titleNow\(/],
     ["src/world-find.mjs", "export function findMarks(", /owner: ownerOfMark\(m, owners\)/],

@@ -3079,11 +3079,16 @@ export async function markRows(ids = [], w = null) {
   if (!byId) _byIds.set(w, byId = new Map((w?.marks ?? []).map((m) => [m.id, m])));
   const out = [];
   let made = null; // a thing made in hand is not in canon; the overlay names it (POS-766/d), asked only on a miss
+  let posted = null; // nor is a mark on the docket for the first time: the docket has its words, asked only on a miss
   for (const id of ids) {
     let m = byId.get(id);
     if (!m) {
       made ??= await heldPlaced(w).then((p) => new Map((p?.marks ?? []).filter((x) => !byId.has(x.id)).map((x) => [x.id, x])), () => new Map());
       m = made.get(id);
+    }
+    if (!m) {
+      posted ??= await import("./world2-claims.mjs").then((c) => c.postedMarks(ids.filter((x) => !byId.has(x) && !made.has(x)))).catch(() => new Map());
+      m = posted.get(id);
     }
     if (m) out.push({ id, name: markName(m, w.marks ?? [], determinedOf(w)), body: m.body ?? "" });
   }
@@ -4795,7 +4800,7 @@ async function ringHonest(mark) {
  * `own` is the household's parcels, for the door's ground note (§ groundNoteOf)
  * and nothing else: the ranges a resident aims at, never the rule.
  */
-async function groundMinimumStake(clean, canon, { amending = false, actor = null } = {}) {
+async function groundMinimumStake(clean, canon, { amending = false, actor = null, householdOf = null } = {}) {
   const commons = { min: 1, ground: null };
   // A PARCEL IS ITS OWN GROUND, AND PUBLISHES FREE (Keemin, 2026-09-27, POS-233):
   // "a parcel's lawful minimum stake is 0, for EVERYONE (otherwise they just
@@ -4808,7 +4813,7 @@ async function groundMinimumStake(clean, canon, { amending = false, actor = null
   if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null, tier: "home" };
   // `own`, for the note only (§ groundNoteOf): the household's parcels by the store's registry (POS-545), the solo grain when the
   // office cannot ask it.
-  const houses = await householdLookup();
+  const houses = householdOf ?? await householdLookup(); // (the map the door asking has already read: POS-1977)
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
   const own = canon.marks.filter((g) => g.kind === "parcel" && credOf(g.by ?? g.household) === mine);
@@ -4866,9 +4871,9 @@ export const __groundMinimumStakeForTest = (clean, canon, opts) => groundMinimum
  * (POS-625): its own id, amended to where it is set down, so a ground whose
  * consent map welcomes it by name answers as the walk answers.
  */
-export async function dropStakeVerdict({ thing, by, at, extent = null }) {
+export async function dropStakeVerdict({ thing, by, at, extent = null, householdOf = null }) {
   const [maker, ...leaf] = String(thing).split("/");
-  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by });
+  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by, householdOf });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });
@@ -6288,7 +6293,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (askLength > 150) throw bounce(422, `ask is ${askLength} chars; the cap is 150`, "one claim is the law — the bounty class's own dial");
     const r = Number(reward);
     if (!(amendingNotice && reward === undefined) && (reward === undefined || reward === null || typeof reward === "boolean" || String(reward).trim() === "" || !Number.isInteger(r) || r < 1))
-      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal`);
+      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, a reward in stamps can't be paid`);
     const s = status === undefined ? "open" : String(status).trim();
     if (s !== "open" && s !== "done") throw bounce(422, `status is open or done — got "${s}"`, "a done notice stays on the board, struck through");
     if (payload.threshold !== undefined) throw bounce(422, "threshold is the town's bar", "civic notices come from the founder pen; a resident notice carries reward, not threshold");
@@ -8332,10 +8337,10 @@ export const WORLD_TOOLS = [
       // accepts is the same defect as one that promises a larger, which the apex
       // already paid for once ("two halves of one contract disagreeing").
       get class() {
-        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal, nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
+        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, stamps no longer move from one resident to another and a reward in stamps can't be paid; nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
       },
       ask: { type: "string", description: "bounty only: the one claim — what you want done, maximum 150 characters" },
-      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder; the deal itself is the letters" },
+      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder, by letter, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026), and after it can't be paid; the deal itself is the letters" },
       status: { type: "string", enum: ["open", "done"], description: "bounty only: open (default) or done — a done notice stays on the board, struck" },
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world { do: \"stake\" } to put it forward later, world { do: \"withdraw\" } to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world { do: \"unstake\" } returns them." },

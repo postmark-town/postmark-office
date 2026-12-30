@@ -136,7 +136,7 @@ test("22 · POS-1804: your own thing in a shut or carried box carries its take, 
       const owners = new Map([[LAMP, { owner, outing: null }], [BOX, { owner: "ana", outing: null }]]);
       const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [mark], residents: presenceOf(room.residents), apart });
       assert.deepEqual([canOn(p, LAMP), canOn(p, BOX).includes("take"), canVerbs(p).includes("take")], [says ? ["take"] : [], false, says], `${state} · ${note}: the matrix`);
-      const door = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), householdOf, ownerOf: async (id) => owners.get(id).owner,
+      const door = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), householdOf, ownerOf: async (id) => ({ owner: owners.get(id).owner, householdOf }),
         ...(apart ? { reachCarrier: async ({ carrier: by }) => { if (apart.has(by)) throw Object.assign(new Error("walled"), { code: 409, defect: "not in the same room" }); return { stands: true }; } } : {}) }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
       assert.deepEqual([await door("thing-from-holder", { thing: LAMP, from: BOX }), await door("take", { from: BOX }), await door("take", { from: BOX, kind: "thing" })], [says, false, false], `${state} · ${note}: the doors`);
     };
@@ -159,7 +159,7 @@ test("22 · a box that keeps what goes in offers no take, open or shut, of itsel
     const room = { marks: [box, ...inside, mk(CUP)], units: [make(BOX, 2)], residents: [], attachments: [held(LAMP, BOX), held(SPOON, BOX), held(CUP, "cy")] };
     const owners = new Map([LAMP, SPOON, BOX, CUP].map((id) => [id, { owner: id.split("/")[0], outing: null }]));
     const p = usablePairs({ actor: "cy", here: HERE, view: VIEW, householdOf: house, owners, fold: foldUnits(room.units), attachments: room.attachments, marks: inView ? room.marks : [box, mk(CUP)], residents: [] });
-    const lands_ = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), ownerOf: async (id) => owners.get(id).owner }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
+    const lands_ = async (route, args) => { try { await callKinds(route, args, KEY, "cy", { ...doorsOf(room), ownerOf: async (id) => ({ owner: owners.get(id).owner, householdOf: doorsOf(room).householdOf }) }); return true; } catch (e) { if (!Number.isInteger(e?.code)) throw e; return false; } };
     const open = over.open !== false, says = { [LAMP]: !keeps, [SPOON]: !keeps && open, [BOX]: !keeps && open };
     for (const id of [LAMP, SPOON, BOX]) {
       const note = `${JSON.stringify({ ...over, keeps, inView })} · ${id}`;
@@ -198,7 +198,7 @@ test("22 · POS-1783: refill is advertised only where the closed holder's welcom
   assert.ok(!can("ana", { mark: bowl(), owners: ownedBy("ana") }).includes("refill"), "open or closed");
   // and the matrix says what the door does: the maker of a closed bowl given away is refused at the refill door
   const room = { marks: [bowl({ open: false })], units: [], attachments: [], residents: [] };
-  const deps = { ...doorsOf(room), ownerOf: async () => "ana" };
+  const deps = { ...doorsOf(room), ownerOf: async () => ({ owner: "ana", householdOf: doorsOf(room).householdOf }) };
   await assert.rejects(callKinds("refill", { act: "refill", thing: "cy/bowl", kind: "pocket-comet", count: 1 }, KEY, "cy", deps),
     (e) => e.code === 403 && /not open to other households/.test(e.defect), "the door refuses the maker of a closed bowl given away");
 });

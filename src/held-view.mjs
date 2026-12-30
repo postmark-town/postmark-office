@@ -92,7 +92,7 @@ export async function heldViewFrom(p, { markRows = null, owners: wantOwners = fa
     // the things made in hand (POS-766/d): the twin lays them in from its own store, as the office does
     const view = viewOf({ record: { attachments: atts.rows ?? [], drops, places, made: foldMade(holding) }, from: num(cut?.[0]?.from), through: num(cut?.[0]?.through), placed });
     const got = ownerReads ? await ownerReads : null;
-    if (got) {
+    if (got?.[1]) { // an unread household map is no fold either
       const [words, houseOf, { foldOwners, ownershipEvents }] = got;
       view.owners = foldOwners(ownershipEvents(holding, words ?? []), { houseOf });
     }
