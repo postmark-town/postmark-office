@@ -416,21 +416,21 @@ test("a stop's sentence carries no path on the box (the World folder is logged b
   }
 });
 
-// ── THE PINS THIS OFFICE BUILD BUNDLES (74dde3e7, the Gifts Project's World branch, CORE-398) AND DEV'S TWO WORLDS ──────
+// ── THE PINS THIS OFFICE BUILD BUNDLES (f4ec4430, the Gifts Project's World branch, CORE-398) AND DEV'S TWO WORLDS ──────
 
 // pin: the World commit this build's src/world-pins/ was written from: project/gifts-takes-and-set-downs in the World after it took World
-// main at S259 (World #606, CORE-398). No pinned file moved from the previous pin, only the commit named. seed: an ancestor, which runs its
-// own code; previous: the earlier pins (b5e34550, World train/2026-w53 as it shipped; e9ef3604, World #530's merge; 25f885cf) and World
+// main at S263 (World #629, CORE-398). No pinned file moved from the previous pin, only the commit named. seed: an ancestor, which runs its
+// own code; previous: the earlier pins (74dde3e7, the same branch after World #606; b5e34550, World train/2026-w53 as it shipped; e9ef3604, World #530's merge; 25f885cf) and World
 // #517's merge on main (fb9977d0), all ancestors of the pin, so each runs its own code.
-const SHIPPED = { pin: "74dde3e7709fe1391ab50be33ea7d4d4e5872e18", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf",
-  previous: ["b5e34550f5873e4faa89e472ba7eab5e3f2bbd61", "e9ef3604afe310c064c8f0d205037b1ea3a2497c", "25f885cf11e8f566f34e56354f68bd92c44b5a1a", "fb9977d0111a719df8ca87ed134e383c3127befe"] };
+const SHIPPED = { pin: "f4ec443034367ff2407fd6176496c7169542e294", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf",
+  previous: ["74dde3e7709fe1391ab50be33ea7d4d4e5872e18", "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61", "e9ef3604afe310c064c8f0d205037b1ea3a2497c", "25f885cf11e8f566f34e56354f68bd92c44b5a1a", "fb9977d0111a719df8ca87ed134e383c3127befe"] };
 const cloneHas = (sha) => { try { execFileSync("git", ["-C", join(ROOT, "world-clone"), "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" }); return true; } catch { return false; } };
 
-test("the pins this build bundles name World 74dde3e7", () => {
+test("the pins this build bundles name World f4ec4430", () => {
   assert.equal(readPins(WORLD_PIN_ROOT).world_commit, SHIPPED.pin);
 });
 
-test("DEV, both Worlds green under one pin at 74dde3e7: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
+test("DEV, both Worlds green under one pin at f4ec4430: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
   const clone = join(ROOT, "world-clone");
   if (!cloneHas(SHIPPED.pin)) return t.skip(`the World clone does not hold ${SHIPPED.pin.slice(0, 12)} (CI fetches only test/clone-pins.json's commit)`);
   for (const sha of [SHIPPED.seed, SHIPPED.pin]) {
