@@ -1163,7 +1163,7 @@ export async function callTool(name, args, ctx) {
       // household call (the doorstep's nested ones too), and `door: "mcp"` rides the ctx a nested call inherits, so neither says
       // who is asking; `nested` does (the doorstep and town arms set it). Only the connector's top-level call gets its long
       // answers in pages; REST and the office's own reads keep the canonical answers.
-      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget,
+      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget, pageWait: ctx.pageWait,
         ...(ctx.door === "mcp" ? { readShape: doorShape("household") } : {}), // POS-486: the MCP door's shape only
         ...(ctx.door === "mcp" && !ctx.nested ? { connector: true } : {}) }); // CORE-88: the connector's own call (see above)
     }
@@ -1176,7 +1176,7 @@ export async function callTool(name, args, ctx) {
       const ix = tis.storeIndexPooled(clone);
       const { unreadFor } = await import("./unread-store.mjs");
       const { nextStepsFor } = await import("./queries.mjs");
-      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): the open quests, the calendar and the votes, read in turn, share about two seconds
+      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): what needs you, the calendar, the open quests and the votes, read in turn, share about two seconds
       const pageWait = (await import("./read-within.mjs")).oneWait();
       const calendar = (await import("./events-store.mjs")).calendarForDoorstep(pageWait); // whole, in one read; the World's part reads the same one
       return doorstepApex(args, key, {

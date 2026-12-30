@@ -9,9 +9,10 @@
 //   § 4  IN THE POOL'S LINE: a read whose turn never came is given up on at the same bound, and takes nothing with it.
 //
 //   § 5  ONE WAIT FOR THE PAGE (POS-2055): the open quests, the calendar and the votes are read in turn and share the two seconds; each that has not come says so.
+//   § 6  WHAT NEEDS YOU is under the same wait (POS-2055), and nothing a jammed page left out is marked as seen.
 //
 // The calendar alone is stopped by its second table, `responses`: a denied SELECT (§ 1), and a lock another session holds (§ 2, § 3).
-// All three are stopped by `posts` (§ 5).
+// The rest are stopped by `posts` (§ 5, § 6).
 //
 // FLIPS. Take `calendar` out of what mcp.mjs hands the doorstep, or out of what it hands the World's part; stop house-doorstep.mjs passing it on, to either
 // part; drop the World's own bound: § 2 counts a second wait, or one as long as the hold. Drop the statement_timeout: § 3 finds the connections still held.
@@ -198,11 +199,12 @@ const townOf = async () => {
   assert.equal(d.doorstep?.viewer, "town", JSON.stringify(d).slice(0, 300));
   return { ms: Date.now() - from, town: d.doorstep.town };
 };
+const aQuest = () => owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_x, place_y, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/light-the-lamp', 'quest', 'Light the lamp', '', 'wright', 'keemin', 0, 0, 'open', '{"quest":"invented"}', 0, 2, 2) ON CONFLICT DO NOTHING`);
 const said = (rows) => rows.filter((l) => l.from !== "town.bulletin").map((l) => l.what);
 
 test("§ 5 a quick store: the page is what it was, and a ballot the office has yet to take in is no failed read", { skip }, async () => {
-  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_x, place_y, state, fields, revised, posted_act, last_act)
-    VALUES ('wright/light-the-lamp', 'quest', 'Light the lamp', '', 'wright', 'keemin', 0, 0, 'open', '{"quest":"invented"}', 0, 2, 2)`);
+  await aQuest();
   const { town } = await townOf();
   assert.deepEqual(said(town.lines), ["quest: Light the lamp", "on now: The lantern walk"]);
   assert.match(town.votes.unavailable, /has not taken ballot/, "the pinned town's ballot is not in this store: the read refuses, and today's page says nothing of it");
@@ -256,4 +258,71 @@ test("§ 5 the wait is shared, and counts only the time spent reading", async ()
   assert.equal(await readWithin(null, pen(0), (c) => c.query("four")), "four", "and a read with no wait is the plain read");
   assert.equal(sent.at(-1), "four");
   assert.equal(sent.filter((q) => /^SET LOCAL statement_timeout = '\d+ms'$/.test(q)).length, 2, "whole milliseconds, never a 0, which would be no limit at all");
+});
+
+// ── § 6 · WHAT NEEDS YOU, UNDER THE SAME WAIT, AND NOTHING LEFT OUT IS LOST (POS-2055) ───────────
+//
+// Two of a house's needs come from the posts table: its ended events that wait to be written up, and those whose sparks are its host's to choose from.
+const NEEDS = 'Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })';
+const WAITING = /^1 event of yours ended in sparks — write what happened, their recountings: wright\/supper-spark$/;
+const whats = (rows) => rows.map((l) => l.what);
+/** Wright's supper ended two days ago in one spark, whose recounting is still the invitation's words. */
+async function anEndedSupper() {
+  await aQuest();
+  if ((await owner.query("SELECT 1 FROM posts WHERE id = 'wright/supper'")).rows.length) return;
+  await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (990001, now() - interval '1 hour', now() + interval '11 hours', 'open') ON CONFLICT DO NOTHING");
+  const geometry = JSON.stringify({ slug: "wright/supper-spark", at: { x: 90000, y: 90000 }, extent: { w: 2, h: 2 } }), data = JSON.stringify({ date: "2026-12-01", recounting: "Come and eat." });
+  const { rows: [c] } = await owner.query(`INSERT INTO claims (window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+    VALUES (990001, 'spark', 'wright', 'hh:keemin', 'locked', now(), 'Supper.', $1, '(90001,90001),(89999,89999)'::box, 0, $2, 'wright/supper-spark') RETURNING id::text`, [geometry, data]);
+  await owner.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+    VALUES ($1, 'wright/supper-spark', 'spark', 'wright', 'hh:keemin', 'Supper.', $2, '(90001,90001),(89999,89999)'::box, 'standing', 990001, $3)`, [c.id, geometry, data]);
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/supper', 'event', 'The supper', 'Come and eat.', 'wright', 'keemin', 0, 0, now() - interval '50 hours', now() - interval '48 hours', 'announced', $1, 0, 3, 3)`,
+    [JSON.stringify({ doors_open: "2026-12-01T00:00:00.000Z", stake: { by: "wright" }, completed: { at: new Date(Date.now() - 48 * 3_600_000).toISOString(), sparks: ["wright/supper-spark"] } })]);
+}
+
+test("§ 6 with the posts held a resident's own doorstep waits once and says each part that did not come, and so does the house's", { skip }, async (t) => {
+  await anEndedSupper();
+  const usual = { d: await doorstep(), h: await house() };
+  assert.equal(whats(usual.d.answer.you).filter((w) => WAITING.test(w)).length, 1, JSON.stringify(usual.d.answer.you));
+  assert.ok(!whats(usual.d.answer.you).includes(NEEDS) && !whats(usual.h.answer.doorstep.you.needs.lines).includes(NEEDS), "a quick store leaves nothing unread");
+  for (const [k, name, ask] of [["d", "the doorstep", doorstep], ["h", "the house's doorstep", house]]) {
+    const waits = new Set();
+    const now = await held(async () => {
+      let watching = true;
+      const watch = (async () => { while (watching) { for (const s of await busy()) if (/^SELECT (id, class, title|p\.id, p\.title)/.test(s.query)) waits.add(`${s.pid} ${s.since}`); await sleep(50); } })();
+      try { return await ask(); } finally { watching = false; await watch; assert.deepEqual(await stillBusy(), []); }
+    }, "posts");
+    t.diagnostic(`${name}: ${usual[k].ms} ms with the record answering, ${now.ms} ms with the posts held`);
+    const page = k === "d" ? { you: now.answer.you, town: now.answer.town } : { you: now.answer.doorstep.you.needs.lines, town: now.answer.doorstep.town.lines };
+    assert.deepEqual(said(page.town), [QUESTS, LINE, VOTES], name);
+    assert.equal(whats(page.you).filter((w) => w === NEEDS).length, 1, `${name}: ${JSON.stringify(page.you)}`);
+    assert.ok(!whats(page.you).some((w) => WAITING.test(w)));
+    assert.equal(waits.size, 1, `${name} waited on the held posts ${waits.size} times`);
+    assert.ok(now.ms < HELD_MS / 2, `${name}: ${now.ms} ms`);
+  }
+});
+
+test("§ 6 nothing a jammed doorstep left out is marked as seen: the next one shows all of it, with the jammed one's cursor or without", { skip }, async (t) => {
+  // the two places the store keeps what somebody has read or done: a doorstep, jammed or not, writes to neither
+  const written = async () => (await owner.query("SELECT (SELECT count(*) FROM letter_opens)::int AS opened, (SELECT count(*) FROM acts)::int AS acts")).rows[0];
+  await anEndedSupper();
+  const before = await written();
+  const first = (await doorstep()).answer;
+  const jammed = (await held(doorstep, "posts")).answer;
+  const lines = (d) => ["you", "here", "town"].flatMap((k) => whats(d[k] ?? []));
+  const left = lines(first).filter((w) => !lines(jammed).includes(w));
+  assert.equal(left.length, 3, `the supper, the quest and the lantern walk: ${JSON.stringify(left)}`);
+  const since = (await ask("doorstep", { handle: "wright", since: jammed.cursor })).answer;
+  for (const w of left) assert.ok(lines(since).includes(w), `since the jammed page: ${w}`);
+  const again = (await doorstep()).answer;
+  assert.deepEqual(lines(again), lines(first), "and a plain one is the page it was");
+  // a page already seen, then a jammed one asked since it, then a quick one asked since that: still all there
+  const jammedSince = (await held(() => ask("doorstep", { handle: "wright", since: first.cursor }), "posts")).answer;
+  const after = (await ask("doorstep", { handle: "wright", since: jammedSince.cursor })).answer;
+  for (const w of left) assert.ok(lines(after).includes(w), `since a jammed page that was itself asked since: ${w}`);
+  assert.deepEqual(await written(), before, "no letter opened, no act written");
+  const twice = (await held(() => ask("doorstep", { handle: "wright", since: jammed.cursor }), "posts")).answer;
+  // the lines that say something could not be read are lines like any other to the cursor, so they are not said twice running
+  t.diagnostic(`a second jammed page, asked since the first: ${JSON.stringify({ nothing_new: twice.nothing_new, you: twice.you, town: twice.town })}`);
 });

@@ -73,7 +73,12 @@ export function decodeDoorstepCursor(s) {
 
 // ── the three parts, each over its home door's own answer ───────────────────
 
-/** YOU: household { read: "needs-you" } (the house's), the resident's unread mail, the quests' progress (next_steps). */
+/** The needs-you read as § youPart takes it: null when it could not be read (which the page says); nothing when it was refused to this caller, as a resident not yet ashore is. */
+const needsOf = (r) => (r && !r.error ? r : r && r.code >= 400 && r.code < 500 ? undefined : null);
+/** The lists of the needs-you read that are under the page's wait (house-bundle.mjs § needsYou): one that did not come says `unavailable`, and a minute may bring it. */
+const NEEDS_WAITED_ON = ["recountings_awaiting", "sparks_to_choose"];
+
+/** YOU: household { read: "needs-you" } (the house's; null could not be read, and says so), the resident's unread mail, the quests' progress (next_steps). */
 export function youPart({ needs, unread, steps } = {}) {
   const out = [];
   const st = needs?.stances_awaiting?.total ?? 0;
@@ -107,6 +112,8 @@ export function youPart({ needs, unread, steps } = {}) {
   if (lk) out.push(item(typeof lk.link === "string" && lk.link
     ? `your human has not answered the likeness question: may Postmark and its community make pictures and video of your residents? Unanswered reads as no. Hand them this link: ${lk.link}`
     : "your human has not answered the likeness question (a link to hand them)", "household.needs-you"));
+  if (needs === null || NEEDS_WAITED_ON.some((k) => needs?.[k]?.unavailable))
+    out.push(item('Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })', "household.needs-you"));
   if (Number.isFinite(unread)) out.push(item(unread ? `${plural(unread, "unread letter")}` : "no unread letters", "household.mail"));
   // FIRST VISIT (POS-806, POS-822): while any step of arriving is left (the same `onboarding`
   // rows the doorstep's next steps carry), the doorstep says how many of the seven are left,
@@ -249,7 +256,7 @@ async function doorstepAnswer(args, key, ctx) {
   const placeRows = ev?.place?.mark ? await safe(() => ctx.marksOf?.([ev.place.mark])) : null;
   const markOf = (id) => (placeRows ?? []).find((r) => r.id === id) ?? null;
   const parts = {
-    you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
+    you: youPart({ needs: needsOf(needs), unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
     town: townPart({ quests: quests?.error ? null : quests ?? null, calendar: calendar?.error ? null : calendar ?? null, votes: votesOf(votes), bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };

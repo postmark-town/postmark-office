@@ -125,13 +125,13 @@ function hereRow(handle, world) {
  */
 function officeReaders(key, ctx) {
   const { db, clone, odb, pen, rdb, asOf } = ctx;
-  const pageWait = oneWait(); // about two seconds, shared by the open quests, the calendar and the votes, read in turn (POS-1997, POS-2055)
+  const pageWait = oneWait(); // about two seconds, shared by the open quests, the calendar, the votes and the house's needs, read in turn (POS-1997, POS-2055)
   let asked = null;
   const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep(pageWait))(); // whole, in one read; every resident's World part reads the same one
   return {
     call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar, pageWait }),
     marksOf: async (ids) => (await import("./world.mjs")).markRows(ids),
-    calendar,
+    calendar, pageWait,
     unread: async (handles) => (await import("./unread-store.mjs")).unreadFor(handles, { ix: ctx.ix }),
     steps: async (h) => (await (await import("./queries.mjs")).nextStepsFor(h, clone, { own: true, key, ix: ctx.ix, odb, asOf }))?.steps ?? null,
   };
@@ -160,7 +160,7 @@ export async function houseDoorstep({ household = null, key = null } = {}, ctx =
   // THE HOUSE'S NEEDS, ONCE: the same read the house's overlay shows, checked against the held scope (needs-you's own 401/403 is an unavailable here, never an empty list)
   let needs;
   try {
-    const n = readers.needs ? await readers.needs({ household: house.slug }) : await needsYou({ household: house.slug }, { key, clone, odb, asOf, ix, readers });
+    const n = readers.needs ? await readers.needs({ household: house.slug }) : await needsYou({ household: house.slug }, { key, clone, odb, asOf, ix, readers, pageWait: readers.pageWait });
     needs = n?.refused ? { unavailable: `needs-you refused: ${n.refused[1]}` } : n?.error ? { unavailable: why(n, "needs-you") }
       : { count: n.count ?? 0, lines: youPart({ needs: n, unread: NaN, steps: [] }) };
   } catch { needs = { unavailable: "the house's needs-you could not be read" }; }

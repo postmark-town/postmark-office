@@ -413,6 +413,16 @@ test("POS-1997 — a calendar that could not be read is one plain line, however 
   assert.deepEqual(await town(async () => ({ now: [], coming: [], ended: [] })), [], "nothing on and nothing coming is a quiet day");
 });
 
+test("POS-2055 — what needs you: a read under the page's wait that did not come is one line, naming the read; a refusal, or a list no minute will bring, is none", async () => {
+  const LINE = 'Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })';
+  const you = async (needs) => (await doorstepApex({}, KEY, doors({ "household:needs-you": needs }).ctx)).you.filter((i) => /could not be read/.test(i.what));
+  const row = [{ what: LINE, from: "household.needs-you" }], list = { rows: [], unavailable: "unknown, not none" };
+  for (const n of [{ recountings_awaiting: list }, { sparks_to_choose: list }, { recountings_awaiting: list, sparks_to_choose: list }, { error: "bounce", code: 503, defect: "the store cannot be read" }]) assert.deepEqual(await you(n), row, JSON.stringify(n));
+  assert.deepEqual(await you({}), [], "every list came");
+  assert.deepEqual(await you({ error: "bounce", code: 403, defect: "this key holds no resident of it" }), [], "a resident not yet ashore is refused, not unread");
+  assert.deepEqual(await you({ stances_awaiting: { total: 0, rows: [], unavailable: "the stance read has no credential" } }), [], "as before: that list says so where it is read");
+});
+
 test("POS-2055 — open quests or votes that could not be read are one plain line each, and an empty list, or a ballot not taken in yet, is none", async () => {
   const QUESTS = "the open quests could not be read just now", VOTES = "the open votes could not be read just now", CALENDAR = "the calendar could not be read just now";
   const town = async (answers, steps) => {

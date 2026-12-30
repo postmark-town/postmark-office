@@ -2405,7 +2405,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       // /household, whose query string is not judged (see THE READ VALIDATES).
       const full = f.full === true || f.full === "true";
       const r = what === "needs-you"
-        ? await needsYou({ household: f.household }, { key, clone, odb, asOf, ix, ...(ctx.readers ? { readers: ctx.readers } : {}) })
+        ? await needsYou({ household: f.household }, { key, clone, odb, asOf, ix, pageWait: ctx.pageWait, ...(ctx.readers ? { readers: ctx.readers } : {}) })
         : full
           ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix })
           : await housePage({ household: f.household, limit: f.limit, offset: f.offset }, { key, asOf, clone, odb, ix });
