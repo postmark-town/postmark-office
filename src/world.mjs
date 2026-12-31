@@ -1800,8 +1800,6 @@ async function warmCurrentPlaces() {
       const key = publishedKey(w._raw?.ref, w._raw?.sha);
       if (key !== _warm.key) console.log(`[current-places] prepared for world ${String(w._raw?.sha).slice(0, 12)} (${w._raw?.ref}) in ${Math.round(performance.now() - began)} ms, off the request path`);
       _warm.key = key;
-      // the quiet conversations on the page's first read, told once here (POS-2146): the settlements they were held in are read off the request path
-      try { const latest = new Map(); await withCurrentPlaces(voices.conversations({ latestOut: latest }), latest); } catch { /* the page's read tells them */ }
     } catch (e) {
       console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
     } finally { _warm.inFlight = null; }
