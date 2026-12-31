@@ -43,7 +43,10 @@ const entries = () => M.parseStampLedger(readFileSync(ledgerPath(), "utf8"));
 
 if (!skip) {
   town = tempDir("pos854-town-");
-  mkdirSync(join(town, "WHITE_PAGES"), { recursive: true });
+  for (const h of [ANA, BO, CY]) {   // their rooms: the residents' roll the authors are read against (POS-2138)
+    mkdirSync(join(town, "WHITE_PAGES", h), { recursive: true });
+    writeFileSync(join(town, "WHITE_PAGES", h, "ADDRESS.md"), `# ${h}\n`);
+  }
   copyTownTools(TOWN, town);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   writeFileSync(join(town, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
@@ -229,7 +232,7 @@ test("the reader takes the standing idea marks at a ref through git, leaves the 
 const TOOL = await import("../tools/convert-idea-marks.mjs");
 const run = async (argv, deps = {}) => {
   const out = [], errs = [];
-  const code = await TOOL.main(argv, { log: (s) => out.push(s), err: (s) => errs.push(s), env: { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid", OFFICE_KEEP: undefined, INVOCATION_ID: undefined }, ...deps });
+  const code = await TOOL.main(argv, { log: (s) => out.push(s), err: (s) => errs.push(s), env: { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid", OFFICE_KEEP: undefined, INVOCATION_ID: undefined, IDEA_POSTS: "1" }, ...deps });
   return { code, text: out.join("\n"), err: errs.join("\n") };
 };
 const MARKS = () => [mk(ANA, "m1", "A lantern on the quay: dark after the ferry."), mk(ANA, "m2", "Ring a bell.")];
@@ -290,7 +293,7 @@ test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEE
   seed();
   const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
   const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
-    OFFICE_KEEP: undefined, INVOCATION_ID: "0123456789abcdef0123456789abcdef" };
+    OFFICE_KEEP: undefined, INVOCATION_ID: "0123456789abcdef0123456789abcdef", IDEA_POSTS: "1" };
   const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { env, marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
   assert.equal(r.code, 0, r.err);
   assert.equal(env.INVOCATION_ID, "0123456789abcdef0123456789abcdef", "the unit's id is not cleared to get past the guard");
@@ -346,15 +349,15 @@ test("THE APPLY writes only the plan whose digest it was handed: a wrong digest 
   assert.equal(again.code, 1);
 });
 
-test("an apply whose carry is refused leaves the posts that stand and moves no stamp", { skip }, async () => {
+test("an apply whose carry is refused makes no post and moves no stamp: the stakes are signed and passed before the first post (POS-2138)", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
   const digest = digestOf((await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts })).text);
   const ledger = readFileSync(ledgerPath(), "utf8");
   const refusing = () => { throw Object.assign(new Error("x"), { code: 409, defect: "the stakes moved", hint: "again" }); };
   const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
-    { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert: async (m, o) => ({ post: o.planned }), carry: refusing });
-  assert.equal(r.code, 1); assert.match(r.err, /the stakes were refused: the stakes moved.*Posts stand; no stamp has moved/);
+    { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert: async () => { throw new Error("a post was asked for"); }, carry: refusing });
+  assert.equal(r.code, 1); assert.match(r.err, /the stakes were refused: the stakes moved.*No post is made, no stamp has moved/);
   assert.equal(readFileSync(ledgerPath(), "utf8"), ledger);
 });
 
@@ -407,7 +410,7 @@ test("a title with no letters mints its id from the mark's own slug (-2 while th
 test("the dry run prints a TITLES list, mark → post title, before the apply", { skip }, async () => {
   seed();
   const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town) });
-  const block = r.text.slice(r.text.indexOf("TITLES"), r.text.indexOf("PROBLEMS"));
+  const block = r.text.slice(r.text.indexOf("TITLES"), r.text.indexOf("NOTICES"));
   assert.match(block, /sbx-ana\/m1 {2}→ {2}"A lantern on the quay"/); assert.match(block, /sbx-ana\/m2 {2}→ {2}"Ring a bell"/);
 });
 
@@ -421,7 +424,7 @@ test("the reader takes a sited mark's place from its frontmatter", { skip }, () 
 // next run reads, as the real one does (idea-store.mjs § convertMarkToIdeaPost is idempotent by the mark's id).
 
 /** Five marks: three ideas with stamps behind them (seed's), one idea with none, one home; and the class mark itself. */
-function inventedWorld() {
+function inventedWorld(more = {}) {
   const world = tempDir("pos1899-world-");
   const put = (path, fm, body) => { mkdirSync(join(world, "WORLD/marks", path), { recursive: true }); writeFileSync(join(world, "WORLD/marks", path, "mark.md"), `---\n${fm}\n---\n\n${body}\n`); };
   execFileSync("git", ["init", "-q", "-b", "main", world]);
@@ -431,6 +434,7 @@ function inventedWorld() {
   put("the-town/the-parent", "kind: sited\nby: the-town\nclass: home", "The parent.");
   put("the-town/the-parent/plain", "kind: predicated\nby: sbx-bo\ndate: 2026-10-04T00:00:00.000Z\nclass: idea", "A bench here.");
   put("the-town/idea", "kind: class\nby: the-town\nclass: idea", "The class itself.");
+  for (const [id, body] of Object.entries(more)) put(id, `kind: sited\nby: ${id.split("/")[0]}\ndate: 2026-10-05T00:00:00.000Z\nclass: idea`, body);
   git(world, "add", "-A"); git(world, ...ident, "commit", "-q", "-m", "w");
   return world;
 }
@@ -438,18 +442,19 @@ function inventedWorld() {
 const standing = (world) => ({ ledger: readFileSync(ledgerPath(), "utf8"), town: git(town, "rev-parse", "HEAD"), dirty: git(town, "status", "--porcelain"),
   world: git(world, "rev-parse", "HEAD"), files: git(world, "status", "--porcelain", "--ignored"), marks: git(world, "ls-files", "-s") });
 /** One operator's run over that world: a dry run on the list, then the apply of its digest. */
-function operator(world, { store = STORE(), carry } = {}) {
+function operator(world, { store = STORE(), dropsAt = null } = {}) {
   const made = [];
   const convert = async (m, o) => {
     if (store.posts.has(m.mark)) return { existed: true, post: store.posts.get(m.mark), mark: m.mark };
     store.posts.set(m.mark, o.planned); store.held.add(o.planned); made.push(m.mark);
+    if (m.mark === dropsAt) throw Object.assign(new Error("x"), { defect: "the store's line dropped", hint: "" });   // made, and its answer lost
     return { existed: false, post: o.planned, act_id: made.length };
   };
   const base = (list) => ["--town", town, "--world", world, "--date", DAY, ...(list ? ["--marks", list] : [])];
   const dry = async (list) => run(base(list), { store, facts: await TOOL.townFacts(town) });
   const apply = async (list, expect, over = {}) => {
     const receipt = dir("receipt.json");
-    const r = await run([...base(list), "--apply", "--key", keyFile, "--expect", expect, "--receipt", receipt], { store, facts: await TOOL.townFacts(town), convert, ...(carry ? { carry } : {}), ...over });
+    const r = await run([...base(list), "--apply", "--key", keyFile, "--expect", expect, "--receipt", receipt], { store, facts: await TOOL.townFacts(town), convert, ...over });
     return { ...r, receipt };
   };
   return { made, store, dry, apply };
@@ -554,10 +559,10 @@ test("POS-1899 · a run that stopped before the stamps moved is finished by the 
   seed();
   const world = inventedWorld(), list = listOf("sbx-ana/m1", "sbx-bo/plain");
   const store = STORE();
-  const stops = operator(world, { store, carry: () => { throw Object.assign(new Error("x"), { defect: "stopped here", hint: "" }); } });
+  const stops = operator(world, { store, dropsAt: "sbx-bo/plain" });
   const before = standing(world);
   const half = await stops.apply(list, digestOf((await stops.dry(list)).text));
-  assert.equal(half.code, 1); assert.match(half.err, /stopped here.*Posts stand; no stamp has moved/);
+  assert.equal(half.code, 1); assert.match(half.err, /the store's line dropped.*Posts made before it stand; no stamp has moved/);
   assert.deepEqual(stops.made, ["sbx-ana/m1", "sbx-bo/plain"]); assert.deepEqual(standing(world), before);
 
   const op = operator(world, { store });
@@ -578,6 +583,111 @@ test("POS-1899 · the list file: remarks, blank lines, a BOM and Windows line en
   const one = digestOf((await op.dry(listOf("sbx-ana/m1", "sbx-ana/m2"))).text);
   assert.equal(digestOf((await op.dry(listOf("sbx-ana/m2", "sbx-ana/m1"))).text), one);
   assert.notEqual(digestOf((await op.dry(listOf("sbx-ana/m1"))).text), one, "a shorter list is another plan, so its digest cannot be applied to this one");
+});
+
+// ── POS-2138: what the run could have known stops it before the first post ───────────────────────────────────────────────────────────────
+
+test("POS-2138 · every listed mark is judged first: an author missing from the roll, a meep's, a body too long and a mistyped id are all named in one refusal, and nothing is written", { skip }, async () => {
+  seed({ extra: [M.rulesV2Line("2026-10-01", [MEEP])] });
+  const world = inventedWorld({ "sbx-gone/last": "A gate by the mill.", "sbx-meep/mine": "A meep's wish.", "sbx-ana/long": "x".repeat(601) });
+  const op = operator(world), before = standing(world);
+  const good = digestOf((await op.dry(listOf("sbx-ana/m1"))).text);
+  // the list whose LAST author is missing: the one a run would only have met after making the first post
+  const list = listOf("sbx-ana/m1", "sbx-gone/last");
+  for (const r of [await op.dry(list), await op.apply(list, good)]) {
+    assert.equal(r.code, 1);
+    assert.match(r.err, /1 on the list cannot be carried, so nothing is: sbx-gone\/last: "sbx-gone" is not a resident here\. Nothing written/);
+    assert.doesNotMatch(r.text, /digest:/);
+  }
+  const all = await op.apply(listOf("sbx-gone/last", "sbx-meep/mine", "sbx-ana/m1", "sbx-ana/long", "sbx-ana/m9"), good);
+  assert.match(all.err, /4 on the list cannot be carried/);
+  for (const why of [/sbx-gone\/last: "sbx-gone" is not a resident/, /sbx-meep\/mine: sbx-meep is a meep/, /sbx-ana\/long: the body is 601 characters/, /sbx-ana\/m9: no mark stands/]) assert.match(all.err, why);
+  assert.deepEqual(op.made, [], "no post"); assert.deepEqual(standing(world), before, "no stamp, and not a byte");
+});
+
+test("POS-2138 · a wrong key, a ledger already red, a receipt with nowhere to go and the switch off each stop the run before the first post", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world), list = listOf("sbx-ana/m1");
+  const digest = digestOf((await op.dry(list)).text), before = standing(world);
+  const args = (over = {}) => { const o = { key: keyFile, receipt: dir("receipt.json"), ...over };
+    return ["--town", town, "--world", world, "--date", DAY, "--marks", list, "--apply", "--key", o.key, "--expect", digest, "--receipt", o.receipt]; };
+  const made = [], convert = async (m) => { made.push(m.mark); return { post: "x" }; };
+  const go = async (over, env = {}) => run(args(over), { store: op.store, facts: await TOOL.townFacts(town), convert, env: { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, OFFICE_KEEP: undefined, IDEA_POSTS: "1", ...env } });
+  const wrongKey = join(tempDir("pos2138-key-"), "key.pem");
+  writeFileSync(wrongKey, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  const noKey = join(tempDir("pos2138-key-"), "key.pem"); writeFileSync(noKey, "not a key\n");
+  for (const [r, says] of [
+    [await go({ key: wrongKey }), /stamp-verify is red with the carry on the ledger.*SIGNATURE FAILS.*No post is made, no stamp has moved/],
+    [await go({ key: noKey }), /the stakes were refused.*No post is made, no stamp has moved/],
+    [await go({ receipt: join(tempDir("pos2138-"), "no-such-folder", "r.json") }), /no receipt could be written at .*its folder is not there/],
+    [await go({}, { IDEA_POSTS: undefined }), /idea posts are switched off here.*Nothing written/],
+  ]) { assert.equal(r.code, 1); assert.match(r.err, says); }
+  assert.deepEqual(standing(world), before);
+
+  // a ledger that is red before the carry (an unlawful line, signed): the run says so and makes nothing
+  M.appendSigned(town, [M.worldUnstakeLine({ date: DAY, mark: "sbx-cy/other", handle: BO, n: 4 })], pem);
+  git(town, "add", "-A"); git(town, ...ident, "commit", "-q", "-m", "a red ledger");
+  assert.notEqual(verify().status, 0);
+  const red = readFileSync(ledgerPath(), "utf8"), redDry = await op.dry(list);
+  const r = await op.apply(list, digestOf(redDry.text), { convert });
+  assert.equal(r.code, 1); assert.match(r.err, /stamp-verify is red with the carry on the ledger.*No post is made/);
+  assert.equal(readFileSync(ledgerPath(), "utf8"), red); assert.deepEqual(made, []);
+});
+
+test("POS-2138 · the stamps that land are the very bytes the verifier passed, and never onto a ledger that changed meanwhile", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world), list = listOf("sbx-ana/m1");
+  const digest = digestOf((await op.dry(list)).text), before = readFileSync(ledgerPath(), "utf8");
+  let during = null;
+  const meddled = await op.apply(list, digest, { convert: async (m, o) => { during = readFileSync(ledgerPath(), "utf8"); writeFileSync(ledgerPath(), `${during}\n`); return { post: o.planned }; } });
+  assert.equal(during, before, "while the posts are made the ledger is as it was");
+  assert.equal(meddled.code, 1); assert.match(meddled.err, /the ledger changed while the posts were made.*no stamp has moved/);
+  assert.equal(readFileSync(ledgerPath(), "utf8"), before);
+});
+
+test("POS-2138 · END TO END over a real store: the post step, its ids and its rows are the pen's own, and a list with a missing author leaves the store as it was", { skip }, async (t) => {
+  const { startStore } = await import("./helpers/embedded-store.mjs");
+  const { currentCrossing } = await import("../src/crossings.mjs");
+  const db = await startStore({ db: "pos2138_conversion_test" });
+  t.after(() => db.stop());
+  const c = await db.connect("world2_owner");
+  t.after(() => c.end());
+  const w = currentCrossing(Date.now());
+  await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, now(), now() + interval '12 hours', 'open') ON CONFLICT (id) DO NOTHING", [w]);
+  // a mark the store holds and this world does not show: the pen's mint won't reuse its id, so the plan mustn't name it
+  await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, locked_window)
+    VALUES (gen_random_uuid(), 'sbx-ana/a-lantern-on-the-quay', 'sited', 'sbx-ana', 'solo:sbx-ana', 'an older one', '{}'::jsonb, box(point(0,0), point(1,1)), $1)`, [w]);
+  const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, OFFICE_KEEP: undefined, INVOCATION_ID: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
+    IDEA_POSTS: "1", WORLD2_PG: "1", WORLD2_PG_URL: db.url("office_api") };
+  const rows = async () => (await c.query("SELECT id, author, title, body, state, place_mark, fields->'origin'->>'mark' AS origin FROM posts ORDER BY id")).rows;
+  const acts = async () => (await c.query("SELECT actor, action, object, payload->>'hand' AS hand FROM acts ORDER BY id")).rows;
+
+  seed();
+  const world = inventedWorld({ "sbx-gone/last": "A gate by the mill." }), before = standing(world);
+  const base = (list) => ["--town", town, "--world", world, "--date", DAY, "--marks", list];
+  const apply = async (list, digest) => run([...base(list), "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("receipt.json")], { env });
+  const list = listOf("sbx-ana/m1", "sbx-bo/plain");
+  const dry = await run(base(list), { env });
+  assert.equal(dry.code, 0, dry.err); assert.match(dry.text, /posts store: read \(0 idea post/);
+  const digest = digestOf(dry.text);
+
+  const gone = await apply(listOf("sbx-ana/m1", "sbx-bo/plain", "sbx-gone/last"), digest);
+  assert.equal(gone.code, 1); assert.match(gone.err, /sbx-gone\/last: "sbx-gone" is not a resident here/);
+  assert.deepEqual([await rows(), await acts()], [[], []], "no post and no act"); assert.deepEqual(standing(world), before, "no stamp");
+
+  const ok = await apply(list, digest);
+  assert.equal(ok.code, 0, ok.err);
+  assert.deepEqual(await rows(), [
+    { id: "sbx-ana/a-lantern-on-the-quay-2", author: ANA, title: "A lantern on the quay", body: "A lantern on the quay: dark after the ferry.", state: "posted", place_mark: null, origin: "sbx-ana/m1" },
+    { id: "sbx-bo/a-bench-here", author: BO, title: "A bench here", body: "A bench here.", state: "posted", place_mark: "the-town/the-parent", origin: "sbx-bo/plain" }]);
+  assert.deepEqual(await acts(), [{ actor: ANA, action: "post", object: "sbx-ana/a-lantern-on-the-quay-2", hand: "wright" }, { actor: BO, action: "post", object: "sbx-bo/a-bench-here", hand: "wright" }]);
+  assert.equal(ENG.postStakeState(M, entries()).escrow.get("sbx-ana/a-lantern-on-the-quay-2"), 5); assert.equal(verify().status, 0);
+  assert.deepEqual([stakesOn("sbx-ana/m2"), stakesOn("sbx-cy/other")], [[[ANA, 1]], [[CY, 7]]]);
+
+  const once = [await rows(), await acts(), standing(world)];
+  const again = await apply(list, digest);
+  assert.equal(again.code, 1); assert.match(again.err, /2 on the list cannot be carried.*sbx-ana\/m1: it is already carried.*sbx-bo\/plain: it is already carried/);
+  assert.deepEqual([await rows(), await acts(), standing(world)], once, "a second run changes nothing, in the store or the ledger");
 });
 
 after(() => { /* the scratch folders are tempDir's */ });

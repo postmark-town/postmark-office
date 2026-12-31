@@ -26,7 +26,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 import { slugFromTitle, TITLE_MAX } from "./events.mjs";
-import { BODY_MAX } from "./ideas.mjs";
+import { BODY_MAX, judgeIdeaText } from "./ideas.mjs";
+import { judgeHandleField } from "./bugs.mjs";
 import { planCarry, CONVERSION_VIA } from "./post-stake-engine.mjs";
 
 export const SOURCE_NOTE = "marks standing at the world clone's ref: every WORLD/marks/**/mark.md whose frontmatter says `class: idea` and kind sited or predicated (the class mark `the-town/idea` declares the class and is not an idea)";
@@ -114,7 +115,7 @@ export function chooseMarks({ list, marks, posts = new Map(), staked = new Set()
   const byId = new Map();
   for (const m of marks) byId.set(m.mark, [...(byId.get(m.mark) ?? []), m]);
   const refused = [];
-  const wanted = new Set();
+  const wanted = new Set(), good = new Set();
   for (const id of list) {
     const why = (reason) => refused.push({ mark: id, reason });
     if (wanted.has(id)) { why("it is on the list twice"); continue; }
@@ -122,11 +123,11 @@ export function chooseMarks({ list, marks, posts = new Map(), staked = new Set()
     if (posts.has(id) && !staked.has(id)) { why(`it is already carried: it is the post ${posts.get(id)}, and no stamp is left on the mark`); continue; }
     const found = byId.get(id) ?? [];
     if (found.length > 1) { why("two idea marks answer to this id, so the list does not say which"); continue; }
-    if (found.length) continue;
+    if (found.length) { good.add(id); continue; }
     const other = named(id);
     why(other ? `it is not an idea mark (its kind is ${other.kind || "unsaid"}, its class ${other.class || "unsaid"})` : "no mark stands under this id");
   }
-  return { chosen: marks.filter((m) => wanted.has(m.mark)), refused };
+  return { chosen: marks.filter((m) => good.has(m.mark)), refused };
 }
 
 /**
@@ -164,12 +165,14 @@ export function mintOffline(author, title, held, idBase = null) {
  *   heldIds    every id a post or a mark holds (the id mint refuses these)
  *   M          the office's pinned town grammar (stamp-mint); entries the ledger's entries
  *   isMeep     (handle, date) → bool: a meep's idea is the town's own and is not converted here
+ *   roll       the residents' roll, a Set of handles: an author it does not hold gets no post (null: not judged here)
  * Returns `{ items, totals, proof, notices, problems }`. `items[i].state` is "new" (no post yet), "posted" (its
  * post exists) and, per ledger position, what remains to carry. A mark that cannot be represented losslessly
- * (a body over the limit, no title, an id that will not mint) is a `problems` row and is NOT planned: it stays
- * unwithdrawn for a person to resolve.
+ * (a body over the limit, no title, an id that will not mint), or that the post's own step would refuse (POS-2138: its
+ * author, its title and its text are judged here by that step's own judges), is a `problems` row and is NOT planned.
+ * The tool stops on any such row before it writes.
  */
-export function planConversion({ marks, posts = new Map(), heldIds = new Set(), M, entries, date, isMeep = () => false }) {
+export function planConversion({ marks, posts = new Map(), heldIds = new Set(), M, entries, date, isMeep = () => false, roll = null }) {
   const positions = M.foldWorldMarkPositions(entries);
   const held = new Set(heldIds);
   const problems = [];
@@ -185,6 +188,8 @@ export function planConversion({ marks, posts = new Map(), heldIds = new Set(), 
     if (m.body.length > BODY_MAX) { why(`the body is ${m.body.length} characters and a post's is at most ${BODY_MAX}: not cut, not summarised`); continue; }
     const title = titleFor(m);
     if (!title) { why("no title can be drawn from the body"); continue; }
+    try { if (roll) judgeHandleField("author", m.by, roll); judgeIdeaText({ title, body: m.body }); }   // idea-store.mjs § convertMarkToIdeaPost asks both again
+    catch (e) { why(e.defect ?? String(e.message)); continue; }
     let post = posts.get(m.mark) ?? null;
     const existing = post != null;
     // A title with no letters or digits in the town's alphabet (a Chinese body, say) mints no slug: the id then
