@@ -1892,8 +1892,9 @@ async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
   const key = `${v.x},${v.y},${at},${place}`, kept = q.said.get(key);
   if (kept && kept.asked.every(([m, house]) => nameOf(m) === house)) return kept.whole;
   const asked = [], p = { x: v.x, y: v.y };
-  // only the household the mark was DECLARED for: its author's house of today may not be the one that was there
-  const declared = (m) => { const mark = { declared_household: m.declared_household }, house = nameOf(mark); asked.push([mark, house]); return house; };
+  // only the household the mark was DECLARED for: its author's house of today may not be the one that was there. The town's own marks
+  // are declared for no household, and are the town's then as now.
+  const declared = (m) => { const mark = m.declared_household === "solo:the-town" ? m : { declared_household: m.declared_household }, house = nameOf(mark); asked.push([mark, house]); return house; };
   let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared);
   const ends = (ground, at) => { const { spine, near } = placeMarksOnGround(ground, at, verbs); return spine.length ? [spine[spine.length - 1].id, spine[0].id] : near ? [near.id] : []; };
   if (whole && !(await samePlaceSince(q.history, { p, at, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends }))) whole = null;
