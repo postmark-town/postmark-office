@@ -38,6 +38,7 @@ import { landSource } from "./arrival-source.mjs";
 import { meepLawAtOffice } from "./fund-holder.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -248,7 +249,8 @@ async function main() {
     const landing = await landStampedTold(CLONE, paths, finishing
       ? `${subject}\n\nFinishes the declaration of ${finishing.date}, whose push did not land: the store has held the household and its pin since then (POS-2097).`
       : subject);
-    if (landing?.error) return landing;
+    // POS-2046: a card that settled ashore shows in the resident's public read, which needs no key; a berth has no read of its own
+    if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(plan.settled ? residentRead(decl.handle) : null)) };
     const unrecorded = landing?.unrecorded ?? null;
     const commit = unrecorded ? unrecorded.commit : landing;
 
