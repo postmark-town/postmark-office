@@ -1624,7 +1624,7 @@ jq -r '.probes[] | select(.key=="write_bounces") | "\(.verdict) \(.reason)"' /sr
 
 A declaration writes the house and its pin into the store before its one commit, so a push that cannot land leaves a house
 in the store and nothing in the town. The person can finish it themselves by asking again with the same declaration
-(`src/declare.mjs` § FINISHING A FOUNDING), but nobody was told. One probe says so (`tools/site-sentinel.mjs` §24).
+(`src/declare.mjs` § FINISHING A FOUNDING), but nobody was told. One probe says so (`tools/site-sentinel.mjs` §25).
 
 The keep tick is the producer: `deploy/registry-file.mjs --census` counts, from the same store read it already makes, inside
 the arrival flock right after the pull, and writes `/srv/postmark-harbor/founding-census.json` (counts only, no name). The

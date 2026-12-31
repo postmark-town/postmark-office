@@ -710,7 +710,7 @@ _wf(_settle, JSON.stringify({ at: "2026-08-25T06:00:02Z", status: "published", w
 // ONLY, for the clock-walking tests; its own verdicts are pinned in §12 below.
 const _law = join(_wdir, "ingest-law.json");
 _wf(_law, JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), mode: "law", status: "ok", law: { exit: 0, sha: "a".repeat(40) }, detail: "law: ingested law" }));
-// §24 fixture (POS-2097), same discipline: a real temp founding census, every household recorded, a minute before the
+// §25 fixture (POS-2097), same discipline: a real temp founding census, every household recorded, a minute before the
 // fixed clock, so the healthy tick never reads the box's own /srv/postmark-harbor/founding-census.json. 6h IN THE FIXTURE ONLY.
 const _found = join(_wdir, "founding-census.json");
 _wf(_found, JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "read", town: { head: "b".repeat(40) }, households: 308, recorded: 308, missing: 0, empty: 0 }));
@@ -4107,7 +4107,7 @@ test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe,
   assert.equal((await run(join(tempDir("sentinel-shadow-nomanifest-"), "none.json"), fresh)).verdict, "STALE");
 });
 
-// ── §24 the foundings (POS-2097) ────────────────────────────────────────────
+// ── §25 the foundings (POS-2097) ────────────────────────────────────────────
 //
 // The keep tick counts, under its town lock, the households the store holds with no founding record in the town
 // (src/founding-census.mjs, written by deploy/registry-file.mjs --census); this reads the file and nothing else. Missing,
@@ -4116,14 +4116,14 @@ import { classifyFoundings } from "../tools/site-sentinel.mjs";
 const OFFICE = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const CENSUS = (over = {}) => JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "read", town: { head: "c".repeat(40) }, households: 308, recorded: 300, missing: 0, empty: 8, ...over });
 
-test("§24 every household recorded is OK, and the empty ones are counted apart, never as missing", () => {
+test("§25 every household recorded is OK, and the empty ones are counted apart, never as missing", () => {
   const r = classifyFoundings({ raw: CENSUS(), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
   assert.equal(r.verdict, "OK", r.reason);
   assert.match(r.reason, /every one of the 308 households .* \(8 with no resident, counted apart\)/);
   assert.deepEqual([r.detail.missing, r.detail.recorded, r.detail.empty], [0, 300, 8]);
 });
 
-test("§24 one household with no founding record in the town is DOWN, said as a count with no name", () => {
+test("§25 one household with no founding record in the town is DOWN, said as a count with no name", () => {
   const r = classifyFoundings({ raw: CENSUS({ recorded: 299, missing: 1 }), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
   assert.equal(r.verdict, "DOWN");
   assert.match(r.reason, /^1 household of 308 in the office's store has no founding record in the town .* somebody is waiting to live here/);
@@ -4134,7 +4134,7 @@ test("§24 one household with no founding record in the town is DOWN, said as a 
   assert.doesNotMatch(JSON.stringify(named), /the-secret-hours/);
 });
 
-test("§24 unread, absent, unparseable, partial and stale are STALE, never OK and never DOWN", () => {
+test("§25 unread, absent, unparseable, partial and stale are STALE, never OK and never DOWN", () => {
   const stale = CONFIG.foundings.staleAfterMs;
   const unread = classifyFoundings({ raw: JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "unread", why: "the store's registry could not be read" }), nowMs: T0, staleAfterMs: stale });
   assert.equal(unread.verdict, "STALE");
@@ -4146,14 +4146,14 @@ test("§24 unread, absent, unparseable, partial and stale are STALE, never OK an
   assert.equal(old.verdict, "STALE", "an old count of two is not today's count of two");
 });
 
-test("§24 the allowance is three of the keep tick's 15-minute fires, read off its timer", () => {
+test("§25 the allowance is three of the keep tick's 15-minute fires, read off its timer", () => {
   const unit = readFileSync(join(OFFICE, "deploy", CONFIG.foundings.unit), "utf8");
   const minutes = /^OnCalendar=\*:([\d,]+)$/m.exec(unit)?.[1].split(",").map(Number);
   assert.deepEqual(minutes, [7, 22, 37, 52], `${CONFIG.foundings.unit} fires at ${minutes}`);
   assert.equal(CONFIG.foundings.staleAfterMs, 3 * 15 * MINUTE);
 });
 
-test("§24 the probe rides the tick: a census on disk reaches the board as foundings, and the tick writes it from the store's one read", async () => {
+test("§25 the probe rides the tick: a census on disk reaches the board as foundings, and the tick writes it from the store's one read", async () => {
   const dir = tempDir("sentinel-foundings-");
   const path = join(dir, "founding-census.json");
   _wf(path, CENSUS({ recorded: 299, missing: 1 }));

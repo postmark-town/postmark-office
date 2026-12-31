@@ -185,7 +185,7 @@
 //                 `[town-lock] … exit=1` lines, counted over the last hour:
 //                 2 is STALE, 5 DOWN (POS-1167; Darko 2026-12-10, "Yes, the
 //                 hourly count").
-// 24. FOUNDINGS — households the office's store holds with no founding record
+// 25. FOUNDINGS — households the office's store holds with no founding record
 //                 in the town (no berth, no address for any resident), counted
 //                 by the keep tick under its town lock (src/founding-census.mjs,
 //                 POS-2097). Any is DOWN: somebody is waiting to live here. An
@@ -434,7 +434,7 @@ export const CONFIG = {
     staleAfterMs: 45 * MINUTE,
   },
 
-  // §24 — the foundings (POS-2097). The keep tick writes the census every 15 minutes (*:07,22,37,52), inside its town
+  // §25 — the foundings (POS-2097). The keep tick writes the census every 15 minutes (*:07,22,37,52), inside its town
   // lock and from the store it is allowed to read; this reads only the file, holds no Office credential and asks the
   // store nothing. 45 is three missed ticks, the law pen's allowance for the same cadence. `unit` is not decoration.
   foundings: {
@@ -1316,7 +1316,7 @@ export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfter
   return { verdict: "DOWN", reason: `the law pen's last run reads ${JSON.stringify(st.status ?? null)}${st.law?.exit != null ? ` (exit ${st.law.exit})` : ""} — the store's law did not advance${tail ? `: ${tail.slice(0, 200)}` : ""}`, detail };
 }
 
-// ── §24 the foundings: does every household in the store have its founding in the town? ──
+// ── §25 the foundings: does every household in the store have its founding in the town? ──
 //
 // POS-2097. A declaration writes the house and its pin into the store before its one commit, and a push that cannot land
 // leaves the two rows standing with nothing in the town; the person can finish it by asking again, but nobody was told. The
@@ -3010,7 +3010,7 @@ export async function tick({
     probes.push({ key: config.lawPen.key, label: config.lawPen.label, kind: "law_pen", verdict: lp.verdict, reason: lp.reason, ...(lp.detail ? { detail: lp.detail } : {}) });
   }
 
-  // §24 — the foundings (POS-2097). A local read of the census the keep tick writes; no store, no credential.
+  // §25 — the foundings (POS-2097). A local read of the census the keep tick writes; no store, no credential.
   if (config.foundings) {
     let raw = null, readError = null;
     try { raw = readFileSync(config.foundings.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
