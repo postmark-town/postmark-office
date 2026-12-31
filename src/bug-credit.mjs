@@ -42,29 +42,42 @@
 // client (registry-store.mjs § registryRowsVia), fresh on every advance rather
 // than from the deriver's per-client memo, so a binding is judged as it stands.
 //
-// ── A CARRIED FIX (POS-912 W2; Wright, settled 2026-11-05 17:51:47Z) ─────────
+// ── A CARRIED FIX, INSIDE THE FOUR WALLS (QUA-13, POS-2169) ──────────────────
 //
-// A resident's fix PR that can't merge as it stands is carried onto another PR,
-// which merges (a fix PR into main comes from train/* or hotfix/*). "Link the
-// CARRIER, credit the carried PR's author": fixed links the merged carrier, so
-// the stage guard's merge and shipped proofs read it as they read any fix, and
-// the FIRST LINE of the carrier's BODY names the PR it carries:
+// RULED (Darko, 2026-12-31, QUA-13/the-bug-catcher-may-record-a-carried-fix): "yes, with the four walls on the issue".
+// When a resident's bug fix is brought in inside a bigger pull request of ours, the Bug Catcher may record and pay it
+// without a founder. fixed LINKS THE RESIDENT'S OWN PULL REQUEST, closed and unmerged as a carried one is, and its
+// author is who's credited, by the same judgeEarnedCredit as any fix. The stage guard (bug-stage-guard.mjs) accepts
+// that closed original only when a merged carrier proves all four walls (§ carriedFixOf, below):
 //
-//   carries: office#910
+//   1. every commit of the resident's is in the carrier, making exactly the same change: each by git's stable
+//      patch-id AND byte for byte in its changed lines, found among the carrier's commits by the same author name,
+//      email and date (a carry takes the resident's commits over under their name; a commit made again is refused);
+//   2. the carrier names each fix in an unbroken block of `carries: <repo>#<n>` lines from its body's very first line
+//      down, nothing above or between them, so a hidden line can't claim credit (a line anywhere lower is plain text);
+//   3. as before: the carrier is really merged, on the town's own repository, the original's; the checker's size comes
+//      first (judgeAdvance: fixed names its size); the credit goes to the original's author, never the carrier's;
+//   4. what the resident changed still stands when the carrier is merged: every line the resident's net change adds or
+//      removes is in the carrier's net change, in order, within one of its hunks. The resident's own lines are
+//      compared, not what stands around them, so a house line beside them passes (Office 1489), and a resident line
+//      changed afterwards, or a change undone in whole or in part, refuses (Jetto's and Wright's fourth wall).
 //
-// Then fixed's credit is judged against the CARRIED PR's author, by the same
-// judgeEarnedCredit. The line is data, never authority: it earns nothing unless
-// both PRs' net diffs agree by `git patch-id --stable` AND byte for byte in what
-// they change ("Patch-id is whitespace-blind … the carried diff must agree
-// byte-for-byte in its changed content, with no whitespace normalization").
-// A first line that isn't the form, whole, declares nothing. Once one declares,
-// anything ambiguous or unsupported refuses, naming the mismatch, and a founder
-// credits it by hand. Only fixed (and its recredit) reads a carry. A body can be
-// edited after the merge, and the act keeps no copy of it: that is the ruled,
-// stated limit, not a merge signature. The reads stay before the transaction:
-// the carried PR, then each PR's net diff at the base and head commits its own
-// JSON names (compare, as application/vnd.github.diff); git only hashes the
-// diff's text on stdin, and nothing in either PR is applied or run.
+// THE CARRIER IS FOUND, BOUNDED: GitHub's search for a merged pull request on the original's repository whose body says
+// "carries: <repo>#<n>", one page of at most CARRIER_CANDIDATES, each candidate read and its leading block judged
+// exactly; more candidates than that, or more than one carrier that proves the walls, refuses. Search finds nothing
+// for a while after a merge (its index lags): that is a refusal to ask again, never a pass.
+//
+// NEVER PASS ON DOUBT, as everywhere here: GitHub unreachable, a diff it won't serve or that isn't the stated count, a
+// commit list longer than one page, a merge commit or binary change in the resident's work: each refuses, naming it,
+// and a founder records it by hand (force past the guard, as today). The reads all stay before the write's
+// transaction. A body can be edited after the merge and the act keeps no copy of it: the stated limit, as before. The
+// advance records which carrier proved it (fields.carrier), so shipped proves THAT carrier's merge is in the release.
+//
+// THE RULE THIS REPLACES (POS-912 W2, POS-867): fixed linked the merged carrier, whose body's FIRST LINE named ONE
+// carried pull request, and the two WHOLE net diffs had to agree. It fixed neither named case (Office 1489 adds house
+// commits, Office 1761 bundles four fixes) and is gone: a merged pull request linked at fixed credits its own author.
+// Its safety walls stay: byte-exact comparison, a merged carrier on its own repository, the author judged as any, no
+// pass on doubt, and only a founder corrects a payment.
 
 import { readFileSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -133,88 +146,179 @@ export async function githubAuthorOf(j, { env = process.env, fetchImpl = fetch }
   const id = body?.user?.id;
   if (!Number.isSafeInteger(id)) throw cannot;
   // An issue link GitHub answers as a PR is a PR (its issues API serves both).
-  const author = { id, login: String(body.user.login ?? ""), pull: ref.kind === "pull" || Boolean(body?.pull_request) };
-  // A CARRIED FIX (above): only fixed reads a carrier's declaration; none, and the PR's own author stands.
-  if (j.to !== STATE_FIXED || ref.kind !== "pull") return author;
-  const of = carriedDeclarationOf(body?.body, ref);
-  return of ? carriedAuthorOf(ref, body, of, { env, fetchImpl }) : author;
+  // A CARRIED FIX (above) links the resident's own pull request, so its author is the PR's own; the stage guard proved the carry.
+  return { id, login: String(body.user.login ?? ""), pull: ref.kind === "pull" || Boolean(body?.pull_request) };
 }
 
-// ── the carry: its declaration, the carried PR, and the two net diffs ────────
+// ── the carry: the leading block, the carrier found, and the four walls ──────
 
-const CARRY_HOW = 'fixed credits a carried pull request\'s author only when the first line of the merged carrier\'s body declares it, "carries: <repo>#<n>" (its own repo: carries: office#910), and both make the same change, by patch-id and byte for byte; anything else a founder credits by hand';
-const NO_DOUBT = "nothing was written: the office never pays a stage on doubt — ask again shortly, or a founder credits it by hand";
+export const CARRY_HOW = 'a fix brought in inside a bigger pull request links the resident\'s own pull request, closed as a carried one is: it is accepted when a merged pull request on the same repository names it in the unbroken block of "carries: <repo>#<n>" lines that opens its body, every one of the resident\'s commits is in it making exactly the same change (patch-id and byte for byte), and every line the resident changed still stands in its merged change; anything else a founder records by hand';
+const NO_DOUBT = "nothing was written: the office never pays a stage on doubt — ask again shortly, or a founder records it by hand";
 /** The one form that declares: the whole line, a repo, and a number with no leading zero. */
 const DECLARATION = /^carries: ([A-Za-z0-9_-][A-Za-z0-9._-]*)#([1-9][0-9]{0,8})$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const PATCH_ID_TIMEOUT_MS = 10_000;
+/** The bound on discovery: one page of search results, each read; more refuses. */
+export const CARRIER_CANDIDATES = 10;
+/** The bound on the commit proof: one page of each pull request's commits. */
+export const CARRY_COMMITS_MAX = 100;
 
-// A HIDDEN DECLARATION DOESN'T COUNT (Wright, settled 2026-11-05 19:57:03Z, answer 2): "the `carries:`
-// declaration has to be visible to anyone reading the PR. A declaration inside an HTML comment (`<!-- … -->`),
-// or anywhere else the rendered body hides, refuses with a reason naming it". So A DECLARATION COUNTS ONLY AS THE
-// BODY'S FIRST LINE (Wright, 2026-11-06 22:01Z, POS-867). Nothing stands above a first line, so nothing can hide
-// it, and the office judges no markup at all. A carries: line anywhere below is plain text: hidden or not, it
-// earns nothing and refuses nobody. The old rule then stands, and the carrier's own author is judged.
-/** The body's first line. Empty when the body opens with a line ending, so a leading blank line isn't skipped. */
-const firstLineOf = (text) => String(text ?? "").split(/\r\n|\r|\n/, 1)[0];
+// A HIDDEN DECLARATION DOESN'T COUNT (Wright, settled 2026-11-05 19:57:03Z, answer 2, and POS-867's first line):
+// nothing stands above a body's first line, so nothing can hide it. QUA-13's second wall keeps that and lets one
+// carrier name several fixes: the block runs from the first line down, one declaration a line, and ends at the first
+// line that isn't one, whole. A blank line, prose or markup ends it; a declaration below that is plain text. A body
+// that opens with a line ending has an empty block, so a leading blank line isn't skipped.
+const linesOf = (text) => String(text ?? "").split(/\r\n|\r|\n/);
 
 /**
- * The PR a carrier's body declares it carries, `{ repo, number }`; null when its first line isn't the declaration,
- * whole; else the refusal. It names the carrier's own repo (`office` names postmark-office), and never itself.
+ * The pull requests a body's leading block declares, `[{ repo, number }]` (empty when its first line isn't a
+ * declaration, whole), or the refusal. `ref` is the pull request the body is on: each declaration names its own
+ * repository (`office` names postmark-office), never itself, and never the same pull request twice.
  */
-function carriedDeclarationOf(text, ref) {
-  const m = DECLARATION.exec(firstLineOf(text));
-  if (!m) return null;
+export function leadingCarriesOf(text, ref) {
   const name = `${ref.repo}#${ref.number}`;
   const bad = (defect) => refuse(422, defect, CARRY_HOW, { field: "link" });
   const own = ref.repo.toLowerCase();
-  if (m[1].toLowerCase() !== own && `postmark-${m[1].toLowerCase()}` !== own)
-    throw bad(`${name} declares it carries ${m[1]}#${m[2]}, and a carrier carries a pull request on its own repo, ${ref.repo}`);
-  const number = Number(m[2]);
-  if (number === ref.number) throw bad(`${name} declares it carries itself`);
-  return { repo: ref.repo, number };
+  const out = [];
+  for (const line of linesOf(text)) {
+    const m = DECLARATION.exec(line);
+    if (!m) break;
+    if (m[1].toLowerCase() !== own && `postmark-${m[1].toLowerCase()}` !== own)
+      throw bad(`${name} declares it carries ${m[1]}#${m[2]}, and a carrier carries pull requests on its own repository, ${ref.repo}`);
+    const number = Number(m[2]);
+    if (number === ref.number) throw bad(`${name} declares it carries itself`);
+    if (out.some((o) => o.number === number)) throw bad(`${name} declares ${ref.repo}#${number} twice`);
+    out.push({ repo: ref.repo, number });
+  }
+  return out;
 }
 
+/** A repository's short name in a declaration: postmark-office → office. */
+const shortOf = (repo) => repo.replace(/^postmark-/i, "");
+
 /**
- * The carried PR's author, once the carry is proven: `{ id, login, pull, carried }`
- * for judgeEarnedCredit, or the refusal. `carrierPr` is the carrier's JSON, read.
+ * THE FOUR WALLS (§ A CARRIED FIX, above), for a fixed link to a closed, unmerged pull request: the merged carrier
+ * that proves them, `{ ref, link, sha, commits }` (its merge commit and how many of the resident's commits it holds),
+ * or the refusal. `original` is that pull request's ref, `pr` its JSON as the stage guard read it.
  */
-async function carriedAuthorOf(ref, carrierPr, of, ctx) {
-  const carrier = `${ref.repo}#${ref.number}`;
-  const carried = `${of.repo}#${of.number}`;
+export async function carriedFixOf(original, pr, ctx) {
+  const name = `${original.repo}#${original.number}`;
   const why = (defect) => refuse(422, defect, CARRY_HOW, { field: "link" });
   const doubt = (defect) => refuse(503, defect, NO_DOUBT, { field: "link" });
-  // the carrier must be MERGED: a founder's force goes past the stage guard, never past a carry's proof
-  if (carrierPr?.merged !== true)
-    throw refuse(409, `a carried credit waits for its carrier to merge: ${carrier} is not merged`, CARRY_HOW, { field: "link" });
-  const got = await githubGet(`/repos/postmark-town/${of.repo}/pulls/${of.number}`, ctx);
-  if (!got) throw doubt(`GitHub could not be read, so the office cannot prove who wrote ${carried}, which ${carrier} carries`);
-  if (got.status === 404) throw why(`${carried}, which ${carrier} declares it carries, is not on GitHub`);
-  const pr = got.body;
-  if (!Number.isSafeInteger(pr?.user?.id)) throw doubt(`GitHub could not be read, so the office cannot prove who wrote ${carried}, which ${carrier} carries`);
-  if (DECLARATION.test(firstLineOf(pr?.body)))
-    throw why(`${carried}, which ${carrier} carries, declares a carry of its own, and a carried pull request is never carried again`);
-  const said = { carrier, carried };
-  const mine = await netDiffOf(carrier, of.repo, carrierPr, said, ctx);
-  const theirs = await netDiffOf(carried, of.repo, pr, said, ctx);
-  for (const [name, d] of [[carrier, mine], [carried, theirs]])
-    if (!d.files.length) throw why(`${name}'s diff changes nothing, so there is no patch to carry`);
-  // PATCH-ID: the same change against the same surrounding code, whitespace aside
-  const ids = [];
-  for (const [name, d] of [[carrier, mine], [carried, theirs]]) {
-    try { ids.push(await patchIdOf(d.bytes)); }
-    catch { throw doubt(`the office could not compute the patch-id of ${name}'s diff, so it cannot prove ${carrier} carries ${carried}`); }
+  if (leadingCarriesOf(pr?.body, original).length)
+    throw why(`${name} declares carries of its own, and a carried pull request is never carried again`);
+  // ── discovery: merged pull requests on the same repository whose body names this one ──
+  const q = `repo:postmark-town/${original.repo} is:pr is:merged "carries: ${shortOf(original.repo)}#${original.number}"`;
+  const found = await githubGet(`/search/issues?q=${encodeURIComponent(q)}&per_page=${CARRIER_CANDIDATES}`, ctx);
+  if (found?.status !== 200 || !Array.isArray(found.body?.items) || !Number.isSafeInteger(found.body?.total_count))
+    throw doubt(`GitHub's search could not be read, so the office cannot find the pull request that carries ${name}`);
+  if (found.body.total_count > CARRIER_CANDIDATES)
+    throw why(`more than ${CARRIER_CANDIDATES} merged pull requests mention carrying ${name}, more than the office reads`);
+  // ── wall 2 and wall 3's merge: each candidate is read, and judged by its own leading block ──
+  const carriers = [];
+  for (const item of found.body.items) {
+    const n = item?.number;
+    if (!Number.isSafeInteger(n) || n === original.number) continue;
+    const got = await githubGet(`/repos/postmark-town/${original.repo}/pulls/${n}`, ctx);
+    if (!got || got.status !== 200) throw doubt(`GitHub could not show ${original.repo}#${n}, which may carry ${name}`);
+    const c = got.body;
+    if (c?.merged !== true || !SHA_RE.test(String(c?.merge_commit_sha ?? ""))) continue;
+    if (String(c?.base?.repo?.full_name ?? "").toLowerCase() !== `postmark-town/${original.repo}`.toLowerCase()) continue;
+    if (!leadingCarriesOf(c.body, { repo: original.repo, number: n }).some((o) => o.number === original.number)) continue;
+    carriers.push(c);
   }
-  if (ids[0] !== ids[1])
-    throw why(`${carrier} and ${carried} are not the same patch (their patch-ids differ): a rebase that touched the hunks, a partial carry, or another change`);
-  // AND THE BYTES: every file's added and removed lines, exactly, whitespace counted
-  if (mine.files.length !== theirs.files.length || mine.files.some((f, i) => f.id !== theirs.files[i].id))
-    throw why(`${carrier} and ${carried} change different files, though their patch-ids agree`);
-  const differs = mine.files.find((f, i) => f.changed !== theirs.files[i].changed);
-  if (differs)
-    throw why(`${carrier} and ${carried} change different bytes in ${differs.path} (compared byte for byte, whitespace counted), though their patch-ids agree`);
-  return { id: pr.user.id, login: String(pr.user.login ?? ""), pull: true,
-    carried: { ref: carried, by: carrier, link: `https://github.com/postmark-town/${of.repo}/pull/${of.number}` } };
+  if (!carriers.length)
+    throw refuse(409, `fixed waits for the pull request that carries ${name}: it is closed without merging, and no merged pull request on ${original.repo} names it in the carries: block that opens its body (GitHub's search can lag a merge by minutes)`,
+      `${CARRY_HOW}; or link the pull request that fixed it`, { field: "link" });
+  if (carriers.length > 1)
+    throw why(`${carriers.map((c) => `${original.repo}#${c.number}`).join(" and ")} each declare they carry ${name}, so the office can't tell which carried it`);
+  const carrier = carriers[0];
+  const via = `${original.repo}#${carrier.number}`;
+  const said = { carrier: via, carried: name };
+  // ── wall 1: every one of the resident's commits, the same change, in the carrier ──
+  const mine = await commitsOf(name, original.repo, pr, said, ctx);
+  const theirs = await commitsOf(via, original.repo, carrier, said, ctx);
+  const used = new Set();
+  for (const c of mine) {
+    if ((c.parents ?? []).length !== 1) throw why(`${name}'s commit ${c.sha.slice(0, 9)} is a merge, which the office does not compare, so the carry can't be checked`);
+    const change = await commitChangeOf(name, original.repo, c.sha, said, ctx);
+    if (!change.files.length) throw why(`${name}'s commit ${c.sha.slice(0, 9)} changes nothing, so there is no change to find in ${via}`);
+    let match = null;
+    for (const k of theirs) {
+      if (used.has(k.sha) || (k.parents ?? []).length !== 1 || !sameAuthor(c, k)) continue;
+      const other = await commitChangeOf(via, original.repo, k.sha, said, ctx);
+      if (await sameChange(change, other, said)) { match = k; break; }
+    }
+    if (!match)
+      throw why(`${name}'s commit ${c.sha.slice(0, 9)} is not in ${via} making exactly the same change (looked for under its own author, name, email and date, then by patch-id and byte for byte): altered, made again or left out`);
+    used.add(match.sha);
+  }
+  // ── wall 4: what the resident changed still stands in the carrier's merged change ──
+  const net = await netDiffOf(name, original.repo, pr, said, ctx);
+  const held = await netDiffOf(via, original.repo, carrier, said, ctx);
+  if (!net.files.length) throw why(`${name}'s diff changes nothing, so there is no patch to carry`);
+  for (const f of net.files) {
+    const g = held.files.find((x) => x.path === f.path);
+    const gone = !g ? null : f.hunks.findIndex((h) => !g.hunks.some((k) => isSubsequence(h, k)));
+    if (!g || gone !== -1)
+      throw why(`${via} does not keep what ${name} changed in ${f.path}${g ? ` (its change at hunk ${gone + 1})` : ""}: a line of the resident's was changed afterwards, or the change was undone in whole or in part`);
+  }
+  return { ref: via, link: `https://github.com/postmark-town/${original.repo}/pull/${carrier.number}`, sha: carrier.merge_commit_sha, commits: mine.length };
+}
+
+/** The same commit author: name, email and date, as a carry that takes the resident's commits over keeps them. */
+const sameAuthor = (a, b) => {
+  const x = a?.commit?.author, y = b?.commit?.author;
+  return Boolean(x && y && x.name && x.email && x.date && x.name === y.name && x.email === y.email && x.date === y.date);
+};
+
+/** Is `small` (lines) in `big` (lines), in order? One hunk of the resident's within one of the carrier's. */
+const isSubsequence = (small, big) => {
+  let i = 0;
+  for (const line of big) if (i < small.length && line === small[i]) i++;
+  return i === small.length;
+};
+
+/** One pull request's commits, as GitHub lists them, bounded to one page and held to the count its JSON states; or the refusal. */
+async function commitsOf(name, repo, pr, { carrier, carried }, ctx) {
+  const n = pr?.commits;
+  if (!Number.isSafeInteger(n) || n < 1)
+    throw refuse(503, `GitHub could not say how many commits ${name} has, so the office cannot prove ${carrier} carries ${carried}`, NO_DOUBT, { field: "link" });
+  if (n > CARRY_COMMITS_MAX)
+    throw refuse(422, `${name} has ${n} commits, more than the ${CARRY_COMMITS_MAX} the office compares, so the carry can't be checked`, CARRY_HOW, { field: "link" });
+  const got = await githubGet(`/repos/postmark-town/${repo}/pulls/${pr.number}/commits?per_page=${CARRY_COMMITS_MAX}`, ctx);
+  const list = got?.status === 200 && Array.isArray(got.body) ? got.body : null;
+  if (!list || list.length !== n || list.some((c) => !SHA_RE.test(String(c?.sha ?? ""))))
+    throw refuse(503, `GitHub could not list ${name}'s commits, so the office cannot prove ${carrier} carries ${carried}`, NO_DOUBT, { field: "link" });
+  return list;
+}
+
+const commitChanges = new WeakMap();   // ctx -> Map(sha -> change): a carrier commit is read once per advance
+/** One commit's change as git writes it (its diff, parsed by changesOf), held to the counts GitHub states for it; or the refusal. */
+async function commitChangeOf(name, repo, sha, { carrier, carried }, ctx) {
+  let memo = commitChanges.get(ctx);
+  if (!memo) commitChanges.set(ctx, (memo = new Map()));
+  if (memo.has(sha)) return memo.get(sha);
+  const cannot = () => refuse(503, `GitHub could not serve ${name}'s commit ${sha.slice(0, 9)}, so the office cannot prove ${carrier} carries ${carried}`, NO_DOUBT, { field: "link" });
+  const meta = await githubGet(`/repos/postmark-town/${repo}/commits/${sha}`, ctx);
+  const diff = await githubGet(`/repos/postmark-town/${repo}/commits/${sha}`, { ...ctx, diff: true });
+  if (meta?.status !== 200 || diff?.status !== 200 || !Buffer.isBuffer(diff.body)) throw cannot();
+  const want = { files: Array.isArray(meta.body?.files) ? meta.body.files.length : null, add: meta.body?.stats?.additions, del: meta.body?.stats?.deletions };
+  if (!Number.isSafeInteger(want.files) || !Number.isSafeInteger(want.add) || !Number.isSafeInteger(want.del)) throw cannot();
+  const files = changesOf(diff.body.toString("latin1"), `${name}'s commit ${sha.slice(0, 9)}`);
+  const have = { files: files.length, add: files.reduce((s, f) => s + f.add, 0), del: files.reduce((s, f) => s + f.del, 0) };
+  if (have.files !== want.files || have.add !== want.add || have.del !== want.del)
+    throw refuse(422, `${name}'s commit ${sha.slice(0, 9)} diff (${have.files} files, +${have.add} −${have.del}) is not the commit's own (${want.files} files, +${want.add} −${want.del}): cut short, so the carry can't be checked`, CARRY_HOW, { field: "link" });
+  const change = { bytes: diff.body, files };
+  memo.set(sha, change);
+  return change;
+}
+
+/** Exactly the same change: git's stable patch-id, then every file's header and changed lines byte for byte (whitespace counted). */
+async function sameChange(a, b, { carrier, carried }) {
+  if (a.files.length !== b.files.length || a.files.some((f, i) => f.path !== b.files[i].path || f.id !== b.files[i].id || f.changed !== b.files[i].changed)) return false;
+  try { return (await patchIdOf(a.bytes)) === (await patchIdOf(b.bytes)); }
+  catch { throw refuse(503, `the office could not compute a patch-id, so it cannot prove ${carrier} carries ${carried}`, NO_DOUBT, { field: "link" }); }
 }
 
 const files = (n) => `${Number.isSafeInteger(n) ? n : "?"} ${n === 1 ? "file" : "files"}`;
@@ -243,10 +347,11 @@ async function netDiffOf(name, repo, pr, { carrier, carried }, ctx) {
 }
 
 /**
- * A net diff as git writes it, per file: `{ path, id, changed, add, del }`, where
+ * A net diff as git writes it, per file: `{ path, id, changed, hunks, add, del }`, where
  * `id` is its ---/+++ and new/deleted-file lines and `changed` its added, removed
  * and no-newline lines, hunk by hunk, byte for byte (the text is read as latin1,
- * one char a byte). The index line and each hunk's @@ line (its line numbers and
+ * one char a byte); `hunks` is each hunk's added and removed lines alone, in order
+ * (the fourth wall's resident lines, QUA-13). The index line and each hunk's @@ line (its line numbers and
  * section heading) are left out, as patch-id leaves them. A binary, rename, copy or mode change, a path git would
  * quote, a hunk that is not its header's length, or any line it does not read
  * refuses.
@@ -267,7 +372,7 @@ function changesOf(text, name) {
       if (file) close();
       const m = /^diff --git a\/(\S+) b\/(\S+)$/.exec(line);
       if (!m) throw holds("a path the office does not read", line.slice("diff --git ".length, 100));
-      file = { path: m[1], head: [], changed: [], add: 0, del: 0 };
+      file = { path: m[1], head: [], changed: [], hunks: [], add: 0, del: 0 };
       out.push(file);
       continue;
     }
@@ -277,14 +382,15 @@ function changesOf(text, name) {
       close();
       left = { old: h[1] === undefined ? 1 : Number(h[1]), new: h[2] === undefined ? 1 : Number(h[2]) };
       file.changed.push("@@");
+      file.hunks.push([]);
       continue;
     }
     if (left) {
       const c = line[0];
       if (c === "\\") { file.changed.push(line); continue; }
       if (c === " " && left.old > 0 && left.new > 0) { left.old--; left.new--; continue; }
-      if (c === "-" && left.old > 0) { left.old--; file.del++; file.changed.push(line); continue; }
-      if (c === "+" && left.new > 0) { left.new--; file.add++; file.changed.push(line); continue; }
+      if (c === "-" && left.old > 0) { left.old--; file.del++; file.changed.push(line); file.hunks.at(-1).push(line); continue; }
+      if (c === "+" && left.new > 0) { left.new--; file.add++; file.changed.push(line); file.hunks.at(-1).push(line); continue; }
       throw holds("a line the office does not read", file.path);
     }
     if (/^index [0-9a-f]{7,64}\.\.[0-9a-f]{7,64}(?: 100644| 100755)?$/.test(line)) continue;
@@ -298,7 +404,7 @@ function changesOf(text, name) {
     throw holds("a line the office does not read", file.path);
   }
   if (file) close();
-  return out.map((f) => ({ path: f.path, id: f.head.join("\n"), changed: f.changed.join("\n"), add: f.add, del: f.del }));
+  return out.map((f) => ({ path: f.path, id: f.head.join("\n"), changed: f.changed.join("\n"), hunks: f.hunks, add: f.add, del: f.del }));
 }
 
 /**
@@ -517,9 +623,9 @@ export async function judgeEarnedCreditVia(client, j, gh) {
     judgeEarnedCredit(j, { post: { id: j.earned.id, from: ev.from } }, folded);
     return ev;
   }
-  // a carried fix is judged as its carried PR's work, and its refusals name both PRs
+  // a carried fix links the resident's own PR (QUA-13), so it is judged as that PR's work, as any fix
   if (j.earned.kind !== "letter")
-    return judgeEarnedCredit(gh?.carried ? { ...j, link: `${gh.carried.link} (carried by ${j.link})` } : j, gh ? { gh } : null, folded);
+    return judgeEarnedCredit(j, gh ? { gh } : null, folded);
   const row = (await client.query("SELECT json FROM town_letters WHERE id = $1", [j.earned.id])).rows[0];
   const from = row ? JSON.parse(row.json)?.from : null;
   if (!from)

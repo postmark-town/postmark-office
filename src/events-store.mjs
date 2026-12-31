@@ -1047,14 +1047,23 @@ async function recreditBug(fields, key, id, { now, env, roll }) {
     }
     return { post: id, act_id: actId, hand, ...rungWords(r.to), recredit: true, was, credit: r.credit, stamps: n, link: r.link,
       receipt: `re-credited: ${id}'s ${r.to} from ${was} to ${r.credit} by ${hand}'s hand; ${r.to} points at ${r.link}${ownWords}`
-        // a carried fix (POS-912, bug-credit.mjs § A CARRIED FIX): whose work the credit was judged against
-        + (gh?.carried ? `; ${gh.carried.by} carries ${gh.carried.ref}, so ${r.credit}'s credit was judged against its author, GitHub account ${gh.login} (id ${gh.id}), on the same patch-id and the same changed bytes. Limits: the carrier's declaration and both diffs are read live from GitHub at this advance, and a body can be edited afterwards, the office keeps no copy; patch-id is whole, context included, so context that drifts beyond whitespace refuses and a founder credits by hand, but hunk coordinates are not compared, so identical changes in identical repeated windows of one file can match at different locations` : "")
         + ". "
         + `The reviewed stage pass reads the town's ledger: it pays ${r.credit} what ${r.to}'s line paid ${was}${n ? ` (${n} stamps, by the office's chain)` : ""} (post:${id}/${r.to}-recredit) and burns that mint, together or not at all; this act moves no stamps. `
         + `If the ledger holds no such line paid to ${was}, or ${was} no longer holds its amount in liquid stamps, the pass holds the correction and says why.`,
       read: bugReadHint(id) };
   }, env);
 }
+
+/**
+ * The advance answer's words for a carried fix (QUA-13): which merged carrier proved the four walls, whose work the
+ * credit was judged against, and the stated limits of what was read.
+ */
+const carriedReceipt = (j, carried, gh) =>
+  `; ${j.link} was closed without merging, and ${carried.ref} carries it: it names it in the carries: block that opens its body, was merged on its repository as ${String(carried.sha).slice(0, 9)}, `
+  + `holds each of its ${carried.commits === 1 ? "commit" : `${carried.commits} commits`} making exactly the same change (patch-id and byte for byte), and keeps every line it changed; `
+  + `${j.credit}'s credit was judged against its own author${gh ? `, GitHub account ${gh.login} (id ${gh.id})` : ""}, and ${carried.ref} is kept on the post as its carrier, so shipped proves that merge. `
+  + `Limits: everything was read live from GitHub at this advance, and a body can be edited afterwards, the office keeps no copy; the carrier was found by GitHub's search, its commits by their author's name, email and date; `
+  + `the resident's lines are compared in order within one of the carrier's hunks, not where they stand in the file`;
 
 /** Advance a bug: one `advance` act by a town hand, naming the stage and whom it credits. It mints nothing. */
 async function advanceBug(fields, key, id, { now, env, roll }) {
@@ -1070,14 +1079,17 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
   // Only a founder's force goes past a refusal, and the act keeps why and what it went past.
   if (first?.force && !FORCE_HANDS.includes(hand))
     throw refuse(403, `only ${FORCE_HANDS.join(" and ")} force a stage past the guard`, `${hand} advances ${first.to} when the work is there: ${first.to === "fixed" ? "its PR merged" : "a tag holding the merge"}`, { field: "force" });
-  let forced = null;
+  let forced = null, proof = null;
   if (first) {
-    try { await stageProofOf(first, before, { env }); }
+    try { proof = await stageProofOf(first, before, { env }); }
     catch (e) {
       if (!first.force || !e?.defect) throw e;
       forced = { reason: first.force, past: e.defect };
     }
   }
+  // A CARRIED FIX (QUA-13, bug-credit.mjs § carriedFixOf): the carrier that proved the four walls, kept on the post so
+  // shipped proves its merge. Only an unforced fixed advance has one; a founder's force records the founder's hand instead.
+  const carried = !forced && first?.to === "fixed" ? proof?.carrier ?? null : null;
   const gh = first ? await githubAuthorOf(first, { env }) : null;
   return write(async (client) => {
     // ONE ADVANCE PER STAGE, UNDER CONCURRENCY (POS-1873), as at the recredit:
@@ -1096,7 +1108,8 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
     const set = { ...(j.size ? { size: j.size } : {}), ...(j.critter ? { critter: j.critter, named_by: j.credit } : {}),
       ...(j.grade ? { grade: j.grade } : {}), ...(j.of ? { of: j.of } : {}),
       // The link is kept per stage; the act carries the post's whole map after it, as the reveal does.
-      ...(j.link ? { links: { ...(prev.fields?.links ?? {}), [j.to]: j.link } } : {}) };
+      ...(j.link ? { links: { ...(prev.fields?.links ?? {}), [j.to]: j.link } } : {}),
+      ...(carried && j.to === "fixed" ? { carrier: carried.link } : {}) };
     const payload = { post: id, from: prev.state, to: j.to, ...(j.credit ? { credit: j.credit } : {}),
       ...(Object.keys(set).length ? { fields: set } : {}), ...(forced ? { forced } : {}), hand };
     const actId = await insertAct(client, bugActRow({ action: ACT_ADVANCE, actor: hand, object: id, payload, now }));
@@ -1111,8 +1124,8 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
       ...(j.critter ? { critter: j.critter } : {}), ...(j.link ? { link: j.link } : {}), ...(forced ? { forced } : {}),
       receipt: `advanced: ${id} ${prev.state} → ${j.to} by ${hand}'s hand; ${pays}${j.critter ? `; its critter is "${j.critter}", named by ${j.credit}` : ""}${j.link ? `; ${j.to} points at ${j.link}` : ""}`
         + (own ? ownWordsReceipt(own) : "")
-        // a carried fix (POS-912, bug-credit.mjs § A CARRIED FIX): whose work the credit was judged against
-        + (gh?.carried ? `; ${gh.carried.by} carries ${gh.carried.ref}, so ${j.credit}'s credit was judged against its author, GitHub account ${gh.login} (id ${gh.id}), on the same patch-id and the same changed bytes. Limits: the carrier's declaration and both diffs are read live from GitHub at this advance, and a body can be edited afterwards, the office keeps no copy; patch-id is whole, context included, so context that drifts beyond whitespace refuses and a founder credits by hand, but hunk coordinates are not compared, so identical changes in identical repeated windows of one file can match at different locations` : "")
+        // a carried fix (QUA-13, bug-credit.mjs § A CARRIED FIX): which carrier proved it, and what was and wasn't compared
+        + (carried && j.to === "fixed" ? carriedReceipt(j, carried, gh) : "")
         + (forced ? `; FORCED past the stage guard because "${forced.reason}" (it went past: ${forced.past})` : ""),
       read: bugReadHint(id) };
   }, env);
