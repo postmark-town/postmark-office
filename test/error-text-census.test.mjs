@@ -85,7 +85,7 @@ const ALLOWED = {
   "stamp-lines.mjs": [1, `${OWN}: StampTrustUnusable's own sentence (POS-1214, src/stamp-trust.mjs), as one of the store verifier's problems, which month-close's operator report and the stamp-lines tool print; the class carries no HTTP code, so a door that meets it thrown answers FAULT_LOGGED`],
   "store-pool.mjs": [2, `${OWN}: classifiers`],
   "store-txn-watch.mjs": [1, `${OWN}: a status row`],
-  "own-session.mjs": [2, `${OWN}: no error text (a child process's stderr PIPE, read and closed, POS-2091)`],
+  "own-session.mjs": [3, `${OWN}: no error text (a child process's stderr PIPE, read and closed, POS-2091)`],
   "store-writedown.mjs": [1, `${OPERATOR} (the write-down pass's report)`],
   "town-bridge.mjs": [4, `${OPERATOR} (the bridge pass's report, the drain worktree's refusal, and the clone's refused fast-forward, POS-723)`],
   "town-drain.mjs": [1, `${OPERATOR} (the drain's stalled rows)`],

@@ -34,7 +34,7 @@ test("a stop ends the node process, what it waited on, a process group of its ow
   const r = await run;
   assert.equal(r.stopped, true);
   assert.deepEqual(began.filter(alive), []);
-  assert.deepEqual(inSession(r.child), []);
+  assert.deepEqual(inSession(r.session), []);
 });
 
 test("the limit stops it too; and what a program leaves running after it was killed by others is found and ended", LINUX, async () => {
@@ -42,13 +42,31 @@ test("the limit stops it too; and what a program leaves running after it was kil
   const limited = await runApart(process.execPath, [exec], { env: process.env, limitMs: 1500 });
   assert.equal(limited.stopped, true);
   assert.deepEqual((await pids(join(dir, "one"), 3)).filter(alive), []);
-  assert.deepEqual(inSession(limited.child), []);
+  assert.deepEqual(inSession(limited.session), []);
   writeFileSync(exec, `import { spawn } from "node:child_process";\nimport { writeFileSync } from "node:fs";\nconst c = spawn("sleep", ["50"], { stdio: "ignore" });\nwriteFileSync(${JSON.stringify(join(dir, "two"))}, String(c.pid) + "\\n");\nprocess.kill(process.pid, "SIGKILL");\n`);
   const killed = await runApart(process.execPath, [exec], { env: process.env });
   const [left] = await pids(join(dir, "two"), 1);
-  assert.deepEqual([killed.signal, killed.stopped, inSession(killed.child)], ["SIGKILL", false, [left]]);
-  assert.deepEqual(await endSession(killed.child), []);
+  assert.deepEqual([killed.signal, killed.stopped, inSession(killed.session)], ["SIGKILL", false, [left]]);
+  assert.deepEqual(await endSession(killed.session), []);
   assert.equal(alive(left), false);
+});
+
+test("a session written down is known to another process, and is never taken for another that got its number", LINUX, async () => {
+  const dir = tempDir("own-session-"), file = join(dir, "pids"), exec = tree(dir, file), stop = new AbortController();
+  const run = runApart(process.execPath, [exec], { env: process.env, stop: stop.signal });
+  const began = await pids(file, 3);
+  const [, , , session, ...rest] = readFileSync(`/proc/${began[0]}/stat`, "latin1").split(") ").at(-1).split(" "), pid = Number(session);
+  const started = readFileSync(`/proc/${pid}/stat`, "latin1").split(") ").at(-1).split(" ")[19], boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  assert.ok(rest.length > 10);
+  assert.equal(inSession({ pid, started, boot }).length >= 4, true, "the leader and the three");
+  assert.deepEqual(inSession({ pid, started: String(Number(started) - 1), boot }), [], "the number, another leader");
+  assert.deepEqual(await endSession({ pid, started: String(Number(started) - 1), boot }), []);
+  assert.deepEqual(inSession({ pid, started, boot: "another boot" }), [], "before the machine was started again");
+  assert.ok(began.every(alive), "and neither question touched it");
+  assert.deepEqual(await endSession(JSON.parse(JSON.stringify({ pid, started, boot }))), [], "the plain values end it");
+  assert.deepEqual(began.filter(alive), []);
+  stop.abort();
+  await run;
 });
 
 test("what it says, its input and its exit code come back; and a program that cannot be started is an answer", async () => {

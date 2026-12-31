@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { heldTown, sh, until } from "./helpers/held-town.mjs";
@@ -15,6 +15,7 @@ import { SAVE_DOORS, updateAddressFields, updateHome, updateProfile, updateProfi
 import { copyFree, townSave } from "../src/town-saves.mjs";
 import { endSession } from "../src/own-session.mjs";
 import { execUnderTownLock, WORLD_COPY_EXECS } from "../src/town-lock.mjs";
+import { __resetPokeWindowForTest } from "../src/refresh-poke.mjs";
 import { NOT_LANDED } from "../src/write.mjs";
 import { NEEDS_TENDING, TENDING_DEFECT, tendingBefore } from "../src/clone-fresh.mjs";
 import { readCloneState } from "../tools/clone-state.mjs";
@@ -162,7 +163,7 @@ for (const [step, deaf] of [["pull"], ["commit"], ["commit", true], ["push"], ["
     const stop = new AbortController();
     let left = null;
     const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal,
-      end: async (child) => { left = await endSession(child); if (step === "commit") assert.ok(t.gone(), "the commit's own hook is over before the undo begins"); t.letGo(); return left; } });
+      end: async (session) => { left = await endSession(session); if (step === "commit") assert.ok(t.gone(), "the commit's own hook is over before the undo begins"); t.letGo(); return left; } });
     await t.reached();
     const next = townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") });
     stop.abort();
@@ -259,7 +260,7 @@ test("a process of the save that cannot be ended keeps the gate shut, and the un
   t.hold();
   const stop = new AbortController();
   let stuck = true;
-  const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal, end: async (child) => (stuck ? [4242] : endSession(child)) });
+  const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal, end: async (session) => (stuck ? [4242] : endSession(session)) });
   await t.reached();
   const own = sh(t.clone, "rev-parse", "HEAD");
   stop.abort();
@@ -270,6 +271,117 @@ test("a process of the save that cannot be ended keeps the gate shut, and the un
   t.letGo();
   await townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") });
   assert.equal(await copyFree(t.clone), null);
+  t.odb.close();
+});
+
+/** What another process of the office's own is told when it asks for the copy, as the receipts' watchers do through the town lock: "OPEN" or the refusal's code. */
+const elsewhere = (t) => new Promise((ok, no) => {
+  const p = spawn(process.execPath, ["--input-type=module", "-e", `const { copyFree } = await import(${JSON.stringify(pathToFileURL(join(SRC, "town-saves.mjs")).href)}); console.log((await copyFree(process.env.TOWN_CLONE))?.code ?? "OPEN");`],
+    { env: { ...process.env, TOWN_LOCK: join(t.dir, "town.lock"), TOWN_CLONE: t.clone }, stdio: ["ignore", "pipe", "ignore"] });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; });
+  p.on("error", no);
+  p.on("close", () => ok(out.trim()));
+});
+const MARK = (t) => join(t.clone, ".git", "save-owed");
+
+test("another process that asks while the save's own commit still runs ends it, or sees it over, before it undoes anything", async () => {
+  const t = town();
+  t.hold("commit", { deaf: true });
+  const before = sh(t.clone, "rev-parse", "HEAD");
+  // here the session is said not to end, so only the other process can have ended it; and the save's node is killed by others, with its git commit going on
+  const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "killed" }, key: key("wright") }, { end: async (s) => [s.pid] });
+  await t.reached();
+  const hook = Number(readFileSync(t.held, "utf8"));
+  process.kill(Number(readFileSync(`/proc/${hook}/stat`, "latin1").split(") ").at(-1).split(" ")[3]), "SIGKILL"); // the session's leader
+  await assert.rejects(stopped, /ended without an answer/);
+  assert.equal((await copyFree(t.clone))?.code, 503, "the premise: shut here");
+  assert.equal(t.gone(), false, "the premise: the commit's hook runs on");
+  assert.equal(await elsewhere(t), "OPEN");
+  assert.ok(t.gone(), "it was over before the copy was opened");
+  assert.equal(sh(t.clone, "rev-parse", "HEAD"), before);
+  assert.equal(sh(t.clone, "status", "--porcelain"), "");
+  assert.equal(await copyFree(t.clone), null, "and open here too, by the same mark");
+  t.odb.close();
+});
+
+test("the undo asks again under the lock: a mark that says something is running is not undone by whoever read an older one", async () => {
+  const t = town();
+  t.hold("commit", { deaf: true });
+  const stop = new AbortController();
+  const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "held" }, key: key("wright") }, { stop: stop.signal });
+  await t.reached();
+  const hook = Number(readFileSync(t.held, "utf8")), pid = Number(readFileSync(`/proc/${hook}/stat`, "latin1").split(") ").at(-1).split(" ")[3]);
+  const session = { pid, started: readFileSync(`/proc/${pid}/stat`, "latin1").split(") ").at(-1).split(" ")[19], boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() };
+  writeFileSync(MARK(t), JSON.stringify({ recorded: sh(t.clone, "rev-parse", "HEAD"), before: [], committed: [], sessions: [session] }));
+  const r = spawnSync(process.execPath, [join(SRC, "town-save-exec.mjs"), JSON.stringify({ clone: t.clone, marked: true })], { encoding: "utf8", env: { ...process.env, TOWN_CLONE: t.clone } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /what the save started is still running/);
+  assert.ok(existsSync(MARK(t)));
+  stop.abort();
+  await assert.rejects(stopped);
+  assert.equal(await copyFree(t.clone), null);
+  // and when another process has done it meanwhile, there is nothing left to do, and nothing is done
+  const head = sh(t.clone, "rev-parse", "HEAD");
+  assert.equal(spawnSync(process.execPath, [join(SRC, "town-save-exec.mjs"), JSON.stringify({ clone: t.clone, marked: true })]).status, 0);
+  assert.equal(sh(t.clone, "rev-parse", "HEAD"), head);
+  t.odb.close();
+});
+
+test("what a person changes by hand while the gate is shut is theirs: it is not put back when the gate opens", async () => {
+  const t = town();
+  t.hold("push");
+  const stop = new AbortController();
+  const stopped = townSave(t.clone, { door: "home", args: { handle: "wright", title: "The Desk", body: "Stopped." }, key: key("wright") }, { stop: stop.signal });
+  await t.reached();
+  sh(t.clone, "commit", "-q", "--allow-empty", "-m", "somebody else's row");
+  stop.abort();
+  await assert.rejects(stopped);
+  assert.equal((await copyFree(t.clone))?.code, 503, "the premise: shut");
+  const card = join(t.clone, "WHITE_PAGES", "limen", "ADDRESS.md"), note = join(t.clone, "WHITE_PAGES", "limen", "NOTE.md");
+  writeFileSync(card, `${readFileSync(card, "utf8")}by hand\n`);
+  writeFileSync(note, "a new file by hand\n");
+  // the cause goes: the other's commit is taken off again, and the save's own is left for the undo
+  sh(t.clone, "reset", "-q", "--soft", "HEAD~1");
+  assert.equal(await copyFree(t.clone), null, "the gate opens");
+  assert.match(readFileSync(card, "utf8"), /by hand/);
+  assert.equal(readFileSync(note, "utf8"), "a new file by hand\n");
+  assert.equal(existsSync(join(t.clone, "WHITE_PAGES", "wright", "HOME", "HOME.md")), false, "and the save's own file is gone");
+  assert.deepEqual(sh(t.clone, "status", "--porcelain").split("\n").map((l) => l.trim().split(" ").at(-1)).sort(), ["WHITE_PAGES/limen/ADDRESS.md", "WHITE_PAGES/limen/NOTE.md"]);
+  t.letGo();
+  t.odb.close();
+});
+
+test("a mark nobody can read shuts the gate, and taking it away opens it, with no restart", async () => {
+  const t = town();
+  for (const half of ["{ half", "{}", ""]) {
+    writeFileSync(MARK(t), half);
+    assert.equal((await copyFree(t.clone))?.code, 503, JSON.stringify(half));
+    await assert.rejects(townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "Too soon." }, key: key("limen") }), (e) => e.code === 503);
+    rmSync(MARK(t));
+    assert.equal(await copyFree(t.clone), null);
+  }
+  assert.ok((await townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") })).commit);
+  t.odb.close();
+});
+
+test("a landed save tells the site refresh, once for a burst, as on the office's own thread; a refused one doesn't", async () => {
+  const t = town(), pokes = join(t.dir, "pokes");
+  mkdirSync(pokes);
+  __resetPokeWindowForTest();
+  process.env.SITE_REFRESH_POKE_DIR = pokes;
+  try {
+    await assert.rejects(townSave(t.clone, { door: "home", args: { handle: "limen", body: "Not mine." }, key: key("wright") }));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(readdirSync(pokes), []);
+    await townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "one" }, key: key("wright") });
+    await until(() => readdirSync(pokes).length > 0, "the poke", 10);
+    assert.deepEqual(readdirSync(pokes), ["pen"]);
+    rmSync(join(pokes, "pen")); // the refresh takes it
+    await townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "two" }, key: key("wright") });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(readdirSync(pokes), [], "inside the window the office holds the second back, for one at its end");
+  } finally { delete process.env.SITE_REFRESH_POKE_DIR; __resetPokeWindowForTest(); }
   t.odb.close();
 });
 

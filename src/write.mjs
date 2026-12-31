@@ -219,15 +219,16 @@ export function penState(clone) {
   } catch { return null; }
 }
 
-/** A transaction's undo, from what `penState` recorded. Exported for a save whose own process ended before it could run it (town-saves.mjs, POS-2091). */
-export function penUndo(clone, { recorded, before }) {
+/** A transaction's undo, from what `penState` recorded. Exported for a save whose own process ended before it could run it (town-saves.mjs, POS-2091); `made`, when
+ *  given, are the only uncommitted paths it may put back. */
+export function penUndo(clone, { recorded, before, made: own = null }) {
   const was = new Set(before);
   abortRebase(clone);
   const head = git(clone, "rev-parse", "HEAD");
   const committed = head !== recorded && !landed(clone, head)
     ? execFileSync("git", ["-C", clone, "diff", "--name-only", "-z", "--no-renames", recorded, head], { encoding: "utf8" }).split("\0").filter(Boolean)
     : [];
-  const made = changedPaths(clone).filter((p) => !was.has(p));
+  const made = changedPaths(clone).filter((p) => !was.has(p) && (!own || own.includes(p)));
   restore(clone, recorded, [...new Set([...committed, ...made])]);
 }
 
