@@ -1096,6 +1096,25 @@ test("ferry · POS-2128: a writer killed between its commit and its push, on a t
   assert.equal(head(fx), originHead(fx));
 });
 
+// Nothing has to be broken for this one: a pen pushes, somebody else lands on the town, and the pen's own fetch (write.mjs § landCommit)
+// brings that in, so the shared clone is behind a town it has already fetched, and git refuses a push from it as "non-fast-forward".
+for (const [pair, subject, after] of [["the drain and the delivery", "drain: 1 letter", 1], ["the quests and the seal", "quests: crossing leaderboard", 5]])
+  test(`ferry · POS-2128: a clone left behind a town it has already fetched, between ${pair}, does not stop the crossing`, { skip: bskip }, async () => {
+    const fx = fixture(["row 1"]);
+    const x = crossingHeldAtPush(fx, subject, LETTERED);
+    await x.held;
+    const w = waitingWriter(fx, `git clone -q "${fwd(fx.origin)}" ../elsewhere && cd ../elsewhere && printf 'news\\n' > news.md && git add news.md`
+      + ` && git commit -qm 'the town moved on' && git push -q && git -C "${fwd(fx.town)}" fetch -q origin main`);
+    await new Promise((r) => setTimeout(r, 500));
+    x.open();
+    assert.equal(await w.done, 0, w.stderr);
+    const r = await x.done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(after, 0, "the town moved on"));
+    assert.equal(status(fx), "");
+    assert.equal(head(fx), originHead(fx));
+  });
+
 test("ferry · POS-2128: a delivery that cannot get the lock has begun nothing: the drained letters stand, the stage says ferry, and the next crossing delivers them once", { skip: bskip }, async () => {
   const fx = fixture(["row 1"]);
   const text = ferryScript(fx), wait = readFileSync(text, "utf8");

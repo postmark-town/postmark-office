@@ -275,8 +275,10 @@ stage ferry
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   # POS-1309: every landing before this went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
   ledger_landed "a writer before the delivery" &&
-  # a writer killed between its commit and its push leaves a clone the ferry's `pull --ff-only` would refuse once the town has moved on
-  push_once_more "the gate's push before the delivery" &&
+  # a writer killed between its commit and its push leaves a clone the ferry's `pull --ff-only` would refuse once the town has moved on.
+  # Only then is there anything to push: a clone that is merely behind is the pull's to catch up, and once it has fetched what it is
+  # behind, git refuses its push as "non-fast-forward", which push_once_more does not mend.
+  { [ "$(git -C "$TOWN_CLONE" rev-list --count '@{upstream}..HEAD')" = 0 ] || push_once_more "the gate's push before the delivery"; } &&
   cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
   stage mint && take_snapshot
 ) 9>"$LOCK" || exit $?
@@ -426,6 +428,9 @@ stage seal
   HOLD=seal; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   cd "$TOWN_CLONE" || exit 1
+  # a writer in between can leave the clone behind a town it has already fetched, and a seal made there could not be pushed: catch up
+  # first, with what is here already (no network). A clone that has diverged cannot, and the seal's own push then says so, as before.
+  git merge -q --ff-only '@{upstream}' || echo "[ferry] the seal: the town clone did not take what it had fetched, and is sealed as it stands" >&2
   /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
   { git diff --quiet -- PROJECTS/the-town-seal || {
       git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html &&
