@@ -85,7 +85,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { planStoreWriteDown, normalizeMark, handOffPrint, sketchbookNameFor, wallRegistryAt, FoldInputRefusal } from "../../src/store-writedown.mjs";
-import { frozenFilingAt, isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
+import { isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
 import { noteHouseIn } from "../../src/households.mjs";
 import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
@@ -443,6 +443,14 @@ function otherHands(world, head, sRows, { pathOf, canonOf, left }) {
 /** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
 export const SAVED_PLACES_WITHIN_MS = 20_000;
 
+/** One git read of a checkout another job may be writing: by commit, no lock, no network, stopped at `until`; whatever git can't answer throws. */
+function readStrictly(repo, args, until, input = "") {
+  const left = until - Date.now();
+  if (left <= 0) throw new Error("reading it took too long");
+  return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+}
+
 /**
  * Where `ref` files each of `slugs`, by the writer's own rule (§ publishedPathReader: the folder's name, and the file's `by:`), in two git
  * calls whatever the number: `{ at: Map(slug → path), paths }`. STRICT: anything git can't answer throws, because here "not filed" and
@@ -450,12 +458,7 @@ export const SAVED_PLACES_WITHIN_MS = 20_000;
  * files or the index, takes no lock, writes nothing, never reaches for the network, and stops at `until`.
  */
 function filedAt(repo, ref, slugs, until) {
-  const read = (args, input = "") => {
-    const left = until - Date.now();
-    if (left <= 0) throw new Error("reading it took too long");
-    return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
-  };
+  const read = (args, input = "") => readStrictly(repo, args, until, input);
   const files = read(["ls-tree", "-r", "-z", `${ref}^{commit}`, "--", MARKS_REL]).toString("utf8").split("\0")
     .map((l) => /^\d+ blob ([0-9a-f]+)\t(.+\/([^/]+)\/mark\.md)$/.exec(l)).filter(Boolean).map(([, oid, path, leaf]) => ({ oid, path, leaf }));
   const nameOf = (slug) => slug.slice(slug.indexOf("/") + 1), names = new Set(slugs.map(nameOf));
@@ -612,6 +615,21 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
 /** The mark a version row continues, by slug, or null for one that stands on its own (its file is not in another's folder for that). */
 const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row?.kind) ? row.data?.parent_id ?? row.data?._parentMarkId ?? null : null);
 
+const FREEZE_REL = "WORLD/filing-freeze.json";
+/**
+ * WORLD/filing-freeze.json at `ref`, STRICTLY: `Map(id → "<dir>/mark.md")`, empty only when the commit holds no such file (a World from
+ * before the freeze, which declares none). A commit, tree or file git can't read, or a file that isn't the manifest, throws (§ readStrictly).
+ */
+function frozenManifestAt(repo, ref, until) {
+  const entry = readStrictly(repo, ["ls-tree", "-z", `${ref}^{commit}`, "--", FREEZE_REL], until).toString("utf8");
+  if (!entry) return new Map();
+  const oid = /^\d+ blob ([0-9a-f]+)\t/.exec(entry)?.[1];
+  if (!oid) throw new Error(`${FREEZE_REL} at ${String(ref).slice(0, 12)} is not a file`);
+  const marks = JSON.parse(readStrictly(repo, ["cat-file", "blob", oid], until).toString("utf8"))?.marks;
+  if (!marks || typeof marks !== "object" || Array.isArray(marks)) throw new Error(`${FREEZE_REL} at ${String(ref).slice(0, 12)} names no marks`);
+  return new Map(Object.entries(marks).filter(([id, dir]) => id && typeof dir === "string").map(([id, dir]) => [id, `${dir.replace(/\/+$/, "")}/mark.md`]));
+}
+
 /**
  * WHERE A FROZEN MARK PUT FORWARD AGAIN GOES BACK TO (POS-2027; Bevel, 2026-12-29: "a frozen mark put forward again goes back to its saved
  * folder. Keep its freeze entry; correct the filing"). Of `rows` (`{ slug, kind, data }`), each that WORLD/filing-freeze.json at `head` names
@@ -623,14 +641,29 @@ const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row
  * it is. So `parent` is the mark it continues (§ continuedBy); a sited mark's `_parentMarkId` is its ground, never a parent, and it has none.
  * A row naming its parent two ways is `{ unread }`: neither is guessed. `filedBeneath`: main files a mark directly in that folder that the
  * manifest doesn't (the frozen ones are still its own), so the folder is somebody's maker folder now. Main not read is `{ unread }` too.
+ *
+ * A MANIFEST NOT READ IS NOT AN EMPTY ONE (Rivet's review of 20df8d84): read strictly here (§ frozenManifestAt), never through
+ * world-journal.mjs § frozenFilingAt, which answers a failed read with an empty map and keeps it. Without it nobody can tell which
+ * of `rows` are frozen, so each that main doesn't file now is `{ unread }` and waits, rather than going to the rule's new folder;
+ * one main files is Gate A's, as ever. A commit that has no manifest at all declares no freeze: then there is nothing to go back to.
  */
 export function frozenPlacesOf(world, head, rows, { within = SAVED_PLACES_WITHIN_MS } = {}) {
-  const out = new Map(), frozen = frozenFilingAt(world, head);
+  const out = new Map(), until = Date.now() + within;
+  const said = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0].slice(0, 200);
+  if (!rows.length) return out;
+  let frozen;
+  try { frozen = frozenManifestAt(world, head, until); }
+  catch (e) {
+    let filed = null;
+    try { filed = filedAt(world, head, rows.map((r) => r.slug), until).at; } catch { filed = null; }
+    for (const r of rows) if (!filed?.has(r.slug)) out.set(r.slug, { unread: "the World's frozen filing (WORLD/filing-freeze.json) could not be read", detail: said(e) });
+    return out;
+  }
   const asked = rows.filter((r) => frozen.has(r.slug));
   if (!asked.length) return out;
   let now;
-  try { now = filedAt(world, head, asked.map((r) => r.slug), Date.now() + within); }
-  catch (e) { for (const r of asked) out.set(r.slug, { unread: "the World's files could not be read", detail: String(e?.message ?? e).split("\n")[0].slice(0, 200) }); return out; }
+  try { now = filedAt(world, head, asked.map((r) => r.slug), until); }
+  catch (e) { for (const r of asked) out.set(r.slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
   const kept = new Set(frozen.values());
   for (const r of asked) {
     if (now.at.has(r.slug)) continue;

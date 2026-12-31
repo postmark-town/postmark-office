@@ -23,7 +23,7 @@ import { worldClone, NO_WORLD } from "./fixture-paths.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
 import { normalizeMark, planStoreWriteDown } from "../src/store-writedown.mjs";
-import { marksBeneathAt } from "../src/world-journal.mjs";
+import { frozenFilingAt, marksBeneathAt } from "../src/world-journal.mjs";
 import { renderedMark, renderRecord } from "../world2/tools/mark-render.mjs";
 import { frozenPlacesOf, publishedPathReader } from "../world2/tools/settlement-printout.mjs";
 import { filingHoldsBeforeSeal, sealedFilingHeld } from "../world2/tools/settlement-decides.mjs";
@@ -77,7 +77,7 @@ const write = (repo, path, bytes) => { mkdirSync(dirname(join(repo, path)), { re
 const fileOf = (m) => renderRecord(m);
 
 /** The World as the last printout left it: the pinned checkout, the office's pinned engine, the frozen marks of which only ON_MAIN stand. */
-function world() {
+function world({ freeze: manifest = "kept" } = {}) {
   const W = join(tempDir("frozen-return-world-"), "world");
   execFileSync("git", ["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", PINNED, W]);
   git(W, "checkout", "-q", "-B", "main", git(PINNED, "rev-parse", "HEAD"));
@@ -87,8 +87,9 @@ function world() {
   for (const m of ON_MAIN) write(W, at(m.dir), fileOf(m));
   const freeze = JSON.parse(readFileSync(join(W, "WORLD", "filing-freeze.json"), "utf8"));
   for (const m of FROZEN) freeze.marks[m.slug] = m.dir;
-  writeFileSync(join(W, "WORLD", "filing-freeze.json"), `${JSON.stringify(freeze, null, 2)}\n`);
-  git(W, "add", "-A"); git(W, "commit", "-qm", "the World as printed last");
+  writeFileSync(join(W, "WORLD", "filing-freeze.json"), manifest === "torn" ? `${JSON.stringify(freeze, null, 2).slice(0, 400)}\n` : `${JSON.stringify(freeze, null, 2)}\n`);
+  if (manifest === "none") git(W, "rm", "-q", "--cached", "WORLD/filing-freeze.json");   // a World from before the freeze: it declares none
+  git(W, "add", "-u"); git(W, "add", "WORLD/marks", "tools"); git(W, "commit", "-qm", "the World as printed last");
   pinFixtureWorld(W);
   return { W, head: git(W, "rev-parse", "HEAD") };
 }
@@ -184,4 +185,63 @@ test("THE SEAL ASKS THE SAME: the holds it seals before the printout are the pla
     { "sable/pili": "title-is-a-maker-folder", "rei/old-sign": "path-held-by-another-id", "rei/on-sign": "parent-held", "rei/a-knot": "parent-filed-elsewhere" });
   assert.deepEqual(sealedFilingHeld([{ ...held.get("rei/a-knot"), slug: "rei/a-knot" }]),
     [{ slug: "rei/a-knot", held: "parent-filed-elsewhere", path: at(KNOT.dir), declared_parent: QUAY.slug }]);
+});
+
+// ── A MANIFEST NOT READ IS NOT AN EMPTY ONE (Rivet's review of 20df8d84) ──
+/** A git on the PATH that can't read the manifest's bytes (the blob, or `<sha>:WORLD/filing-freeze.json`), and reads everything else. */
+function manifestUnreadable() {
+  const bin = tempDir("frozen-return-git-"), real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"cat-file blob"*|*":WORLD/filing-freeze.json"*) echo "fatal: unable to read the manifest" >&2; exit 128;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}:${was}`;
+  return () => { process.env.PATH = was; };
+}
+const noShim = process.platform === "win32" ? "a stand-in git on the PATH needs a shebang" : false;
+const rowsOf = (list) => list.map((m) => ({ slug: m.slug, kind: m.kind, data: m.data }));
+const asSaid = (places) => Object.fromEntries([...places].map(([k, v]) => [k, v.unread ? `unread: ${v.unread}` : v.path]));
+const UNREAD = "unread: the World's frozen filing (WORLD/filing-freeze.json) could not be read";
+
+test("A TORN MANIFEST: nobody can tell which marks are frozen, so each that main doesn't file waits by name, never the rule's new folder; a mark main files is Gate A's as ever", { skip }, () => {
+  const { W, head } = world({ freeze: "torn" });
+  assert.deepEqual(asSaid(frozenPlacesOf(W, head, rowsOf([NAME, LAMP, NEW_LAMP, YARD]))), { "rei/yard-name": UNREAD, "sable/the-lamp": UNREAD, "pili/new-lamp": UNREAD });
+  const p = plan(W, head, [NAME, LAMP, NEW_LAMP, YARD]);
+  assert.deepEqual([placed(p), heldOf(p)], [{ "sable/the-yard": at(YARD.dir) },
+    { "rei/yard-name": ["saved-place-unread", null], "sable/the-lamp": ["saved-place-unread", null], "pili/new-lamp": ["saved-place-unread", null] }]);
+});
+
+test("A MANIFEST GIT CAN'T READ, with main's tree readable, and the empty answer world-journal kept for it: the same holds; read again once it can be, the frozen folders", { skip: skip || noShim }, () => {
+  const { W, head } = world();
+  const restore = manifestUnreadable();
+  let unreadable, cached;
+  try {
+    cached = frozenFilingAt(W, head);   // world-journal's own reader answers the failure with an empty map, and keeps it
+    unreadable = asSaid(frozenPlacesOf(W, head, rowsOf([NAME, LAMP, YARD])));
+  } finally { restore(); }
+  assert.equal(cached.size, 0, "the cached failure this seam must not take for an empty manifest");
+  assert.deepEqual(unreadable, { "rei/yard-name": UNREAD, "sable/the-lamp": UNREAD });
+  assert.equal(frozenFilingAt(W, head).size, 0, "still cached empty");
+  assert.deepEqual(asSaid(frozenPlacesOf(W, head, rowsOf([NAME, LAMP, YARD]))), { "rei/yard-name": at(NAME.dir), "sable/the-lamp": at(LAMP.dir) });
+});
+
+test("NO MANIFEST AT ALL: a World that declares no freeze has nothing to go back to, and its marks are filed by the rule", { skip }, () => {
+  const { W, head } = world({ freeze: "none" });
+  assert.deepEqual(asSaid(frozenPlacesOf(W, head, rowsOf([NAME, LAMP, NEW_LAMP]))), {});
+});
+
+test("THE SEAL, WITH THE MANIFEST UNREAD: each affected mark is held by name and the decision goes on; a late stamp's place, read whole, is still that mark's", { skip: skip || noShim }, async () => {
+  const { W, head } = world();
+  // the commit that last kept the name's file, beside main (no branch moves): a late stamp brought it back
+  const idx = join(tempDir("frozen-return-index-"), "index"), env = { ...process.env, GIT_INDEX_FILE: idx };
+  const g = (args, input) => execFileSync("git", ["-C", W, ...args], { env, input, encoding: "utf8" }).trim();
+  g(["read-tree", head]);
+  g(["update-index", "--add", "--cacheinfo", `100644,${g(["hash-object", "-w", "--stdin"], fileOf(NAME))},${at(NAME.dir)}`]);
+  const kept = g(["commit-tree", g(["write-tree"]), "-p", head, "-m", "the name, before it left"]);
+  const q = async (sql) => (/FROM world_snapshots WHERE printout_sha IS NOT NULL/.test(sql) ? { rows: [{ sealed_settlement: 403, printout_sha: head }] }
+    : /WITH back AS/.test(sql) ? { rows: [{ slug: NAME.slug, ref: kept, stood: true }] } : { rows: [] });
+  const rows = [NAME, LAMP, LAW, YARD].map((r) => ({ ...r, household: `hh:${HOUSES[r.owner]}` }));
+  const restore = manifestUnreadable();
+  let got;
+  try { got = await filingHoldsBeforeSeal(q, { worldRepo: W, windowId: 404, rows }); } finally { restore(); }
+  assert.deepEqual([got.against, got.unchecked], [{ settlement: 403, printout_sha: head }, null]);
+  assert.deepEqual(Object.fromEntries([...got.held].map(([k, h]) => [k, h.crossing_output])), { "sable/the-lamp": "saved-place-unread", "rei/garden-law": "saved-place-unread" });
 });
