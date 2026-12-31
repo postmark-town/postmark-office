@@ -66,8 +66,9 @@ export const WHAT_AN_IDEA_IS = "An idea is something you wish the town had, or s
 /** How a posting card opens (POS-1899): what an idea is, where a thought goes instead, and only then how to post. */
 export const IDEA_OPENING = `${WHAT_AN_IDEA_IS} Just a thought? Leave it as a mark on your own ground.`;
 
-/** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. */
-export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea" });
+/** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. A list
+ * in most-backed order says so in its walk-on note, since the next call without it would page the newest-first list (POS-1899). */
+export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea", keeping: tank.sort === "staked" ? () => 'sort: "staked"' : null });
 
 /** The orders `town { read: "ideas" }` comes in (POS-1899), spelled as the posts read spells its own: newest put up first unless asked. */
 export const TANK_SORTS = Object.freeze(["recent", "staked"]);

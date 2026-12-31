@@ -63,6 +63,22 @@ test("newest first by default, most backed first when asked, with each mark's st
     "the ledger's own sums; equal backing reads newest first");
 });
 
+test("the note for the next page, followed word for word, walks the whole of the list that was asked for", async () => {
+  for (const sort of ["staked", "recent"]) {
+    const whole = ids((await callTool("read_ideas", { sort }, {})).ideas);
+    const seen = [];
+    for (let args = { sort, limit: 2 }, turns = 0; args && turns < 9; turns++) {
+      const r = await callTool("read_ideas", args, {});
+      seen.push(...ids(r.ideas));
+      // only what the note says goes into the next call: its offset, and its sort when it names one
+      const said = r.more_note && /call again with offset: (\d+)(?:, keeping sort: "(\w+)")?$/.exec(r.more_note);
+      assert.equal(Boolean(said), !r.complete, `a cut page says how to go on: ${r.more_note}`);
+      args = said ? { limit: 2, offset: Number(said[1]), ...(said[2] ? { sort: said[2] } : {}) } : null;
+    }
+    assert.deepEqual(seen, whole, `${sort}: every idea once, in the order asked for`);
+  }
+});
+
 test("the read offers exactly the orders it answers, and refuses any other by name", async () => {
   assert.deepEqual(TOOLS.find((t) => t.name === "read_ideas").inputSchema.properties.sort.enum, [...TANK_SORTS]);
   const r = await callTool("read_ideas", { sort: "loudest" }, {});
