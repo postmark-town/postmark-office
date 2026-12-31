@@ -116,6 +116,11 @@ test("what the record can't tell keeps the recorded words: no settlement by then
   const soon = S2 + SERVED_LAG_MS - 60_000, later = S2 + SERVED_LAG_MS;
   assert.deepEqual(await headings([{ at: soon }, { at: later }], { now: TOWN, record: recordOf([moved, TOWN]) }), [BARE, WHOLE]);
   assert.deepEqual(await headings([{ at: soon }], { now: TOWN, record: recordOf([without("gael/the-porch", "gael/name-the-porch"), TOWN]) }), [WHOLE], "a place new at that settlement can only have been the new one");
+  // unless other marks gave the spot these same words before: that settlement put Gael's Porch inside Brick Row's wider one, or Brick Row's around Gael's
+  const wide = (at) => place("brick/the-long-porch", at, 60, "the Porch", "brick-row"), both = [...TOWN, ...wide(PORCH)];
+  assert.deepEqual(await headings([{ at: soon }, { at: later }], { now: both, record: recordOf([[...without("gael/the-porch", "gael/name-the-porch"), ...wide(PORCH)], both]) }), [BARE, WHOLE]);
+  const alone = [FRAME, ...place("gael/the-porch", FAR, 20, "the Porch", "gaels-house"), ...BRICKS], around = [...alone, ...wide(FAR)], there = { p: FAR, place: "the Porch" };
+  assert.deepEqual(await headings([{ at: soon, ...there }, { at: later, ...there }], { now: around, record: recordOf([alone, around]) }), ["the Porch", "the Porch, Brick Row"]);
 });
 
 test("a record that can't be read just now costs the page nothing and is asked again; a household renamed since goes by its name of today", { skip }, async () => {
@@ -131,6 +136,24 @@ test("a record that can't be read just now costs the page nothing and is asked a
     });
     uninstallActsPen(); installActsPen({ households: [{ ...HOUSES[0], name: "The Lighthouse" }, HOUSES[1]] });
     await withRecordOn(async () => assert.deepEqual(await ask([{ at: THEN }]), ["the Porch, The Lighthouse, the Square"]));
+  } finally { uninstallActsPen(); world.__setSettlementRecordForTest(null); world.__setWorldForTest(null); }
+});
+
+test("the World a page was made from is the one that answers: a settlement landing meanwhile names nobody new, and a read that fails meanwhile isn't kept", { skip }, async () => {
+  // "near the Porch" always goes the long way round (world.mjs § plainPlaceFrom can't tell), which used to read the World again
+  const p = { x: FAR.x + 100, y: 0 }, near = { at: THEN, p, place: "near the Porch" }, gaels = "near the Porch, Gael (Mama / the Lighthouse)";
+  const yard = (house) => [FRAME, ...place("gael/the-porch", FAR, 20, "the Porch", house), ...BRICKS];
+  installActsPen({ households: HOUSES });
+  try {
+    await withRecordOn(async () => {
+      for (const later of [{ marks: yard("brick-row") }, { get marks() { throw new Error("the World can't be read just now"); } }]) {
+        world.__setWorldForTest({ marks: yard("gaels-house") }); world.__setSettlementRecordForTest(recordOf([yard("gaels-house")]));
+        const ready = await world.currentPlacesReady();
+        world.__setWorldForTest(later);
+        assert.deepEqual(await ask([near], Promise.resolve(ready)), [gaels]);
+        assert.deepEqual(await ask([near], Promise.resolve(ready)), [gaels], "and the next page the same");
+      }
+    });
   } finally { uninstallActsPen(); world.__setSettlementRecordForTest(null); world.__setWorldForTest(null); }
 });
 

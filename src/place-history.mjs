@@ -61,6 +61,7 @@ export function groundChange(then, now) {
  * Is the place at `p` the same place, unchanged, as when the last line was spoken at `at` (ms)? `history` is `placeHistory`'s, over
  * the same `now`; `within` is how near a mark may stand and name a spot no mark holds; `ends(ground, p)` gives the ids of the marks that
  * name `p` over a list of ground: the innermost and the outermost that hold it, or the nearest. `frame` is the World's own edge, no place.
+ * It counts on two things the published World has always kept: its marks stay in one order, and a mark keeps its kind.
  */
 export async function samePlaceSince(history, { p, at, now, verbs, within, frame, ends }) {
   const [then, before] = await history.at(at);
@@ -71,8 +72,11 @@ export async function samePlaceSince(history, { p, at, now, verbs, within, frame
   if (then.gone.some(named) || before?.gone.some(named)) return false;
   // nothing that stood here is gone, so what stood here then is what stands here now, less what came
   if (!here.length) return ends(now.ground, p).every((id) => !then.came.has(id));
-  const stood = here.filter((m) => !then.came.has(m.id));
-  return stood.length === here.length || JSON.stringify(ends(stood, p)) === JSON.stringify(ends(here, p));
+  const today = ends(here, p), stood = (change) => { const s = here.filter((m) => !change.came.has(m.id)); return s.length === here.length ? today : ends(s, p); };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), names = (ids) => ids.map((id) => now.nameById.get(id));
+  // and in the World served just before, other marks must not have given the spot these same words
+  if (before && !same(stood(before), today) && same(names(stood(before)), names(today))) return false;
+  return same(stood(then), today);
 }
 
 /**

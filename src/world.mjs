@@ -1839,12 +1839,12 @@ async function currentPlaceAt({ x, y }, nameOf) {
   } catch { return null; }
 }
 
-/** The held words `place` at a voice's own point with their household, or null when nothing is added: without the lookup where that is certain. */
-async function placeWithHouse(place, v, prepared, nameOf) {
+/** The held words `place` at a voice's own point with their household, or null when nothing is added: without the lookup (`ask`) where that is certain. */
+async function placeWithHouse(place, v, prepared, nameOf, ask = currentPlaceAt) {
   let plain;   // undefined, a fault included: the lookup answers
   if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
   if (plain !== undefined) return plain;
-  const here = await currentPlaceAt(v, nameOf);
+  const here = await ask(v, nameOf);
   return here?.qualified && here.words === place ? here.qualified : null;
 }
 
@@ -1867,7 +1867,8 @@ async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
   // only the household the mark was DECLARED for: its author's house of today may not be the one that was there. The town's own marks
   // are declared for no household, and are the town's then as now.
   const declared = (m) => { const mark = m.declared_household === "solo:the-town" ? m : { declared_household: m.declared_household }, house = nameOf(mark); asked.push([mark, house]); return house; };
-  let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared);
+  // asked of the World the answer is compared with and kept for, never read again: a settlement may land meanwhile, and a failed read would be kept
+  let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared, () => currentPlaceFrom(prep.from, p, verbs, declared, prep));
   const ends = (ground, at) => { const { spine, near } = placeMarksOnGround(ground, at, verbs); return spine.length ? [spine[spine.length - 1].id, spine[0].id] : near ? [near.id] : []; };
   if (whole && !(await samePlaceSince(q.history, { p, at, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends }))) whole = null;
   if (q.said.size >= QUIET_KEPT) q.said.delete(q.said.keys().next().value);
