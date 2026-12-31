@@ -25,6 +25,8 @@
 //     five minutes' grace. It is read afresh at every question, and taken away by the undo itself, under the town lock (town-save-exec.mjs).
 // It opens by itself at the first writer after the cause is gone. A person tends the copy; or the next mail crossing does, which puts changed files
 // back to the copy's own HEAD and pushes the commits GitHub lacks (deploy/ferry-crossing.sh), so that none of them is unlanded any more.
+// WHOEVER TENDS IT BY HAND commits what they changed, or takes it away again: the gate opens over an edit of theirs and leaves it alone, and the next save is then
+// refused for it, as over any changed copy.
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { serialize } from "node:v8";
