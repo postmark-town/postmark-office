@@ -70,7 +70,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-snapshot.mjs";
+import { canonicalJson, firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-snapshot.mjs";
 import { TOWN_CLONES, leaseEntry, ownedRoot, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the town clones prune themselves
 import { extendsFromMarks, isSited, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
@@ -1037,7 +1037,7 @@ export function graphOnSettlement(view, settled) {
 // folds from the files with the World's own fold, so it speaks the same fields as the store's. Never the newest World for an
 // older settlement, never a mark the store's answer does not hold (an opposed mark stays away), never another household's.
 //
-// WHAT STAYS THE STORE'S: what the store derives or what is in hands. Identity (id, kind, by, the households), place (at,
+// WHAT STAYS THE STORE'S: what the store derives or what is in hands. Identity (id, kind and class, by, the households), place (at,
 // extent, points, placementParent, sovereign, and `parent`: a predicate's, a naming's or a property's parent is its filing,
 // the mark it stands under, which the fold derives and draws its edges from: marks-fold.mjs § loadMarks), the hands (held_by, owned_by: who holds it and whose it is, so a thing's state
 // in hands never goes stale), standing (tier, property_tier), stamps (stamps, weight and its parts, ledger_weight, kept) and
@@ -1045,7 +1045,7 @@ export function graphOnSettlement(view, settled) {
 // as the printout weighs them too (settlement-printout.mjs § townEditKept). `meta.town_authored` says what was taken and from
 // which commit; the seal's digest covers the store's fields only, and says nothing of these.
 const STORE_KEPT = new Set([
-  "id", "kind", "by", "household", "declared_household",
+  "id", "kind", "class", "by", "household", "declared_household",   // `kind` and `class` are one fact in two spellings: both are the store's, or neither
   "at", "extent", "points", "placementParent", "sovereign", "parent",
   "held_by", "owned_by",
   "tier", "property_tier",
@@ -1117,8 +1117,9 @@ export async function townAuthoredFields(marks, header, { worldRepo, now = Date.
   };
 }
 
+/** The same value, whatever order an object's keys come in: the store's jsonb keeps an order of its own. */
 const sameField = (a, b) => a === b || (a ?? null) === (b ?? null)
-  || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+  || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && canonicalJson(a) === canonicalJson(b));
 /** A `data` key the store or its pens put there (its `_` keys, mark-record.mjs § DERIVED), or one it keeps on every read: never the town's word. */
 const storesOwnKey = (k) => k.startsWith("_") || STORE_KEPT.has(k) || RECORD_DERIVED.includes(k);
 

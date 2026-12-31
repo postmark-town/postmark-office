@@ -185,6 +185,47 @@ test("a printed World that can't be read, or none yet: the store's words, and ev
   await saysSo(REPO, /holds no settlement with a sealed World yet/);
 });
 
+// A mark's kind has two spellings, `kind: <k>` and `class: <k>` on a sited mark, and WLD-74's rule reads both. The row and the file may
+// each use another one.
+const HALL = "the-town/deep-hall", INNER = "the-town/inner-room", LAMP = "cy/inner-lamp";
+for (const [name, row, file] of [
+  ["the row the older one, the file the newer", { kind: "sited", class: "dungeon" }, { kind: "dungeon" }],
+  ["the row the newer one, the file the older", { kind: "dungeon" }, { kind: "sited", class: "dungeon" }],
+  ["both the older one", { kind: "sited", class: "dungeon" }, { kind: "sited", class: "dungeon" }],
+  ["both the newer one", { kind: "dungeon" }, { kind: "dungeon" }],
+]) test(`what kind of mark it is stays the store's in either spelling, so all four reads sort it alike: ${name}`, { skip }, async () => {
+  const town = { by: "the-town", household: "the-town", tier: "constitution", date: "2026-09-04" };
+  const tag = printed([...printedMarks(NEW.S13), { id: "the-town/dungeon", kind: "class", class: "dungeon", ...town, body: "a class" },
+    { id: HALL, ...file, ...town, body: "The hall, in newer words." }, { id: INNER, kind: "sited", ...town, body: "The room, in newer words." }]);
+  await owner(async (c) => {
+    const at = (slug, by, side, extra, body) => ({ slug, kind: extra.kind, owner: by, body, geometry: box(600, 600, side, side), parent: null, data: { date: "2026-09-04", tier: by === "cy" ? "market" : "constitution", ...(extra.class ? { class: extra.class } : {}) } });
+    await stand(c, [at(HALL, "the-town", 60, row, "The hall."), at(INNER, "the-town", 20, { kind: "sited" }, "The room."), at(LAMP, "cy", 2, { kind: "sited" }, "A lamp.")], 503);
+    await c.query("UPDATE settlements SET tag_sha = $1 WHERE number = 13", [tag]);
+  });
+  resetSettlementCaches();
+  const hall = await one(HALL);
+  assert.deepEqual([hall.body, hall.kind, hall.data.class], ["The hall, in newer words.", row.kind, row.class]);
+  assert.equal((await look(HALL)).body, "The hall, in newer words.");
+  for (const slug of [INNER, LAMP]) {
+    assert.equal((await get("/world2/mark", { slug })).code, 404, slug);
+    assert.equal((await get("/world2/investigate", { mark: slug })).code, 404, slug);
+    assert.equal(inList(await list({ all: "true" }), slug), undefined, slug);
+    assert.equal((await get("/world2/apex", { x: "601", y: "601" })).body.records[slug], undefined, slug);
+  }
+});
+
+test("an object whose keys only stand in another order is the same word, and isn't said to be taken", { skip }, async () => {
+  const table = { vessel: "the ferry", pace: 405, stops: ["quay", "mill"] };
+  const marks = printedMarks(NEW.S13).map((m) => (m.id === WHEEL ? { ...m, timetable: table } : m));
+  await owner(async (c) => {
+    await c.query("UPDATE marks SET data = data || $2 WHERE slug = $1", [WHEEL, JSON.stringify({ mechanic: "timetable", timetable: table })]);
+    await c.query("UPDATE settlements SET tag_sha = $1 WHERE number = 13", [printed(marks)]);
+  });
+  const wheel = await one(WHEEL);
+  assert.notEqual(JSON.stringify(wheel.data.timetable), JSON.stringify(table), "the store does keep its keys in an order of its own");
+  assert.deepEqual([wheel.data.timetable, wheel.town_authored.taken], [table, []]);
+});
+
 test("the list without `full` carries no words, and says nothing of them", { skip }, async () => {
   const r = (await get("/world2/marks", { all: "true" })).body;
   assert.ok(r.marks.length >= 4 && r.marks.every((m) => !("body" in m) && !("data" in m)));
