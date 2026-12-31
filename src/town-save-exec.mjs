@@ -3,25 +3,26 @@
 // stdin: the save, serialized by node:v8 (`serialize`), so a key's Set of handles and an argument sent as undefined arrive as they were.
 //   { clone, door, args, key }   a page: one of edit.mjs § SAVE_DOORS, run exactly as the office ran it itself
 //   { clone, print, env }        the registry's printout (tools/registry-drain.mjs), whole or not at all
-// stdout: a JSON line { began } (what the copy was, write.mjs § penState), then one of { answer } or { threw: { message, fields } }.
-// A refusal is an answer, so both exit 0. With `began` alone, the save was stopped.
+// stdout: a JSON line { began } (what the copy was, write.mjs § penState), one { committing } with the message of each commit just before it is
+// made, then one of { answer } or { threw: { message, fields } }. A refusal is an answer, so both exit 0. With neither, the save was stopped.
 //
-// argv[2], instead of stdin: { clone, recorded, before }, the `began` of a save that was stopped. The pen's undo is run from it. Exit 0
-// when the copy is as it was; exit 1, with the reason on stderr, when it is not.
+// argv[2], instead of stdin: { clone, recorded, before, committed }, the `began` of a save that was stopped and its commits' messages. The pen's undo
+// is run from it. Exit 0 when the copy is SEEN to be as it was; exit 1, with the reason on stderr, when it is not.
 //
 // Env: TOWN_PUSH=1, BOT_NAME/BOT_EMAIL (penCommit's), TOWN_TZ, and the record's WORLD2_PG / WORLD2_PG_URL.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { deserialize } from "node:v8";
-import { cloneDirt } from "./clone-fresh.mjs";
-import { penState, penTransaction, penUndo } from "./write.mjs";
+import { cloneDirt, SAVE_OWED } from "./clone-fresh.mjs";
+import { onPenCommit, penState, penTransaction, penUndo } from "./write.mjs";
 
-const say = (obj) => console.log(JSON.stringify(obj));
+const say = (obj) => writeSync(1, `${JSON.stringify(obj)}\n`); // written before the next git call, which holds this process, may begin
 
 async function run({ clone, door, args, key, print, env }) {
   const began = penState(clone);
   if (began) say({ began });
+  onPenCommit((message) => say({ committing: message }));
   if (print) {
     const { drainRegistry } = await import("../tools/registry-drain.mjs");
     return penTransaction(clone, () => drainRegistry({ clone, env, note: print.note }));
@@ -38,18 +39,23 @@ function thrown(e) {
 }
 
 /**
- * The undo of a save that was stopped. A save makes ONE commit. More than one that GitHub does not hold is somebody else's work beside
- * it, and that is left for a person rather than unmade.
+ * The undo of a save that was stopped. Only its own commits are unmade, known by the messages it gave them. Any other that GitHub does not hold is
+ * somebody else's work, a single one too, and is left for a person: clean files don't say that a copy is as it was.
  */
-function undoStopped({ clone, recorded, before }) {
+function undoStopped({ clone, recorded, before, committed = [] }) {
   const git = (...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   if (cloneDirt(clone).some((p) => p.startsWith(".git/rebase-"))) git("rebase", "--abort");
-  if (process.env.TOWN_PUSH === "1") {
-    const unlanded = Number(git("rev-list", "--count", "HEAD", "^origin/main", `^${recorded}`));
-    if (unlanded > 1) throw new Error(`${unlanded} commits GitHub does not hold stand on the copy, and a save makes one: a person tends this`);
-  }
+  const unlanded = () => (process.env.TOWN_PUSH === "1" ? git("rev-list", "HEAD", "^origin/main", `^${recorded}`).split("\n").filter(Boolean) : []);
+  const own = committed.map((m) => execFileSync("git", ["-C", clone, "stripspace"], { input: m, encoding: "utf8" }).trim());
+  const others = unlanded().filter((sha) => {
+    const i = own.indexOf(git("log", "-1", "--format=%B", sha));
+    if (i >= 0) own.splice(i, 1);
+    return i < 0;
+  });
+  if (others.length) throw new Error(`${others.length} commit(s) GitHub does not hold, and not this save's, stand on the copy (${others.map((s) => s.slice(0, 10)).join(", ")}): a person tends this`);
   penUndo(clone, { recorded, before });
-  const left = cloneDirt(clone).filter((p) => !before.includes(p));
+  if (unlanded().length) throw new Error("a commit GitHub does not hold still stands on the copy after the undo");
+  const left = cloneDirt(clone).filter((p) => !before.includes(p) && p !== `.git/${SAVE_OWED}`);
   if (left.length) throw new Error(`still changed after the undo: ${left.join(", ")}`);
 }
 

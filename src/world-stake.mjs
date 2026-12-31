@@ -654,8 +654,8 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     // whole reason for asking, is only reachable against a balance you control.
     held = heldAtOffice,
     // THE SEVENTH (POS-382): is the town clone dirt a pull cannot write over? Asked before the promotion writes a claim onto the docket, so a dirty copy is the named
-    // 503 with nothing written (clone-fresh.mjs § tendingBefore: async, with the execs' bounded wait). Injectable for the same reason as the rest.
-    tending = (clone) => tendingBefore(clone),
+    // 503 with nothing written (clone-fresh.mjs § tendingBefore: async, with the execs' bounded wait). A stopped save's undo is tried first (POS-2091). Injectable for the same reason as the rest.
+    tending = async (clone) => (await (await import("./town-saves.mjs")).copyFree(clone)) ?? tendingBefore(clone),
     // THE FIFTH (WLD-27 A): has this mark's dropped unit already left? A read
     // of the record, asked before anything is promoted or charged. It is the
     // early answer only; the exec asks again under the mark's lock, which is
