@@ -765,6 +765,15 @@ is new is that the answer says which happened. The admission's answer (the house
 `begin` parks the declaration and writes no card, so its answer names no kept date. The co-sign's finished page shows the
 kept date and the note. No refusal was added; no polling door exists for this.
 
+**A declaration that finishes a lost founding (POS-2097).** When an earlier declaration's house and pin reached the office's
+store but its commit never reached the town, the same declaration asked again by the same verified account finishes it
+(`src/declare.mjs` § FINISHING A FOUNDING). Its "act's own day" above is the **founding's** day, not the day of the call
+that finishes it: the cards and the `since` fallback are dated as the first try would have dated them. Only the house's key
+line is dated the day it lands (the stamp ledger is append-only). The answer then also carries:
+
+- **`finished`**: `{ founded, note }`, the founding's day and one plain sentence saying the first declaration never reached
+  the town and this one finished it, with nothing founded or paid twice.
+
 ## A household's Hearth choice (POS-962)
 
 `PATCH /households/{slug}/hearth` with `{"hearth": "<id>"}` — or `{"hearth": null}` (or the default's own id) to go back to the default — keeps the

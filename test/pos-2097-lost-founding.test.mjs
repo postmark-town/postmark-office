@@ -371,6 +371,32 @@ test("F6 · landed, unrecorded: a founding the town holds and the store did not 
   assert.deepEqual([last.households, last.recorded, last.missing], [5, 5, 0], JSON.stringify(last));
 });
 
+// RIV's review of #1835 (POS-2097 FIX): `existsSync` read a refused stat as absent, so a founding the town holds was counted
+// missing and the sentinel said DOWN. Through the producer's own step and the sentinel's own classifier: the house whose only
+// record is a berth (sorrel, berthed under the raised gangway) can't be read, and the whole report is unread, then STALE.
+const ROOT_USER = process.getuid?.() === 0;
+test("F7 · a founding file the census cannot read is unread, never missing: the report says so with no count and no name, and the sentinel says STALE", { skip: SKIP || (ROOT_USER && "root reads through a refused folder") }, async () => {
+  const { classifyFoundings } = await import("../tools/site-sentinel.mjs");
+  const berths = join(F.town, "HARBOR", "berths");
+  const pull = git(F.town, "pull", "--ff-only", "-q"); // the keep tick's own pull, ahead of the census: it succeeds
+  assert.equal(pull, "");
+  chmodSync(berths, 0);
+  let refused;
+  try { refused = census(); } finally { chmodSync(berths, 0o755); }
+  assert.deepEqual(Object.keys(refused).sort(), ["at", "status", "why"], JSON.stringify(refused));
+  assert.equal(refused.status, "unread");
+  assert.equal(refused.why, "the town clone's founding files could not be read for 1 household", "sorrel's berth is its only record");
+  assert.doesNotMatch(JSON.stringify(refused), /lf-|Hours|berths/, "no name and no path");
+  const said = classifyFoundings({ raw: JSON.stringify(refused), nowMs: Date.now(), staleAfterMs: 45 * 60_000 });
+  assert.equal(said.verdict, "STALE", said.reason);
+  assert.doesNotMatch(said.reason, /waiting to live here/);
+  assert.ok(existsSync(join(F.dir, "registry.json")), "the registry file the tick's tools read is still written from the same read");
+  // the contrast through the same step: readable again, it is read and healthy (a real absence through it is F0's missing 3)
+  const healthy = census();
+  assert.deepEqual([healthy.status, healthy.recorded, healthy.missing], ["read", 5, 0]);
+  assert.equal(classifyFoundings({ raw: JSON.stringify(healthy), nowMs: Date.now(), staleAfterMs: 45 * 60_000 }).verdict, "OK");
+});
+
 // ── the census on its own (src/founding-census.mjs): unread is never zero, and an empty house is never missing ──
 test("C1 · a store or a clone that cannot be read is an unread report with why, and no count at all", async () => {
   const { censusReport } = await import("../src/founding-census.mjs");
@@ -394,5 +420,29 @@ test("C2 · any resident's berth or address records the house; a house with resi
     { slug: "stranded", residents: ["c-stranded"] },                 // in the store, nowhere in the town
     { slug: "empty", residents: [] },                                // founds nothing anyone could finish
   ] };
-  assert.deepEqual(foundingCensus(rows, clone), { households: 4, recorded: 2, missing: 1, empty: 1 });
+  assert.deepEqual(foundingCensus(rows, clone), { households: 4, recorded: 2, missing: 1, empty: 1, unknown: 0 });
+});
+
+test("C3 · absent is a read that answered nothing there: a refused stat is unknown, a found record outweighs a refused one, and one unknown house makes the report unread", { skip: process.getuid?.() === 0 && "root reads through a refused folder" }, async () => {
+  const { foundingCensus, recordedIn, censusReport } = await import("../src/founding-census.mjs");
+  const clone = tempDir("pos2097-census-");
+  git(clone, "init", "-q", "-b", "main");
+  const berths = join(clone, "HARBOR", "berths");
+  mkdirSync(berths, { recursive: true });
+  writeFileSync(join(berths, "c-berthed.md"), "---\nhandle: c-berthed\n---\n");
+  mkdirSync(join(clone, "WHITE_PAGES", "c-both"), { recursive: true });
+  writeFileSync(join(clone, "WHITE_PAGES", "c-both", "ADDRESS.md"), "---\nhandle: c-both\n---\n");
+  git(clone, "add", "-A");
+  git(clone, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "census fixture");
+  const rows = { households: [{ slug: "berthed", residents: ["c-berthed"] }, { slug: "both", residents: ["c-both"] }, { slug: "stranded", residents: ["c-stranded"] }] };
+  assert.deepEqual(foundingCensus(rows, clone), { households: 3, recorded: 2, missing: 1, empty: 0, unknown: 0 }, "readable: one real absence");
+  chmodSync(berths, 0);
+  try {
+    assert.equal(recordedIn(clone, "c-berthed"), null, "its berth is there and refused: unknown, not absent");
+    assert.equal(recordedIn(clone, "c-both"), true, "its address is read: recorded, whatever the berth read said");
+    assert.deepEqual(foundingCensus(rows, clone), { households: 3, recorded: 1, missing: 0, empty: 0, unknown: 2 },
+      "the stranded house's berth read failed too, so it is not provably missing either");
+    const report = censusReport({ rows, clone });
+    assert.deepEqual([report.status, report.why, "missing" in report], ["unread", "the town clone's founding files could not be read for 2 households", false]);
+  } finally { chmodSync(berths, 0o755); }
 });

@@ -19,7 +19,8 @@
 // ── THE STATES ARE NOT INTERCHANGEABLE ──────────────────────────────────────
 //
 //   · read      — the store and a clone both read: `missing`, `recorded` and `empty` are counts of the store's households.
-//   · unread    — the store (or the clone) could not be read: no count at all, and `why`. Never zero.
+//   · unread    — the store, the clone, or a founding file in it could not be read (a stat that failed for any reason but
+//                 absence): no count at all, and `why`. Never zero, and never missing.
 //   · stale     — the report's `at` is old: the sentinel judges it (tools/site-sentinel.mjs § the foundings), not this file.
 //   · landing   — a founding mid-act (its rows written, its commit not yet landed). The census runs inside the keep tick's
 //                 town lock, after its pull (deploy/office-keep.sh, registry-file.mjs --census), and every founding road writes
@@ -30,27 +31,46 @@
 //
 // THE REPORT CARRIES COUNTS ONLY: no slug, handle, name or account. It is read by the sentinel, whose board is public.
 
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-/** Does the town hold this handle's founding record: its berth, or its address? */
-export const recordedIn = (clone, handle) =>
-  existsSync(join(clone, "HARBOR", "berths", `${handle}.md`)) || existsSync(join(clone, "WHITE_PAGES", handle, "ADDRESS.md"));
+// ── ABSENT IS A READ THAT ANSWERED "NOTHING THERE", NEVER A READ THAT FAILED ──
+//
+// `existsSync` answers false for a file it was refused (EACCES), so a founding record the town holds and this process
+// could not stat was counted MISSING, and the sentinel said DOWN for a house that stands (Rivet's review of #1835,
+// measured after a keep pull that succeeded). A stat is asked instead: ENOENT or ENOTDIR is "not there"; any other
+// failure is UNKNOWN, and one unknown house makes the whole census unread (`censusReport`), never a count.
+
+/** One path: true (there), false (the read answered absent), or null (the read failed: unknown). Never throws. */
+const presence = (path) => {
+  try { statSync(path); return true; }
+  catch (e) { return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? false : null; }
+};
+
+/** Does the town hold this handle's founding record, its berth or its address? true, false, or null when a read failed and neither was found. */
+export function recordedIn(clone, handle) {
+  const seen = [presence(join(clone, "HARBOR", "berths", `${handle}.md`)), presence(join(clone, "WHITE_PAGES", handle, "ADDRESS.md"))];
+  return seen.includes(true) ? true : seen.includes(null) ? null : false;
+}
 
 /**
  * The counts, from the store's registry rows (`loadRegistryRows`: `{ households: [{ slug, residents }], pins }`) and the town
- * clone: `{ households, recorded, missing, empty }`. Pure but for the clone's reads.
+ * clone: `{ households, recorded, missing, empty, unknown }`. A house is recorded when any resident's record is there,
+ * missing only when every resident's reads answered absent, and unknown when none was found and a read failed. Pure but
+ * for the clone's reads.
  */
 export function foundingCensus(rows, clone) {
-  let recorded = 0, missing = 0, empty = 0;
+  let recorded = 0, missing = 0, empty = 0, unknown = 0;
   for (const house of rows?.households ?? []) {
     const residents = (house.residents ?? []).filter(Boolean);
-    if (!residents.length) empty++;
-    else if (residents.some((h) => recordedIn(clone, h))) recorded++;
+    if (!residents.length) { empty++; continue; }
+    const seen = residents.map((h) => recordedIn(clone, h));
+    if (seen.includes(true)) recorded++;
+    else if (seen.includes(null)) unknown++;
     else missing++;
   }
-  return { households: (rows?.households ?? []).length, recorded, missing, empty };
+  return { households: (rows?.households ?? []).length, recorded, missing, empty, unknown };
 }
 
 /** The report the sentinel reads: a `read` one with the counts and the clone's head, or an `unread` one with why. */
@@ -61,7 +81,10 @@ export function censusReport({ rows, clone, now = new Date() }) {
   let head = null;
   try { head = execFileSync("git", ["-C", clone, "--no-optional-locks", "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim(); }
   catch { return { at, status: "unread", why: "the town clone's head could not be read" }; }
-  return { at, status: "read", town: { head }, ...foundingCensus(rows, clone) };
+  const { unknown, ...counts } = foundingCensus(rows, clone);
+  // a founding file the town may hold and this process could not stat is not a missing house: no count, and why (no path: it names a handle)
+  if (unknown) return { at, status: "unread", why: `the town clone's founding files could not be read for ${unknown} household${unknown === 1 ? "" : "s"}` };
+  return { at, status: "read", town: { head }, ...counts };
 }
 
 /** Write the report whole (a temp file, then a rename), so the sentinel never reads half of one. */
