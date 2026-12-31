@@ -29,7 +29,7 @@ const HOUR = 3_600_000, S1 = Date.parse("2026-12-01T06:00:00Z"), S2 = S1 + 12 * 
 const PORCH = { x: 10_000, y: 0 }, OTHER = { x: 10_300, y: 0 }, FAR = { x: 40_000, y: 0 };
 const FRAME = { id: "the-town/let-there-be-light", kind: "sited", by: "the-town", at: { x: 0, y: 0 }, extent: { w: 320_000, h: 320_000 } };
 const place = (id, { x, y }, size, name, house, kind = "sited") => [
-  { id, kind, by: id.split("/")[0], tier: "market", at: { x, y }, extent: { w: size, h: size }, body: id, declared_household: house && `hh:${house}` },
+  { id, kind, by: id.split("/")[0], tier: "market", at: { x, y }, extent: { w: size, h: size }, body: id, declared_household: house ? `hh:${house}` : `solo:${id.split("/")[0]}` },
   { id: `${id.split("/")[0]}/name-${id.split("/")[1]}`, kind: "naming", parent: id, value: name },
 ];
 const SQUARE = place("the-town/the-square", PORCH, 2_000, "the Square", null);
@@ -62,6 +62,13 @@ const THEN = S1 + 2 * HOUR;   // well after the first settlement's tag, before t
 test("the same conversation reads the same just before and just after it goes quiet", { skip }, async () => {
   assert.deepEqual(await headings([{ live: true, at: THEN }, { at: THEN }, { at: THEN, p: OTHER }, { at: THEN, aboard: true }], { now: TOWN, record: recordOf([TOWN, TOWN]) }),
     [WHOLE, WHOLE, "the Porch, Brick Row, the Square", BARE]);
+});
+
+test("only the household a place was declared for: not the one its maker has joined since; the town's own ground is the town's", { skip }, async () => {
+  const hers = [FRAME, ...SQUARE, ...place("gael/the-porch", PORCH, 20, "the Porch", null), ...BRICKS], both = [{ live: true, at: THEN }, { at: THEN }];
+  assert.deepEqual(await headings(both, { now: hers, record: recordOf([hers]) }), [WHOLE, BARE], "she lived alone when it was published; which house she was in when they spoke, the record can't tell");
+  const towns = [FRAME, ...place("the-town/the-porch", FAR, 20, "the Porch", null), ...BRICKS], there = both.map((t) => ({ ...t, p: FAR, place: "the Porch" }));
+  assert.deepEqual(await headings(there, { now: towns, record: recordOf([towns]), houses: [...HOUSES, { slug: "the-town", ord: 3, name: "The Town Hall", residents: ["arbiter"] }] }), ["the Porch, The Town Hall", "the Porch, The Town Hall"]);
 });
 
 test("a place that has moved, left, been renamed or changed hands since keeps the words the conversation was spoken with", { skip }, async () => {
