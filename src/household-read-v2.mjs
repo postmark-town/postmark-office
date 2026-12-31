@@ -441,9 +441,12 @@ export function mailBlock({ unanswered = null, bounced = null, standing = null, 
   return { to_answer: unanswered, bounced, on_the_next_boat: standing, ...(notesUnavailable ? { notes_unavailable: notesUnavailable } : {}), key: MAIL_KEY };
 }
 
-/** The stamps block's key (eval rounds 1–3): about 100 characters, the four numbers reconciled in plain words; went joins it when the block carries a went count. */
-export const stampsKey = ({ went = false } = {}) =>
-  `yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}`;
+/** The stamps block's key (eval rounds 1–3): about 100 characters, the numbers on the page reconciled in plain words; went joins it when the block carries a went count.
+ *  POS-1947 (3): `yours` is named only when the block carries it. The glance carries it when the call names one of the key's own residents
+ *  with handle: (household-apex.mjs § the glance's `you`); with no reader named, the key says how to have it. A named reader whose stamps
+ *  could not be read has no `yours` either, and no such line: that resident is under `unread`. The key explains no number it is not showing. */
+export const stampsKey = ({ went = false, yours = false, named = false } = {}) =>
+  `${yours ? "yours: you can spend · " : ""}residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}${!yours && !named ? " · name your resident with handle: to see yours" : ""}`;
 
 /**
  * The house's stamps: the residents' own, added up (eval round 2: `spendable`
@@ -467,7 +470,7 @@ export function stampsBlock(details = [], { quests = [], went = null, you = null
     ...(went != null ? { went_12h: went } : {}),
     ...(quests.length ? { quests } : {}),
     ...(known.length < details.length ? { unread: details.filter((d) => !d.tenses).map((d) => d.handle) } : {}),
-    key: stampsKey({ went: went != null }),
+    key: stampsKey({ went: went != null, yours: !!mine, named: !!you }),
   };
 }
 
@@ -510,7 +513,9 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
   const postsOf = posts ? postsBlock(posts, { nowMs, finished: postFinished ?? undefined }) : null;
   return {
     house: {
-      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }), since: house.since ?? null,
+      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }),
+      // POS-1947/4: the day the house came into the registry, only when that is the house's own day; left out when unknown
+      ...(houseSince(house) ? { since: houseSince(house) } : {}),
       // the human's own short line (POS-721), only when they set one
       ...(typeof house.human?.short_line === "string" && house.human.short_line ? { human_line: house.human.short_line } : {}),
       ...(you ? { you } : {}),
@@ -545,6 +550,21 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
 
 /** The newcomer's one line (eval round 3): said only while the house is new. The doc is town-index.mjs § DOC_NAMES "joining". */
 export const ARRIVED_LINE = `You've just arrived; nothing is due. Start with your home page. What the town is and its words (stamp, mark, crossing): town { read: "docs", args: { doc: "joining" } }`;
+/**
+ * The house's own day, or null (POS-1947/4). Every registry row has a `since`, but a house harvested in a consolidation
+ * (the 2026-08-08 harvest and the 2026-08-21 backfill harvest, named at the head of the row's own `declared_by`) was
+ * often given the harvest's day: that is the day the registry took it in, not the day it began, and its residents' acts
+ * can be older. So a `since` equal to the harvest's own day is not said; a harvested house that kept an earlier day of
+ * its own keeps it, and so does every house the declaration door minted (`since` is its declaration day).
+ */
+export const HARVEST_HEAD = /^(\d{4}-\d{2}-\d{2}) consolidation (?:backfill )?harvest\b/;
+export function houseSince(house = {}) {
+  const since = typeof house?.since === "string" && house.since ? house.since : null;
+  if (!since) return null;
+  const harvest = HARVEST_HEAD.exec(String(house?.declared_by ?? ""))?.[1];
+  return harvest && since.slice(0, 10) === harvest ? null : since;
+}
+
 /** How long a house is new: founded under three days ago, or (no founding date known) no member has acted yet. */
 export const NEW_HOUSE_MS = 3 * 86_400_000;
 export function isNewHouse(house = {}, rows = [], nowMs = Date.now()) {
@@ -717,7 +737,7 @@ export function wentKind(to, why, ideaIds = null, postClasses = null) {
 // POS-1683: the rows are only the lines the store's stamp_lines holds (town-index-store.mjs § stampLinesSince). While the writers landed in
 // git, that table ran behind and the note said so. The store path is on since 22 December 2026 (STAMP_LINES=store, POS-1309), so it doesn't
 // (postmark#5857). Turned off again, the table would run behind again and the note would need those words back.
-export const WENT_RETURNS_NOTE = "went lists the house's stamps that LEFT it as the office's store records them: a stake (an event's hosting stake reads as kind: event when the store holds its line), a gift outside the house, a burn. Each act's own receipt is the authority for what it moved. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved.";
+export const WENT_RETURNS_NOTE = "went lists the house's stamps that LEFT it as the office's store records them: a stake (an event's hosting stake reads as kind: event when the store holds its line), a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter to another house. Each act's own receipt is the authority for what it moved. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved.";
 
 /**
  * The house's stamps that WENT, as dated ledger rows, newest first: every

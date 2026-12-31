@@ -131,6 +131,13 @@ const READS = {
   stamps: async () => aPage("stamps", await door("stamps"), (r) => r.balances),
   regions: async () => aPage("regions", await door("regions"), (r) => r.regions),
   letters: async () => aPage("letters", await door("letters"), (r) => r.letters),
+  // in step: the two directions are two lists at the one limit, and the counts stay the whole correspondence's
+  pair: async () => {
+    const r = await door("pair", { a: "wright", b: "limen" });
+    aPage("pair", r);
+    assert.ok(r.list.a_to_b.length <= 1 && r.list.b_to_a.length <= 1, "at most one letter each way on a page of one");
+    assert.equal(r.per_list["list.a_to_b"].total, r.letters.a_to_b);
+  },
   commits: async () => aPage("commits", await door("commits"), (r) => r.commits),
   // search keeps its own `shown` (an object per bucket; a named exemption): the page is the letters bucket's
   search: async () => {
@@ -236,6 +243,10 @@ test('town { read: "marks" }: what was made in hand is held with the printed pag
     assert.ok(bytes(r) <= 10_000, `limit ${limit}: the whole answer is under the connector's 10,000 bytes, not only its made list (${bytes(r)})`);
     assert.deepEqual([r.counts.made_in_hand, r.made_in_hand.total], [N, N], "the counts are the whole set's");
     assert.equal(r.limit, r.made_in_hand.limit, "one limit, said by both lists");
+    // POS-1947/6: a page the cap cut says it was full, at the door, beside the smaller limit; one the caller sized is not called full
+    t.diagnostic(`limit ${limit ?? "default"} → limit ${r.limit}; limit_note ${JSON.stringify(r.limit_note ?? null)}`);
+    if (r.limit < (limit ?? 20)) assert.match(r.limit_note ?? "", new RegExp(`^the page was full at ${r.limit} rows of the ${limit ?? 20} asked for: an answer is held under`));
+    else assert.equal(r.limit_note, undefined);
     assert.deepEqual([r.made_in_hand.complete, r.made_in_hand.next_offset], [false, r.made_in_hand.rows.length], "and the cursor is the first row not shown");
   }
   const seen = [];

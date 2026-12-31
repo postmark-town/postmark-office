@@ -107,7 +107,7 @@ export function holdingsOf(rows, handle) {
 
 /**
  * HOW MANY SLOTS THE WHOLE THINGS IN THESE HANDS FILL (town #5753): each fills one, except a thing that has left the
- * World. That one stays in the hands (POS-1805 asks the town whether it should) and fills nothing. `left` is held-view.mjs §
+ * World. That one stays in the hands (POS-1805, Darko 2026-12-23) and fills nothing. `left` is held-view.mjs §
  * leftTheWorldNow's answer, `(id, holder) => boolean`; absent, or unread, every thing held counts, as it did before.
  */
 export const slotsOf = (rows, handle, left = null) => holdingsOf(rows, handle).filter((t) => left?.(t, handle) !== true).length;
@@ -259,7 +259,7 @@ export function declareHolding({ db, thing, to = null, actor, roster = null, gro
 
 export const HOLD_TOOLS = [
   { name: "world_hold",
-    description: "Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else. THE REACH OF A HOLD (the-town/the-reach): takes reach 60 m, the same as a give — you stand within the thing's extent, or within 60 m of its point, to take it, exactly as an entry stands at a threshold you truly stand before, and a take from further off is refused naming the distance and the walk that closes it. A set-down stands where you stood: the act carries your standpoint and the thing stands there, not where it was last folded. A thing your household put forward and has not yet seen published moves with its claim: set down elsewhere, the claim is re-filed where you stand, with the stamps behind it, and the next settlement judges it there, on that ground, which can refuse it (the receipt says so). A give is a take at arm's length — giver and receiver within earshot of each other. And only what stands on the world changes hands: a draft is not the town's canon (it is on no docket and lives only in its own household's reading of the world), so nobody outside its author's household can take it or be given it until it publishes. WHO MADE IT IS NOT WHO HOLDS IT: authorship is the mark's `by` and never moves; holding is this edge and moves freely; where it stands is a third answer again, derived from the holder, then from the set-down, then from canon's fold. BY LAW, taking from another household's ground also answers to that ground's word; the door does not yet resolve which ground you are standing on, so today it does not enforce that — what it does instead is RECORD every take with the resident who made it, so a ground-holder who objects has the record to point at. The enforcement lands with ground resolution. COUNTED UNITS (candy): one edge per label, holder to label. Take from a chest with from: (and label: when it holds several, else the refusal lists them), give with to: a resident or a chest, set ONE unit down with label: alone (it becomes a sited mark under the standard one-stamp rule), take a set-down unit back by naming its mark as thing:, use one up with act: \"consume\", and — as a label's creator — top a chest up with act: \"refill\". Every unit carried is one slot of the thing class's carry_cap; a portable chest is one slot whatever it holds, and a fixed one is not carried.",
+    description: "Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it; one that has left the World is let go instead, for good unless your household made it) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else. THE REACH OF A HOLD (the-town/the-reach): takes reach 60 m, the same as a give — you stand within the thing's extent, or within 60 m of its point, to take it, exactly as an entry stands at a threshold you truly stand before, and a take from further off is refused naming the distance and the walk that closes it. A set-down stands where you stood: the act carries your standpoint and the thing stands there, not where it was last folded. A thing your household put forward and has not yet seen published moves with its claim: set down elsewhere, the claim is re-filed where you stand, with the stamps behind it, and the next settlement judges it there, on that ground, which can refuse it (the receipt says so). A give is a take at arm's length — giver and receiver within earshot of each other. And only what stands on the world changes hands: a draft is not the town's canon (it is on no docket and lives only in its own household's reading of the world), so nobody outside its author's household can take it or be given it until it publishes. WHO MADE IT IS NOT WHO HOLDS IT: authorship is the mark's `by` and never moves; holding is this edge and moves freely; where it stands is a third answer again, derived from the holder, then from the set-down, then from canon's fold. BY LAW, taking from another household's ground also answers to that ground's word; the door does not yet resolve which ground you are standing on, so today it does not enforce that — what it does instead is RECORD every take with the resident who made it, so a ground-holder who objects has the record to point at. The enforcement lands with ground resolution. COUNTED UNITS (candy): one edge per label, holder to label. Take from a chest with from: (and label: when it holds several, else the refusal lists them), give with to: a resident or a chest, set ONE unit down with label: alone (it becomes a sited mark under the standard one-stamp rule), take a set-down unit back by naming its mark as thing:, use one up with act: \"consume\", and — as a label's creator — top a chest up with act: \"refill\". Every unit carried is one slot of the thing class's carry_cap; a portable chest is one slot whatever it holds, and a fixed one is not carried.",
     inputSchema: { type: "object", properties: {
       thing: { type: "string", description: "the thing's mark id, <by>/<slug> — as ids appear in the telling. A unit that was set down is a mark too: name it to take it back, or with act: \"consume\" to eat it where it stands" },
       to: { type: "string", description: "the resident who takes it (a give), or a chest's id to put counted units into it. Omit to set it down where you stand, or to pick up a thing standing on the ground" },
@@ -831,7 +831,7 @@ export function amendCallFor(thingId, at) {
   return {
     do: "leave-mark", tool: "world_leave_mark",
     args: { by: id.slice(0, cut), slug: id.slice(cut + 1), amend: true, at: { x: Number(at.x), y: Number(at.y) }, preview: true },
-    note: "the author's own pen: send every other line of the mark as it stands (kind, extent, body, and class if it carries one: a thing is kind: thing now, and the old kind: sited with class: thing is still taken), read the preview, then send it again without preview: true",
+    note: "the author's own pen: add the mark's body, as it stands or changed. The amend keeps the rest (a thing stays kind: thing, and an outline moves with it). Read the preview, then send it again without preview: true",
   };
 }
 
@@ -927,7 +927,7 @@ export async function whereThingStands(thingId, {
           return { ...base, amend: null, canon_at: foldAt,
             says: `${setter} set it down here and it stands where they stood; the docket could not be read here, so whether an amend moves canon to this place is not known — canon has it at ${canonText}` };
         return { ...base, amend: null, canon_at: foldAt, move: amendCallFor(id, at),
-          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
+          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true, at ${placeText(at)} and its body: the amend keeps the rest (preview: true first)` };
       }
       if (house.how === "household") {
         // THE AUTHOR'S HOUSE'S ANSWER, if it has spoken about THIS drop.
@@ -1428,7 +1428,8 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
       const [{ leaveMarkViaOffice }, { WORLD_CLONE }] = await Promise.all([import("./world.mjs"), import("./world-store.mjs")]);
       return leaveMarkViaOffice(WORLD_CLONE, payload, k, opts);
     });
-    const res = await leave(built.payload, key, { setDown: { ...built.setDown, ...extra, ...(moved ? { moves_claim: moved.claim } : {}) } });
+    const res = await leave(built.payload, key, { setDown: { ...built.setDown, ...extra, ...(moved ? { moves_claim: moved.claim } : {}) },
+      ...(deps.copied ? { copied: { read: deps.copied, whole: true } } : {}) });
     if (res?.error) return { filed: false, ...(moved ? { put_forward_unpublished: true } : {}), why: `the amend door answered: ${res.defect ?? res.error}` };
     return {
       filed: true, mark: res?.id ?? String(thing), seq: res?.seq ?? null, put_forward: res?.put_forward === true,
@@ -1439,7 +1440,7 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
       ...(res?.put_forward === true ? {} : { to_publish: res?.to_publish ?? null }),
     };
   } catch (e) {
-    return { filed: false, why: `the amend door refused: ${String(e?.defect ?? plainReason(e, "record", "a set-down's amend")).slice(0, 200)}` };
+    return { filed: false, ...(e?.stale ? { stale: true } : {}), why: `the amend door refused: ${String(e?.defect ?? plainReason(e, "record", "a set-down's amend")).slice(0, 200)}` };
   }
 }
 
@@ -1456,13 +1457,37 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
  * Null when the dropper's house has no live claim on it (a published mark,
  * none, or unread): the printout is the one writer of a published thing's
  * place. Never throws.
+ *
+ * THE MAKER MAY BE SPEAKING TOO (POS-1798). This copies their words, so it is
+ * written only while they are still the newest: the authored record is read
+ * BEFORE the claim it copies, and asked again under the claim's own order
+ * (world.mjs § stillAsRead). Words that came meanwhile are read and copied in
+ * their turn. A place the maker gave after the set-down is theirs, and stays.
  */
 export async function refileSetDownClaim({ thing, stood, key, actor, actId = null, writtenAt = null }, deps = {}) {
-  const live = deps.liveClaim !== undefined ? deps.liveClaim : await ownLiveClaim(thing, key, actor);
-  const draft = live?.claim_status === "draft";
-  if (!(draft || live?.claim_status === "pending" || live?.put_forward === true)) return null;
-  const out = await fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live } });
-  return draft ? { ...out, draft: true } : out;
+  for (let tries = 1; ; tries += 1) {
+    const copied = deps.liveClaim !== undefined ? null : await recordNow(thing, key, actor);
+    const live = deps.liveClaim !== undefined ? deps.liveClaim : await ownLiveClaim(thing, key, actor);
+    const draft = live?.claim_status === "draft";
+    if (!(draft || live?.claim_status === "pending" || live?.put_forward === true)) return null;
+    if (await placedSince(copied, { actId, writtenAt })) return { filed: false, moved_since: true, ...(draft ? { draft: true } : {}), why: "you have put it somewhere else since" };
+    const { stale, ...out } = await fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live, copied } });
+    if (stale && tries < 3) continue;
+    return draft ? { ...out, draft: true } : out;
+  }
+}
+
+/** The authored record of a mark as its maker's next change would read it (world2-guards.mjs § amendmentBeforeRecord), or null when unread. */
+async function recordNow(thing, key, actor) {
+  try { return await (await import("./world2-guards.mjs")).amendmentBeforeRecord(String(thing), { household: key?.household, actor }); } catch { return null; }
+}
+
+/** Did the maker give the waiting claim its place after this set-down? By act id, or by the clock for a place given in a private draft: the stake a set-down asked for puts that draft forward, and moves nothing. */
+async function placedSince(record, { actId, writtenAt }) {
+  if (!record?.live?.length) return false;
+  const from = (await import("./amend-carry.mjs")).placeFromOf(record.live[0], { waiting: true });
+  if (from.draft !== undefined) return Date.parse(from.draft) > Date.parse(writtenAt);
+  return actId != null && Number(from.act) > Number(actId);
 }
 
 /** The author's own live claim on `thing` (draft or pending), or null when none or unreadable. */
@@ -1550,6 +1575,7 @@ export function setDownNote(setDown) {
   if (!setDown) return `${lead}.`;
   // A CLAIM PUT FORWARD AND NOT YET PUBLISHED (POS-990/a): what happened to the claim is the receipt's sentence
   const claim = setDown.claim;
+  if (claim?.moved_since) return `${lead}. You have put it somewhere else since, so your ${claim.draft ? "draft" : "claim"} stays where you put it.`;
   // STILL A DRAFT (postmark#3663): no settlement prints it until it is put forward, so the sentence promises none
   if (claim?.draft === true && claim.put_forward !== true)
     return claim.filed === true
@@ -1719,6 +1745,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const start = Math.max(wholeNumber(args.offset) || 0, 0);
       const page = held.slice(start, start + n);
       const next = start + page.length;
+      // A THING THAT HAS LEFT THE WORLD, KEPT (POS-1805): its name and last words, and the mark that says it's gone
+      const gone = await (await import("./held-view.mjs")).goneInHands(page, actor, key);
       return {
         handle: actor,
         count: held.length,
@@ -1729,7 +1757,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
           ? { next_offset: next,
               more_note: `${held.length - next} more thing${held.length - next === 1 ? "" : "s"} in your hands — call again with offset: ${next}` }
           : {}),
-        holding: page.map((id) => ({ thing: id, made_by: id.split("/")[0] })),
+        holding: page.map((id) => ({ thing: id, made_by: id.split("/")[0], ...(gone.get(id) ?? {}) })),
+        ...(gone.size ? { left_the_world_note: (await import("./left-the-world.mjs")).goneNote([...gone].map(([id, r]) => ({ id, ...r }))) } : {}),
         // THE COUNTED HOLDING (WLD-27): one edge per label, and what it shows.
         ...((await import("./chests-candy.mjs")).chestsCandyOn() ? { units: await unitsHeldBy(actor) } : {}),
         // BY KIND (LOGOS v2, O2; review-610 S1): live whatever WORLD_CHESTS_CANDY says — the kind doors are not #499's
@@ -1766,6 +1795,18 @@ async function holdAct(name, args = {}, key = null, verb = null) {
     // — a door that promised enforcement it does not perform would be the exact
     // schema-vs-runtime defect this branch flagged on `leave_mark`'s `tier:`, and
     // it is not better for being mine.
+    // ── A THING THAT HAS LEFT THE WORLD, IN YOUR HANDS (POS-1805) ────────────
+    // Kept, or let go (below), and nothing else. Asked before every route, so no door answers for it in its own words. A
+    // `take` of one is refused by name: read as the faces read it, a take of what you hold is a drop, and this drop is for good.
+    const gone = args.thing != null ? await (await import("./held-view.mjs")).goneThing(args.thing, key) : null;
+    const goneMine = gone?.holder === String(actor);
+    if (goneMine) {
+      const asked = String(args.act ?? "") === "consume" ? "eat" : args.to != null ? "give" : verb === "take" ? "take" : null;
+      if (asked) {
+        const r = (await import("./left-the-world.mjs")).goneRefusal(asked, args.thing, gone);
+        throw bounce(r.code, r.defect, r.hint);
+      }
+    }
     // ── BY KIND (LOGOS v2, lane O2) — the kind door, the same lane and queue ──
     // Every count that names no `label:` is a kind's: take, give and refill by
     // kind (world-kinds.mjs). A `label:` is #499's door, below.
@@ -1887,12 +1928,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const stood = await standpointOfActor(actor);
       // A THING THAT HAS LEFT THE WORLD IS LET GO, NEVER SET DOWN (town #5753): no settlement prints a mark that is not
       // there, so there is no ground to judge and nothing for a stamp to stand behind. The holding ends, free.
-      if (face === "drop" && (await (await import("./held-view.mjs")).leftTheWorldNow())?.(String(args.thing), String(actor)) === true) {
-        // a take of a thing in your own hands has the face of a drop, and this drop is for good (POS-1805)
-        if (verb === "take") throw bounce(409, `${args.thing} is not in the World, so it can't be taken`,
-          `it is already in your hands, and yours to keep. To let it go, free and for good: world { do: "drop", args: { thing: "${args.thing}" } }. Nothing was recorded.`);
-        return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
-      }
+      if (face === "drop" && goneMine)
+        return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, gone });
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const { owner, householdOf } = face === "drop" ? await ownerAndHouses(args.thing) : { owner: null, householdOf: null };
       const madeBy = String(args.thing).split("/")[0];
@@ -1986,7 +2023,7 @@ export function holdingEntry(did, { crossing, at, witnesses, cls, household }) {
 // off the hold lane this refuses as the door does. `deps` exist so the
 // ordering can be proven with no world db and no Postgres; the door injects the
 // real ones.
-export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null, leftTheWorld = false }) {
+export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null, gone = null }) {
   // THE QUEUE IS ONE THREAD'S. `holdingQueue` serializes the holder check
   // against the commit only among the holds THIS thread runs; a hold written
   // from a read worker would run beside the main thread's with no lock between
@@ -2034,14 +2071,16 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // (`carry: null`) for a caller that measures no load.
     if (carry && (did.did === "take" || did.did === "give")) await carry({ who: did.holder, attachments: rows, thing: String(thing), actor });
     const { at, witnesses } = await witnessStamp(did.declared_by);
+    // LET GO, NOT SET DOWN (town #5753, POS-1805; `gone` is held-view.mjs § goneThing's answer): the act names no place. With one,
+    // a thing its maker later brings back would be printed where this holder stood (hold-through.mjs § holdPrintout), not where its maker puts it.
+    const words = gone && did.did === "drop" ? await import("./left-the-world.mjs") : null;
     // A CLASS TAKEN BY THE TOWN'S OWN ACT (WLD-7): the door's own question, handed in so
     // this function still runs on a hand-built store. Asked after every refusal above and
     // with no await between it and the append: this read is the linearisation point.
     const refused = classGuard ? classGuard(did) : null;
     if (refused) throw refused;
-    const entry = holdingEntry(did, { crossing: currentCrossing(), at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) });
-    const gone = leftTheWorld && did.did === "drop" ? `${did.declared_by} let go of ${did.thing}, which had already left the World` : null;
-    if (gone) entry.effect = gone;
+    const entry = holdingEntry(did, { crossing: currentCrossing(), at: words ? null : at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) });
+    if (words) entry.effect = words.letGoWords(did.declared_by, did.thing, gone);
     const row = await appendActFlipped(db, entry);
     // Which store is the RECORD for this act — said in the answer, as the stance
     // door says it (the journal row behind it is the reverse-mirror copy).
@@ -2050,7 +2089,7 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // `row.seq` and so answered null on every act since G1 — found by POS-138,
     // which needs the drop act's id to attribute the amend to.
     // it was let go and stands nowhere, so the receipt says that in place of the propagation's "set down"
-    if (gone) return { ...did, left_the_world: true, note: `${gone}, so it stands nowhere now and no stamp was asked. It is out of your hands.`, log: "acts", seq: row.actId ?? row.seq ?? null };
+    if (words) return { ...did, [gone.left_the_world ? "left_the_world" : "not_in_the_world"]: true, note: words.letGoNote(entry.effect, did.thing, gone), log: "acts", seq: row.actId ?? row.seq ?? null };
     return { ...dressReceipt(did, { reached, stood }), log: "acts", seq: row.actId ?? row.seq ?? null };
   } catch (err) {
     if (err?.name === "PenUnreachableError")
