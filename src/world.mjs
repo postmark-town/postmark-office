@@ -38,7 +38,7 @@ import {
   importBlessedWorldTool,
   importEngineAt,
   mainRef,
-  publishedSkeleton,
+  publishedSnapshot,
   publishedState,
   readAtRef,
   resolvedWorldHousehold,
@@ -137,6 +137,8 @@ let _worldAsks = 0;        // how many times world() was asked (test/one-world-p
 export const __worldAsksForTest = () => _worldAsks;
 /** Tests only: how many assembled Worlds the cache holds (POS-1831: one, the live settlement's). */
 export const __heldWorldsForTest = () => _worlds.size;
+/** Tests only: what one read of the published World was assembled from, and its receipt (POS-1833). */
+export const __worldRawForTest = async () => (await world())._raw;
 
 // THE ENGINE COMES FROM A REF, NOT THE WORKING TREE (2026-08-04).
 //
@@ -308,12 +310,13 @@ export const __setWorldForTest = (w) => { _worldSeam = w ?? null; };
 async function world() {
   if (_worldSeam) return _worldSeam;
   _worldAsks += 1;
-  const selected = publishedState(WORLD_CLONE);
+  // one selection for everything assembled from it: state, skeleton and receipt are one settlement's, whatever is blessed while mods() is awaited (POS-1833)
+  const selected = publishedSnapshot(WORLD_CLONE);
   const cached = _worlds.get(selected.ref);
   if (cached?.sha === selected.sha) return cached.world;
   const { build } = await mods();
   const worldState = selected.state;
-  const skeleton = publishedSkeleton(WORLD_CLONE).skeleton;
+  const skeleton = selected.skeleton;
   const assembled = build.assembleWorld({ worldState, skeleton });
   // THE HOUSEHOLD MAP THE PUBLISHED WORLD WAS FOLDED WITH (POS-368, 2026-10-05).
   // A resident with no parcel of their own is at home on their household's
