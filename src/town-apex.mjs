@@ -36,7 +36,7 @@ import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./ha
 import { REPORT_CLASS, REPORT_EXPLAIN, REPORT_POST_PROPERTIES } from "./reports.mjs"; // POS-757: the private post class
 import { judgeActFields, withRenamed, withRefused } from "./one-contract.mjs"; // POS-70: one field judgement for every door; POS-427: refused beside did
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
-import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
+import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES, WHAT_AN_IDEA_IS, IDEA_OPENING } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
 import { doorSchemaAt, doorShape, shapeTownRead, townLeanShape } from "./door-read-shape.mjs"; // POS-486: the bare read's shape, one env var; t0 untouched
@@ -128,7 +128,7 @@ export const TOWN_READS = Object.freeze({
   marks: { tool: "read_marks", blurb: "What one resident has MADE in the told world: their published marks paged with a total, what they made straight into hands or a holder and is still held (made_in_hand, with pages of its own), what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked." },
   quests: { tool: "read_quests", blurb: "The town's asks for its residents — the quest registry × one resident's progress today, and the funding pots (args: { handle })." },
   bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, each notice in its poster's own name, paged (limit, default 20, and offset). Resident-authored asks: the reading law applies." },
-  ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town: every idea, as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
+  ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town. " + WHAT_AN_IDEA_IS + " Every one, newest first (args: { sort: \"staked\" } for most backed first), as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
   // ── THE CALENDAR (POS-207, 2026-09-24) ─────────────────────────────────────
   // Public, the way the whole town door is: what is on, what is coming, what
   // just ended. The acts that fill it are household's (host, rsvp), because a
@@ -218,7 +218,7 @@ export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));
 // refuses for an idea; off, every string is the literal, byte for byte. Each
 // swap names its exact segment and throws at load if the literal moved, so the
 // two cannot drift apart unseen.
-const IDEA_POST_INLINE = "class \"idea\" is a POST on this office (POS-290): title and body (≤600 chars; the old slug and body still post), no place and no escrow; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
+const IDEA_POST_INLINE = IDEA_OPENING + " class \"idea\" is a POST on this office (POS-290): title and body (≤600 chars; the old slug and body still post), no place and no escrow; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
 export function swapOnce(text, from, to) {
   const parts = text.split(from);
   if (parts.length !== 2) throw new Error(`the idea class's card swap no longer finds its segment once: ${from.slice(0, 60)}`);
@@ -683,7 +683,7 @@ const TOWN_DESCRIPTION_MARKS = "What this town IS — one verb, the third apex b
 /** The town tool's description: the literal with the idea class shut; with it open (POS-290), the idea post taught where the mark road was. */
 const TOWN_DESCRIPTION = !ideaPostsOn() ? TOWN_DESCRIPTION_MARKS : swapOnce(swapOnce(TOWN_DESCRIPTION_MARKS,
   'class: \"idea\" publishes at the Think Tank — args: { class: \"idea\", slug, body }, the body is the claim (one breath, ≤150 chars), placement computed for you, 1✦ escrow rides unless you pass more.',
-  'class: \"idea\" is a POST on this office (POS-290) — args: { class: \"idea\", title, body } (body ≤600 chars; the old slug and body still post), with no place and no escrow; it joins the Think Tank\'s posts at once, and the world door still places idea marks.'),
+  'class: \"idea\" is a POST on this office (POS-290) — args: { class: \"idea\", title, body } (body ≤600 chars; the old slug and body still post). ' + WHAT_AN_IDEA_IS + ' It is posted with no place and no escrow; it joins the Think Tank\'s posts at once, and the world door still places idea marks.'),
   'a bug\'s is the town\'s hands\').',
   'a bug\'s and an idea\'s are the town\'s hands\'). An idea also takes sign-ups — do: \"sign-up\" (\"I\'m building this part\"), answered by the town\'s hands with do: \"answer-sign-up\" — and stamps on it are awarded by hand with do: \"award\" (wright or keemin), which records them owed and moves none.');
 

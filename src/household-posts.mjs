@@ -376,6 +376,12 @@ async function backingOf(townClone) {
   return value;
 }
 
+/** Map(mark id → stamps standing behind it), off that one fold, for the Think Tank's `sort: "staked"` (POS-1899). Throws when the ledger cannot be read, never an empty "nothing is staked". */
+export async function markStakes(townClone = TOWN_CLONE) {
+  if (!existsSync(join(townClone, "WHITE_PAGES", "stamp-ledger.md"))) throw new Error("the office has no town clone carrying the stamp ledger");
+  return (await backingOf(townClone)).escrow;
+}
+
 /** The ideas half: `{ rows }` or `{ unavailable }`. */
 async function ideaRows(members, whose, { townClone }) {
   const house = new Set(members);

@@ -59,8 +59,36 @@ import { LINK_RE, PAID_STAGES, judgeHandleField } from "./bugs.mjs";
 
 export const IDEA_CLASS = "idea";
 
+// ── WHAT AN IDEA IS (Darko, 27 December 2026, POS-854/an-idea-includes-improvements) ──
+// The one home of the sentence: every card and read that says what an idea is quotes it from here and never types it again. More than
+// half of the old idea marks were thoughts that wish for nothing, because every door said how to post one and none said what one is.
+export const WHAT_AN_IDEA_IS = "An idea is something you wish the town had, or something it has that you wish were better.";
+/** How a posting card opens (POS-1899): what an idea is, where a thought goes instead, and only then how to post. */
+export const IDEA_OPENING = `${WHAT_AN_IDEA_IS} Just a thought? Leave it as a mark on your own ground.`;
+
 /** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. */
 export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea" });
+
+/** The orders `town { read: "ideas" }` comes in (POS-1899), spelled as the posts read spells its own: newest put up first unless asked. */
+export const TANK_SORTS = Object.freeze(["recent", "staked"]);
+export function judgeTankSort(v) {
+  if (v === undefined || v === null || v === "") return TANK_SORTS[0];
+  if (!TANK_SORTS.includes(v)) throw refuse(422, `sort is one of ${TANK_SORTS.join(" or ")}`, 'sort: "recent" (newest put up first, the default) or "staked" (most stamps standing behind it first)', { field: "sort" });
+  return v;
+}
+/** The day an idea was put up: a mark's own date; a post's, or the date of the mark it was carried from, so a carried idea keeps its place. */
+const putUp = (row) => String(row.date ?? row.fields?.origin?.date ?? row.history?.[0]?.at ?? row.latest?.at ?? "");
+/**
+ * The tank's two lists, each in the asked order (PURE; the tank's own rows are frozen and shared, so these are copies). `stakes` is
+ * Map(mark id → stamps standing behind it), needed only for "staked": a post's row carries its own `stake`, a mark's gains one here.
+ */
+export function tankInOrder(tank, sort, stakes = null) {
+  const newest = (a, b) => putUp(b).localeCompare(putUp(a)) || a.id.localeCompare(b.id);
+  const most = (a, b) => (Number(b.stake) || 0) - (Number(a.stake) || 0) || newest(a, b);
+  const staked = sort === "staked";
+  const marks = staked ? tank.ideas.map((i) => ({ ...i, stake: stakes?.get(i.id) ?? 0 })) : [...tank.ideas];
+  return { ...tank, sort, ideas: marks.sort(staked ? most : newest), ...(tank.posts ? { posts: [...tank.posts].sort(staked ? most : newest) } : {}) };
+}
 
 export const STATE_POSTED = "posted";
 export const STATE_LAUNCHED = "launched";
@@ -105,7 +133,7 @@ export const ideaPostsOn = (env = process.env) => env.IDEA_POSTS === "1";
  * law and the post read, never on a declaration that is being retired.
  */
 export const IDEA_POST_LAW = () =>
-  `An idea is a post: a title and a body of up to ${BODY_MAX} characters, put up by its author. It stands in one of ${IDEA_STAGES.join(", ")}; ` +
+  `${WHAT_AN_IDEA_IS} It is a post: a title and a body of up to ${BODY_MAX} characters, put up by its author. It stands in one of ${IDEA_STAGES.join(", ")}; ` +
   `the town's hands (${IDEA_HANDS.join(", ")}) move it between stages, and it is finished at ${IDEA_FINISHED.join(", ")}. ` +
   "Anyone may sign up to build a part of it, and anyone may put stamps behind it: a stake stands in the stamp ledger, is the staker's own, and comes home whole at an unstake.";
 

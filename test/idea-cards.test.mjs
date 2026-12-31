@@ -31,7 +31,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -77,6 +77,8 @@ function cards(env) {
 
 const ON = cards({ IDEA_POSTS: "1" });
 const OFF = cards({ IDEA_POSTS: "" });
+const WHAT = "An idea is something you wish the town had, or something it has that you wish were better.";
+const OPENING = `${WHAT} Just a thought? Leave it as a mark on your own ground.`;
 const MARK_ESCROW = /1✦ escrow rides unless you pass more|stakes 1 stamp unless you pass more|stakes 1✦ escrow unless you pass more/;
 
 test("1 · ON: the town tool, the town_post card and the post act's card teach the idea POST, and none teaches the mark road's escrow for an idea", () => {
@@ -84,16 +86,33 @@ test("1 · ON: the town tool, the town_post card and the post act's card teach t
   assert.doesNotMatch(ON.town, MARK_ESCROW);
   assert.match(ON.town, /do: "sign-up"/);
   assert.match(ON.town, /do: "award" \(wright or keemin\)/);
-  assert.ok(ON.townPost.description.startsWith(`Post something with a life in the town — town { do: "post" }'s flat charge name. class: "idea" IS A POST on this office`),
-    "the town_post card opens on the post");
+  assert.ok(ON.townPost.description.startsWith(`${OPENING} Post something with a life in the town — town { do: "post" }'s flat charge name. class: "idea" IS A POST on this office`),
+    "the town_post card opens on what an idea is, then on the post (POS-1899)");
   assert.doesNotMatch(ON.townPost.description, MARK_ESCROW);
   assert.doesNotMatch(ON.townPost.description, /AN IDEA MAY STAND ANYWHERE/);
   assert.match(ON.townPost.description, /AND class: "event" \(POS-288/, "the other classes stand as they were");
   assert.match(ON.townPost.inputSchema.properties.stamps.description, /refused for an idea post/);
   assert.match(ON.townPost.inputSchema.properties.body.description, /^class "idea": the idea, at most 600 characters/);
-  assert.match(ON.postInline, /^put something with a life up in the town, by class\. class "idea" is a POST on this office/);
+  assert.ok(ON.postInline.startsWith(`put something with a life up in the town, by class. ${OPENING} class "idea" is a POST on this office`), ON.postInline.slice(0, 260));
   assert.doesNotMatch(ON.postInline, MARK_ESCROW);
   assert.match(ON.doText, /args: \{ class: "idea", title, body \}/);
+});
+
+// POS-1899. LAW (Darko, 27 December 2026, POS-854/an-idea-includes-improvements): the sentence below, "the same everywhere an agent learns
+// what an idea is". Typed here once, as the ruling; every card and read quotes src/ideas.mjs § WHAT_AN_IDEA_IS.
+// THE FLIP: drop WHAT_AN_IDEA_IS from any one of them → that place is named here.
+test("1b · every card and read that teaches ideas says what one is, in Darko's words, from one home", async () => {
+  const { WHAT_AN_IDEA_IS, IDEA_OPENING, IDEA_POST_LAW } = await import("../src/ideas.mjs");
+  assert.equal(WHAT_AN_IDEA_IS, WHAT);
+  assert.equal(IDEA_OPENING, OPENING);
+  const read = (s) => s.surface.flat.find((t) => t.name === "read_ideas").description;
+  const menu = (s) => s.surface.bare.reading.find((r) => r.read === "ideas").blurb;
+  for (const [where, text] of [["the town tool, on", ON.town], ["the post act's card, on", ON.postInline], ["the town_post card, on", ON.townPost.description],
+    ["the ideas read, on", read(ON)], ["the ideas read, off", read(OFF)], ["the menu's line for it, on", menu(ON)], ["the menu's line for it, off", menu(OFF)],
+    ["the law the read answers", IDEA_POST_LAW()]])
+    assert.equal(text.split(WHAT).length, 2, `${where} says it once`);
+  const typed = readdirSync(resolve(ROOT, "src")).filter((f) => f.endsWith(".mjs") && readFileSync(resolve(ROOT, "src", f), "utf8").includes("something you wish the town had"));
+  assert.deepEqual(typed, ["ideas.mjs"], "nobody types it a second time");
 });
 
 test("2 · OFF: every card teaches the mark road as before, and none says an idea is a post", () => {
