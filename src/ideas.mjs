@@ -66,7 +66,7 @@ export const WHAT_AN_IDEA_IS = "An idea is something you wish the town had, or s
 /** How a posting card opens (POS-1899): what an idea is, where a thought goes instead, and only then how to post. */
 export const IDEA_OPENING = `${WHAT_AN_IDEA_IS} Just a thought? Leave it as a mark on your own ground.`;
 /** The stamps on an idea post, said the same on every card (POS-1899): "no escrow" alone read as "nobody can back it", and anybody can (post-stake.mjs). */
-export const IDEA_STAMPS = 'posting costs no stamps, and residents can put stamps behind it later with do: "stake"';
+export const IDEA_STAMPS = "Posting costs no stamps, and residents can put stamps behind it later.";
 
 /** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. A list
  * in most-backed order says so in its walk-on note, since the next call without it would page the newest-first list (POS-1899). */
@@ -118,6 +118,8 @@ export const SIGN_UP_ANSWERS = Object.freeze(["accepted", "declined"]);
 export const STAKE_SIDES = Object.freeze(["for", "against"]);
 
 export const BODY_MAX = INVITATION_MAX;   // "an idea is a title plus a body of up to 600 characters" (09-28)
+/** What every posting card says first, the same in each (Wright's words, 31 December 2026, POS-1899): what an idea is, how to post one, and its stamps. */
+export const IDEA_HOW_TO = `${IDEA_OPENING} Post one with args { class: "idea", title, body }: a title, and a body of up to ${BODY_MAX} characters. ${IDEA_STAMPS}`;
 export const NOTE_MAX = 600;
 export const PIECE_MAX = 300;
 /** A slug as the town spells one; the id is `<author>/<slug>`. */

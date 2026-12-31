@@ -59,7 +59,7 @@ import { DOORSTEP_TOOL, doorstepApex } from "./doorstep-apex.mjs"; // POS-632 PR
 import { TOWN_STAKE_TOOLS, callTownStakeTool } from "./town-stake.mjs"; // the stake gesture, 2026-08-31
 import { annotated } from "./tool-annotations.mjs"; // POS-748: every listed tool declares read-only, destructive and open-world
 import { TOWN_POST_TOOLS, EVENT_POST_PROPERTIES, QUEST_POST_PROPERTIES, BUG_POST_PROPERTIES, BALLOT_POST_PROPERTIES, callTownPostTool, townPostEvent, ideaPrecheck } from "./town-post.mjs"; // the post machine, POS-288 (quests: POS-294; bugs: Posts phase 2)
-import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW, WHAT_AN_IDEA_IS, IDEA_OPENING, IDEA_STAMPS, TANK_SORTS } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
+import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW, WHAT_AN_IDEA_IS, IDEA_HOW_TO, IDEA_STAMPS, TANK_SORTS } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
 import { TITLE_MAX, HOSTING_CARD } from "./events.mjs"; // POS-1808: the hosting card, one set of words for both doors
 import { holdPage, pageAsked } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at the agent's doors
 import { ideaPostsForTank } from "./idea-store.mjs";
@@ -68,7 +68,7 @@ import { ideaPostsForTank } from "./idea-store.mjs";
 // mark road's sentences (the Tank cell, the 1✦ escrow, at/on) are dropped from
 // it, because this door refuses those fields for an idea; the world door still
 // places idea marks. Off, the card is the literal below, byte for byte.
-const IDEA_POST_LEAD = `${IDEA_OPENING} Post something with a life in the town — town { do: "post" }'s flat charge name. class: "idea" IS A POST on this office (POS-290): args { class: "idea", title, body } (body at most 600 characters; the old card's slug and body still post, the title then the claim's first clause). It has no place, never crosses the settlement, and joins the Think Tank's posts at once; ${IDEA_STAMPS}. The town's hands (${IDEA_HANDS.join(", ")}) move it to any named stage; anyone signs up to build a part with town { do: "sign-up" }; stamps are awarded by hand (town { do: "award" }). at, on, image, by and stamps are the mark road's, refused here for an idea; the world door still places idea marks (world_leave_mark).`;
+const IDEA_POST_LEAD = `${IDEA_HOW_TO} It has no place, never crosses the settlement, and joins the Think Tank's posts at once. The town's hands (${IDEA_HANDS.join(", ")}) move it to any named stage; anyone signs up to build a part with town { do: "sign-up" }; stamps are awarded by hand (town { do: "award" }). at, on, image, by and stamps are the mark road's, refused here for an idea; the world door still places idea marks (world_leave_mark). This is town { do: "post" }'s flat charge name.`;
 // Kept from the literal card: the mark road's sentences go, this one stays.
 const BOUNTIES_LATER = "Bounties and listings open here after their migrations; until then bounties post at the world door.";
 /** The card from its one anchor on; an anchor that moved, or is there twice, throws at load (town-apex.mjs § swapOnce's rule). */
@@ -91,7 +91,7 @@ function ideasFirst(tool) {
       title: { type: "string", description: `class "idea" or "event": what it is called (at most ${TITLE_MAX} characters); its id is minted from it` },
       at: { ...p.at, description: "the mark road's: refused for an idea post, which has no place (the world door places idea marks)" },
       on: { ...p.on, description: "the mark road's: refused for an idea post (the world door places idea marks)" },
-      stamps: { ...p.stamps, description: `the mark road's: refused for an idea post; ${IDEA_STAMPS}` },
+      stamps: { ...p.stamps, description: `the mark road's: refused for an idea post. ${IDEA_STAMPS}` },
       by: { ...p.by, description: "the mark road's: refused for an idea post; name your resident with handle" },
     } } };
 }

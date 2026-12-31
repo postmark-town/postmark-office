@@ -137,7 +137,7 @@ export async function townPostEvent(args = {}, key = null, { roll = null, env = 
     if (!ideaPostsOn(env)) return null;   // the switch off: the idea lane, exactly as before
     if (args.stamps !== undefined)
       return { error: "bounce", code: 422, field: "stamps", defect: "an idea post is not staked when it is posted",
-        hint: `post it with title and body: ${IDEA_STAMPS}, args { mark: "<by>/<slug>", stamps }` };
+        hint: `post it with title and body. ${IDEA_STAMPS} That is town { do: "stake", args: { mark: "<by>/<slug>", stamps } }` };
     const place = IDEA_MARK_ONLY.filter((f) => args[f] !== undefined);
     if (place.length)
       return { error: "bounce", code: 422, field: place[0], defect: `an idea post does not take: ${place.join(", ")}`,
