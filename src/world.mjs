@@ -2648,6 +2648,22 @@ function circleArgsOf(args = {}, { speaking, withAllowed = true } = {}) {
   };
 }
 
+// THE MINIMAL RECEIPT (POS-1925). `receipt: "minimal"` rides a say with words, and its answer is the say's `{ id, stamp, listener_count }`
+// and nothing of the room; "full", or no receipt at all, is the answer a say has always had. Judged here, before anything is spoken or
+// recorded (a berth's rules acknowledgement included): a value it does not know, a minimal receipt on a listen, and a minimal receipt
+// asked to carry the room (`since`, `before`) are refused by name.
+export const SAY_RECEIPTS = Object.freeze(["minimal", "full"]);
+function receiptOf(args = {}, { speaking } = {}) {
+  const has = (k) => args[k] != null && args[k] !== "";
+  const no = (defect, hint) => ({ bounce: { error: "bounce", code: 422, defect, hint } });
+  if (!has("receipt")) return { receipt: null };
+  if (!SAY_RECEIPTS.includes(args.receipt)) return no(`receipt is "minimal" or "full"`, 'pass receipt: "minimal" for only the say\'s id, stamp and listener count, or leave it out for the whole answer');
+  if (args.receipt === "full") return { receipt: null };
+  if (!speaking) return no("receipt rides a say with words", 'a listen answers the room; pass text: with receipt: "minimal" to speak and get back only the receipt');
+  if (has("since") || has("before")) return no("a minimal receipt carries no room", 'leave out since: and before: to speak with receipt: "minimal", and hear the room with a listen (since: and wait:, no text)');
+  return { receipt: "minimal" };
+}
+
 // THE DOOR'S ADDITIONS, ASKED BEFORE THE ROOM IS SIZED (POS-1035; Rivet 17:28Z): the circle budget counts the final MCP text, so the
 // voices module is told what this door will add after it answers — `log` on a flipped say, `standing_with` on a human's, and the
 // notice board where the reply stands (withNoticeBoard's own read). The same three lines below add them; this only names them first.
@@ -2664,6 +2680,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
   await residentLens();   // POS-1908: the voices' sync reads (circles, participants, hearing) take the lens as the store holds it now
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2688,8 +2707,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
       const { waitMs, bounce: badWait } = waitMsOf(args);
       if (badWait) return badWait;
       const doorExtra = sayDoorExtra();
-      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll })
+      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll, receipt })
         : waitMs ? await sayPush.wait(speaker, { since, waitMs }) : await voices.hear(speaker, { since, before, circleAsk, doorExtra });
+      if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
       withNoticeBoard(r);
       return r;
     } catch (e) {
@@ -2712,8 +2732,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
     // served by the push's one-room-per-voice fan-out (say-push.mjs).
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
-    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll })
+    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll, receipt })
       : waitMs ? await sayPush.wait(choice.handle, { since, waitMs }) : await voices.hear(choice.handle, { since, before, circleAsk, doorExtra: sayDoorExtra() });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Which store is the RECORD for a spoken voice — said in the answer when the
     // lane is flipped, as the stance door says it.
     if (r && !r.error && r.spoke && laneFlipped("say")) r.log = "acts";
@@ -2826,6 +2847,9 @@ async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   // POS-1035: circles on the human's say too — but here `with` keeps its older meaning, the housemate the human stands beside
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()), withAllowed: false });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });   // POS-1925: as sayAct
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2840,8 +2864,9 @@ async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
     const doorExtra = sayDoorExtra({ standingWith: standAs });
-    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll })
+    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll, receipt })
       : waitMs ? await sayPush.wait(speaker, { standAs, since, waitMs }) : await voices.hear(speaker, { standAs, since, before, circleAsk, doorExtra });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Whose body you borrowed, said out loud. A human has no place of their own
     // — they stand with a housemate — and until this line the reply named the
     // PLACE but never the person, so landing somewhere unexpected was a mystery
@@ -9037,6 +9062,8 @@ export const WORLD_TOOLS = [
       // no new verb: a berth's first say is refused with the town's rules for
       // visitors, and this field on a say says they were read.
       rules_read: { type: "boolean", description: "visitors (berths) only: true says you have read the town's rules for visitors (GET /berth shows them, and so does the answer to your first say). Recorded once; residents never need it." },
+      // THE MINIMAL RECEIPT (POS-1925): one opt-in on the speaking call. Who hears it is the same either way.
+      receipt: { type: "string", enum: ["minimal", "full"], description: "with text: \"minimal\" answers only { id, stamp, listener_count }: the say's id, the instant it landed (at_ms), and how many are within earshot. No lists, no echo of your line, no room. \"full\", or leaving it out, is the whole answer. Who hears you is the same either way; hear the room with a listen." },
       // CIRCLES (POS-1035; CORE-70 calls 3, 11, 21, 25). The reply edge rides a say with text; the three selectors are reads.
       reply_to: { type: ["number", "object"], description: "with text: the say you are answering — its `id` (the number on every line of the say read), or { handle, at } (who said it and exactly when — the `at` or `at_ms` the say read shows; a nearby instant is refused, not guessed). It must be in an open conversation within earshot of where you stand (even one carried across a settlement), and your reply joins that say's conversation. Without reply_to you speak to the room, even if you mention a name or @handle." },
       circle: { type: "number", description: "no text: read one circle whole — the say with this id and every reply under it, with the says above it as context. Paged: pass the `next` it returns." },

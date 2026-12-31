@@ -3862,6 +3862,9 @@ async function apexDo(args, key, ctx = {}) {
       const placed = await groundLandsAfterEnter(args, result, key, hand || standingHandle(args, key));
       if (placed) return { ...done, result, joined: { placed }, ...(nonceSays ?? {}) };
     }
+    // POS-1925: a say asked for the minimal receipt answers with that receipt alone, not wrapped in the act's envelope (its terms, its
+    // actor). A refusal keeps the envelope every refusal has.
+    if (action === "say" && fields?.receipt === "minimal" && result && !result.error) return result;
     return result?.error === "bounce" ? { ...result, ...done } : { ...done, result, ...(nonceSays ?? {}) };
   } finally { store.db?.close(); }
 }

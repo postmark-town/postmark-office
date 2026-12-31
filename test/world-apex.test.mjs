@@ -803,6 +803,47 @@ test("dispatch: a say over the limit is a 422 that names the limit and the count
   });
 });
 
+// POS-1925: `receipt: "minimal"` on a say. The receipt is the say's three values and nothing else, at the apex and through the real doors'
+// serialized replies; "full" and no receipt are the answer a say always had; a receipt the say can't honour is refused before anything is said.
+test("POS-1925 · a minimal receipt is the say's { id, stamp, listener_count } alone, at the apex and through the real MCP and REST replies", async () => {
+  on();
+  const THREE = ["id", "stamp", "listener_count"];
+  const said = await worldApex({ do: "say", args: { text: "a short one, please", receipt: "minimal" } }, KEY_BETA);
+  assert.deepEqual(Object.keys(said), THREE, JSON.stringify(said).slice(0, 300));
+  assert.ok(Number.isFinite(said.stamp) && Number.isInteger(said.listener_count), JSON.stringify(said));
+  const full = await worldApex({ do: "say", args: { text: "and the whole answer", receipt: "full" } }, KEY_GAMMA);
+  assert.equal(full.did, "say", "explicit full keeps the act's envelope");
+  assert.ok(full.terms && full.result?.spoke === true && Array.isArray(full.result.listeners), JSON.stringify(full).slice(0, 300));
+  const bare = await worldApex({ do: "say", args: { text: "and no receipt at all" } }, KEY_DELTA);
+  assert.deepEqual(Object.keys(bare).sort(), Object.keys(full).sort(), "no receipt is the full answer, key for key");
+  // refused before speaking: an unknown value, a minimal receipt on a listen, a minimal receipt asked to carry the room
+  for (const [args, defect] of [[{ text: "hm", receipt: "quiet" }, /receipt is "minimal" or "full"/], [{ receipt: "minimal" }, /receipt rides a say with words/],
+    [{ text: "hm", receipt: "minimal", since: 1 }, /a minimal receipt carries no room/]]) {
+    const r = await worldApex({ do: "say", args }, KEY_ALPHA);
+    assert.equal(r.error, "bounce", JSON.stringify(r).slice(0, 300));
+    assert.match(r.defect, defect);
+  }
+  const listen = await worldApex({ do: "say" }, KEY_ALPHA);
+  assert.ok(!(listen.result?.voices ?? []).some((v) => v.handle === "alpha"), "none of the refused calls said anything");
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    const { body } = await rpc("tools/call", { name: "world", arguments: { do: "say", args: { text: "a short one, over MCP", receipt: "minimal" } } });
+    assert.notEqual(body.result.isError, true, JSON.stringify(body).slice(0, 300));
+    assert.equal(body.result.content.length, 1);
+    const text = body.result.content[0].text;
+    assert.deepEqual(Object.keys(JSON.parse(text)), THREE, `the serialized MCP text: ${text}`);
+    const rest = (payload) => fetch(`${BASE}/world/say`, { method: "POST", headers: { authorization: "Bearer apexkey", "content-type": "application/json" }, body: JSON.stringify(payload) })
+      .then(async (res) => ({ status: res.status, text: await res.text() }));
+    const again = await rest({ text: "too soon", receipt: "minimal" });
+    assert.equal(again.status, 422, "a refusal is a refusal, never a receipt");
+    assert.ok(!Object.keys(JSON.parse(again.text)).includes("listener_count"), again.text);
+    const human = await rest({ text: "from the household's human", human: true, receipt: "minimal" });
+    assert.equal(human.status, 200, human.text);
+    assert.deepEqual(Object.keys(JSON.parse(human.text)), THREE, `the serialized REST body: ${human.text}`);
+    const bad = await rest({ text: "hm", receipt: "nope", human: true });
+    assert.equal(bad.status, 422, bad.text);
+  });
+});
+
 test("dispatch: an action no class in the world affords says so plainly", async () => {
   on();
   const r = await worldApex({ do: "conjure" }, KEY_ALPHA);
