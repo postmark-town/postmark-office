@@ -1060,7 +1060,7 @@ async function recreditBug(fields, key, id, { now, env, roll }) {
  */
 const carriedReceipt = (j, carried, gh) =>
   `; ${j.link} was closed without merging, and ${carried.ref} carries it: it names it in the carries: block that opens its body, was merged on its repository as ${String(carried.sha).slice(0, 9)}, `
-  + `holds each of its ${carried.commits === 1 ? "commit" : `${carried.commits} commits`} making exactly the same change (patch-id and byte for byte), and keeps every line it changed; `
+  + `holds ${carried.commits === 1 ? "its commit" : `each of its ${carried.commits} commits`} making exactly the same change (patch-id and byte for byte), and keeps every line it changed; `
   + `${j.credit}'s credit was judged against its own author${gh ? `, GitHub account ${gh.login} (id ${gh.id})` : ""}, and ${carried.ref} is kept on the post as its carrier, so shipped proves that merge. `
   + `Limits: everything was read live from GitHub at this advance, and a body can be edited afterwards, the office keeps no copy; the carrier was found by GitHub's search, its commits by their author's name, email and date; `
   + `the resident's lines are compared in order within one of the carrier's hunks, not where they stand in the file`;

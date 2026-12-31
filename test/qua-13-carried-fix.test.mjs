@@ -262,7 +262,7 @@ test("a carried fix inside the four walls is recorded by the Bug Catcher, credit
   assert.equal(says, "ok");
   assert.deepEqual([ok.stage, ok.credit, ok.link, ok.stamps], ["fixed", "ada", original.link, 25]);
   assert.match(ok.receipt, new RegExp(`fixed points at ${esc(original.link)}; ${esc(original.link)} was closed without merging, and ${esc(carrier.ref)} carries it: `
-    + `it names it in the carries: block that opens its body, was merged on its repository as ${carrier.merge.slice(0, 9)}, holds each of its commit making exactly the same change`));
+    + `it names it in the carries: block that opens its body, was merged on its repository as ${carrier.merge.slice(0, 9)}, holds its commit making exactly the same change`));
   assert.match(ok.receipt, /ada's credit was judged against its own author, GitHub account harbor-human \(id 1001\)/);
   assert.match(ok.receipt, /Limits: everything was read live from GitHub at this advance/);
   const post = posts.get(ID);
@@ -333,7 +333,9 @@ test("wall 1 · a resident commit altered on the way (\"ab\" for \"a b\", one pa
   // two commits of the resident's, both taken over: accepted; one of the two left out: refused
   const second = fileDiff("src/welcome.mjs", [" export function welcome() {", '-  return "hi";', '+  return "welcome";', " }"]);
   const both = residentDiff({ at: 7, index: "6666666..2222222" }) + second + HOUSE_FILE;
-  assert.equal((await verdict(carry(9400, { mine: [["c1", residentDiff()], ["c2", second]], carrierNet: both }).original.link)).says, "ok");
+  const two = await verdict(carry(9400, { mine: [["c1", residentDiff()], ["c2", second]], carrierNet: both }).original.link);
+  assert.equal(two.says, "ok");
+  assert.match(two.ok.receipt, /, holds each of its 2 commits making exactly the same change/);
   const { original, carrier } = carry(9410, { mine: [["c1", residentDiff()], ["c2", second]], theirs: [["c1'", residentDiff()]] });
   assert.equal((await verdict(original.link)).says,
     `422 ${original.ref}'s commit ${sha(`commit:${original.n}:c2`).slice(0, 9)} is not in ${carrier.ref} making exactly the same change (looked for under its own author, name, email and date, then by patch-id and byte for byte): altered, made again or left out`);
