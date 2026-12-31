@@ -2625,7 +2625,16 @@ export const earshotSnapshot = () => voices.earshotSnapshot();
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
 // `roll`: the door's trusted town roll, for the say's witness stamp only (POS-1549); never a field of `args`.
-export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })); }
+export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); }
+// POS-1925: a say that asked for the minimal receipt answers with that receipt, and nothing the act's watch adds after it. The creatures
+// still perceive the say and answer it (their turns, their reactions and any charge run as for every act, act-watch.mjs § perceived); their
+// lines ride a full answer, never a receipt that promised three values. Only a minimal answer's own fields stay: the three values, and on a
+// retry `duplicate` (and `unavailable` where the values are gone). A refusal, and every full answer, goes out exactly as it came.
+const RECEIPT_FIELDS = Object.freeze(["id", "stamp", "listener_count", "duplicate", "unavailable"]);
+export function receiptAnswer(args, out) {
+  if (args?.receipt !== "minimal" || !out || typeof out !== "object" || out.error || "spoke" in out) return out;
+  return Object.fromEntries(RECEIPT_FIELDS.filter((k) => Object.hasOwn(out, k)).map((k) => [k, out[k]]));
+}
 /** A call's words (POS-672 D4: public like a say, heard by the shared ear), spoken unperceived: the creature it was aimed at answers it, and no other (D7). */
 export async function sayForCall(args = {}, key = null) { return sayAct(args, key); }
 
@@ -2840,7 +2849,7 @@ async function humanStand(args = {}, key = null) {
 export const __humanStandForTest = humanStand;
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })); } // `roll` as worldSay's
+export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); } // `roll` as worldSay's; the receipt as worldSay's
 async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   await residentLens();   // POS-1908: as sayAct

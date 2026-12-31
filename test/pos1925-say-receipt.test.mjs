@@ -146,6 +146,32 @@ test("after a restart the record keeps the instant but not the count: a minimal 
   assert.equal(a.penned.length, 0, "and nothing was spoken");
 });
 
+test("after a restart, a nonce the record proved spent stays spent for the callers waiting on it, even when the next lookup fails", async () => {
+  const spentAt = T - 60_000;
+  // the record answers the first lookup and is down for every one after it
+  const flaky = () => { let calls = 0; return { lookups: () => calls, spentNonce: async () => { calls += 1; if (calls === 1) return spentAt; throw new Error("the store went away"); } }; };
+  for (const [name, first, second] of [
+    ["minimal, then minimal", { receipt: "minimal" }, { receipt: "minimal" }],
+    ["full, then minimal", {}, { receipt: "minimal" }],
+    ["minimal, then full", { receipt: "minimal" }, {}],
+  ]) {
+    const record = flaky();
+    const a = door({ crowd: 2, spentNonce: record.spentNonce });
+    const answers = await Promise.all([
+      a.store.say("host", "said before the restart", { nonce: "k7", ...first }),
+      a.store.say("host", "said before the restart", { nonce: "k7", ...second }),
+    ]);
+    assert.equal(a.penned.length, 0, `${name}: nobody speaks a spent nonce again`);
+    assert.equal(lines(a.path).length, 0);
+    assert.equal(record.lookups(), 1, `${name}: the second caller answers from what the first proved, not from a second lookup`);
+    for (const [r, asked] of [[answers[0], first], [answers[1], second]]) {
+      assert.equal(r.duplicate, true, `${name}: ${JSON.stringify(r).slice(0, 200)}`);
+      if (asked.receipt === "minimal") assert.deepEqual(r, { duplicate: true, stamp: spentAt, unavailable: r.unavailable }, `${name}: the honest unavailable, no id or count`);
+      else assert.ok(r.spoke === true && r.spoken_at === new Date(spentAt).toISOString(), `${name}: the full duplicate, as always`);
+    }
+  }
+});
+
 test("a refusal is a refusal, never a receipt; and a say the record gave no number names its id null", async () => {
   const a = door({ crowd: 2 });
   await a.store.say("host", "first", { receipt: "minimal" });

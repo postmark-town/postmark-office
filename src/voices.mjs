@@ -1449,6 +1449,10 @@ export function createVoices({
     if (spentAt == null && spentNonce) {
       try { spentAt = await spentNonce(handle, key, t - closeMs); } catch { spentAt = null; }
       if (!Number.isFinite(spentAt) || t - spentAt > closeMs) spentAt = null;
+      // POS-1925: a nonce the record has just proved spent stays spent for this office, within the same window: a caller waiting on this
+      // one, or the next retry, answers from memory, and a second lookup that fails can never send it on to speak again. The instant
+      // only, the same fact spentNonces holds for every say this office spoke; an unproved miss still speaks, as it always has.
+      if (spentAt != null) spentNonces.set(`${handle} ${key}`, spentAt);
     }
     // POS-1925: a minimal retry is the first say's own three values, kept when it spoke, and never the room now. When this office no longer
     // holds them (a restart: the record keeps the instant, not the count), it says so, and gives no id or count it would have to make up.
