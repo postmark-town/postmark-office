@@ -12,8 +12,10 @@
 //   3. REPLAY    — re-derive the mint lines from the witnessed mail-ledger under
 //                  the recorded law spans (rules + registry lines are read from
 //                  the ledger itself); recorded mint lines must be exactly the
-//                  derivation, in order, with assertion lines interleaved. You
-//                  can't forge a stamp without forging the mail.
+//                  derivation, in order, with assertion lines interleaved. Every
+//                  stamp is a signed line that names the act it came from (law
+//                  stamps-v1), most often a delivered letter; nobody can add one
+//                  unseen.
 //   4. CONSERVE  — the double-entry fold sums to zero across all accounts
 //                  (MINT, BURN and stake:* included) — structural by grammar.
 //   5. LAWFUL    — the assertion lines obey the law: no account except MINT ever
@@ -250,11 +252,14 @@ export function verifyStampLedger(repo, { pubkeyPem, registry = null, handoff = 
   {
     const running = new Map();
     const add = (acct, n) => running.set(acct, (running.get(acct) ?? 0) + n);
+    // THE BASE KEYS, READ ONCE (POS-2125): householdKeys parses the whole ledger, and nothing this check reads moves while it
+    // runs. Asked per lookup it was 80% of the whole verify.
+    const baseKeys = householdKeys(repo);
     const hh = (handle, date) => {
       let key = null;
       for (const r of revisions) if (r.handle === handle && r.date <= date) key = r.key;
       if (key) return key;
-      const base = householdKeys(repo).get(handle);
+      const base = baseKeys.get(handle);
       return base ? base.key : `solo:${handle}`;
     };
     const lawAt = (date) => {
