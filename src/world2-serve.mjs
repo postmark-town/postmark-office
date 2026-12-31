@@ -100,6 +100,7 @@ import { stakesFromStore } from "../world2/tools/fold-input.mjs";
 import { escrowPresenceAt } from "../world2/tools/escrow-presence.mjs";
 import { blessedRef, materializeAtRef } from "./world-branches.mjs";
 import { WORLD_CLONE, placeWordsFrom, portfolioTail, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
+import { townAuthoredRows } from "./world-settlement.mjs"; // POS-2165: the town's own marks say what the printed World says, in every read of the rows
 import { hearable, roomOpen, ROOM_GRACE_MS } from "./hearing-window.mjs";
 import { storedRoomFor, storedClosedRooms, storedRoomOfActs, storedSaysOfRooms } from "./durable-rooms.mjs"; // POS-1203: a closed room is a fixed record, looked up and listed
 import { HEARING_WINDOW } from "./voices.mjs";
@@ -1245,7 +1246,14 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
   } };
 }
 
-export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null, latestOut = null } = {}) {
+/** Every standing mark for the engine (apex.MARK_ROWS_SQL), the town's own with the printed World's words (POS-2165), and `said`: which World
+ *  those words are from, or why they are the store's. Which marks differ is the full list's to say, not every glance's. */
+async function engineMarkRows(p, worldRepo) {
+  const { rows, meta } = await townAuthoredRows(p, (await p.query(apex.MARK_ROWS_SQL)).rows, { worldRepo });
+  return { rows, said: meta?.town_authored ? { town_authored: { from: meta.town_authored.from } } : meta ?? {} };
+}
+
+export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null, latestOut = null, worldRepo = WORLD_CLONE } = {}) {
   if (!world2ServeEnabled()) return null;
   const p = injected ?? await pool();
 
@@ -1293,12 +1301,15 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
        ORDER BY slug`);
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine, every.map(({ _id, ...row }) => ({ ...row, id: _id ?? row.id }))); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
-    const rows = every.filter((row) => !inside.has(row.slug)) // nothing inside a dungeon is listed to one who has entered nothing
-      .map(({ _id, ...row }) => { if (full) return row; const { body, data, ...listed } = row; return listed; });
+    const listed = every.filter((row) => !inside.has(row.slug)) // nothing inside a dungeon is listed to one who has entered nothing
+      .map(({ _id, ...row }) => { if (full) return row; const { body, data, ...bare } = row; return bare; });
+    // the list without `full` carries no words, so there is nothing to take
+    const { rows, meta } = full ? await townAuthoredRows(p, listed, { worldRepo }) : { rows: listed };
     return { code: 200, body: {
       what: (all ? "the whole standing register (de-sited included — a predicated mark is its parent continued)"
                  : "placed standing marks (every row has a where); ?all=true for the whole register")
             + (full ? "" : "; ?full=true adds body + data (tier rides data)"),
+      ...(meta ?? {}),
       count: rows.length, marks: rows,
     } };
   }
@@ -1314,7 +1325,8 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
     if (inside.has(slug)) return { code: 404, body: { error: "bounce", defect: `no mark "${slug}"` } }; // the same words as one that was never there
-    return { code: 200, body: mark };
+    const { rows: [served], meta } = await townAuthoredRows(p, [mark], { worldRepo });
+    return { code: 200, body: { ...served, ...(meta ?? {}) } };
   }
 
   if (path === "/world2/windows") {
@@ -1512,8 +1524,8 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     if (!pin.law_sha) return { code: 503, body: { error: "bounce", defect: "no law projection ingested yet",
       hint: "the map is law (census.md D1) and the world cannot be assembled without the terrain skeleton it carries. Run law-ingest." } };
 
-    const [{ rows: markRows }, { rows: lawRows }] = await Promise.all([
-      p.query(apex.MARK_ROWS_SQL),
+    const [{ rows: markRows, said }, { rows: lawRows }] = await Promise.all([
+      engineMarkRows(p, worldRepo),
       p.query(apex.LAW_ROWS_SQL, [pin.law_sha, apex.LAW_KINDS_FOR_APEX]),
     ]);
     const worldState = apex.worldStateFromMarkRows(markRows);
@@ -1578,6 +1590,8 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
       ...r,
       ...(receipt ? { receipt } : {}),
       ...(stands ? { stands } : {}),
+      // a look at a resident's mark reads as it always did; only a World that couldn't be read is said there too, for the town's marks beside it
+      ...(r.by === "the-town" || r.household === "the-town" || said.town_authored_unread ? said : {}),
       tree_only: receiptTreeOnly(receipt),
     } };
   }
@@ -1914,7 +1928,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // CALLER injected travels as `p`. The office's own pool is left for the apex
     // to obtain itself, so it reads (and shares) the office store's activity
     // under the same key the 1.0 apex and eyes use — never as a second store.
-    const r = await world2Apex(searchParams, injected ? { p: injected } : {});
+    const r = await world2Apex(searchParams, injected ? { p: injected, worldRepo } : { worldRepo });
     return r.error ? r.error : { code: 200, body: r.body };
   }
 
@@ -1970,7 +1984,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
 // Exported as a function, not only as a route: the equality falsifier compares
 // ANSWERS, and making it go through HTTP would put a server between the two
 // derivations it is trying to hold to each other.
-export async function world2Apex(searchParams, { p: injected = null, eng: injectedEngine = null } = {}) {
+export async function world2Apex(searchParams, { p: injected = null, eng: injectedEngine = null, worldRepo = WORLD_CLONE } = {}) {
   const bounce = (code, defect, hint) => ({ error: { code, body: { error: "bounce", defect, hint } } });
   const p = injected ?? await pool();
 
@@ -1994,8 +2008,8 @@ export async function world2Apex(searchParams, { p: injected = null, eng: inject
   if (!pin.law_sha) return bounce(503, "no law projection ingested yet",
     "granted/actions are composed from law_projection and there is none — run law-ingest. The door refuses rather than answering a standpoint with no law over it.");
 
-  const [{ rows: markRows }, { rows: lawRows }] = await Promise.all([
-    p.query(apex.MARK_ROWS_SQL),
+  const [{ rows: markRows, said }, { rows: lawRows }] = await Promise.all([
+    engineMarkRows(p, worldRepo),
     p.query(apex.LAW_ROWS_SQL, [pin.law_sha, apex.LAW_KINDS_FOR_APEX]),
   ]);
 
@@ -2145,6 +2159,7 @@ export async function world2Apex(searchParams, { p: injected = null, eng: inject
     // Every id `within` and `nearby` name, plus the town's ground set — the one
     // small whole a painting needs for its floor.
     records,
+    ...said,
     ...(departures ? { departures } : {}),
     ...(present ? { present } : {}),
     actions: law.actions,

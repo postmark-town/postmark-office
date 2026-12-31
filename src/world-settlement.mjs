@@ -76,6 +76,7 @@ import { extendsFromMarks, isSited, markClassOf } from "./world-grants.mjs"; // 
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { groundWelcomes, consentLines, withWelcomes, welcomeInputsKey } from "./ground-welcome.mjs"; // POS-1316: when a ground welcomes a thing
 import { resolveTransfers } from "./transfer-context.mjs"; // POS-1316: a transfer's welcome, proved at its event
+import { DERIVED as RECORD_DERIVED } from "./mark-record.mjs"; // the keys of a row's `data` that no file ever wrote (POS-2165)
 
 const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
 
@@ -93,12 +94,16 @@ export function settlementNumberOf(value) {
 
 // The settlement row beside the snapshot it names. `w.*` brings the header
 // whole (054/064/065), so a store at any of them answers with what it has.
-export const SETTLEMENT_SQL = `
-  SELECT w.*, s.number AS settlement, s.tag_sha, s.published_at, s.blessed_at
+const WHICH_SETTLEMENT = `
     FROM settlements s JOIN world_snapshots w ON w.id = s.snapshot_id
    WHERE ($1::int IS NULL OR s.number = $1)
    ORDER BY s.number DESC
    LIMIT 1`;
+export const SETTLEMENT_SQL = `
+  SELECT w.*, s.number AS settlement, s.tag_sha, s.published_at, s.blessed_at${WHICH_SETTLEMENT}`;
+/** The same settlement's number, commit and window, and nothing else of it: asked on every read of the store's own rows (§ townAuthoredRows). */
+export const PRINTED_WORLD_SQL = `
+  SELECT s.number AS settlement, s.tag_sha, w.window_id${WHICH_SETTLEMENT}`;
 
 /**
  * The settlement to serve: `{ header, newest }`, or null when the store holds
@@ -1049,7 +1054,7 @@ const STORE_KEPT = new Set([
 ]);
 // a class has no store row: its node is the law's own file at law_sha already (law_projection), so it is never taken from the tag
 const isTownMark = (m) => (m?.by === "the-town" || m?.household === "the-town") && m?.kind !== "class";
-const PRINTED = new Map();      // `${worldRepo}\0${tag_sha}` -> { byId } | { unread, at }: a commit's file never changes
+const PRINTED = new Map();      // `${worldRepo}\0${tag_sha}` -> { byId, keys } | { unread, at }: a commit's file never changes
 /** The town's own marks as a settlement's tag printed them, read once per commit (a failed read is tried again after REFRESH_MS). */
 async function printedTownMarks(worldRepo, tagSha, now) {
   const key = `${worldRepo}\0${tagSha}`;
@@ -1059,7 +1064,8 @@ async function printedTownMarks(worldRepo, tagSha, now) {
   try {
     const { readJsonAtRef } = await import("./world-branches.mjs");
     const state = readJsonAtRef(worldRepo, tagSha, "WORLD/world-state.json");   // shared parse: read, never written
-    got = { byId: new Map((state?.marks ?? []).filter(isTownMark).map((m) => [String(m.id), m])) };
+    // `keys`: every field this World publishes on some mark, whoever's it is (§ townAuthoredRows)
+    got = { byId: new Map((state?.marks ?? []).filter(isTownMark).map((m) => [String(m.id), m])), keys: new Set((state?.marks ?? []).flatMap((m) => Object.keys(m))) };
   } catch (e) {
     got = { unread: plainReason(e, "files", "the printed World"), at: now };
   }
@@ -1106,6 +1112,72 @@ export async function townAuthoredFields(marks, header, { worldRepo, now = Date.
         ...(unprinted.length ? { not_printed: unprinted.sort() } : {}),
         store_keeps: "identity, place and parent, the hands (held_by, owned_by), tier and stamps",
         digest: caveat,
+      },
+    },
+  };
+}
+
+const sameField = (a, b) => a === b || (a ?? null) === (b ?? null)
+  || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b));
+/** A `data` key the store or its pens put there (its `_` keys, mark-record.mjs § DERIVED), or one it keeps on every read: never the town's word. */
+const storesOwnKey = (k) => k.startsWith("_") || STORE_KEPT.has(k) || RECORD_DERIVED.includes(k);
+
+/**
+ * THE SAME RULE FOR THE STORE'S RAW ROWS (POS-2165). `/world2/mark`, the full `/world2/marks`, `/world2/investigate`, `/world2/apex`
+ * and the rows fold read `marks` as it lies, so they went on saying the store's words where `/world/state` says the printed ones.
+ * `rows` are `marks` rows with `slug, kind, owner, body, data, locked_window`; the town's come back as copies whose `body` and `data`
+ * say what the newest printed settlement's World says, chosen as `/world/state` chooses it. No other row is touched, nor is the store.
+ *
+ * AN ACT NEWER THAN THE PRINTED WORLD WINS. A clearing writes `marks` first and its settlement is printed and tagged a while after. In
+ * between, the row holds what the act said and the newest printed World doesn't yet. So a row locked by a later window than that
+ * settlement's keeps the store's words until its own World is printed.
+ *
+ * WHAT IS TAKEN AWAY. `/world/state` drops every field its printed mark lacks. A row's `data` can't be read that way: it also holds what
+ * the store keeps for itself, and fields a file may say that the fold doesn't publish (`version`). So a key goes only where this printed
+ * World publishes that key on some mark: then its absence here is the town's own doing, and otherwise it says nothing.
+ *
+ * `{ rows, meta }`, or `{ rows }` when none is the town's. A World that can't be read leaves the store's words, and `meta` says so.
+ */
+export async function townAuthoredRows(p, rows, { worldRepo, now = Date.now() }) {
+  const isTownRow = (r) => isTownMark({ by: r?.owner, kind: r?.kind });
+  const town = rows.filter(isTownRow);
+  if (!town.length) return { rows };
+  const unread = (why) => ({ rows, meta: { town_authored_unread: `the town's marks are the store's words here: ${why}` } });
+  let header;
+  try { ({ rows: [header] } = await p.query(PRINTED_WORLD_SQL, [null])); }
+  catch (e) { return unread(plainReason(e, "record", "the newest printed settlement")); }
+  if (!header) return unread("the store holds no settlement with a sealed World yet");
+  if (!header.tag_sha) return unread(`S${header.settlement} names no commit`);
+  const printed = await printedTownMarks(worldRepo, header.tag_sha, now);
+  if (printed.unread) return unread(`the World S${header.settlement} printed could not be read: ${printed.unread}`);
+  const taken = [], unprinted = [], newer = [];
+  const out = rows.map((r) => {
+    if (!isTownRow(r)) return r;
+    if (Number(r.locked_window ?? 0) > Number(header.window_id)) { newer.push(r.slug); return r; }
+    const file = printed.byId.get(String(r.slug));
+    if (!file) { unprinted.push(r.slug); return r; }
+    const data = { ...(r.data ?? {}) };
+    let moved = !sameField(file.body, r.body);
+    for (const k of new Set([...Object.keys(data), ...Object.keys(file)])) {
+      if (storesOwnKey(k) || sameField(file[k], data[k])) continue;
+      if (file[k] !== undefined) data[k] = file[k];
+      else if (printed.keys.has(k)) delete data[k];
+      else continue;
+      moved = true;
+    }
+    if (!moved) return r;
+    taken.push(r.slug);
+    return { ...r, body: file.body ?? r.body, data };
+  });
+  return {
+    rows: out,
+    meta: {
+      town_authored: {
+        from: `WORLD/world-state.json at ${header.tag_sha}, the World S${header.settlement} printed`,
+        marks: town.length, taken: taken.sort(),
+        ...(unprinted.length ? { not_printed: unprinted.sort() } : {}),
+        ...(newer.length ? { newer_than_printed: newer.sort() } : {}),
+        store_keeps: "identity, place and parent, the hands (held_by, owned_by), tier and stamps",
       },
     },
   };

@@ -219,12 +219,16 @@ export async function storeFoldInputs(p) {
  * @param {object|null} o.households `handle -> house slug`, the store's `identities` (§ householdsFromIdentities)
  * @param {string[]|null} o.publishedIds the published fold's mark ids, in order
  * @param {object} o.world  `{ ref, sha }` of the blessed ref the terrain/engine came from
+ * @param {string|null} o.worldRepo the world clone the town's own words are read from (POS-2165); null folds the rows as they lie
  */
-export async function foldFromStore(p, { fold, terrain, households = null, publishedIds = null, world = null }) {
+export async function foldFromStore(p, { fold, terrain, households = null, publishedIds = null, world = null, worldRepo = null }) {
   const inputs = await storeFoldInputs(p);
-  const state = fold({ marks: marksFromRows(inputs.markRows, inputs.lawRows), terrain, stakes: inputs.stakes, households });
+  // the town's own marks say what the printed World says, here too (world-settlement.mjs § townAuthoredRows), before the fold
+  const { townAuthoredRows } = await import("./world-settlement.mjs");
+  const { rows, meta } = worldRepo ? await townAuthoredRows(p, inputs.markRows, { worldRepo }) : { rows: inputs.markRows };
+  const state = fold({ marks: marksFromRows(rows, inputs.lawRows), terrain, stakes: inputs.stakes, households });
   state.marks = inPublishedOrder(state.marks, publishedIds);
-  state.meta = { source: "store", as_of: { ...inputs.as_of, world_ref: world?.ref ?? null, world_sha: world?.sha ?? null } };
+  state.meta = { source: "store", as_of: { ...inputs.as_of, world_ref: world?.ref ?? null, world_sha: world?.sha ?? null }, ...(meta ?? {}) };
   return state;
 }
 
@@ -345,5 +349,6 @@ export async function officeStoreFold({ p, repo, fileState }) {
     fold, terrain, households,
     publishedIds: (published?.marks ?? []).map((m) => m.id),
     world: { ref: b.ref, sha: b.sha },
+    worldRepo: repo,
   });
 }
