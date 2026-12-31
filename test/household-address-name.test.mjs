@@ -19,12 +19,16 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { loseAnswers } from "./helpers/lost-answer.mjs";
 import { withRecordFrom } from "./registry-pool-stub.mjs";
 import { updateAddressFields, HOUSEHOLD_LINE_REFUSALS } from "../src/edit.mjs";
 import { replayPaperAct } from "../src/town-updates.mjs";
 import { REGISTRY_PATH, PINS_PATH, serializeRegistry, serializePins } from "../src/residency.mjs";
 import { REFUSALS } from "../src/ceremony.mjs";
 import { resolveHouse } from "../src/household-deriver.mjs";
+import { UNCONFIRMED } from "../src/write.mjs";
+import { UNCONFIRMED_DEFECT } from "../src/unconfirmed.mjs";
+import { drainRegistry } from "../tools/registry-drain.mjs";
 
 // ── the town: two houses, and a resident with none ──────────────────────────
 
@@ -281,6 +285,58 @@ test("A COMMIT THAT CANNOT LAND after the record was named: the files are put ba
   assert.equal(git(dir, "rev-parse", "HEAD"), head);
   assert.equal(git(dir, "status", "--porcelain"), "");
 });
+
+// ── nobody can say whether it landed (POS-2157) ─────────────────────────────
+
+for (const landed of [true, false]) {
+  test(`A PUSH NOBODY ANSWERED, and the town ${landed ? "holds" : "does not hold"} the new name: the record keeps it, and in the end the record, the card and the printed list agree`, async () => {
+    const dir = town(), side = tempDir("hh-address-origin-"), origin = join(side, "origin.git"), gone = join(side, "gone"), upload = join(side, "upload-pack.sh");
+    dirs.push(side);
+    git(side, "init", "-q", "--bare", "-b", "main", origin);
+    git(dir, "remote", "add", "origin", origin);
+    git(dir, "push", "-q", "-u", "origin", "main");
+    // the push is taken, or not, and its answer never comes; and every fetch after it fails
+    writeFileSync(upload, `#!/bin/sh\n[ -e "${gone.replace(/\\/g, "/")}" ] && exit 1\nexec git upload-pack "$@"\n`, { mode: 0o755 });
+    git(dir, "config", "remote.origin.uploadpack", `sh '${upload.replace(/\\/g, "/")}'`);
+    loseAnswers(dir, side, { then: gone, taken: landed });
+    const inTown = (rel) => git(origin, "show", `main:${rel}`);
+    const agree = (pool) => [rowOf(pool, "lunanoir").name, inTown("WHITE_PAGES/luna/ADDRESS.md").match(/^household: (.*)$/m)[1], JSON.parse(inTown(REGISTRY_PATH)).households.lunanoir.name];
+    const push = process.env.TOWN_PUSH;
+    process.env.TOWN_PUSH = "1";
+    try {
+      await withRecordFrom(dir, async (pool) => {
+        compareAndSet(pool);
+        const send = () => refusedBy(() => updateAddressFields({ handle: "luna", household: "The Tower" }, LUNA_KEY(), null, dir));
+        const { err } = await send();
+        assert.deepEqual([err?.code, err?.pen, err?.defect], [503, UNCONFIRMED, UNCONFIRMED_DEFECT]);
+        assert.match(err.hint, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "luna" \} \}/, "the household is told where its card shows it, not the record");
+        assert.match(err.hint, /safe to send again/);
+        assert.equal(rowOf(pool, "lunanoir").name, "The Tower", "the record was not put back under a town that may hold the new name");
+        assert.equal(pool.state.writes.households, 1);
+        assert.equal(git(dir, "status", "--porcelain"), "", "the clone is as it was");
+
+        // GitHub answers again
+        rmSync(gone);
+        git(dir, "config", "--unset", "remote.origin.receivepack");
+        git(dir, "pull", "-q", "--rebase");
+        if (landed) {
+          assert.deepEqual(agree(pool), ["The Tower", "The Tower", "The Tower"], "all three, with nothing more to do");
+          await drainRegistry({ clone: dir, env: process.env });
+          assert.equal(JSON.parse(readFileSync(join(dir, REGISTRY_PATH), "utf8")).households.lunanoir.name, "The Tower", "and the next printout does not bring the old name back");
+        } else {
+          assert.deepEqual(agree(pool), ["The Tower", "Lunanoir", "Lunanoir"], "the premise: the town never took it");
+          const again = await send(); // as the household was told
+          assert.equal(again.err, undefined, again.err?.message);
+          assert.deepEqual(agree(pool), ["The Tower", "The Tower", "The Tower"], "all three, from the one edit");
+          assert.deepEqual(again.out.household_record, { key: "lunanoir", name: "The Tower", unchanged: true, printed: { rendered: true } });
+          assert.deepEqual(git(origin, "show", "--name-only", "--format=", "main").split("\n").sort(), [REGISTRY_PATH, "WHITE_PAGES/luna/ADDRESS.md"].sort(), "in one commit");
+        }
+      });
+    } finally {
+      if (push === undefined) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = push;
+    }
+  });
+}
 
 // ── a failed act never undoes a later success (Rivet's review of #1604) ─────
 
