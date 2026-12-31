@@ -307,16 +307,23 @@ for (const landed of [true, false]) {
       await withRecordFrom(dir, async (pool) => {
         compareAndSet(pool);
         const send = () => refusedBy(() => updateAddressFields({ handle: "luna", household: "The Tower" }, LUNA_KEY(), null, dir));
-        const { err } = await send();
-        assert.deepEqual([err?.code, err?.pen, err?.defect], [503, UNCONFIRMED, UNCONFIRMED_DEFECT]);
-        assert.match(err.hint, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "luna" \} \}/, "the household is told where its card shows it, not the record");
-        assert.match(err.hint, /safe to send again/);
+        // told where its card shows it, not the record; and the same when it sends the line again and that isn't answered either (Truey's review)
+        const unanswered = ({ err }) => {
+          assert.deepEqual([err?.code, err?.pen, err?.defect], [503, UNCONFIRMED, UNCONFIRMED_DEFECT]);
+          assert.match(err.hint, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "luna" \} \}/);
+          assert.match(err.hint, /safe to send again/);
+        };
+        unanswered(await send());
+        if (!landed) {
+          rmSync(gone); // GitHub answers the pull, and again neither the push nor the fetch after it
+          unanswered(await send());
+        }
         assert.equal(rowOf(pool, "lunanoir").name, "The Tower", "the record was not put back under a town that may hold the new name");
         assert.equal(pool.state.writes.households, 1);
         assert.equal(git(dir, "status", "--porcelain"), "", "the clone is as it was");
 
         // GitHub answers again
-        rmSync(gone);
+        rmSync(gone, { force: true });
         git(dir, "config", "--unset", "remote.origin.receivepack");
         git(dir, "pull", "-q", "--rebase");
         if (landed) {

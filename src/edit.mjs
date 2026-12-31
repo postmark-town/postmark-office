@@ -539,7 +539,16 @@ function householdPrinted(clone, slug) {
   try { return JSON.parse(readFileSync(join(clone, "tools", "households.json"), "utf8")).households[slug].name ?? null; } catch { return null; }
 }
 
-async function householdLineAct({ handle, fields, keys, key, clone }) {
+/**
+ * The act below. When nobody can say whether its commit landed, the household is told where to look: the card's own line. The record says the new name either
+ * way, and so does the household block beside the card (POS-2157).
+ */
+async function householdLineAct(args) {
+  try { return await householdLine(args); }
+  catch (e) { throw isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(args.handle)}`) }) : e; }
+}
+
+async function householdLine({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
     throw bounce(422, "household must be a string", `send text, or "" to clear it back to "${CLEARED}"`);
   const value = String(fields.household ?? "").trim() || CLEARED;
@@ -611,8 +620,7 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
     return { ...out, household_record: { ...record, ...labels,
       printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
   } catch (e) {
-    // the town may hold the new name, so the record keeps it; where to look is the card's own line, since the record says the new name either way
-    if (isUnconfirmed(e)) throw Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(handle)}`) });
+    if (isUnconfirmed(e)) throw e; // the town may hold the new name, so the record keeps it (POS-2157)
     // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). No act of this office
     // lands inside this one (§ householdLinesInTurn); a writer outside it may have named the house
     // since, and one compare-and-set statement keeps the put-back from writing over that.
