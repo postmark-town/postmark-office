@@ -610,8 +610,10 @@ test("F7 · every run leaves exactly one line, and it says what happened", async
       const lines = [];
       const r = await run(o, { clone, date: "2026-08-24", log: (l) => lines.push(l) });
       assert.equal(lines.length, 1);
-      assert.match(lines[0], /^\[town-drain\] date=2026-08-24 joins=1 updates=1 letters=1 head=\d+ cursor=\d+ commit=[0-9a-f]{40} batch=[0-9a-f]{40} took=\d+ms$/,
-        "the counts, the head, the cursor, the join commit and the batch's one commit (POS-723) — everything an operator needs to tell a quiet crossing from a broken one");
+      assert.match(lines[0], /^\[town-drain\] date=2026-08-24 joins=1 updates=1 letters=1 head=\d+ cursor=\d+ commit=[0-9a-f]{40} batch=[0-9a-f]{40} took=\d+ms \(plan \d+, joins \d+, copy \d+, replay \d+, landing \d+, clone \d+, ideas \d+\)$/,
+        "the counts, the head, the cursor, the join commit and the batch's one commit (POS-723), and each step's own time (POS-2128) — everything an operator needs to tell a quiet crossing from a broken one");
+      const steps = Object.values(r.steps_ms).reduce((sum, ms) => sum + ms, 0);
+      assert.ok(steps <= r.took_ms, `the steps are parts of the whole: ${steps} of ${r.took_ms} ms`);
       assert.equal(drainLine(r).startsWith("[town-drain] "), true);
     });
   } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }
@@ -622,13 +624,13 @@ test("F7 · every run leaves exactly one line, and it says what happened", async
 // ═══════════════════════════════════════════════════════════════════════════
 
 test("F8 · the unit runs the drain AFTER the crash recovery and BEFORE the sweep", () => {
-  // POS-1320: the unit runs deploy/ferry-crossing.sh, and the drain is in its delivery hold
+  // POS-1320: the unit runs deploy/ferry-crossing.sh; POS-2128: the drain's hold comes first, and the delivery's next
   assert.match(readFileSync(join(ROOT, "deploy", "postmark-ferry.service"), "utf8"), /^ExecStart=\/bin\/sh \/srv\/postmark-office\/deploy\/ferry-crossing\.sh$/m);
   const script = readFileSync(join(ROOT, "deploy", "ferry-crossing.sh"), "utf8");
-  const from = script.indexOf("# ── the delivery, under the lock");
-  assert.notEqual(from, -1, "the crossing no longer marks its delivery hold");
+  const from = script.indexOf("# ── the drain, then the delivery, each under the lock");
+  assert.notEqual(from, -1, "the crossing no longer marks its drain and delivery holds");
   const unit = script.slice(from, script.indexOf(') 9>"$LOCK"', script.indexOf("HOLD=delivery", from)) + 1);
-  const at = (needle) => { const i = unit.indexOf(needle); assert.notEqual(i, -1, `the delivery hold no longer contains: ${needle}`); return i; };
+  const at = (needle) => { const i = unit.indexOf(needle); assert.notEqual(i, -1, `the drain's and the delivery's holds no longer contain: ${needle}`); return i; };
 
   const clean = at('clean -fdxq -- WHITE_PAGES TOWN_BULLETIN');
   const drain = at("tools/town-drain-run.mjs");
@@ -639,8 +641,9 @@ test("F8 · the unit runs the drain AFTER the crash recovery and BEFORE the swee
     "AFTER the reset/clean pair, which would otherwise throw away everything the drain just wrote");
   assert.ok(drain < sweep,
     "BEFORE the sweep, or a letter drained after it waits a whole extra crossing and the row's promise to its sender stops being true");
-  assert.match(unit, /\n\(\n\s*flock -w 300 9 /,
-    "and inside the flock the chain already holds — which is why the bridge takes no lock of its own");
+  assert.match(unit.slice(0, drain), /\n\(\n\s*flock -w 300 9 [^\n]*\n\s*HOLD=drain;/,
+    "and inside the flock its hold already takes — which is why the bridge takes no lock of its own");
+  assert.match(unit.slice(drain, sweep), /\n\) 9>"\$LOCK" \|\| exit \$\?\n[^]*\n\(\n\s*flock -w 300 9 [^\n]*\n\s*HOLD=delivery;/, "and lets go of it before the sweep takes it again");
   assert.match(script, /^LOCK="\$\{TOWN_LOCK:-\/srv\/postmark-office\/town\.lock\}"$/m, "the town's lock");
 });
 
