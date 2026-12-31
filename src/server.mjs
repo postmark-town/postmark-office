@@ -3503,6 +3503,7 @@ const handle = (req, res) => withRoute(routeOfRequest(req), () => handleRequest(
 async function lawMovedRefused(res) {
   const moved = await lawForAnAct();
   if (!moved) return false;
+  if (moved.retry_after) res.setHeader("retry-after", String(moved.retry_after)); // the office is just starting (POS-2178)
   j(res, moved.code, { error: "bounce", defect: moved.defect, hint: moved.hint, behind: moved.behind });
   return true;
 }

@@ -262,10 +262,10 @@ export function __setDefaultQueryForTest(fn) {
  * is how long callers wait before the refresh is let go (§ A REFRESH HAS A
  * DEADLINE); null waits however long it takes.
  */
-export function reloadWorldGraph({ query = defaultQuery, force = false, deadlineMs = WORLD_GRAPH_REFRESH_DEADLINE_MS } = {}) {
+export function reloadWorldGraph({ query = defaultQuery, force = false, deadlineMs = WORLD_GRAPH_REFRESH_DEADLINE_MS, first = false } = {}) {
   if (query === defaultQuery && loadRowsFixture()) return Promise.resolve({ changed: false, standing: worldGraphStanding() });
   if (state.inflight) return state.inflight;
-  if (!startLoad()) {
+  if (!startLoad({ first })) {
     state.lastError = `${MAX_LOADS} store refreshes are still running (the cap); this one was skipped and the next tick asks again`;
     return Promise.resolve({ changed: false, busy: true, standing: worldGraphStanding() });
   }
@@ -300,7 +300,7 @@ export function reloadWorldGraph({ query = defaultQuery, force = false, deadline
       return { changed: false, standing: worldGraphStanding() };
     } finally {
       await session?.end();
-      endLoad();
+      endLoad({ first });
       if (state.inflight === live) state.inflight = null;
     }
   })();
@@ -327,7 +327,7 @@ export function startWorldGraphRefresher({ intervalMs = Number(process.env.WORLD
   if (state.timer) return;
   if (onChange) state.unhear = onWorldGraphPublish(onChange);
   const tick = () => reloadWorldGraph({ query });
-  tick();
+  reloadWorldGraph({ query, first: true });
   state.timer = setInterval(tick, intervalMs);
   state.timer.unref?.();
 }

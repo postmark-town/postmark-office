@@ -105,6 +105,13 @@ before(async () => {
     child.stdout.on("data", (d) => { const m = /listening on :(\d+)/.exec(String(d)); if (m) { clearTimeout(t); office = { child, base: `http://127.0.0.1:${m[1]}`, stderr: () => stderr }; ok(); } });
     child.on("exit", (c) => no(new Error(`the office exited early (${c}): ${stderr.slice(-600)}`)));
   });
+  // Its first two store loads, the law and the world graph, fill the cap (snapshot-loads.mjs), and until they end every world act is refused
+  // for that instead (act-law.mjs): the first POST /world/notes met it on a slow runner, 31 December 2026. So the cases wait for both.
+  for (const until = Date.now() + 30_000; ; await new Promise((r) => setTimeout(r, 50))) {
+    const { law, world_graph: graph } = await (await fetch(`${office.base}/release`)).json();
+    if (law.refresh.loads.running === 0 && [law, graph].every((l) => l.refresh.checked_at || l.refresh.error)) break;
+    assert.ok(Date.now() < until, `the office's first store loads never ended: ${JSON.stringify([law.refresh, graph.refresh])}`);
+  }
 });
 
 after(async () => {
