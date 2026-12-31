@@ -85,7 +85,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { planStoreWriteDown, normalizeMark, handOffPrint, sketchbookNameFor, wallRegistryAt, FoldInputRefusal } from "../../src/store-writedown.mjs";
-import { isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
+import { frozenFilingAt, isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
 import { noteHouseIn } from "../../src/households.mjs";
 import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
@@ -613,6 +613,38 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
 const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row?.kind) ? row.data?.parent_id ?? row.data?._parentMarkId ?? null : null);
 
 /**
+ * WHERE A FROZEN MARK PUT FORWARD AGAIN GOES BACK TO (POS-2027; Bevel, 2026-12-29: "a frozen mark put forward again goes back to its saved
+ * folder. Keep its freeze entry; correct the filing"). Of `rows` (`{ slug, kind, data }`), each that WORLD/filing-freeze.json at `head` names
+ * and main doesn't file now: `Map(slug → { path, filedBeneath, parent })`, for store-writedown.mjs § filingHolds, beside § savedPlacesOf's.
+ *
+ * The manifest IS its saved place ("a mark's directory is its historical filing … it never moves again"), so no history is read. Gate A
+ * (§ publishedPathReader) asks main's tree only, and without this the mark fell to today's rule: a new folder, which the World's freeze check
+ * refuses, and for a note one without its parent, because an old row has no `parent_id` and its folder is the only thing that says whose note
+ * it is. So `parent` is the mark it continues (§ continuedBy); a sited mark's `_parentMarkId` is its ground, never a parent, and it has none.
+ * A row naming its parent two ways is `{ unread }`: neither is guessed. `filedBeneath`: main files a mark directly in that folder that the
+ * manifest doesn't (the frozen ones are still its own), so the folder is somebody's maker folder now. Main not read is `{ unread }` too.
+ */
+export function frozenPlacesOf(world, head, rows, { within = SAVED_PLACES_WITHIN_MS } = {}) {
+  const out = new Map(), frozen = frozenFilingAt(world, head);
+  const asked = rows.filter((r) => frozen.has(r.slug));
+  if (!asked.length) return out;
+  let now;
+  try { now = filedAt(world, head, asked.map((r) => r.slug), Date.now() + within); }
+  catch (e) { for (const r of asked) out.set(r.slug, { unread: "the World's files could not be read", detail: String(e?.message ?? e).split("\n")[0].slice(0, 200) }); return out; }
+  const kept = new Set(frozen.values());
+  for (const r of asked) {
+    if (now.at.has(r.slug)) continue;
+    const path = frozen.get(r.slug), dir = dirname(path), d = r.data ?? {};
+    if (continuedBy(r) && d.parent_id && d._parentMarkId && d.parent_id !== d._parentMarkId) {
+      out.set(r.slug, { unread: `it names its parent two ways (${d.parent_id}, ${d._parentMarkId})`, detail: "parent_id and _parentMarkId disagree" });
+      continue;
+    }
+    out.set(r.slug, { path, parent: continuedBy(r), filedBeneath: now.paths.some((p) => dirname(dirname(p)) === dir && !kept.has(p)) });
+  }
+  return out;
+}
+
+/**
  * THE RETURNING MARKS IN PLAY AT THIS PRINTOUT (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
  * remain eligible"): `{ waiting, back, owed, hangsOn }`.
  *
@@ -997,6 +1029,9 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
 
   // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
   const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
+  // POS-2027: and a frozen mark put forward again goes back to its frozen folder (a late stamp's own place, where there is one, first)
+  for (const [slug, place] of frozenPlacesOf(world, head, marks.map((m) => ({ slug: m.slug, kind: m.kind, data: m.fileRec ?? {} }))))
+    if (!savedPlaces.has(slug)) savedPlaces.set(slug, place);
 
   const marksDir = join(world, MARKS_REL);
   const worldBefore = keep.snapshotWorld(marksDir);
