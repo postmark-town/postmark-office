@@ -559,6 +559,7 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
 /**
  * What waits on the house's human, each with its cause. A key that holds the
  * house only: every list here is either the house's own ground or its own mail.
+ * `ctx.pageWait` is a doorstep's one wait for the record (read-within.mjs, POS-2055): the reads of the house's ended events are under it.
  */
 export async function needsYou({ household = null } = {}, ctx = {}) {
   const { key = null, clone, odb, nowMs = Date.now(), readers = {} } = ctx;
@@ -634,7 +635,7 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
   try {
     const rows = readers.recountingsAwaiting
       ? await readers.recountingsAwaiting(mine)
-      : await (await import("./event-sparks.mjs")).recountingsAwaitingAtOffice(mine);
+      : await (await import("./event-sparks.mjs")).recountingsAwaitingAtOffice(mine, { wait: ctx.pageWait });
     recountings = { rows: rows ?? [] };
   } catch { recountings = { rows: [], unavailable: "the house's completed events could not be read, so whether one waits on your recounting is unknown, not none" }; }
 
@@ -645,7 +646,7 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
   try {
     const got = readers.sparksToChoose
       ? await readers.sparksToChoose(mine)
-      : await (await import("./event-sparks.mjs")).sparksToChooseAtOffice(mine);
+      : await (await import("./event-sparks.mjs")).sparksToChooseAtOffice(mine, { wait: ctx.pageWait });
     const rows = got?.rows ?? [];
     // its own totals, true ones: every event with sparks to choose from, the ones past the list's line counted (never `count`'s)
     toChoose = { total: rows.length + (Number(got?.not_shown) || 0), shown: rows.length, ...(got?.not_shown ? { not_shown: got.not_shown } : {}), rows };

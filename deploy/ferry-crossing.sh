@@ -9,8 +9,9 @@
 # "at the two daily crossings the ferry checks the whole stamp record on a snapshot with the town's lock released, and lands only
 # on a record that has not moved, the shape POS-1166 used for the keeping tick." So the crossing is now three kinds of step:
 #
-#   · UNDER THE LOCK, SHORT (the delivery): the reset/clean pair, the town-log drain, the ferry itself, each committing and
-#     pushing as before. Then, still holding it, THE SNAPSHOT (below) is cut from the commit that stands, and named.
+#   · UNDER THE LOCK, SHORT (the drain): the reset/clean pair and the town-log drain; and, in a hold of its own (POS-2128),
+#   · UNDER THE LOCK, SHORT (the delivery): the ferry itself. Each commits and pushes as before. Then, still holding it, THE
+#     SNAPSHOT (below) is cut from the commit that stands, and named.
 #   · OFF THE LOCK (the plan): a working clone of exactly that commit, in SNAP, never the shared clone. The ingest (store mode,
 #     its own lock and clone), the mint (the store's --prepare, or the town's --append), the ballot plan (each stake judged,
 #     signed and receipted there; tools/ballot-pass-run.mjs --plan) run THERE, and EVERY WHOLE-LEDGER VERIFY OF THE PLAN (the
@@ -24,7 +25,7 @@
 #     stage is `overtaken`, not `done`). A record that moved before the mint was even planned takes the same road, within the same
 #     three (POS-1912); a line the store holds and the town lost still stops the crossing. A signed line is never
 #     moved onto another tail. Then, each under its own short hold, a deferred ballot round (a second ballot on a topic, planned
-#     after the first landed, from a snapshot cut at that landing), the quests and the seal, as before.
+#     after the first landed, from a snapshot cut at that landing), the quests, and the seal.
 #
 # THE SNAPSHOT AND THE SANDBOX (Wright's settlement on POS-1320, 2026-12-08 03:25Z, on POS-994's sandbox: "may the keyless crossing
 # sandbox take a bounded, read-only snapshot as its input, so the ferry's verifies run with the town's lock released? Yes … A
@@ -53,7 +54,7 @@
 # THE STORE IS THE RECORD FOR STAMPS (POS-1309/b and /c, Darko 2026-12-08 and 2026-12-09), and with STAMP_LINES=store every writer of
 # stamp lines lands through the store and its signed export together, INSIDE THE SHORT HOLD THAT LANDS THOSE LINES, after that
 # hold's unchanged-record check and before it is let go (Rivet on POS-1309, 2026-12-10, the spec for week 52 taking this script):
-#   · the drain: its own store-backed landings (src/town-bridge.mjs § stampedCommit), in the delivery hold, before the snapshot is
+#   · the drain: its own store-backed landings (src/town-bridge.mjs § stampedCommit), in the drain's hold, before the snapshot is
 #     cut, so the snapshot names their clean HEAD;
 #   · the mint: the prepared plan's store transaction (stamp-mint-run.mjs --land), after the "$base_head clean" check. A store-mode
 #     crossing with no plan never commits mint lines raw (as the keep tick refuses one, office-keep.sh);
@@ -240,7 +241,12 @@ verify_snapshot() {
   else /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot "$VTREE"; fi
 }
 
-# ── the delivery, under the lock ─────────────────────────────────────────────
+# ── the drain, then the delivery, each under the lock (POS-2128) ─────────────
+# Two holds, not one: together they held the lock 34 to 42 s at every crossing, and a resident's write waits 30 s for it. Where the
+# first lets go, everything the drain did is committed and pushed, the state a crossing that dies there has always left.
+# THE LOCK KEEPS NO QUEUE: whoever asks first has it, and on a busy machine the crossing, asking again at once, can be ahead of a
+# writer that has waited all along. So it steps aside for a second, off the lock, before it asks again.
+let_waiters_in() { sleep 1; }
 # The holder is this crossing's own shell ($$, which the hold's subshell keeps), not the hold that opens it and ends at
 # once: a publisher reads a gone holder as a crossing that died deciding (POS-1035).
 if witness_ready; then
@@ -250,15 +256,30 @@ if witness_ready; then
 fi
 (
   flock -w 300 9 || { rc=$?; echo "[ferry] the town lock was not free within 300 s: nothing ran" >&2; exit "$rc"; }
-  HOLD=delivery; held_from="$(ferry_now_ms)"
+  HOLD=drain; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   git -C "$TOWN_CLONE" reset --hard -q HEAD &&
   git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN &&
   stage drain && /usr/bin/node /srv/postmark-office/tools/town-drain-run.mjs &&
   push_once_more "the gate's push after the drain" &&
-  # POS-1309: the drain's landings went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
-  ledger_landed "the drain" &&
-  stage ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
+  ledger_landed "the drain"
+) 9>"$LOCK" || exit $?
+# A writer that waited may land here. The ferry pulls first and delivers from what then stands. No second reset/clean pair: that is
+# the crash recovery, done above, and the office's server writes paper into this clone without the lock, which a reset would lose.
+# It waits longer for the lock than the others: nothing of it has begun, and a letter it leaves behind waits twelve hours.
+let_waiters_in
+stage ferry
+(
+  flock -w 900 9 || { rc=$?; echo "[ferry] the town lock was not free within 900 s: the drained letters stand in their outboxes, and the next crossing delivers them" >&2; exit "$rc"; }
+  HOLD=delivery; held_from="$(ferry_now_ms)"
+  trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
+  # POS-1309: every landing before this went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
+  ledger_landed "a writer before the delivery" &&
+  # a writer killed between its commit and its push leaves a clone the ferry's `pull --ff-only` would refuse once the town has moved on.
+  # Only then is there anything to push: a clone that is merely behind is the pull's to catch up, and once it has fetched what it is
+  # behind, git refuses its push as "non-fast-forward", which push_once_more does not mend.
+  { [ "$(git -C "$TOWN_CLONE" rev-list --count '@{upstream}..HEAD')" = 0 ] || push_once_more "the gate's push before the delivery"; } &&
+  cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
   stage mint && take_snapshot
 ) 9>"$LOCK" || exit $?
 
@@ -380,10 +401,12 @@ while :; do
 done
 case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
 
-# ── the quests and the seal, under the lock, as before ───────────────────────
+# ── the quests, then the seal, each under the lock (POS-2128) ────────────────
+# Two holds, as above: together they held it 30 to 42 s. The quests are committed and pushed where the first lets go, and the seal is
+# computed from the commit that stands when the second begins, another writer's included.
 (
   flock -w 300 9 || exit $?
-  HOLD=quests-seal; held_from="$(ferry_now_ms)"
+  HOLD=quests; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   cd "$TOWN_CLONE" || exit 1
   stage quests && if [ "$STAMP_LINES" = store ]; then
@@ -396,8 +419,19 @@ case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
       git commit -qm "quests: crossing leaderboard" &&
       # what the leaderboard is computed from (the town's quest-progress.mjs § renderSnapshot, on the store's key base) and its output
       push_once_more "the quests leaderboard" TOWN_BULLETIN/quests.md WHITE_PAGES/mail-ledger.md WHITE_PAGES/stamp-ledger.md \
-        quest-registry.json tools/households.json; }; } &&
-  stage seal && /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
+        quest-registry.json tools/households.json; }; }
+) 9>"$LOCK" || exit $?
+let_waiters_in
+stage seal
+(
+  flock -w 300 9 || exit $?
+  HOLD=seal; held_from="$(ferry_now_ms)"
+  trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
+  cd "$TOWN_CLONE" || exit 1
+  # a writer in between can leave the clone behind a town it has already fetched, and a seal made there could not be pushed: catch up
+  # first, with what is here already (no network). A clone that has diverged cannot, and the seal's own push then says so, as before.
+  git merge -q --ff-only '@{upstream}' || echo "[ferry] the seal: the town clone did not take what it had fetched, and is sealed as it stands" >&2
+  /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
   { git diff --quiet -- PROJECTS/the-town-seal || {
       git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html &&
       git commit -qm "seal: re-seal at the crossing" &&
