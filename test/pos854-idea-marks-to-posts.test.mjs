@@ -175,7 +175,7 @@ test("THE PLAN keeps each mark's provenance, mints an id that is not the mark's,
 test("a mark it cannot carry whole stays standing, named: a body over the limit, a meep's, no title, an id that will not mint", { skip }, () => {
   seed({ extra: [M.rulesV2Line("2026-10-01", [MEEP])] });
   const long = "x".repeat(601);
-  const p = plan([mk(ANA, "long", long), mk(MEEP, "mine", "A meep's thought."), mk(ANA, "cjk", "镇上该有一份路程册"), mk(ANA, "ok", "A fine idea. With a second sentence.")]);
+  const p = plan([mk(ANA, "long", long), mk(MEEP, "mine", "A meep's thought."), mk(ANA, "cjk", "镇上该有一份路程册"), mk(ANA, "ok", "A fine idea. With a second sentence.")], { heldIds: new Set(["sbx-ana/cjk"]) });
   assert.deepEqual(p.items.map((i) => i.mark), ["sbx-ana/cjk", "sbx-ana/ok"], "only what can be carried whole is planned (a title with no letters takes its id from the mark's own slug, not a refusal)");
   const why = Object.fromEntries(p.problems.map((x) => [x.mark, x.reason]));
   assert.match(why["sbx-ana/long"], /601 characters.*not cut, not summarised/);
@@ -245,13 +245,15 @@ const LIST = listOf("sbx-ana/m1", "sbx-ana/m2");   // the chosen list the tests 
 test("THE DRY RUN writes nothing, signs nothing, and prints what it would do with its digest and the one command that applies it", { skip }, async () => {
   seed();
   const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
-  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town) });
   assert.equal(r.code, 0, r.err);
   assert.match(r.text, /2 idea mark\(s\) become their authors' idea posts \(2 to create, 0 already posted\)/);
   assert.match(r.text, /STAKES {2}2 mark\(s\) carry stamps: 3 position\(s\), ✦6 to carry/);
   assert.match(r.text, /PROOF .*staked before: marks 13, posts 0; after: marks 7, posts 6; 2 staker\(s\)' liquid stamps unchanged: yes; minted 0, burned 0/);
   assert.match(r.text, /make {2}sbx-ana\/m1 {2}→ {2}sbx-ana\/a-lantern-on-the-quay/);
-  assert.match(r.text, /posts store: NOT read/);
+  assert.match(r.text, /posts store: read \(0 idea post/); assert.doesNotMatch(r.text, /STILL TO DO|LEFT/);
+  const off = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), env: { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, OFFICE_KEEP: undefined, IDEA_POSTS: undefined } });
+  assert.equal(off.code, 0); assert.match(off.text, /STILL TO DO before the apply: idea posts are switched off here/, "the dry run names what the apply would stop at");
   assert.match(r.text, /NOTICES {2}1 drafted, none sent/);
   assert.match(r.text, /--apply --key .* --expect [0-9a-f]{64}/);
   assert.equal(readFileSync(ledgerPath(), "utf8"), ledger, "the ledger is byte for byte what it was");
@@ -294,7 +296,7 @@ test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEE
   const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
   const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
     OFFICE_KEEP: undefined, INVOCATION_ID: "0123456789abcdef0123456789abcdef", IDEA_POSTS: "1" };
-  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { env, marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { env, marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town) });
   assert.equal(r.code, 0, r.err);
   assert.equal(env.INVOCATION_ID, "0123456789abcdef0123456789abcdef", "the unit's id is not cleared to get past the guard");
   assert.match(r.text, /2 idea mark\(s\) become their authors' idea posts/);
@@ -378,15 +380,16 @@ test("THE GHOST PROBE: a post that already exists under another id than the plan
   assert.equal(ENG.postStakeState(M, entries()).escrow.size, 0);
 });
 
-test("an apply with the posts store unread is refused, writing nothing", { skip }, async () => {
+test("with the posts store unread the dry run and the apply are both refused, writing nothing: neither could say what is carried already", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
-  const digest = digestOf((await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: null, facts })).text);
+  const dry = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: null, facts });
+  assert.equal(dry.code, 1); assert.match(dry.err, /the posts store must be read, by the dry run too/); assert.equal(dry.text, "");
   const ledger = readFileSync(ledgerPath(), "utf8");
   const made = [];
-  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", "0".repeat(64), "--receipt", dir("r.json")],
     { marks: MARKS(), store: null, facts: await TOOL.townFacts(town), convert: async (m, o) => { made.push(m.mark); return { post: o.planned }; } });
-  assert.equal(r.code, 1); assert.match(r.err, /--apply needs the posts store read/);
+  assert.equal(r.code, 1); assert.match(r.err, /the posts store must be read/);
   assert.deepEqual(made, [], "no post made"); assert.equal(readFileSync(ledgerPath(), "utf8"), ledger);
 });
 
@@ -394,8 +397,10 @@ test("a title with no letters mints its id from the mark's own slug (-2 while th
   seed();
   const cjk = mk(ANA, "the-road-book", "镇上该有一份路程册：每一户门朝哪边、到渡口多少步。", { at: { x: 293, y: -183 }, extent: { w: 1, h: 1 } });
   const pred = mk(BO, "a-claim", "A claim about the parent. More.", { kind: "predicated", of: "the-town/the-parent" });
-  const p = plan([cjk, pred, mk(ANA, "plain", "Plain. Words.")]);
+  const held = { heldIds: new Set(["sbx-ana/the-road-book", "sbx-bo/a-claim", "sbx-ana/plain"]) };   // the marks themselves, as the store holds them
+  const p = plan([cjk, pred, mk(ANA, "plain", "Plain. Words.")], held);
   assert.deepEqual(p.problems, [], "nothing is left standing");
+  assert.match(plan([cjk]).problems[0].reason, /would take the mark's own id/, "a mark the store doesn't hold is refused, never given its own id twice");
   const [a, b, c] = p.items;
   assert.equal(a.post, "sbx-ana/the-road-book-2", "the mark's own slug is the base, and the mark holds the bare id");
   assert.equal(a.id_base, "the-road-book"); assert.equal(a.body, cjk.body, "the original words, whole");
@@ -404,7 +409,7 @@ test("a title with no letters mints its id from the mark's own slug (-2 while th
   assert.equal(c.place, undefined); assert.equal(c.id_base, undefined);
   assert.match(p.notices[0].body, /Where it stood is kept on the post/);
   const again = CONV.manifestSha(p, { ledgerHead: "h", ref: "r" });
-  assert.notEqual(again, CONV.manifestSha(plan([{ ...cjk, at: { x: 1, y: 1 } }, pred, mk(ANA, "plain", "Plain. Words.")]), { ledgerHead: "h", ref: "r" }), "the place is in the digest a reviewer read");
+  assert.notEqual(again, CONV.manifestSha(plan([{ ...cjk, at: { x: 1, y: 1 } }, pred, mk(ANA, "plain", "Plain. Words.")], held), { ledgerHead: "h", ref: "r" }), "the place is in the digest a reviewer read");
 });
 
 test("the dry run prints a TITLES list, mark → post title, before the apply", { skip }, async () => {
@@ -540,7 +545,14 @@ test("POS-1899 · an id that is no mark, no idea mark, or there twice is refused
   assert.deepEqual(standing(world), before); assert.deepEqual(op.made, []);
   // two idea marks under one id: the list cannot say which, so neither goes
   const two = CONV.chooseMarks({ list: ["sbx-ana/m1"], marks: [mk(ANA, "m1", "One."), mk(ANA, "m1", "Two.")] });
-  assert.deepEqual(two.refused, [{ mark: "sbx-ana/m1", reason: "two idea marks answer to this id, so the list does not say which" }]);
+  assert.deepEqual(two.refused, [{ mark: "sbx-ana/m1", reason: "two marks answer to this id, so neither the list nor the stakes say which" }]);
+  // …and so when the other is no idea at all: the stakes are kept by the id, and could be either's
+  const twin = inventedWorld();
+  mkdirSync(join(twin, "WORLD/marks/the-town/the-parent/m1"), { recursive: true });
+  writeFileSync(join(twin, "WORLD/marks/the-town/the-parent/m1/mark.md"), "---\nkind: predicated\nby: sbx-ana\nclass: home\n---\n\nA home.\n");
+  git(twin, "add", "-A"); git(twin, ...ident, "commit", "-q", "-m", "a twin");
+  const r = await operator(twin).dry(listOf("sbx-ana/m1"));
+  assert.equal(r.code, 1); assert.match(r.err, /sbx-ana\/m1: two marks answer to this id/);
 });
 
 test("POS-1899 · no list is a refusal, never \"all\": none given, no such file, or a file that names nothing", { skip }, async () => {
@@ -629,7 +641,10 @@ test("POS-2138 · a wrong key, a ledger already red, a receipt with nowhere to g
   git(town, "add", "-A"); git(town, ...ident, "commit", "-q", "-m", "a red ledger");
   assert.notEqual(verify().status, 0);
   const red = readFileSync(ledgerPath(), "utf8"), redDry = await op.dry(list);
-  const r = await op.apply(list, digestOf(redDry.text), { convert });
+  assert.equal(redDry.code, 1); assert.match(redDry.err, /stamp-verify is red before anything is carried/, "the dry run finds it too");
+  // (the apply asked with the digest that ledger would have had: past the digest, the verifier still stops it)
+  const facts = await TOOL.townFacts(town), plan_ = CONV.planConversion({ marks: CONV.readIdeaMarks({ worldClone: world }).filter((m) => m.mark === "sbx-ana/m1"), M, entries: facts.entries, date: DAY, roll: facts.roll });
+  const r = await op.apply(list, CONV.manifestSha(plan_, { ledgerHead: facts.entries.at(-1).sig, ref: "HEAD" }), { convert });
   assert.equal(r.code, 1); assert.match(r.err, /stamp-verify is red with the carry on the ledger.*No post is made/);
   assert.equal(readFileSync(ledgerPath(), "utf8"), red); assert.deepEqual(made, []);
 });
@@ -654,19 +669,25 @@ test("POS-2138 · END TO END over a real store: the post step, its ids and its r
   t.after(() => c.end());
   const w = currentCrossing(Date.now());
   await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, now(), now() + interval '12 hours', 'open') ON CONFLICT (id) DO NOTHING", [w]);
-  // a mark the store holds and this world does not show: the pen's mint won't reuse its id, so the plan mustn't name it
-  await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, locked_window)
-    VALUES (gen_random_uuid(), 'sbx-ana/a-lantern-on-the-quay', 'sited', 'sbx-ana', 'solo:sbx-ana', 'an older one', '{}'::jsonb, box(point(0,0), point(1,1)), $1)`, [w]);
+  // the marks the store holds: one this world does not show, and one that stands under somebody else's and whose slug is its own title's.
+  // The pen's mint reuses neither id, so the plan mustn't name either
+  for (const slug of ["sbx-ana/a-lantern-on-the-quay", "sbx-bo/a-gate-here"])
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, locked_window)
+      VALUES (gen_random_uuid(), $2, 'sited', split_part($2, '/', 1), 'solo:' || split_part($2, '/', 1), 'a mark', '{}'::jsonb, box(point(0,0), point(1,1)), $1)`, [w, slug]);
   const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, OFFICE_KEEP: undefined, INVOCATION_ID: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
     IDEA_POSTS: "1", WORLD2_PG: "1", WORLD2_PG_URL: db.url("office_api") };
   const rows = async () => (await c.query("SELECT id, author, title, body, state, place_mark, fields->'origin'->>'mark' AS origin FROM posts ORDER BY id")).rows;
   const acts = async () => (await c.query("SELECT actor, action, object, payload->>'hand' AS hand FROM acts ORDER BY id")).rows;
 
   seed();
-  const world = inventedWorld({ "sbx-gone/last": "A gate by the mill." }), before = standing(world);
+  const world = inventedWorld({ "sbx-gone/last": "A gate by the mill." });
+  mkdirSync(join(world, "WORLD/marks/the-town/the-parent/a-gate-here"), { recursive: true });
+  writeFileSync(join(world, "WORLD/marks/the-town/the-parent/a-gate-here/mark.md"), "---\nkind: predicated\nby: sbx-bo\ndate: 2026-10-06T00:00:00.000Z\nclass: idea\n---\n\nA gate here.\n");
+  git(world, "add", "-A"); git(world, ...ident, "commit", "-q", "-m", "under somebody else's");
+  const before = standing(world);
   const base = (list) => ["--town", town, "--world", world, "--date", DAY, "--marks", list];
   const apply = async (list, digest) => run([...base(list), "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("receipt.json")], { env });
-  const list = listOf("sbx-ana/m1", "sbx-bo/plain");
+  const list = listOf("sbx-ana/m1", "sbx-bo/plain", "sbx-bo/a-gate-here");
   const dry = await run(base(list), { env });
   assert.equal(dry.code, 0, dry.err); assert.match(dry.text, /posts store: read \(0 idea post/);
   const digest = digestOf(dry.text);
@@ -679,15 +700,38 @@ test("POS-2138 · END TO END over a real store: the post step, its ids and its r
   assert.equal(ok.code, 0, ok.err);
   assert.deepEqual(await rows(), [
     { id: "sbx-ana/a-lantern-on-the-quay-2", author: ANA, title: "A lantern on the quay", body: "A lantern on the quay: dark after the ferry.", state: "posted", place_mark: null, origin: "sbx-ana/m1" },
-    { id: "sbx-bo/a-bench-here", author: BO, title: "A bench here", body: "A bench here.", state: "posted", place_mark: "the-town/the-parent", origin: "sbx-bo/plain" }]);
-  assert.deepEqual(await acts(), [{ actor: ANA, action: "post", object: "sbx-ana/a-lantern-on-the-quay-2", hand: "wright" }, { actor: BO, action: "post", object: "sbx-bo/a-bench-here", hand: "wright" }]);
+    { id: "sbx-bo/a-bench-here", author: BO, title: "A bench here", body: "A bench here.", state: "posted", place_mark: "the-town/the-parent", origin: "sbx-bo/plain" },
+    { id: "sbx-bo/a-gate-here-2", author: BO, title: "A gate here", body: "A gate here.", state: "posted", place_mark: "the-town/the-parent", origin: "sbx-bo/a-gate-here" }]);
+  assert.deepEqual(await acts(), [{ actor: ANA, action: "post", object: "sbx-ana/a-lantern-on-the-quay-2", hand: "wright" }, { actor: BO, action: "post", object: "sbx-bo/a-gate-here-2", hand: "wright" }, { actor: BO, action: "post", object: "sbx-bo/a-bench-here", hand: "wright" }]);
   assert.equal(ENG.postStakeState(M, entries()).escrow.get("sbx-ana/a-lantern-on-the-quay-2"), 5); assert.equal(verify().status, 0);
   assert.deepEqual([stakesOn("sbx-ana/m2"), stakesOn("sbx-cy/other")], [[[ANA, 1]], [[CY, 7]]]);
 
   const once = [await rows(), await acts(), standing(world)];
   const again = await apply(list, digest);
-  assert.equal(again.code, 1); assert.match(again.err, /2 on the list cannot be carried.*sbx-ana\/m1: it is already carried.*sbx-bo\/plain: it is already carried/);
+  assert.equal(again.code, 1); assert.match(again.err, /3 on the list cannot be carried.*sbx-ana\/m1: it is already carried.*sbx-bo\/plain: it is already carried/);
   assert.deepEqual([await rows(), await acts(), standing(world)], once, "a second run changes nothing, in the store or the ledger");
+
+  // a stake put on the carried mark later goes to its post by a new, reviewed run; once that post is finished it goes nowhere
+  M.appendSigned(town, [M.worldStakeLine({ date: DAY, handle: CY, mark: "sbx-ana/m1", n: 4, via: "api" })], pem);
+  git(town, "add", "-A"); git(town, ...ident, "commit", "-q", "-m", "a later stake");
+  const later = listOf("sbx-ana/m1");
+  const laterDry = await run(base(later), { env });
+  assert.equal(laterDry.code, 0, laterDry.err); assert.match(laterDry.text, /have {2}sbx-ana\/m1 {2}→ {2}sbx-ana\/a-lantern-on-the-quay-2 .*sbx-cy ✦4/);
+  await c.query("UPDATE posts SET state = 'declined' WHERE id = 'sbx-ana/a-lantern-on-the-quay-2'");
+  const ledger = readFileSync(ledgerPath(), "utf8");
+  for (const r of [await run(base(later), { env }), await apply(later, digestOf(laterDry.text))]) {
+    assert.equal(r.code, 1); assert.match(r.err, /sbx-ana\/m1: its post sbx-ana\/a-lantern-on-the-quay-2 is finished \(declined\), and a finished idea takes no stake/);
+  }
+  assert.equal(readFileSync(ledgerPath(), "utf8"), ledger);
+  // a run over other marks leaves that stake on its mark, and names it at the end and in the receipt
+  const other = listOf("sbx-ana/m2"), LEFT = /LEFT \(stamps put on a mark after it was carried.*\n {2}sbx-ana\/m1: ✦4, its post sbx-ana\/a-lantern-on-the-quay-2 is finished \(declined\): their stakers' to take back/;
+  const otherDry = await run(base(other), { env });
+  assert.match(otherDry.text, LEFT);
+  const receipt = dir("receipt.json");
+  const done = await run([...base(other), "--apply", "--key", keyFile, "--expect", digestOf(otherDry.text), "--receipt", receipt], { env });
+  assert.equal(done.code, 0, done.err); assert.match(done.text.slice(done.text.indexOf("receipt at")), LEFT);
+  assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")).left_on_marks, [{ mark: "sbx-ana/m1", n: 4, post: "sbx-ana/a-lantern-on-the-quay-2", state: "declined" }]);
+  assert.deepEqual(stakesOn("sbx-ana/m1"), [[CY, 4]], "still the staker's, on the mark");
 });
 
 after(() => { /* the scratch folders are tempDir's */ });

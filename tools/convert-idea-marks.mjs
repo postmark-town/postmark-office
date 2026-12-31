@@ -11,7 +11,7 @@
 // out. Only those marks are carried; every other one stays as it stands, its stakes with it. Without a list the run is refused: there is no
 // "all". An id that is no mark, no idea mark, already carried or there twice is refused by name, and then nothing is written at all.
 //
-//   env (the dry run reads the store only when asked): WORLD2_PG_URL (or PG*) = the office's own store; TOWN_PUSH=1 pulls the
+//   env: WORLD2_PG_URL (or PG*) = the office's own store, which both runs read; TOWN_PUSH=1 makes the apply pull the
 //   clone first and pushes what lands; STAMP_LINES=store records the landed lines in the store.
 //
 // Darko, 2026-11-16 22:44 EST: "Oh, yeah, no consent chase. And the idea, stakes carry over, exactly, like you said."
@@ -29,10 +29,15 @@
 // town's hand with the author as the actor, idempotent by the mark id on the row); writes the very bytes that passed, lands the commit, and
 // writes the receipt.
 //
-// WHAT CAN BE KNOWN IS ASKED FIRST (POS-2138). The conversion can't be undone, so nothing it could have known stops it halfway. Before the
-// first post: every mark on the list (its class, its author on the roll, its title, text and id by the post step's own rules), the switch,
-// the receipt's folder, the key, the carry and the whole ledger with it on. One failure, each named, and nothing is written. What is left can
-// only be found by doing it: the store or the town's remote failing while the run writes. A run stopped by those is finished by the next.
+// WHAT CAN BE KNOWN IS ASKED FIRST (POS-2138). The conversion can't be undone, so nothing it could have known stops it halfway. THE DRY RUN
+// AND THE APPLY GO THROUGH ONE CHECK, whole, before the first write: every mark on the list (its class, its author on the roll, its title,
+// text and id by the post step's own rules and the store's own ids), the carry's plan, and the ledger by the town's verifier. One failure,
+// each named, and nothing is written. The apply then asks what only it is handed: the key (by signing, and verifying the ledger with the
+// carry on it), the receipt's folder, and the switch, which the dry run says is still to be thrown. What is left can only be found by doing
+// it: the store or the town's remote failing while the run writes. A run stopped by those is finished by the next.
+//
+// A STAKE PUT ON A MARK AFTER IT WAS CARRIED is named at the end of every run (LEFT). It moves only when its mark is on the list again, and
+// never onto a finished post: then the mark is refused by name, and the stake stays on it for its staker to take back.
 //
 // WHAT IT NEVER DOES: withdraw a mark or touch the world (the world half does that at a crossing, naming the post),
 // send a notice, mint or burn a stamp, or run from the tick (it refuses while OFFICE_KEEP is set, the keeper's own mark).
@@ -45,9 +50,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { importTownTool, townToolArgv } from "../src/town-tool.mjs";
-import { readIdeaMarks, parseMarkList, markNamed, chooseMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/idea-mark-conversion.mjs";
+import { readIdeaMarks, parseMarkList, marksNamed, chooseMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/idea-mark-conversion.mjs";
 import { ledgerEntriesOf, carryApply, CONVERSION_VIA } from "../src/post-stake-engine.mjs";
-import { IDEA_CLASS, ideaPostsOn } from "../src/ideas.mjs";
+import { IDEA_CLASS, IDEA_FINISHED, ideaPostsOn } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
 import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
@@ -71,18 +76,6 @@ export function scheduled(env) {
   return null;
 }
 
-/** Every id a mark could hold that the pen's id mint refuses to reuse, read through git: `<first dir>/<own slug>` and, nested, `<first dir>/<second dir>`. Conservative; the apply asks the store. */
-export function heldMarkIds(worldClone, ref) {
-  const out = git(worldClone, "ls-tree", "-r", "--name-only", ref, "--", "WORLD/marks");
-  const held = new Set();
-  for (const p of String(out.stdout).split("\n")) {
-    if (!p.endsWith("/mark.md")) continue;
-    const dirs = p.split("/").slice(2, -1);
-    if (dirs.length >= 2) { held.add(`${dirs[0]}/${dirs.at(-1)}`); held.add(`${dirs[0]}/${dirs[1]}`); }
-  }
-  return held;
-}
-
 /** The town's grammar (the office's pinned copy), the ledger's entries, the meep law and the residents' roll. */
 export async function townFacts(town) {
   if (!existsSync(join(town, "tools", "stamp-mint.mjs"))) throw new Error(`convert-idea-marks: no tools/stamp-mint.mjs in ${town} — --town names the town clone`);
@@ -96,20 +89,21 @@ export async function townFacts(town) {
   return { M, entries, isMeep: (h, d) => meep(h, d), roll: new Set(rooms.keys()) };
 }
 
-/** The idea posts the store already holds: `{ posts: Map(origin.mark → id), held: Set(every id a post or a mark holds there, the two the pen's own mint asks, idea-store.mjs § mintIdeaId) }`, or null when no store is configured (said in the printout). */
+/** The idea posts the store already holds: `{ posts: Map(origin.mark → id), finished: Map(origin.mark → the state of a post that is finished), held: Set(every id a post or a mark holds there, read by the pen's own mint's reader) }`, or null when no store is configured (the run is refused). */
 export async function storePosts({ env = process.env } = {}) {
   if (!env.WORLD2_PG_URL && !env.PGHOST && !env.PGDATABASE) return null;
   const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.convertIdeaMarks);
+  const { heldIdeaIds } = await import("../src/idea-store.mjs");
   return officeRead(async (client) => {
-    const { rows } = await client.query("SELECT id, fields->'origin'->>'mark' AS origin FROM posts WHERE class = $1 ORDER BY id", [IDEA_CLASS]);
-    const { rows: all } = await client.query("SELECT id FROM posts");
-    const { rows: marks } = await client.query("SELECT slug FROM marks");
-    return { posts: new Map(rows.filter((r) => r.origin).map((r) => [r.origin, r.id])), held: new Set([...all.map((r) => r.id), ...marks.map((r) => r.slug)]) };
+    const { rows } = await client.query("SELECT id, state, fields->'origin'->>'mark' AS origin FROM posts WHERE class = $1 ORDER BY id", [IDEA_CLASS]);
+    const from = rows.filter((r) => r.origin);
+    return { posts: new Map(from.map((r) => [r.origin, r.id])), finished: new Map(from.filter((r) => IDEA_FINISHED.includes(r.state)).map((r) => [r.origin, r.state])),
+      held: await heldIdeaIds(client) };
   }, { env });
 }
 
 /** The printout, plain. PURE. */
-export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead, listFile, standing }) {
+export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead, listFile, standing, left = [] }) {
   const t = plan.totals;
   const L = [];
   L.push(`convert-idea-marks — the plan for ${date}: ${t.planned} idea mark(s) become their authors' idea posts (${t.to_create} to create, ${t.already_posted} already posted)`);
@@ -137,8 +131,15 @@ export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead, lis
   for (const i of plan.items) L.push(`  ${i.mark}  →  "${i.title}"${i.id_base ? `  [id from the mark's own slug: ${i.id_base}]` : ""}${i.place ? `  [place kept: ${i.place.mark ?? `${i.place.x}, ${i.place.y}`}]` : ""}`);
   L.push("");
   L.push(`NOTICES  ${plan.notices.length} drafted, none sent (one per author)`);
+  L.push(...leftLines(left));
   return L.join("\n");
 }
+
+/** The stakes standing on marks already carried that this run does not move, each named (none: no lines). PURE. */
+export const leftLines = (left) => (left.length
+  ? ["", "LEFT (stamps put on a mark after it was carried; this run leaves them on the mark)",
+    ...left.map((l) => `  ${l.mark}: ✦${l.n}, its post ${l.post}${l.state ? ` is finished (${l.state}): their stakers' to take back` : " still takes stakes: put the mark on a list to carry them"}`)]
+  : []);
 
 /** The apply's one command, printed under the digest. */
 export const applyHint = (digest, { town, world, listFile, ref, date, keyPath, receipt }) =>
@@ -190,45 +191,58 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
       read = marks ?? readIdeaMarks({ worldClone: world, ref });
       known = store === undefined ? await storePosts({ env }) : store;
     } catch (e) { return { error: String(e?.message ?? e) }; }
-    // with the store read, exactly the ids the pen's mint will ask there; the tree's own guess, kept in as well, could name an id the pen then won't mint
-    const heldIds = known ? known.held : marks ? new Set() : heldMarkIds(world, ref);
-    const posts = known?.posts ?? new Map();
+    // THE ONE CHECK, for the dry run and the apply alike. The store holds what the post step will ask (which marks have posts, which ids are
+    // taken), so with it unread neither run can promise anything
+    if (!known) return { error: "convert-idea-marks: the posts store must be read, by the dry run too (WORLD2_PG_URL or PG* set): it says which marks are carried already and which ids are taken. Nothing written." };
+    const { posts, held: heldIds, finished = new Map() } = known;
     // THE LIST, judged whole before anything is written: one mark on it that cannot be carried stops the run, and every such mark is named
-    const staked = new Set([...f.M.foldWorldMarkPositions(f.entries).keys()].map((k) => k.slice(0, k.lastIndexOf("|"))));
-    const { chosen, refused } = chooseMarks({ list, marks: read, posts, staked, named: marks ? undefined : (id) => markNamed({ worldClone: world, ref, id }) });
+    const staked = new Map();
+    for (const [k, n] of f.M.foldWorldMarkPositions(f.entries)) { const m = k.slice(0, k.lastIndexOf("|")); staked.set(m, (staked.get(m) ?? 0) + n); }
+    const { chosen, refused } = chooseMarks({ list, marks: read, posts, finished, staked, named: marks ? undefined : marksNamed({ worldClone: world, ref }) });
     const plan = planConversion({ marks: chosen, posts, heldIds, M: f.M, entries: f.entries, date, isMeep: f.isMeep, roll: f.roll });
     const stops = [...refused, ...plan.problems].map((r) => (r.mark ? `${r.mark}: ${r.reason}` : r.reason));
     if (stops.length)
       return { error: `convert-idea-marks: ${stops.length} on the list cannot be carried, so nothing is: ${stops.join("; ")}. Nothing written: put the list right and run the dry run again.` };
+    const carryItems = plan.items.filter((i) => i.stakes.length).map((i) => ({ mark: i.mark, post: i.post }));
+    const verifyTown = () => { const r = spawnSync(process.execPath, townToolArgv(town, "stamp-verify.mjs", ["--repo", town]), { cwd: town, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      return r.status === 0 ? null : (r.stderr || r.stdout).trim().split(/\r?\n/).slice(0, 2).join(" "); };
+    // the ledger as it stands, by the town's verifier and against the store's record of it. An apply that carries stakes asks both once, below,
+    // with the carry on the ledger, which answers this too: the town waits on its lock while they run
+    if (!(apply && carryItems.length)) {
+      const red = verifyTown();
+      if (red) return { error: `convert-idea-marks: the town's stamp-verify is red before anything is carried — ${red}. Nothing written.` };
+      try { await planStampedCommit(town, { env }); }
+      catch (e) { return { error: `convert-idea-marks: the ledger and the store's record of it do not agree: ${e.defect ?? e.message}. Nothing written.` }; }
+    }
+    const left = [...staked].filter(([m]) => posts.has(m) && !chosen.some((c) => c.mark === m)).sort(([a], [b]) => a.localeCompare(b))
+      .map(([mark, n]) => ({ mark, n, post: posts.get(mark), state: finished.get(mark) ?? null }));
     const ledgerHead = f.entries.at(-1)?.sig ?? null;
     const digest = manifestSha(plan, { ledgerHead, ref });
-    const storeNote = known ? `read (${known.posts.size} idea post(s) already carry a mark's provenance)` : "NOT read (no store configured here), so every mark is planned as new, a mark already carried is not caught, and no id is checked against posts; the apply asks the store and refuses both";
-    log(renderPlan(plan, { date, ref, source: marks ? "supplied marks" : world, storeNote, ledgerHead, listFile, standing: read.length }).trimEnd());
+    const storeNote = `read (${posts.size} idea post(s) already carry a mark's provenance)`;
+    log(renderPlan(plan, { date, ref, source: marks ? "supplied marks" : world, storeNote, ledgerHead, listFile, standing: read.length, left }).trimEnd());
     log("");
     log(`digest: ${digest}`);
     if (!apply) {
+      if (!ideaPostsOn(env)) { log(""); log("STILL TO DO before the apply: idea posts are switched off here (IDEA_POSTS is not 1), and the apply is refused while they are."); }
       log(""); log(applyHint(digest, { town, world: world ?? "<world-clone>", listFile, ref, date, keyPath: keyPath ?? env.STAMP_KEY ?? "/srv/postmark-office/stamp-key.pem", receipt: "<a new file outside the tree>" }));
       return { planOnly: true, plan, digest };
     }
     if (expect !== digest)
       return { error: `convert-idea-marks: this is not the plan that was reviewed: --expect ${expect}, and the plan this run would write is ${digest}. Something changed since the dry run (a mark, a stake, a post, the ledger). Nothing written: run the dry run again and read it.` };
-    // an apply plans ids offline for every mark when the store was not read, so it could stake onto ids no post holds: refused
-    if (!known) return { error: "convert-idea-marks: --apply needs the posts store read (WORLD2_PG_URL or PG* set): with it unread every mark is planned as new at an offline id. Nothing written." };
 
     // 1. THE STAKES, SIGNED AND PASSED BEFORE ANY POST IS MADE: every pair in ONE signed append, planned against the reviewed positions and
     // refused if they moved; the town's own verifier over the whole ledger with them on it (a wrong key, or a ledger already red, stops
     // here); the store's head, where the store records the lines. Then the ledger goes back, and the bytes that passed wait for the posts.
     const ledgerFile = join(town, LEDGER_REL);
     const expectMap = new Map(plan.items.flatMap((i) => i.stakes.map((s) => [`${i.mark}|${s.handle}`, s.n])));
-    const carryItems = plan.items.filter((i) => i.stakes.length).map((i) => ({ mark: i.mark, post: i.post }));
     let carried = null, before = null, passed = null;
     if (carryItems.length) {
       before = readFileSync(ledgerFile);
       const none = "No post is made, no stamp has moved; the ledger is as it was.";
       try { carried = carry(f.M, town, carryItems, { date, via: CONVERSION_VIA, expect: expectMap }, readFileSync(keyPath, "utf8")); }
       catch (e) { return { error: `convert-idea-marks: the stakes were refused: ${e.defect ?? e.message} (${e.hint ?? ""}). ${none}` }; }
-      const verified = spawnSync(process.execPath, townToolArgv(town, "stamp-verify.mjs", ["--repo", town]), { cwd: town, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-      if (verified.status !== 0) return { error: `convert-idea-marks: the town's stamp-verify is red with the carry on the ledger — ${(verified.stderr || verified.stdout).trim().split(/\r?\n/).slice(0, 2).join(" ")}. ${none}` };
+      const red = verifyTown();
+      if (red) return { error: `convert-idea-marks: the town's stamp-verify is red with the carry on the ledger — ${red}. ${none}` };
       try { await planStampedCommit(town, { env }); }
       catch (e) { return { error: `convert-idea-marks: the store could not take the carry's lines: ${e.defect ?? e.message}. ${none}` }; }
       passed = readFileSync(ledgerFile);
@@ -261,7 +275,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
       if (landed?.error) return { error: `convert-idea-marks: the carry could not land (${landed.error.defect ?? landed.error.code}) — ${landed.error.hint ?? ""}. Put back; posts stand.`, made };
       carried = landed?.unrecorded ? { ...carried, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded } : { ...carried, commit: landed };
     }
-    return { made, carried, plan, digest };
+    return { made, carried, plan, digest, left };
   };
 
   const out = apply ? await penTransaction(town, pass) : await pass();
@@ -275,10 +289,11 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
   writeFileSync(receipt, JSON.stringify({
     digest: out.digest, date, ref, marks_listed: list, applied_at: new Date().toISOString(),
     posts: out.made, stakes: out.carried ? { moves: out.carried.moves, proof: out.carried.proof, commit: out.carried.commit ?? null, ...(out.carried.unrecorded ? { unrecorded: out.carried.unrecorded } : {}) } : null,
-    notices_drafted: out.plan.notices, notices_sent: 0,
+    left_on_marks: out.left, notices_drafted: out.plan.notices, notices_sent: 0,
     note: "the marks stand until the world half withdraws each, naming its post; the notices are drafted and unsent",
   }, null, 1), { flag: "wx" });
   log(`[convert-idea-marks] ${out.made.filter((m) => !m.existed).length} post(s) made, ${out.made.filter((m) => m.existed).length} already there; ✦${out.carried?.proof.carried ?? 0} carried in ${out.carried?.moves.length ?? 0} position(s); receipt at ${receipt}. Notices drafted, none sent.`);
+  for (const l of leftLines(out.left)) log(l);
   if (out.carried?.unrecorded) { err(`[convert-idea-marks] LANDED, NOT RECORDED at ${out.carried.commit} — ${out.carried.unrecorded.defect}. ${out.carried.unrecorded.hint}`); return UNRECORDED_EXIT; }
   return 0;
 }
