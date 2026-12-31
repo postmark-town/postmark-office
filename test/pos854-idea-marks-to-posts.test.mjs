@@ -236,11 +236,13 @@ const MARKS = () => [mk(ANA, "m1", "A lantern on the quay: dark after the ferry.
 const STORE = () => ({ posts: new Map(), held: new Set() });   // a posts store that was read and holds nothing
 const digestOf = (t) => /^digest: ([0-9a-f]{64})$/m.exec(t)[1];
 const dir = (p) => join(tempDir("pos854-out-"), p);
+const listOf = (...ids) => { const f = dir("list.txt"); writeFileSync(f, `${ids.join("\n")}\n`); return f; };
+const LIST = listOf("sbx-ana/m1", "sbx-ana/m2");   // the chosen list the tests below carry: both of MARKS
 
 test("THE DRY RUN writes nothing, signs nothing, and prints what it would do with its digest and the one command that applies it", { skip }, async () => {
   seed();
   const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
   assert.equal(r.code, 0, r.err);
   assert.match(r.text, /2 idea mark\(s\) become their authors' idea posts \(2 to create, 0 already posted\)/);
   assert.match(r.text, /STAKES {2}2 mark\(s\) carry stamps: 3 position\(s\), ✦6 to carry/);
@@ -255,7 +257,7 @@ test("THE DRY RUN writes nothing, signs nothing, and prints what it would do wit
 
 test("the tool refuses to run from the tick, and an apply with no digest, no key or an existing receipt writes nothing", { skip }, async () => {
   seed();
-  const base = ["--town", town, "--world", "unused", "--date", DAY];
+  const base = ["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY];
   assert.equal((await run(base, { env: { OFFICE_KEEP: "1" } })).code, 2);
   assert.match((await run([...base, "--apply"], { marks: MARKS() })).err, /--apply needs --key/);
   assert.match((await run([...base, "--apply", "--key", keyFile], { marks: MARKS() })).err, /--apply needs --expect/);
@@ -273,7 +275,7 @@ const tripwires = () => ({ facts: TRIP("facts"), marks: TRIP("marks"), store: TR
 
 test("POS-1674 · the keeping tick is refused before any fact, store, clone or writer is touched, whether or not systemd also set INVOCATION_ID", async () => {
   // no town clone exists at this path: the refusal comes before the clone is even looked for
-  const base = ["--town", join(tempDir("pos1674-"), "no-town"), "--world", "unused", "--date", DAY];
+  const base = ["--town", join(tempDir("pos1674-"), "no-town"), "--world", "unused", "--marks", LIST, "--date", DAY];
   for (const env of [{ OFFICE_KEEP: "1" }, { OFFICE_KEEP: "1", INVOCATION_ID: "0123456789abcdef0123456789abcdef" }]) {
     for (const argv of [base, [...base, "--apply", "--key", "k", "--expect", "x", "--receipt", "r"]]) {
       const r = await run(argv, { env, ...tripwires() });
@@ -289,7 +291,7 @@ test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEE
   const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
   const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
     OFFICE_KEEP: undefined, INVOCATION_ID: "0123456789abcdef0123456789abcdef" };
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY], { env, marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { env, marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
   assert.equal(r.code, 0, r.err);
   assert.equal(env.INVOCATION_ID, "0123456789abcdef0123456789abcdef", "the unit's id is not cleared to get past the guard");
   assert.match(r.text, /2 idea mark\(s\) become their authors' idea posts/);
@@ -301,7 +303,7 @@ test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEE
   // and the unit's apply keeps every prerequisite: no key, no digest, no receipt, an existing receipt, each refused by name, nothing made
   const made = [];
   const deps = { env, marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert: async (m) => { made.push(m.mark); return { existed: false }; } };
-  const base = ["--town", town, "--world", "unused", "--date", DAY, "--apply"];
+  const base = ["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply"];
   assert.match((await run(base, deps)).err, /--apply needs --key/);
   assert.match((await run([...base, "--key", keyFile], deps)).err, /--apply needs --expect/);
   assert.match((await run([...base, "--key", keyFile, "--expect", "x"], deps)).err, /--apply needs --receipt/);
@@ -315,13 +317,13 @@ test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEE
 test("THE APPLY writes only the plan whose digest it was handed: a wrong digest writes nothing; the right one makes the posts, carries the stakes, lands, and leaves a receipt", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
-  const dry = await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: STORE(), facts });
+  const dry = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts });
   const digest = digestOf(dry.text);
   const ledger = readFileSync(ledgerPath(), "utf8");
   const receipt = dir("receipt.json");
   const made = [];
   const convert = async (m, o) => { made.push([m.mark, m.title, o.planned, o.hand, m.origin.mark]); return { existed: false, post: o.planned, act_id: made.length }; };
-  const args = (expect) => ["--town", town, "--world", "unused", "--date", DAY, "--apply", "--key", keyFile, "--expect", expect, "--receipt", receipt];
+  const args = (expect) => ["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", expect, "--receipt", receipt];
 
   const wrong = await run(args("0".repeat(64)), { marks: MARKS(), store: STORE(), facts, convert });
   assert.equal(wrong.code, 1); assert.match(wrong.err, /not the plan that was reviewed/);
@@ -347,10 +349,10 @@ test("THE APPLY writes only the plan whose digest it was handed: a wrong digest 
 test("an apply whose carry is refused leaves the posts that stand and moves no stamp", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
-  const digest = digestOf((await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: STORE(), facts })).text);
+  const digest = digestOf((await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts })).text);
   const ledger = readFileSync(ledgerPath(), "utf8");
   const refusing = () => { throw Object.assign(new Error("x"), { code: 409, defect: "the stakes moved", hint: "again" }); };
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
     { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert: async (m, o) => ({ post: o.planned }), carry: refusing });
   assert.equal(r.code, 1); assert.match(r.err, /the stakes were refused: the stakes moved.*Posts stand; no stamp has moved/);
   assert.equal(readFileSync(ledgerPath(), "utf8"), ledger);
@@ -361,11 +363,11 @@ test("an apply whose carry is refused leaves the posts that stand and moves no s
 test("THE GHOST PROBE: a post that already exists under another id than the plan's is never staked onto the plan's id; nothing moves", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
-  const digest = digestOf((await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: STORE(), facts })).text);
+  const digest = digestOf((await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts })).text);
   const ledger = readFileSync(ledgerPath(), "utf8");
   // the real convertMarkToIdeaPost answers { existed: true, post: <the id it already holds> } for a mark that already has a post
   const convert = async (m) => ({ existed: true, post: `${m.by}/${m.mark.split("/")[1]}-existing`, mark: m.mark });
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
     { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert });
   assert.equal(r.code, 1, "the apply stops");
   assert.match(r.err, /already has the post sbx-ana\/m1-existing, and the plan named sbx-ana\/a-lantern-on-the-quay: no stamp is carried onto an id that is not the post/);
@@ -376,10 +378,10 @@ test("THE GHOST PROBE: a post that already exists under another id than the plan
 test("an apply with the posts store unread is refused, writing nothing", { skip }, async () => {
   seed();
   const facts = await TOOL.townFacts(town);
-  const digest = digestOf((await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: null, facts })).text);
+  const digest = digestOf((await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: null, facts })).text);
   const ledger = readFileSync(ledgerPath(), "utf8");
   const made = [];
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY, "--apply", "--key", keyFile, "--expect", digest, "--receipt", dir("r.json")],
     { marks: MARKS(), store: null, facts: await TOOL.townFacts(town), convert: async (m, o) => { made.push(m.mark); return { post: o.planned }; } });
   assert.equal(r.code, 1); assert.match(r.err, /--apply needs the posts store read/);
   assert.deepEqual(made, [], "no post made"); assert.equal(readFileSync(ledgerPath(), "utf8"), ledger);
@@ -404,7 +406,7 @@ test("a title with no letters mints its id from the mark's own slug (-2 while th
 
 test("the dry run prints a TITLES list, mark → post title, before the apply", { skip }, async () => {
   seed();
-  const r = await run(["--town", town, "--world", "unused", "--date", DAY], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town) });
+  const r = await run(["--town", town, "--world", "unused", "--marks", LIST, "--date", DAY], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town) });
   const block = r.text.slice(r.text.indexOf("TITLES"), r.text.indexOf("PROBLEMS"));
   assert.match(block, /sbx-ana\/m1 {2}→ {2}"A lantern on the quay"/); assert.match(block, /sbx-ana\/m2 {2}→ {2}"Ring a bell"/);
 });
@@ -412,6 +414,170 @@ test("the dry run prints a TITLES list, mark → post title, before the apply", 
 test("the reader takes a sited mark's place from its frontmatter", { skip }, () => {
   const f = CONV.parseMarkFile("---\nkind: sited\nby: a\ndate: 2026-10-01\nat: { x: 297, y: -176 }\nextent: { w: 2, h: 3 }\nclass: idea\n---\n\nBody.\n");
   assert.deepEqual([f.at, f.extent], [{ x: 297, y: -176 }, { w: 2, h: 3 }]);
+});
+
+// ── POS-1899: the run carries a chosen list and leaves every other mark as it stands ─────────────────────────────────────────────────────
+// An invented world (a real git repo) and the scratch town's signed ledger. `store` stands in for the posts table: what `convert` makes, the
+// next run reads, as the real one does (idea-store.mjs § convertMarkToIdeaPost is idempotent by the mark's id).
+
+/** Five marks: three ideas with stamps behind them (seed's), one idea with none, one home; and the class mark itself. */
+function inventedWorld() {
+  const world = tempDir("pos1899-world-");
+  const put = (path, fm, body) => { mkdirSync(join(world, "WORLD/marks", path), { recursive: true }); writeFileSync(join(world, "WORLD/marks", path, "mark.md"), `---\n${fm}\n---\n\n${body}\n`); };
+  execFileSync("git", ["init", "-q", "-b", "main", world]);
+  put("sbx-ana/m1", "kind: sited\nby: sbx-ana\ndate: 2026-10-01T00:00:00.000Z\nclass: idea", "A lantern on the quay: dark after the ferry.");
+  put("sbx-ana/m2", "kind: sited\nby: sbx-ana\ndate: 2026-10-02T00:00:00.000Z\nclass: idea", "Ring a bell.");
+  put("sbx-cy/other", "kind: sited\nby: sbx-cy\ndate: 2026-10-03T00:00:00.000Z\nclass: idea", "The tide was kind today.");
+  put("the-town/the-parent", "kind: sited\nby: the-town\nclass: home", "The parent.");
+  put("the-town/the-parent/plain", "kind: predicated\nby: sbx-bo\ndate: 2026-10-04T00:00:00.000Z\nclass: idea", "A bench here.");
+  put("the-town/idea", "kind: class\nby: the-town\nclass: idea", "The class itself.");
+  git(world, "add", "-A"); git(world, ...ident, "commit", "-q", "-m", "w");
+  return world;
+}
+/** Everything a run could change, as bytes: the ledger, the town's head, and every file and the head of the world. */
+const standing = (world) => ({ ledger: readFileSync(ledgerPath(), "utf8"), town: git(town, "rev-parse", "HEAD"), dirty: git(town, "status", "--porcelain"),
+  world: git(world, "rev-parse", "HEAD"), files: git(world, "status", "--porcelain", "--ignored"), marks: git(world, "ls-files", "-s") });
+/** One operator's run over that world: a dry run on the list, then the apply of its digest. */
+function operator(world, { store = STORE(), carry } = {}) {
+  const made = [];
+  const convert = async (m, o) => {
+    if (store.posts.has(m.mark)) return { existed: true, post: store.posts.get(m.mark), mark: m.mark };
+    store.posts.set(m.mark, o.planned); store.held.add(o.planned); made.push(m.mark);
+    return { existed: false, post: o.planned, act_id: made.length };
+  };
+  const base = (list) => ["--town", town, "--world", world, "--date", DAY, ...(list ? ["--marks", list] : [])];
+  const dry = async (list) => run(base(list), { store, facts: await TOOL.townFacts(town) });
+  const apply = async (list, expect, over = {}) => {
+    const receipt = dir("receipt.json");
+    const r = await run([...base(list), "--apply", "--key", keyFile, "--expect", expect, "--receipt", receipt], { store, facts: await TOOL.townFacts(town), convert, ...(carry ? { carry } : {}), ...over });
+    return { ...r, receipt };
+  };
+  return { made, store, dry, apply };
+}
+const stakesOn = (mark) => [...M.foldWorldMarkPositions(entries())].filter(([k]) => k.startsWith(`${mark}|`)).map(([k, n]) => [k.split("|")[1], n]).sort();
+
+test("POS-1899 · only the listed mark is carried: every other mark, its stakes and its ledger lines are byte for byte what they were, and the stamps carried add up", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world);
+  const before = standing(world), balances = M.foldBalances(entries());
+  const dry = await op.dry(listOf("sbx-ana/m1"));
+  assert.equal(dry.code, 0, dry.err);
+  assert.match(dry.text, /LIST {4}1 of the 4 standing idea marks are on .*list\.txt; the other 3 stay as they are, with their stakes/);
+  assert.doesNotMatch(dry.text, /sbx-ana\/m2|sbx-cy\/other|sbx-bo\/plain/, "no other mark is in the plan");
+  assert.match(dry.text, /--marks \S*list\.txt --ref HEAD/, "the command it prints carries the same list");
+  assert.deepEqual(standing(world), before, "the dry run wrote nothing");
+
+  const list = listOf("sbx-ana/m1");
+  const ok = await op.apply(list, digestOf(dry.text));
+  assert.equal(ok.code, 0, ok.err);
+  assert.deepEqual(op.made, ["sbx-ana/m1"], "one post, the listed mark's");
+  const now = standing(world);
+  assert.ok(now.ledger.startsWith(before.ledger), "every line that stood in the ledger still stands, byte for byte, in its place");
+  const added = now.ledger.slice(before.ledger.length).split("\n").filter(Boolean);
+  assert.equal(added.length, 4, "two stakers: a stake out of the mark and one into the post for each, and not a line more");
+  for (const l of added) { assert.match(l, /sbx-ana\/(m1|a-lantern-on-the-quay)/); assert.doesNotMatch(l, /sbx-ana\/m2|sbx-cy\/other|sbx-bo\/plain/); }
+  assert.deepEqual([now.world, now.files, now.marks], [before.world, before.files, before.marks], "the world is untouched, the carried mark included");
+  assert.deepEqual(stakesOn("sbx-ana/m2"), [[ANA, 1]]); assert.deepEqual(stakesOn("sbx-cy/other"), [[CY, 7]]);
+  // the sums: what left the mark is what stands on the post, for each staker, and nobody's own stamps moved
+  assert.deepEqual(stakesOn("sbx-ana/m1"), []);
+  const posts = ENG.postStakeState(M, entries());
+  assert.deepEqual([...posts.positions].map(([k, v]) => [k, v.n, v.side]).sort(), [["sbx-ana/a-lantern-on-the-quay|sbx-ana", 3, "for"], ["sbx-ana/a-lantern-on-the-quay|sbx-bo", 2, "for"]]);
+  const after = M.foldBalances(entries());
+  for (const h of [ANA, BO, CY, "MINT", "BURN"]) assert.equal(after.get(h) ?? 0, balances.get(h) ?? 0, `${h} is what it was`);
+  assert.equal([...after.values()].reduce((a, n) => a + n, 0), [...balances.values()].reduce((a, n) => a + n, 0));
+  assert.equal(verify().status, 0, "the town's verifier reads it lawful");
+  const rec = JSON.parse(readFileSync(ok.receipt, "utf8"));
+  assert.deepEqual([rec.marks_listed, rec.stakes.proof.carried, rec.posts.map((p) => p.mark)], [["sbx-ana/m1"], 5, ["sbx-ana/m1"]]);
+});
+
+test("POS-1899 · a second run of the same list changes nothing and names the mark; a second list then carries its own, and the whole still adds up", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world), list = listOf("sbx-ana/m1");
+  const digest = digestOf((await op.dry(list)).text);
+  assert.equal((await op.apply(list, digest)).code, 0);
+  const once = standing(world);
+  for (const r of [await op.dry(list), await op.apply(list, digest)]) {
+    assert.equal(r.code, 1);
+    assert.match(r.err, /1 on the list cannot be carried, so nothing is: sbx-ana\/m1: it is already carried: it is the post sbx-ana\/a-lantern-on-the-quay, and no stamp is left on the mark\. Nothing written/);
+    assert.doesNotMatch(r.text, /digest:/, "no plan to apply is printed");
+    assert.ok(!r.receipt || !existsSync(r.receipt), "no receipt");
+  }
+  assert.deepEqual(standing(world), once, "nothing moved, not a byte"); assert.deepEqual(op.made, ["sbx-ana/m1"], "no second post");
+  // one carried mark on a longer list stops all of it
+  const mixed = await op.dry(listOf("sbx-ana/m2", "sbx-ana/m1"));
+  assert.equal(mixed.code, 1); assert.match(mixed.err, /sbx-ana\/m1: it is already carried/); assert.doesNotMatch(mixed.err, /sbx-ana\/m2:/);
+
+  const rest = listOf("sbx-ana/m2", "sbx-cy/other");
+  assert.equal((await op.apply(rest, digestOf((await op.dry(rest)).text))).code, 0);
+  assert.deepEqual(op.made, ["sbx-ana/m1", "sbx-ana/m2", "sbx-cy/other"]);
+  const escrow = ENG.postStakeState(M, entries()).escrow;
+  assert.equal([...escrow.values()].reduce((a, n) => a + n, 0), 13, "3 + 2, then 1 + 7: all the stamps that stood on the three marks, and no more");
+  assert.equal([...M.foldWorldMarkPositions(entries()).values()].reduce((a, n) => a + n, 0), 0);
+  assert.equal(verify().status, 0);
+});
+
+test("POS-1899 · an id that is no mark, no idea mark, or there twice is refused by name before anything is written, and takes the good ones with it", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world), before = standing(world);
+  const good = digestOf((await op.dry(listOf("sbx-ana/m1"))).text);
+  const bad = listOf("sbx-ana/m1", "sbx-ana/m9", "not-an-id", "the-town/the-parent", "the-town/idea", "the-town/plain", "sbx-ana/m2", "sbx-ana/m2");
+  for (const r of [await op.dry(bad), await op.apply(bad, good)]) {
+    assert.equal(r.code, 1);
+    assert.match(r.err, /6 on the list cannot be carried, so nothing is: /);
+    assert.match(r.err, /sbx-ana\/m9: no mark stands under this id/);
+    assert.match(r.err, /not-an-id: no mark stands under this id/);
+    assert.match(r.err, /the-town\/the-parent: it is not an idea mark \(its kind is sited, its class home\)/);
+    assert.match(r.err, /the-town\/idea: it is not an idea mark \(its kind is class, its class idea\)/);
+    assert.match(r.err, /the-town\/plain: no mark stands under this id/, "a mark is named by its own author, not by the folder it stands in");
+    assert.match(r.err, /sbx-ana\/m2: it is on the list twice/);
+    assert.doesNotMatch(r.err, /sbx-ana\/m1:/); assert.doesNotMatch(r.text, /digest:/);
+  }
+  assert.deepEqual(standing(world), before); assert.deepEqual(op.made, []);
+  // two idea marks under one id: the list cannot say which, so neither goes
+  const two = CONV.chooseMarks({ list: ["sbx-ana/m1"], marks: [mk(ANA, "m1", "One."), mk(ANA, "m1", "Two.")] });
+  assert.deepEqual(two.refused, [{ mark: "sbx-ana/m1", reason: "two idea marks answer to this id, so the list does not say which" }]);
+});
+
+test("POS-1899 · no list is a refusal, never \"all\": none given, no such file, or a file that names nothing", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), op = operator(world), before = standing(world);
+  const empty = dir("empty.txt"); writeFileSync(empty, "\n# only a remark\n   \n");
+  for (const [list, says] of [[null, /--marks <list> is required.*there is no "all"/], [dir("not-there.txt"), /--marks <list> is required and must exist/], [empty, /names no mark, and an empty list is never "all"/]]) {
+    for (const r of [await op.dry(list), await op.apply(list, "0".repeat(64))]) {
+      assert.equal(r.code, 1); assert.match(r.err, says); assert.equal(r.text, "", "nothing is planned");
+    }
+  }
+  assert.deepEqual(standing(world), before); assert.deepEqual(op.made, []);
+});
+
+test("POS-1899 · a run that stopped before the stamps moved is finished by the next one, onto the posts it made", { skip }, async () => {
+  seed();
+  const world = inventedWorld(), list = listOf("sbx-ana/m1", "sbx-bo/plain");
+  const store = STORE();
+  const stops = operator(world, { store, carry: () => { throw Object.assign(new Error("x"), { defect: "stopped here", hint: "" }); } });
+  const before = standing(world);
+  const half = await stops.apply(list, digestOf((await stops.dry(list)).text));
+  assert.equal(half.code, 1); assert.match(half.err, /stopped here.*Posts stand; no stamp has moved/);
+  assert.deepEqual(stops.made, ["sbx-ana/m1", "sbx-bo/plain"]); assert.deepEqual(standing(world), before);
+
+  const op = operator(world, { store });
+  const again = await op.dry(list);
+  assert.equal(again.code, 1); assert.match(again.err, /1 on the list cannot be carried, so nothing is: sbx-bo\/plain: it is already carried/, "the one with no stamps is finished, and named");
+  const left = listOf("sbx-ana/m1");
+  const dry = await op.dry(left);
+  assert.match(dry.text, /have {2}sbx-ana\/m1 {2}→ {2}sbx-ana\/a-lantern-on-the-quay/);
+  assert.equal((await op.apply(left, digestOf(dry.text))).code, 0);
+  assert.deepEqual(op.made, [], "no second post"); assert.deepEqual(stakesOn("sbx-ana/m1"), []);
+  assert.equal(ENG.postStakeState(M, entries()).escrow.get("sbx-ana/a-lantern-on-the-quay"), 5);
+});
+
+test("POS-1899 · the list file: remarks, blank lines, a BOM and Windows line ends are read past, and its order changes nothing", { skip }, async () => {
+  assert.deepEqual(CONV.parseMarkList("\uFEFFsbx-ana/m1  # a lantern\r\n\r\n# thoughts stay\r\n  sbx-ana/m2\r\n"), ["sbx-ana/m1", "sbx-ana/m2"]);
+  seed();
+  const op = operator(inventedWorld());
+  const one = digestOf((await op.dry(listOf("sbx-ana/m1", "sbx-ana/m2"))).text);
+  assert.equal(digestOf((await op.dry(listOf("sbx-ana/m2", "sbx-ana/m1"))).text), one);
+  assert.notEqual(digestOf((await op.dry(listOf("sbx-ana/m1"))).text), one, "a shorter list is another plan, so its digest cannot be applied to this one");
 });
 
 after(() => { /* the scratch folders are tempDir's */ });

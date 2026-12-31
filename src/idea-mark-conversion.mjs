@@ -83,6 +83,52 @@ export function readIdeaMarks({ worldClone, ref = "HEAD" }) {
   return out;
 }
 
+// ── THE CHOSEN LIST (POS-1899) ──────────────────────────────────────────────
+// More than half of the standing idea marks are thoughts that wish for nothing, and Darko's rulings on POS-854 carry only the ideas. So the
+// run is handed the ids to carry, and every other mark stays exactly as it stands, its stakes with it.
+
+/** The ids a list file names, in its order: one to a line; a blank line, and anything from a `#` on, is left out. PURE. */
+export const parseMarkList = (text) => String(text).replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.replace(/#.*$/, "").trim()).filter(Boolean);
+
+/** The mark that answers to `id` at `ref`, whatever its class, or null: read only to say WHY a listed id is not an idea mark. */
+export function markNamed({ worldClone, ref = "HEAD", id }) {
+  const i = id.indexOf("/");
+  const [by, slug] = [id.slice(0, i), id.slice(i + 1)];
+  for (const path of git(worldClone, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", ref, "--", "WORLD/marks").split("\n")) {
+    if (!path.endsWith(`/${slug}/mark.md`)) continue;
+    const f = parseMarkFile(git(worldClone, "show", `${ref}:${path}`));
+    if (f?.by === by) return f;
+  }
+  return null;
+}
+
+/**
+ * The marks the list names, in the reader's order (so the list's own order changes nothing), and every id on it that is refused, by name:
+ * written twice, already carried, two marks under one id, not an idea mark, or no mark at all. PURE over what it is handed. One refusal
+ * stops the whole run (tools/convert-idea-marks.mjs), before anything is written.
+ *
+ * ALREADY CARRIED is a mark whose post exists and that holds no stamps. A post whose mark still holds some is a run that stopped between
+ * making the posts and moving the stamps: it is let through, and the run finishes it onto the post that exists.
+ */
+export function chooseMarks({ list, marks, posts = new Map(), staked = new Set(), named = () => null }) {
+  const byId = new Map();
+  for (const m of marks) byId.set(m.mark, [...(byId.get(m.mark) ?? []), m]);
+  const refused = [];
+  const wanted = new Set();
+  for (const id of list) {
+    const why = (reason) => refused.push({ mark: id, reason });
+    if (wanted.has(id)) { why("it is on the list twice"); continue; }
+    wanted.add(id);
+    if (posts.has(id) && !staked.has(id)) { why(`it is already carried: it is the post ${posts.get(id)}, and no stamp is left on the mark`); continue; }
+    const found = byId.get(id) ?? [];
+    if (found.length > 1) { why("two idea marks answer to this id, so the list does not say which"); continue; }
+    if (found.length) continue;
+    const other = named(id);
+    why(other ? `it is not an idea mark (its kind is ${other.kind || "unsaid"}, its class ${other.class || "unsaid"})` : "no mark stands under this id");
+  }
+  return { chosen: marks.filter((m) => wanted.has(m.mark)), refused };
+}
+
 /**
  * The title an idea mark's post takes: the body's first clause (up to the first `: ; — . ! ?`, the record's own
  * convention for a claim's value, world.mjs § firstClauseOf) when it fits a title, else the body cut at a word

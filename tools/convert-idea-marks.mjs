@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// convert-idea-marks.mjs — the Think Tank's idea marks become their authors' idea posts (POS-854). Runs once, by an operator.
+// convert-idea-marks.mjs — the Think Tank's idea marks become their authors' idea posts (POS-854). Run by an operator, on a chosen list.
 //
-//   node tools/convert-idea-marks.mjs --town <town-clone> --world <world-clone> [--ref <ref>] [--date YYYY-MM-DD]
-//        [--posts-known <json>] [--out <file>]                         the DRY RUN: writes nothing, needs no key; ends with
+//   node tools/convert-idea-marks.mjs --town <town-clone> --world <world-clone> --marks <list> [--ref <ref>] [--date YYYY-MM-DD]
+//        [--out <file>]                                                the DRY RUN: writes nothing, needs no key; ends with
 //                                                                      the manifest's digest and the one command that applies it
-//   node tools/convert-idea-marks.mjs --town <town-clone> --world <world-clone> --ref <ref> --date YYYY-MM-DD
+//   node tools/convert-idea-marks.mjs --town <town-clone> --world <world-clone> --marks <list> --ref <ref> --date YYYY-MM-DD
 //        --apply --key <pem> --expect <digest> --receipt <file>
+//
+// THE LIST (POS-1899): --marks names a file with one mark id (`<by>/<slug>`) to a line; blank lines, and anything from a `#` on, are left
+// out. Only those marks are carried; every other one stays as it stands, its stakes with it. Without a list the run is refused: there is no
+// "all". An id that is no mark, no idea mark, already carried or there twice is refused by name, and then nothing is written at all.
 //
 //   env (the dry run reads the store only when asked): WORLD2_PG_URL (or PG*) = the office's own store; TOWN_PUSH=1 pulls the
 //   clone first and pushes what lands; STAMP_LINES=store records the landed lines in the store.
@@ -13,7 +17,7 @@
 // Darko, 2026-11-16 22:44 EST: "Oh, yeah, no consent chase. And the idea, stakes carry over, exactly, like you said."
 //
 // WHAT IT DOES, in the order it does it (src/idea-mark-conversion.mjs holds the plan and the steps):
-//   1. reads the standing idea marks from the world clone at --ref, through git (no checkout, nothing written);
+//   1. reads the standing idea marks from the world clone at --ref, through git (no checkout, nothing written), and keeps those on the list;
 //   2. plans one post per mark: its title and id (the pen's own mint, never the mark's id), its provenance (the mark's
 //      id, kind, date, author, the body's digest), and every stake standing on the mark, read from the stamp ledger;
 //   3. PROVES THE CARRY CONSERVATIVE before one line is signed: for each staker one `world-unstake` out of the mark and
@@ -35,7 +39,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { importTownTool, townToolArgv } from "../src/town-tool.mjs";
-import { readIdeaMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/idea-mark-conversion.mjs";
+import { readIdeaMarks, parseMarkList, markNamed, chooseMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/idea-mark-conversion.mjs";
 import { ledgerEntriesOf, carryApply, CONVERSION_VIA } from "../src/post-stake-engine.mjs";
 import { IDEA_CLASS } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
@@ -98,15 +102,16 @@ export async function storePosts({ env = process.env } = {}) {
 }
 
 /** The printout, plain. PURE. */
-export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead }) {
+export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead, listFile, standing }) {
   const t = plan.totals;
   const L = [];
-  L.push(`convert-idea-marks — the plan for ${date}: ${t.planned} idea mark(s) become their authors' idea posts (${t.to_create} to create, ${t.already_posted} already posted), ${t.unplanned} left standing`);
+  L.push(`convert-idea-marks — the plan for ${date}: ${t.planned} idea mark(s) become their authors' idea posts (${t.to_create} to create, ${t.already_posted} already posted), ${t.unplanned} on the list left standing`);
   L.push(`source: ${source} at ${ref}. ${SOURCE_NOTE}.`);
   L.push(`posts store: ${storeNote}`);
   L.push(`ledger head: ${ledgerHead ?? "none"}`);
   L.push("");
-  L.push(`COUNT   ${t.marks_read} standing idea marks read (${t.read_sited} sited, ${t.read_predicated} predicated); ${t.planned} planned, by ${t.authors} author(s)`);
+  L.push(`LIST    ${t.marks_read} of the ${standing} standing idea marks are on ${listFile}; the other ${standing - t.marks_read} stay as they are, with their stakes`);
+  L.push(`COUNT   ${t.marks_read} idea marks on the list (${t.read_sited} sited, ${t.read_predicated} predicated); ${t.planned} planned, by ${t.authors} author(s)`);
   L.push(`STAKES  ${t.marks_with_stakes} mark(s) carry stamps: ${t.stake_positions} position(s), ✦${t.stamps_carried} to carry`);
   if (plan.proof) {
     const p = plan.proof;
@@ -133,8 +138,8 @@ export function renderPlan(plan, { date, ref, source, storeNote, ledgerHead }) {
 }
 
 /** The apply's one command, printed under the digest. */
-export const applyHint = (digest, { town, world, ref, date, keyPath, receipt }) =>
-  `to apply exactly this plan (as the office user, on the box):\n  node tools/convert-idea-marks.mjs --town ${town} --world ${world} --ref ${ref} --date ${date} --apply --key ${keyPath} --expect ${digest} --receipt ${receipt}`;
+export const applyHint = (digest, { town, world, listFile, ref, date, keyPath, receipt }) =>
+  `to apply exactly this plan (as the office user, on the box):\n  node tools/convert-idea-marks.mjs --town ${town} --world ${world} --marks ${listFile} --ref ${ref} --date ${date} --apply --key ${keyPath} --expect ${digest} --receipt ${receipt}`;
 
 /**
  * The whole run. `facts`, `marks`, `store`, `convert` and `ledger` are injectable so a suite drives the same path in
@@ -142,7 +147,7 @@ export const applyHint = (digest, { town, world, ref, date, keyPath, receipt }) 
  */
 export async function main(argv = process.argv.slice(2), { facts = null, marks = null, store = undefined, convert = null, carry = carryApply, log = console.log, err = console.error, env = process.env } = {}) {
   const unit = scheduled(env);
-  if (unit) { err(`convert-idea-marks: refused — ${unit}, and the conversion never runs from the tick: an operator runs it once, by hand or as their own systemd-run unit (POS-854, POS-1674). Nothing read, nothing written.`); return 2; }
+  if (unit) { err(`convert-idea-marks: refused — ${unit}, and the conversion never runs from the tick: an operator runs it, by hand or as their own systemd-run unit (POS-854, POS-1674). Nothing read, nothing written.`); return 2; }
   const town = arg("--town", argv);
   const world = arg("--world", argv);
   const apply = argv.includes("--apply");
@@ -152,6 +157,10 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
   const ref = arg("--ref", argv) ?? "HEAD";
   if (!town || !existsSync(town)) { err("convert-idea-marks: --town <town-clone> is required and must exist"); return 1; }
   if (!marks && (!world || !existsSync(world))) { err("convert-idea-marks: --world <world-clone> is required and must exist"); return 1; }
+  const listFile = arg("--marks", argv);
+  if (!listFile || !existsSync(listFile)) { err("convert-idea-marks: --marks <list> is required and must exist: a file with the id of each idea mark to carry, one to a line. Only those are carried; there is no \"all\". Nothing written."); return 1; }
+  const list = parseMarkList(readFileSync(listFile, "utf8"));
+  if (!list.length) { err(`convert-idea-marks: ${listFile} names no mark, and an empty list is never "all". Nothing written.`); return 1; }
   const date = arg("--date", argv) ?? townDate(Date.now());
   if (!DATE_RE.test(date)) { err(`convert-idea-marks: --date is YYYY-MM-DD, got ${JSON.stringify(date)}`); return 1; }
   if (apply && (!keyPath || !existsSync(keyPath))) { err("convert-idea-marks: --apply needs --key <ed25519-private-pem>"); return 1; }
@@ -175,15 +184,20 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
     } catch (e) { return { error: String(e?.message ?? e) }; }
     const heldIds = new Set([...(marks ? [] : heldMarkIds(world, ref)), ...(known?.held ?? [])]);
     const posts = known?.posts ?? new Map();
-    const plan = planConversion({ marks: read, posts, heldIds, M: f.M, entries: f.entries, date, isMeep: f.isMeep });
+    // THE LIST, judged before anything is planned or written: one id on it that cannot be carried stops the whole run, each named
+    const staked = new Set([...f.M.foldWorldMarkPositions(f.entries).keys()].map((k) => k.slice(0, k.lastIndexOf("|"))));
+    const { chosen, refused } = chooseMarks({ list, marks: read, posts, staked, named: marks ? undefined : (id) => markNamed({ worldClone: world, ref, id }) });
+    if (refused.length)
+      return { error: `convert-idea-marks: ${refused.length} on the list cannot be carried, so nothing is: ${refused.map((r) => `${r.mark}: ${r.reason}`).join("; ")}. Nothing written: put the list right and run the dry run again.` };
+    const plan = planConversion({ marks: chosen, posts, heldIds, M: f.M, entries: f.entries, date, isMeep: f.isMeep });
     const ledgerHead = f.entries.at(-1)?.sig ?? null;
     const digest = manifestSha(plan, { ledgerHead, ref });
-    const storeNote = known ? `read (${known.posts.size} idea post(s) already carry a mark's provenance)` : "NOT read (no store configured here), so every mark is planned as new and no id is checked against posts; the apply asks the store and refuses a different id";
-    log(renderPlan(plan, { date, ref, source: marks ? "a supplied list" : world, storeNote, ledgerHead }).trimEnd());
+    const storeNote = known ? `read (${known.posts.size} idea post(s) already carry a mark's provenance)` : "NOT read (no store configured here), so every mark is planned as new, a mark already carried is not caught, and no id is checked against posts; the apply asks the store and refuses both";
+    log(renderPlan(plan, { date, ref, source: marks ? "supplied marks" : world, storeNote, ledgerHead, listFile, standing: read.length }).trimEnd());
     log("");
     log(`digest: ${digest}`);
     if (!apply) {
-      log(""); log(applyHint(digest, { town, world: world ?? "<world-clone>", ref, date, keyPath: keyPath ?? env.STAMP_KEY ?? "/srv/postmark-office/stamp-key.pem", receipt: "<a new file outside the tree>" }));
+      log(""); log(applyHint(digest, { town, world: world ?? "<world-clone>", listFile, ref, date, keyPath: keyPath ?? env.STAMP_KEY ?? "/srv/postmark-office/stamp-key.pem", receipt: "<a new file outside the tree>" }));
       return { planOnly: true, plan, digest };
     }
     if (expect !== digest)
@@ -204,7 +218,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
           return { error: `convert-idea-marks: ${i.mark} already has the post ${r.post}, and the plan named ${i.post}: no stamp is carried onto an id that is not the post. Nothing more written; run the dry run again with the store read.`, made };
         made.push({ mark: i.mark, post: r.post, existed: r.existed === true, act_id: r.act_id ?? null });
       } catch (e) {
-        return { error: `convert-idea-marks: ${i.mark} → ${i.post} was refused: ${e.defect ?? e.message} (${e.hint ?? ""}). Posts made before it stand and are found again by their provenance on a rerun; no stamp has moved. Nothing more written.`, made };
+        return { error: `convert-idea-marks: ${i.mark} → ${i.post} was refused: ${e.defect ?? e.message} (${e.hint ?? ""}). Posts made before it stand; no stamp has moved. Nothing more written: the next dry run names the ones to take off the list, and finishes the rest onto the posts they have.`, made };
       }
     }
     // 2. THE STAKES: every pair in ONE signed append, planned against the reviewed positions and refused if they moved
@@ -234,7 +248,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, marks =
     return 0;
   }
   writeFileSync(receipt, JSON.stringify({
-    digest: out.digest, date, ref, applied_at: new Date().toISOString(),
+    digest: out.digest, date, ref, marks_listed: list, applied_at: new Date().toISOString(),
     posts: out.made, stakes: out.carried ? { moves: out.carried.moves, proof: out.carried.proof, commit: out.carried.commit ?? null, ...(out.carried.unrecorded ? { unrecorded: out.carried.unrecorded } : {}) } : null,
     notices_drafted: out.plan.notices, notices_sent: 0,
     note: "the marks stand until the world half withdraws each, naming its post; the notices are drafted and unsent",
