@@ -230,14 +230,16 @@ test("5 · any other refusal (the remote's own hook): no fetch, no rebase, one p
 test("6 · the gate, the quests and the seal push through push_once_more with their paths; the mint and the ballot belt keep the plain push", () => {
   const text = readFileSync(SCRIPT, "utf8").replace(/\r\n/g, "\n");
   const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  // week 52's take of main (POS-1309 with POS-1112): the drain's ledger check follows the gate's push, before the ferry stage
-  assert.match(code, /tools\/town-drain-run\.mjs &&\n\s*push_once_more "the gate's push after the drain" &&\n\s*ledger_landed "the drain" &&\n\s*stage ferry/, "the gate's push after the drain, then the drain's ledger check");
+  // week 52's take of main (POS-1309 with POS-1112): the drain's ledger check follows the gate's push, before the ferry stage;
+  // POS-2128: the drain's hold ends there, and the delivery's own asks the ledger again before the ferry
+  assert.match(code, /tools\/town-drain-run\.mjs &&\n\s*push_once_more "the gate's push after the drain" &&\n\s*ledger_landed "the drain"\n\) 9>"\$LOCK" \|\| exit \$\?\n/, "the gate's push after the drain, then the drain's ledger check, then the lock let go");
+  assert.match(code, /HOLD=delivery;[^\n]*\n[^\n]*trap hold_undo EXIT[^\n]*\n\s*ledger_landed "a writer before the delivery" &&\n\s*\{ \[ "\$\(git -C "\$TOWN_CLONE" rev-list --count '@\{upstream\}\.\.HEAD'\)" = 0 \] \|\| push_once_more "the gate's push before the delivery"; \} &&\n\s*cd "\$TOWN_CLONE" && [^\n]*town-tool-sandbox\.mjs ferry /, "the delivery's hold arms its undo, asks the ledger and, only when there is something to push, makes the gate's push before the ferry");
   assert.match(code, /git commit -qm "quests: crossing leaderboard" &&\n\s*push_once_more "the quests leaderboard" TOWN_BULLETIN\/quests\.md WHITE_PAGES\/mail-ledger\.md WHITE_PAGES\/stamp-ledger\.md \\\n\s*quest-registry\.json tools\/households\.json; \}; \}/,
     "the quests leaderboard, with what it reads and writes");
   assert.match(code, /git commit -qm "seal: re-seal at the crossing" &&\n\s*push_once_more "the seal" PROJECTS\/the-town-seal WHITE_PAGES\/mail-ledger\.md; \}; \}/, "the seal, with its inputs and outputs");
   // Rivet (POS-1112): "Line 270, the mint, and line 279, the ballot belt: no."
   assert.match(code, /git commit -qm "mint: crossing pass" && git push -q \|\| exit \$\?/, "the mint keeps its plain push");
   assert.match(code, /git commit -qm "ballot: crossing pass" && git push -q; \}; \}; \} \|\| exit \$\?/, "the ballot belt keeps its plain push");
-  assert.equal((code.match(/\bpush_once_more "/g) ?? []).length, 3, "three sites, no more");
+  assert.equal((code.match(/\bpush_once_more "/g) ?? []).length, 4, "four sites, no more: the gate's push at the end of the drain's hold and at the start of the delivery's, the quests, the seal");
   assert.equal((code.match(/\bgit push -q\b/g) ?? []).length, 2, "the two plain pushes are the mint's and the ballots'");
 });
