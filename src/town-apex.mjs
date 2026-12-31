@@ -36,7 +36,7 @@ import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./ha
 import { REPORT_CLASS, REPORT_EXPLAIN, REPORT_POST_PROPERTIES } from "./reports.mjs"; // POS-757: the private post class
 import { judgeActFields, withRenamed, withRefused } from "./one-contract.mjs"; // POS-70: one field judgement for every door; POS-427: refused beside did
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
-import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES, WHAT_AN_IDEA_IS, IDEA_OPENING } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
+import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES, WHAT_AN_IDEA_IS, IDEA_OPENING, IDEA_STAMPS } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
 import { doorSchemaAt, doorShape, shapeTownRead, townLeanShape } from "./door-read-shape.mjs"; // POS-486: the bare read's shape, one env var; t0 untouched
@@ -71,7 +71,7 @@ const REGISTER_LAW_MARKS =
 /** The register law the bare read carries: the literal with the idea class shut; with it open (POS-290), the idea taught as a post. */
 export const REGISTER_LAW = !ideaPostsOn() ? REGISTER_LAW_MARKS : swapOnce(swapOnce(REGISTER_LAW_MARKS,
   'class: \"idea\" publishes at the Think Tank, placement computed for you;',
-  'class: \"idea\" is a post on this office (POS-290), title and body, with no place and no escrow;'),
+  'class: \"idea\" is a post on this office (POS-290), title and body, with no place; ' + IDEA_STAMPS + ';'),
   'do: \"amend\" / \"close\" / \"advance\" carry a post you put up through its life,',
   'do: \"amend\" / \"close\" / \"advance\" carry a post you put up through its life, do: \"sign-up\" / \"answer-sign-up\" carry who builds an idea\'s parts and do: \"award\" records stamps owed on it (wright or keemin),');
 
@@ -218,7 +218,7 @@ export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));
 // refuses for an idea; off, every string is the literal, byte for byte. Each
 // swap names its exact segment and throws at load if the literal moved, so the
 // two cannot drift apart unseen.
-const IDEA_POST_INLINE = IDEA_OPENING + " class \"idea\" is a POST on this office (POS-290): title and body (≤600 chars; the old slug and body still post), no place and no escrow; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
+const IDEA_POST_INLINE = IDEA_OPENING + " class \"idea\" is a POST on this office (POS-290): title and body (≤600 chars; the old slug and body still post), no place; " + IDEA_STAMPS + "; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
 export function swapOnce(text, from, to) {
   const parts = text.split(from);
   if (parts.length !== 2) throw new Error(`the idea class's card swap no longer finds its segment once: ${from.slice(0, 60)}`);
@@ -683,7 +683,7 @@ const TOWN_DESCRIPTION_MARKS = "What this town IS — one verb, the third apex b
 /** The town tool's description: the literal with the idea class shut; with it open (POS-290), the idea post taught where the mark road was. */
 const TOWN_DESCRIPTION = !ideaPostsOn() ? TOWN_DESCRIPTION_MARKS : swapOnce(swapOnce(TOWN_DESCRIPTION_MARKS,
   'class: \"idea\" publishes at the Think Tank — args: { class: \"idea\", slug, body }, the body is the claim (one breath, ≤150 chars), placement computed for you, 1✦ escrow rides unless you pass more.',
-  'class: \"idea\" is a POST on this office (POS-290) — args: { class: \"idea\", title, body } (body ≤600 chars; the old slug and body still post). ' + WHAT_AN_IDEA_IS + ' It is posted with no place and no escrow; it joins the Think Tank\'s posts at once, and the world door still places idea marks.'),
+  'class: \"idea\" is a POST on this office (POS-290) — args: { class: \"idea\", title, body } (body ≤600 chars; the old slug and body still post). ' + WHAT_AN_IDEA_IS + ' It is posted with no place and joins the Think Tank\'s posts at once; ' + IDEA_STAMPS + '. The world door still places idea marks.'),
   'a bug\'s is the town\'s hands\').',
   'a bug\'s and an idea\'s are the town\'s hands\'). An idea also takes sign-ups — do: \"sign-up\" (\"I\'m building this part\"), answered by the town\'s hands with do: \"answer-sign-up\" — and stamps on it are awarded by hand with do: \"award\" (wright or keemin), which records them owed and moves none.');
 

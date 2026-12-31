@@ -65,6 +65,8 @@ export const IDEA_CLASS = "idea";
 export const WHAT_AN_IDEA_IS = "An idea is something you wish the town had, or something it has that you wish were better.";
 /** How a posting card opens (POS-1899): what an idea is, where a thought goes instead, and only then how to post. */
 export const IDEA_OPENING = `${WHAT_AN_IDEA_IS} Just a thought? Leave it as a mark on your own ground.`;
+/** The stamps on an idea post, said the same on every card (POS-1899): "no escrow" alone read as "nobody can back it", and anybody can (post-stake.mjs). */
+export const IDEA_STAMPS = 'posting costs no stamps, and residents can put stamps behind it later with do: "stake"';
 
 /** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. A list
  * in most-backed order says so in its walk-on note, since the next call without it would page the newest-first list (POS-1899). */
