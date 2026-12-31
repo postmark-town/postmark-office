@@ -1419,7 +1419,10 @@ export function createVoices({
         const kept = spentReceipts.get(slot);
         if (kept) return { ...kept, duplicate: true };
       }
-      else if (first && !first.error) return { ...first, duplicate: true,
+      // POS-1925: the first answer is this caller's only when it is the shape this caller asked for. A minimal first answer is no full
+      // receipt: a full or plain caller falls through, and spendOrSpeak answers it from the nonce that first say spent (the room now,
+      // `spoken_at`), never with a second voice.
+      else if (first && !first.error && "spoke" in first) return { ...first, duplicate: true,
         note: "this nonce was already in flight when your call arrived — a voice carrying it was mid-speech, and this is that voice's receipt. NOTHING WAS SAID A SECOND TIME." };
     }
     // The in-flight entry now covers the RECORD's lookup as well as the speech:
@@ -1547,7 +1550,8 @@ export function createVoices({
       ...(voice.id == null ? { id_note: "the record returned no act number for this say, so nothing can reply to it by id" } : {}),
     };
     // POS-1925: THE MINIMAL RECEIPT. This say's id (null only where the record gave none), the instant it landed (`at_ms`'s clock), and how
-    // many are within earshot of it: the uncapped set `heard_by` counts, never a capped list's length. Nothing of the room is read for it.
+    // many are within earshot of it: the uncapped set `heard_by` counts, never a capped list's length. The room's lines, lists and
+    // conversation are not built for it; the audience is counted by `audienceOf`, the same activity and presence lookup the full reply makes.
     let minimal = null;
     if (receipt === "minimal") {
       const { lens, here_ } = await audienceOf(handle, here, t);

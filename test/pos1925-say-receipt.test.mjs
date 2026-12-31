@@ -107,6 +107,34 @@ test("two calls with one nonce at once: one voice, and both answers are its rece
   assert.deepEqual(two, { ...one, duplicate: true });
 });
 
+test("one nonce at once, mixed receipts: a minimal first and a full or plain second make one voice, and each caller gets the answer it asked for", async () => {
+  for (const second of [{ receipt: "full" }, {}]) {
+    const a = door({ crowd: 3 });
+    const [minimal, full] = await Promise.all([
+      a.store.say("host", "at once, mixed", { nonce: "k5", receipt: "minimal" }),
+      a.store.say("host", "at once, mixed", { nonce: "k5", ...second }),
+    ]);
+    assert.equal(a.penned.length, 1, "one voice");
+    assert.equal(lines(a.path).length, 1);
+    assert.deepEqual(Object.keys(minimal), THREE, `the minimal caller: ${JSON.stringify(minimal)}`);
+    assert.equal(full.spoke, true, `the ${JSON.stringify(second)} caller gets the full answer: ${JSON.stringify(full).slice(0, 200)}`);
+    assert.equal(full.duplicate, true);
+    assert.ok(Array.isArray(full.listeners) && "latest" in full, "the room, as a full answer carries it");
+    assert.equal(full.spoken_at, new Date(minimal.stamp).toISOString(), "and it is the first say's receipt: the instant that voice landed");
+    assert.ok(!("listener_count" in full), "never the minimal shape");
+  }
+  // and the other way round: a full first, a minimal second — the full answer for the first, that voice's own three values for the second
+  const b = door({ crowd: 3 });
+  const [full, minimal] = await Promise.all([
+    b.store.say("host", "at once, the other way", { nonce: "k6" }),
+    b.store.say("host", "at once, the other way", { nonce: "k6", receipt: "minimal" }),
+  ]);
+  assert.equal(b.penned.length, 1);
+  assert.equal(full.spoke, true);
+  assert.ok(!full.duplicate, "the first caller's own say");
+  assert.deepEqual(minimal, { id: full.said.id, stamp: lines(b.path)[0].at, listener_count: full.heard_by, duplicate: true });
+});
+
 test("after a restart the record keeps the instant but not the count: a minimal retry says so, and makes up no id or count", async () => {
   const spentAt = T - 60_000;
   const a = door({ crowd: 5, spentNonce: async () => spentAt });
