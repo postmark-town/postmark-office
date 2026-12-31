@@ -69,6 +69,14 @@ test("a session written down is known to another process, and is never taken for
   await run;
 });
 
+test("a program that has ended is answered even while something it left running holds its output open, and that is found", LINUX, async () => {
+  // the sleep keeps the shell's own stdout: waiting for that to close would be waiting for the sleep
+  const r = await runApart("/bin/sh", ["-c", "echo said; sleep 50 & exit 4"], { env: process.env });
+  assert.deepEqual([r.stdout, r.code, r.stopped], ["said\n", 4, false]);
+  assert.equal(inSession(r.session).length, 1, "answered while it still runs");
+  assert.deepEqual(await endSession(r.session), []);
+});
+
 test("what it says, its input and its exit code come back; and a program that cannot be started is an answer", async () => {
   const echo = await runApart(process.execPath, ["-e", "process.stdin.pipe(process.stdout); process.stderr.write('x'); process.exitCode = 3"], { env: process.env, input: "held" });
   assert.deepEqual([echo.stdout, echo.stderr, echo.code, echo.stopped, echo.error], ["held", "x", 3, false, null]);
