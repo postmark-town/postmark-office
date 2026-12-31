@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, WORLD, LAW_SHA } from "./helpers/settlement-seed.mjs";
@@ -212,6 +213,24 @@ for (const [name, row, file] of [
     assert.equal(inList(await list({ all: "true" }), slug), undefined, slug);
     assert.equal((await get("/world2/apex", { x: "601", y: "601" })).body.records[slug], undefined, slug);
   }
+});
+
+test("/world/state keeps it too, by the same list: the sight function finds the same marks inside in either spelling", { skip }, async () => {
+  const verbs = await import(pathToFileURL(join(materializeAtRef(WORLD, LAW_SHA, "tools"), "tools", "world-verbs.mjs")).href);   // as world2-serve.mjs § engine loads it
+  const town = { by: "the-town", household: "the-town", tier: "constitution", date: "2026-09-04" };
+  const mark = (slug, by, side, kind, cls, body) => ({ slug, kind, owner: by, body, geometry: box(600, 600, side, side), parent: null, data: { date: "2026-09-04", tier: by === "cy" ? "market" : "constitution", ...(cls ? { class: cls } : {}) } });
+  await owner(async (c) => {
+    await window(c, 504);
+    await seal(c, { id: 5, window: 504, number: 14, stances: at(14),
+      marks: [MARKS.plot, BENCH_ROW, ...rowsOf(), mark(HALL, "the-town", 60, "sited", "dungeon", "The hall."), mark(INNER, "the-town", 20, "sited", null, "The room."), mark(LAMP, "cy", 2, "sited", null, "A lamp.")] });
+    await c.query("UPDATE settlements SET tag_sha = $1 WHERE number = 14", [printed([...printedMarks(NEW.S13), { id: "the-town/dungeon", kind: "class", class: "dungeon", ...town, body: "a class" },
+      { id: HALL, kind: "dungeon", ...town, body: "The hall, in newer words." }, { id: INNER, kind: "sited", ...town, body: "The room, in newer words." }])]);
+  });
+  resetSettlementCaches();
+  const world = await state(), hall = world.marks.find((m) => m.id === HALL);
+  assert.deepEqual([hall.body, hall.kind, hall.class], ["The hall, in newer words.", "sited", "dungeon"]);
+  const seen = new Set(verbs.standpointSight({ marks: world.marks }, {}).marks.map((m) => m.id));
+  assert.deepEqual([HALL, INNER, LAMP, BENCH].map((id) => seen.has(id)), [true, false, false, true]);
 });
 
 test("an object whose keys only stand in another order is the same word, and isn't said to be taken", { skip }, async () => {

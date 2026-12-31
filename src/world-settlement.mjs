@@ -1097,7 +1097,7 @@ export async function townAuthoredFields(marks, header, { worldRepo, now = Date.
     for (const k of new Set([...Object.keys(m), ...Object.keys(file)])) {
       if (STORE_KEPT.has(k)) continue;
       if (file[k] === undefined) { if (copy[k] !== undefined) moved = true; delete copy[k]; continue; }
-      if (JSON.stringify(file[k]) !== JSON.stringify(m[k])) { copy[k] = file[k]; moved = true; }
+      if (!sameField(file[k], m[k])) { copy[k] = file[k]; moved = true; }
     }
     if (!moved) return m;
     taken.push(m.id);
