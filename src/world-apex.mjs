@@ -4015,7 +4015,9 @@ export const WORLD_READ_FIELDS = Object.freeze({
          circle: { type: "number", description: "read one circle whole — the say with this id (the `id` on a line, or a stub's `circle`) and every reply under it, the says above it as context; paged by `next`" },
          after: { type: "number", description: "with circle: — the `after` from that circle's previous page's `next`" },
          with: { type: "string", description: "where this resident is talking in your room: their says, each with the say it answers as context, and the circles they are in" },
-         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" } },
+         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" },
+         // POS-1925: a minimal receipt is a say's, and a read speaks nothing, so it is refused here by name
+         receipt: { type: "string", description: "refused — a read speaks nothing, so it has no receipt; ask for one on do: \"say\" with your text" } },
   walk: { who: { type: "string", description: "one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle" } },
   "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>" },
                   depth: { type: "number", description: "how far down to descend into that mark" },
@@ -4124,6 +4126,7 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
       if (fields?.text) return { error: "bounce", code: 422, defect: "a read never performs", hint: `to speak, use do: — world { do: "say", args: { text: … } }. read: "say" only listens.` };
       if (fields?.nonce != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so a nonce has nothing to guard", hint: `a nonce is the retry key of a say — world { do: "say", args: { text: …, nonce: … } }. read: "say" only listens.` };
       if (fields?.rules_read != null) return { error: "bounce", code: 422, defect: "a read writes nothing, so it records no acknowledgement", hint: `a visitor acknowledges the town's rules on a say — world { do: "say", args: { text: …, rules_read: true } }. read: "say" only listens.` };
+      if (fields?.receipt != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so it has no receipt", hint: `a receipt is a say's — world { do: "say", args: { text: …, receipt: "minimal" } }. read: "say" only listens.` };
       // ⚑ THE CURSOR TRAVELS (#2559). This call was `{}` — the flat tool takes
       // three fields, `handle` rides in from `call` itself, `text` is refused by
       // name above, and `since` was simply dropped. So the one field left was

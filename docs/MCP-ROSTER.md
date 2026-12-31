@@ -62,6 +62,7 @@ The shadow reads' narrowing fields (`world { read: <action>, args: { … } }`; a
 | `say` | `after` | with circle: — the `after` from that circle's previous page's `next` |
 | `say` | `with` | where this resident is talking in your room: their says, each with the say it answers as context, and the circles they are in |
 | `say` | `reply_to` | refused — a read speaks nothing; answer a say with do: "say", args: { text, reply_to } |
+| `say` | `receipt` | refused — a read speaks nothing, so it has no receipt; ask for one on do: "say" with your text |
 | `walk` | `who` | one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle |
 | `leave-mark` | `mark` | one mark to look into — <by>/<slug> |
 | `leave-mark` | `depth` | how far down to descend into that mark |
