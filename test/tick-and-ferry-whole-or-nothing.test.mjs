@@ -1115,6 +1115,22 @@ for (const [pair, subject, after] of [["the drain and the delivery", "drain: 1 l
     assert.equal(head(fx), originHead(fx));
   });
 
+// POS-2132: the same between the landing and the quests, where the lock was always let go. The writer is written into the script's own
+// text there, so it has its turn every time: nothing makes the crossing step aside at that place, and a waiting writer could lose.
+// THE CAN-FAIL FLIP: drop the quests' `git merge --ff-only` → refused as "non-fast-forward", and the crossing stops at stage quests.
+test("ferry · POS-2132: a clone left behind a town it has already fetched, between the landing and the quests, does not stop the crossing", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const script = ferryScript(fx), text = readFileSync(script, "utf8"), at = "# ── the quests, then the seal";
+  assert.equal(text.split(at).length, 2, "the place between the two holds");
+  writeFileSync(script, text.replace(at, () => `( git clone -q "${fwd(fx.origin)}" "${fwd(join(fx.root, "elsewhere"))}" && cd "${fwd(join(fx.root, "elsewhere"))}"`
+    + ` && printf 'news\\n' > news.md && git add news.md && git commit -qm 'the town moved on' && git push -q && git -C "${fwd(fx.town)}" fetch -q origin main ) || exit 97\n${at}`));
+  const r = run(fx, [script], LETTERED);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(4, 0, "the town moved on"), "the leaderboard and the seal land on top of it");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
 test("ferry · POS-2128: a delivery that cannot get the lock has begun nothing: the drained letters stand, the stage says ferry, and the next crossing delivers them once", { skip: bskip }, async () => {
   const fx = fixture(["row 1"]);
   const text = ferryScript(fx), wait = readFileSync(text, "utf8");
