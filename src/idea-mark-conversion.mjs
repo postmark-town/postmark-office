@@ -189,7 +189,7 @@ export function planConversion({ marks, posts = new Map(), heldIds = new Set(), 
     const title = titleFor(m);
     if (!title) { why("no title can be drawn from the body"); continue; }
     try { if (roll) judgeHandleField("author", m.by, roll); judgeIdeaText({ title, body: m.body }); }   // idea-store.mjs § convertMarkToIdeaPost asks both again
-    catch (e) { why(e.defect ?? String(e.message)); continue; }
+    catch (e) { if (!e?.defect) throw e; why(e.defect); continue; }   // a refusal is named; a fault is no verdict on the mark, and stops the run as itself
     let post = posts.get(m.mark) ?? null;
     const existing = post != null;
     // A title with no letters or digits in the town's alphabet (a Chinese body, say) mints no slug: the id then
