@@ -187,8 +187,9 @@ test("the snapshot profile's socket: its own path, one unit per connection, meep
 test("the ferry's chain runs the three town tools through the sandbox, and none of them itself", () => {
   const p = ferryPayload();
   const client = "/usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs";
-  assert.ok(p.includes(`stage ferry && cd "$TOWN_CLONE" && ${client} ferry --clone "$TOWN_CLONE" --report "$wreport" &&\n`),
-    "the stage is still named ferry, and the witness still gets its report");
+  // POS-2128: the delivery has a hold of its own, and names its stage before it asks for the lock
+  const named = p.indexOf("\nstage ferry\n(\n"), swept = p.indexOf(`cd "$TOWN_CLONE" && ${client} ferry --clone "$TOWN_CLONE" --report "$wreport" &&\n`);
+  assert.ok(named !== -1 && swept > named && !/\nstage /.test(p.slice(named + 1, swept)), "the stage is still named ferry, and the witness still gets its report");
   // POS-1320: both verifies go through the sandbox, as its snapshot job, the owed one too (no direct stamp-verify-owed CLI)
   assert.ok(p.includes(`then ${client} verify-snapshot --snapshot "$VTREE" --owed\n`), "the owed verify goes through the sandbox");
   assert.ok(p.includes(`else ${client} verify-snapshot --snapshot "$VTREE"; fi`), "both verifies go through the sandbox");

@@ -987,10 +987,11 @@ test("ferry · POS-1320 barrier: a writer that only takes the lock mid-verify ch
 // Each pair held it 30 to 42 s in one piece at every crossing, and a resident's write waits 30 s for it. Here a writer is ALREADY
 // WAITING for the real lock (flock -w, as the office's own acts wait) while the first of the pair holds it: the town's origin holds
 // back the answer to that hold's last push until the writer waits. It must land before the second of the pair begins, and stand.
-// THE CAN-FAIL FLIP: join either pair into one hold again → that pair's test is red (the writer lands after both).
+// THE CAN-FAIL FLIPS: join either pair into one hold again → that pair's test is red (the writer lands after both); drop
+// `let_waiters_in` → the same, but only now and then and on a busy machine: the lock keeps no queue (2 of 60 under load).
 
 /** The real crossing with the real lock; the origin answers the push whose newest commit says `subject` only after `open()`. */
-function crossingHeldAtPush(fx, subject, extra) {
+function crossingHeldAtPush(fx, subject, extra, change = (text) => text) {
   rmSync(join(fx.bin, "flock"));
   const at = fwd(join(fx.root, "push-held")), go = fwd(join(fx.root, "push-go"));
   const hook = join(fx.origin, "hooks", "pre-receive");
@@ -1003,6 +1004,7 @@ exit 0
 `);
   chmodSync(hook, 0o755);
   const script = ferryScript(fx);
+  writeFileSync(script, change(readFileSync(script, "utf8")));
   sealOrders(fx, extra);
   const child = spawn(SH, [script], { cwd: fx.office, env: envFor(fx, extra) });
   let stderr = "";
@@ -1069,9 +1071,50 @@ test("ferry · POS-2128 STAMP_LINES=store: a ledger row left unlanded between th
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /the stamp ledger holds lines a writer before the delivery did not land through the store/);
   assert.ok(!calls(fx).includes("ferry"), `the ferry never ran on the unlanded row: ${calls(fx).join(", ")}`);
+  assert.match(r.stderr, /the crossing stopped \(exit 1\) at stage ferry/, "the stage is the delivery's, not the drain's");
   assert.deepEqual(crossingLog(fx), ["drain: 1 letter"], "the drained letter stands for the next crossing");
   assert.equal(ledgerAt(fx), "row 1\n", "the hold's undo put the ledger back");
   assert.equal(status(fx), "");
+});
+
+test("ferry · POS-2128: a writer killed between its commit and its push, on a town that has moved on, does not stop the delivery", { skip: bskip }, async () => {
+  const fx = fixture(["row 1"]);
+  const x = crossingHeldAtPush(fx, "drain: 1 letter", LETTERED);
+  await x.held;
+  // its commit stays in the shared clone, unpushed; meanwhile another clone lands on the town's main
+  const w = waitingWriter(fx, "mkdir -p WHITE_PAGES/resident && printf 'half done\\n' > WHITE_PAGES/resident/note.md && git add WHITE_PAGES/resident/note.md"
+    + ` && git commit -qm 'a write never pushed' && git clone -q "${fwd(fx.origin)}" ../elsewhere && cd ../elsewhere`
+    + " && printf 'news\\n' > news.md && git add news.md && git commit -qm 'the town moved on' && git push -q");
+  await new Promise((r) => setTimeout(r, 500));
+  x.open();
+  assert.equal(await w.done, 0, w.stderr);
+  const r = await x.done;
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /the gate's push before the delivery: rebased once and pushed/);
+  assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(1, 0, "the town moved on", "a write never pushed"), "both stand, and the letters are delivered on top");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+test("ferry · POS-2128: a delivery that cannot get the lock has begun nothing: the drained letters stand, the stage says ferry, and the next crossing delivers them once", { skip: bskip }, async () => {
+  const fx = fixture(["row 1"]);
+  const text = ferryScript(fx), wait = readFileSync(text, "utf8");
+  assert.equal(wait.split("flock -w 900 9").length, 2, "the delivery's hold, and only that one, waits 900 s");
+  const x = crossingHeldAtPush(fx, "drain: 1 letter", LETTERED, (script) => script.replace("flock -w 900 9", "flock -w 1 9"));
+  await x.held;
+  const w = waitingWriter(fx, "sleep 5");
+  await new Promise((r) => setTimeout(r, 500));
+  x.open();
+  const r = await x.done;
+  assert.notEqual(r.status, 0);
+  assert.equal(await w.done, 0, w.stderr);
+  assert.match(r.stderr, /the crossing stopped \(exit 1\) at stage ferry/);
+  assert.ok(!calls(fx).includes("ferry"), calls(fx).join(", "));
+  assert.deepEqual(crossingLog(fx), ["drain: 1 letter"]);
+  assert.equal(status(fx), "");
+  const next = run(fx, [ferryScript(fx)], GREEN);
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(crossingLog(fx), CROSSING);
 });
 
 test("ferry · POS-1320 STAMP_LINES=store: a store chain that moved under the plan lands none of its signed rows, and the crossing verifies again and lands on the new head", { skip: fskip }, () => {

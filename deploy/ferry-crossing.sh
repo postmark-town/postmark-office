@@ -244,6 +244,9 @@ verify_snapshot() {
 # ── the drain, then the delivery, each under the lock (POS-2128) ─────────────
 # Two holds, not one: together they held the lock 34 to 42 s at every crossing, and a resident's write waits 30 s for it. Where the
 # first lets go, everything the drain did is committed and pushed, the state a crossing that dies there has always left.
+# THE LOCK KEEPS NO QUEUE: whoever asks first has it, and on a busy machine the crossing, asking again at once, can be ahead of a
+# writer that has waited all along. So it steps aside for a second, off the lock, before it asks again.
+let_waiters_in() { sleep 1; }
 # The holder is this crossing's own shell ($$, which the hold's subshell keeps), not the hold that opens it and ends at
 # once: a publisher reads a gone holder as a crossing that died deciding (POS-1035).
 if witness_ready; then
@@ -263,13 +266,18 @@ fi
 ) 9>"$LOCK" || exit $?
 # A writer that waited may land here. The ferry pulls first and delivers from what then stands. No second reset/clean pair: that is
 # the crash recovery, done above, and the office's server writes paper into this clone without the lock, which a reset would lose.
+# It waits longer for the lock than the others: nothing of it has begun, and a letter it leaves behind waits twelve hours.
+let_waiters_in
+stage ferry
 (
-  flock -w 300 9 || { rc=$?; echo "[ferry] the town lock was not free within 300 s: the drained letters stand in their outboxes, and the next crossing delivers them" >&2; exit "$rc"; }
+  flock -w 900 9 || { rc=$?; echo "[ferry] the town lock was not free within 900 s: the drained letters stand in their outboxes, and the next crossing delivers them" >&2; exit "$rc"; }
   HOLD=delivery; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   # POS-1309: every landing before this went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
   ledger_landed "a writer before the delivery" &&
-  stage ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
+  # a writer killed between its commit and its push leaves a clone the ferry's `pull --ff-only` would refuse once the town has moved on
+  push_once_more "the gate's push before the delivery" &&
+  cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
   stage mint && take_snapshot
 ) 9>"$LOCK" || exit $?
 
@@ -411,12 +419,14 @@ case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
       push_once_more "the quests leaderboard" TOWN_BULLETIN/quests.md WHITE_PAGES/mail-ledger.md WHITE_PAGES/stamp-ledger.md \
         quest-registry.json tools/households.json; }; }
 ) 9>"$LOCK" || exit $?
+let_waiters_in
+stage seal
 (
   flock -w 300 9 || exit $?
   HOLD=seal; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   cd "$TOWN_CLONE" || exit 1
-  stage seal && /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
+  /usr/bin/node /srv/postmark-office/tools/town-seal-sandbox.mjs --clone "$TOWN_CLONE" &&
   { git diff --quiet -- PROJECTS/the-town-seal || {
       git add PROJECTS/the-town-seal/seal.json PROJECTS/the-town-seal/the-town-seal.html &&
       git commit -qm "seal: re-seal at the crossing" &&

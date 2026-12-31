@@ -643,7 +643,7 @@ test("F8 · the unit runs the drain AFTER the crash recovery and BEFORE the swee
     "BEFORE the sweep, or a letter drained after it waits a whole extra crossing and the row's promise to its sender stops being true");
   assert.match(unit.slice(0, drain), /\n\(\n\s*flock -w 300 9 [^\n]*\n\s*HOLD=drain;/,
     "and inside the flock its hold already takes — which is why the bridge takes no lock of its own");
-  assert.match(unit.slice(drain, sweep), /\n\) 9>"\$LOCK" \|\| exit \$\?\n[^]*\n\(\n\s*flock -w 300 9 [^\n]*\n\s*HOLD=delivery;/, "and lets go of it before the sweep takes it again");
+  assert.match(unit.slice(drain, sweep), /\n\) 9>"\$LOCK" \|\| exit \$\?\n[^]*\nlet_waiters_in\n[^]*\n\(\n\s*flock -w 900 9 [^\n]*\n\s*HOLD=delivery;/, "and lets go of it, and lets a waiting writer in, before the sweep takes it again");
   assert.match(script, /^LOCK="\$\{TOWN_LOCK:-\/srv\/postmark-office\/town\.lock\}"$/m, "the town's lock");
 });
 
