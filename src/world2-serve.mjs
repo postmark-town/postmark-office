@@ -1179,7 +1179,7 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
   // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
-  // withCurrentPlaces, which qualifies only the live ones; a fixed room's recorded places stay history. Never part of the body.
+  // withCurrentPlaces, which says whose place it is, a quiet one's only where it is still the same place (POS-2146). Never part of the body.
   if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
     const last = room.voices[room.voices.length - 1];
     if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });

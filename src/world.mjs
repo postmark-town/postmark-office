@@ -1620,9 +1620,10 @@ async function placeWordsBoth({ x, y } = {}) {
 // mark's household are one derivation over one published mark list (fold or store, as `servedRead` chooses, the same as
 // placeWordsBoth), taken over what the public may see (standpointSight with no occupancy: a point inside a dungeon reads as the
 // dungeon, and its owner). A held label is qualified only when it IS those words for that point, so a household is never appended to
-// words resolved some other way; a label already held qualifies on read, with no new say. Only live conversations: a closed one keeps
-// the words it was spoken with (and the record's fixed rooms, their recorded places), so history is never relabelled from today's
-// ownership. Aboard, open ground and an unknown or unread household add nothing.
+// words resolved some other way; a label already held qualifies on read, with no new say. A conversation that has gone QUIET reads as it
+// did while it was live (POS-2146), but only while the place is the same place, unchanged, as when its last line was spoken
+// (place-history.mjs): one that has since moved, left or changed hands, or that the record can't tell about, keeps the words it was
+// spoken with, so history is never relabelled from today's ownership. Aboard, open ground and an unknown or unread household add nothing.
 
 /**
  * Every positioned ground mark's name (markName's own rule, no determined slot), by id, and how many such marks bear each name,
@@ -1771,6 +1772,8 @@ async function warmCurrentPlaces() {
       const key = publishedKey(w._raw?.ref, w._raw?.sha);
       if (key !== _warm.key) console.log(`[current-places] prepared for world ${String(w._raw?.sha).slice(0, 12)} (${w._raw?.ref}) in ${Math.round(performance.now() - began)} ms, off the request path`);
       _warm.key = key;
+      // the quiet conversations on the page's first read, told once here (POS-2146): the settlements they were held in are read off the request path
+      try { const latest = new Map(); await withCurrentPlaces(voices.conversations({ latestOut: latest }), latest); } catch { /* the page's read tells them */ }
     } catch (e) {
       console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
     } finally { _warm.inFlight = null; }
@@ -1838,29 +1841,64 @@ async function currentPlaceAt({ x, y }, nameOf) {
   } catch { return null; }
 }
 
+/** The held words `place` at a voice's own point with their household, or null when nothing is added: without the lookup where that is certain. */
+async function placeWithHouse(place, v, prepared, nameOf) {
+  let plain;   // undefined, a fault included: the lookup answers
+  if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
+  if (plain !== undefined) return plain;
+  const here = await currentPlaceAt(v, nameOf);
+  return here?.qualified && here.words === place ? here.qualified : null;
+}
+
+// A QUIET CONVERSATION'S PLACE (POS-2146). What a published World answers for one is kept as long as that World is (the preparation's own
+// life, § placePrepFor): the answer, and each household name it asked for, so a household renamed since is asked again. A page of quiet
+// conversations is then a look in a map for each, whoever reads it next.
+const QUIET_KEPT = 4096;
+const _quietOf = new WeakMap();
+let _recordSeam = null;
+/** Tests only: the World's record of its settlements (place-history.mjs § settlementRecord), or null for the clone's. */
+export const __setSettlementRecordForTest = (r) => { _recordSeam = r ?? null; };
+async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
+  if (!Number.isFinite(at) || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return null;
+  const { placeHistory, samePlaceSince, settlementRecord } = await import("./place-history.mjs");
+  let q = _quietOf.get(prep);
+  if (!q) _quietOf.set(prep, (q = { said: new Map(), history: placeHistory({ record: _recordSeam ?? settlementRecord(WORLD_CLONE), now: prep, prepare: (marks) => currentPlacePrep({ marks }, verbs) }) }));
+  const key = `${v.x},${v.y},${at},${place}`, kept = q.said.get(key);
+  if (kept && kept.asked.every(([m, house]) => nameOf(m) === house)) return kept.whole;
+  const asked = [], p = { x: v.x, y: v.y };
+  // only the household the mark was DECLARED for: its author's house of today may not be the one that was there
+  const declared = (m) => { const mark = { declared_household: m.declared_household }, house = nameOf(mark); asked.push([mark, house]); return house; };
+  let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared);
+  const ends = (ground, at) => { const { spine, near } = placeMarksOnGround(ground, at, verbs); return spine.length ? [spine[spine.length - 1].id, spine[0].id] : near ? [near.id] : []; };
+  if (whole && !(await samePlaceSince(q.history, { p, at, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends }))) whole = null;
+  if (q.said.size >= QUIET_KEPT) q.said.delete(q.said.keys().next().value);
+  q.said.set(key, { whole, asked });
+  return whole;
+}
+
 /**
- * The conversations body (worldConversations's), with each LIVE thread's place qualified where its name is shared: the page's live
- * threads and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
+ * The conversations body (worldConversations's), with each thread's place qualified where its name is shared: the page's threads, live
+ * and quiet (§ quietPlace), and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
  * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
  */
 export async function withCurrentPlaces(body, latest, ready = null) {
-  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(body?.find?.room ? [body.find.room] : [])]
-    .filter((t) => t?.live === true && typeof t.place === "string" && latest?.has(t.id));
+  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(Array.isArray(body?.closed) ? body.closed : []), ...(body?.find?.room ? [body.find.room] : [])]
+    .filter((t) => t && typeof t.place === "string" && latest?.has(t.id));
   if (!threads.length) return body;
   // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
   // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
   // qualifies nothing, as an unread registry does not.
   const [nameOf, prepared] = await (ready ?? currentPlacesReady());
   if (!nameOf || !prepared) return body;   // no household is guessed
+  const quiet = [];
   for (const t of threads) {
     const v = latest.get(t.id);
     if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
-    let plain;   // undefined, a fault included: the lookup answers
-    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
-    if (plain !== undefined) { if (plain) t.place = plain; continue; }
-    const here = await currentPlaceAt(v, nameOf);
-    if (here?.qualified && here.words === t.place) t.place = here.qualified;
+    if (t.live !== true) { quiet.push(quietPlace(t.place, v, Date.parse(t.latest), prepared, nameOf).then((whole) => { if (whole) t.place = whole; }, () => {})); continue; }   // a fault costs the page nothing: the recorded words
+    const whole = await placeWithHouse(t.place, v, prepared, nameOf);
+    if (whole) t.place = whole;
   }
+  await Promise.all(quiet);
   return body;
 }
 
