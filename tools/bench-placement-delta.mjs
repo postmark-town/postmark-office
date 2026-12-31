@@ -43,6 +43,29 @@ const WALKS = Number(process.argv[3] ?? 60);
 const SEED = Number(process.argv[4] ?? 2158);
 const ACTS = Number(process.env.BENCH_ACTS ?? 2400);
 
+// THE OBSERVED ROSTER (BENCH_ROSTER=live, over a test store; POS-2158). One keyless read of the town's walkers door
+// (GET https://postmark.town/api/world/walkers, its `at` 405.44213962962965, 2026-12-31; the route passes the town roll)
+// answered 560 rows: by source 411 walk, 58 parcel, 90 origin (the roll, with neither ground nor a walk), 1 timetable;
+// 11 moving (all ashore, 58 m to 58.8 km still to go) and 16 aboard the Post Office (none moving). One served instant, not a
+// peak, a rate or the placement's drifting set. The fixture stands those counts up over the pinned clone, and every
+// assumption the reading cannot give is named here:
+//   · the clone's own parcel holders beyond 58 are given one walk act each, standing where their ground places them, so
+//     they are walk-sourced at the same point; invented walkers make up the rest of the 411; 90 invented handles are the
+//     roll and nothing else; the timetable row is the clone's own, as the fold gives it;
+//   · ON THE ROAD: 10 invented walkers are on long walks (kilometres) for the whole run, and each cycle's walk is a short hop
+//     by another invented walker, so about 11 stand on the road at each read. The reading gives no rate: the cadence is ours;
+//   · RIDERS: 16 invented walkers enter the Post Office through `frame` acts (enter-exit-ledger.mjs's live passages) and stay
+//     aboard; nobody aboard walks;
+//   · PACING: each cycle starts on a fixed tick (BENCH_TICK_MS, default 500), so a faster read does not crowd more walks
+//     onto the road than a slower one.
+const LIVE = process.env.BENCH_ROSTER === "live";
+if (LIVE && !STORED) throw new Error("BENCH_ROSTER=live is a test-store fixture: set BENCH_STORE=1");
+const OBSERVED = { rows: 560, walk: 411, parcel: 58, origin: 90, aboard: 16, moving: 11 };
+const LONG_WALKERS = 10;
+const TICK_MS = Number(process.env.BENCH_TICK_MS ?? 500);
+const POST_OFFICE = "the-town/the-post-office";
+const ROLL = LIVE ? Array.from({ length: OBSERVED.origin }, (_, i) => `bench-roll-${String(i).padStart(3, "0")}`) : [];
+
 let store = null, owner = null;
 if (STORED) {
   const { startStore } = await import("../test/helpers/embedded-store.mjs");
@@ -74,7 +97,13 @@ const sha = (dir) => { try { return execFileSync("git", ["-C", dir, "rev-parse",
 world.positionProjection.invalidate();
 const builtAt = Date.now();
 const base = (await world.worldWalkers(WORLD_CLONE, null, { roll: [] })).walkers ?? [];
-const invented = Array.from({ length: Math.max(0, PLACED - base.length) }, (_, i) => `bench-${String(i).padStart(4, "0")}`);
+// LIVE: the clone's parcel holders past the observed 58 walk where they stand; invented walkers make up the 411
+const groundToWalk = LIVE ? base.filter((r) => r.source === "parcel").slice(OBSERVED.parcel) : [];
+const inventedN = LIVE ? Math.max(0, OBSERVED.walk - base.filter((r) => r.source === "walk").length - groundToWalk.length) : Math.max(0, PLACED - base.length);
+const invented = Array.from({ length: inventedN }, (_, i) => `bench-${String(i).padStart(4, "0")}`);
+const longWalkers = LIVE ? invented.slice(0, LONG_WALKERS) : [];
+const riders = LIVE ? invented.slice(LONG_WALKERS, LONG_WALKERS + OBSERVED.aboard) : [];
+const hoppers = LIVE ? invented.slice(LONG_WALKERS + OBSERVED.aboard) : invented;
 const at = new Map();
 const span = Math.max(600, Math.round(Math.sqrt(PLACED) * 60));
 const spot = () => ({ x: Math.round((rnd() * 2 - 1) * span * 10) / 10, y: Math.round((rnd() * 2 - 1) * span * 10) / 10 });
@@ -94,11 +123,24 @@ if (STORED) {
     }
     at.set(h, from);
   });
+  const push = (h, from, toward, ms) => {
+    rows.at.push(new Date(ms).toISOString()); rows.crossing.push(walk.fractionalCrossing(ms)); rows.actor.push(h); rows.household.push(`${h}-house`);
+    rows.payload.push(JSON.stringify({ from, toward, pace: null, within: null, to: null, declared_by: h }));
+  };
+  // LIVE: a parcel holder walks where their ground places them; the long walkers set off a minute ago, kilometres away
+  for (const r of groundToWalk) push(r.handle, { x: r.x, y: r.y }, { x: r.x, y: r.y }, t0);
+  for (const h of longWalkers) { const from = at.get(h), toward = { x: from.x + 3000 + Math.round(rnd() * 2000), y: from.y }; push(h, from, toward, Date.now() - 60_000); at.set(h, toward); }
   await owner.query(
     `INSERT INTO acts (at, crossing, actor, action, object, class, payload, effect, household)
      SELECT a, c, r, 'walk', NULL, 'move', p::jsonb, 'the walk is declared', hh FROM unnest($1::timestamptz[], $2::numeric[], $3::text[], $4::text[], $5::text[]) AS u(a, c, r, p, hh)`,
     [rows.at, rows.crossing, rows.actor, rows.payload, rows.household]);
   seeded = rows.at.length;
+  // LIVE: the riders enter the Post Office, as the enter door writes a passage (the frame law reads these lines)
+  for (const h of riders) {
+    const ms = Date.now() - 30_000, c = walk.fractionalCrossing(ms), iso = new Date(ms).toISOString();
+    await owner.query(`INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES ($1, $2, $3, 'enter', $4, 'frame', $5)`,
+      [iso, c, h, POST_OFFICE, JSON.stringify({ ledger: "WORLD/enter-exit-ledger.md", lines: [`- ${iso} · ${h} · enters ${POST_OFFICE} · at ${c} · word neutral`] })]);
+  }
   world.positionProjection.invalidate();   // built again from the acts
 } else {
   for (const h of invented) {
@@ -107,8 +149,8 @@ if (STORED) {
     world.recordMoved(movementOf(h, p, p, Date.now()), null);   // a first record, standing where it stands
   }
 }
-const town = (await world.worldWalkers(WORLD_CLONE, null, { roll: [] })).walkers ?? [];
-await world.worldPresent({ x: 0, y: 0, radius_m: 300 }, { roll: [] });
+const town = (await world.worldWalkers(WORLD_CLONE, null, { roll: ROLL })).walkers ?? [];
+await world.worldPresent({ x: 0, y: 0, radius_m: 300 }, { roll: ROLL });
 await world.projectedNearby({ x: 0, y: 0 });
 
 // ── the timed cycles ──
@@ -116,18 +158,21 @@ const before = census();
 const ms = { walkers: [], present: [], listeners: [], cycle: [], ...(STORED ? { insert: [] } : {}) };
 const road = [];   // how many stand on the road at each cycle's read: cycles come faster than a hop is walked, so walks overlap
 let seen = 0;
+let tick = performance.now();
 for (let i = 0; i < WALKS; i++) {
-  const h = invented[Math.floor(rnd() * invented.length)];
-  const from = at.get(h), toward = { x: Math.round((from.x + 1 + rnd()) * 10) / 10, y: from.y };
+  if (LIVE) { const wait = tick + TICK_MS - performance.now(); if (wait > 0) await new Promise((r) => setTimeout(r, wait)); tick = performance.now(); }
+  const h = hoppers[Math.floor(rnd() * hoppers.length)];
+  // LIVE: a short hop (a few tenths of a metre), on the road at this cycle's read and arrived by the next tick
+  const from = at.get(h), toward = LIVE ? { x: Math.round((from.x + 0.3) * 10) / 10, y: from.y } : { x: Math.round((from.x + 1 + rnd()) * 10) / 10, y: from.y };
   at.set(h, toward);
   let actId = null;
   if (STORED) { const s = performance.now(); actId = await walkAct(h, from, toward, Date.now()); ms.insert.push(performance.now() - s); }
   const c0 = performance.now();
   world.recordMoved(movementOf(h, from, toward, Date.now()), actId);
   const t = async (k, fn) => { const s = performance.now(); const out = await fn(); ms[k].push(performance.now() - s); return out; };
-  const w = await t("walkers", () => world.worldWalkers(WORLD_CLONE, null, { roll: [] }));
+  const w = await t("walkers", () => world.worldWalkers(WORLD_CLONE, null, { roll: ROLL }));
   road.push((w?.walkers ?? []).filter((r) => r.moving).length);
-  const p = await t("present", () => world.worldPresent({ x: from.x, y: from.y, radius_m: 300 }, { roll: [] }));
+  const p = await t("present", () => world.worldPresent({ x: from.x, y: from.y, radius_m: 300 }, { roll: ROLL }));
   await t("listeners", () => world.projectedNearby(from));
   ms.cycle.push(performance.now() - c0);
   seen += p?.count ?? 0;
@@ -141,6 +186,12 @@ const out = {
   office: sha(new URL("..", import.meta.url).pathname), world_clone: sha(WORLD_CLONE), node: process.version,
   delta: typeof world.placementCensus === "function" ? (process.env.WORLD_PLACEMENT_DELTA === "0" ? "off" : "on") : "none (train)",
   store: STORED ? { kind: "embedded Postgres, the suite's floor, a server of the bench's own", walk_acts_seeded: seeded } : "none",
+  ...(LIVE ? { roster: {
+    observed: OBSERVED,
+    served_at_warm_up: { rows: town.length, by_source: town.reduce((m, r) => ({ ...m, [r.source]: (m[r.source] ?? 0) + 1 }), {}),
+      moving: town.filter((r) => r.moving).length, aboard: town.filter((r) => r.aboard).length },
+    assumptions: { long_walkers: LONG_WALKERS, riders: riders.length, hop_m: 0.3, tick_ms: TICK_MS, roll: ROLL.length, ground_to_walk: groundToWalk.length },
+  } } : {}),
   placed: town.length, invented: invented.length, walks: WALKS, seed: SEED, present_hits: seen,
   on_the_road_per_read: +(road.reduce((x, y) => x + y, 0) / Math.max(1, road.length)).toFixed(2),
   within_projection_window: elapsed < 60_000, elapsed_ms: elapsed,
