@@ -423,8 +423,8 @@ export async function guardedDraftsForKey(repo, key) {
 //
 // A TAKE STILL SHOWS AT ONCE, to a guard about to refuse as to a plain read: the question is put to the store after the caller asked, and it counts, so a row saved late
 // under an earlier id is seen as well. The words are read BEFORE the rows: a row saved between the two is in the rows and not in the words, and the next asker
-// reads again. What cannot be told (no words) is read whole, as ever, and not kept; and when that fails too, the first reason is the one told, since a second
-// statement in a failed transaction only says that it had failed.
+// reads again. An answer without words is read whole, as ever, and not kept. A question that FAILS fails the reading with it: both are in one transaction, and the
+// guard refuses as it does for any store that does not answer. The reason told is the question's own, since the rows after it could only say "aborted".
 //
 // The rows are the very ones a whole reading gives, in its order, and are shared: they are frozen. Each thread keeps its own.
 let kept = null; // { stamp, rows }
