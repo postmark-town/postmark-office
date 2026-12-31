@@ -878,7 +878,7 @@ export async function callTool(name, args, ctx) {
         catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, defect: e.defect, hint: e.hint }; throw e; }
       }
       const { postsAtOffice } = await import("./town-posts.mjs");
-      try { return await postsAtOffice(args ?? {}); }
+      try { return await postsAtOffice(args ?? {}, { wait: ctx.pageWait }); } // a doorstep's one wait, when one asks (POS-2055)
       catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, defect: e.defect, hint: e.hint }; throw e; }
     }
     // ── the marks read (walk #2 item 2) ──────────────────────────────────────
@@ -1112,7 +1112,7 @@ export async function callTool(name, args, ctx) {
       if (!clone || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
       try {
         if (args.topic) return (await voteView(clone, args.topic, key)) ?? notFound(`no ballot topic "${args.topic}"`, "omit topic for the list");
-        return topicsPage(await voteList(clone), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
+        return topicsPage(await voteList(clone, { wait: ctx.pageWait }), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
       } catch (e) { if (e.code) return caughtBounce(e, { defect: e.defect, hint: e.hint }); throw e; }
     }
     case "stake_vote": {
@@ -1163,7 +1163,7 @@ export async function callTool(name, args, ctx) {
       // household call (the doorstep's nested ones too), and `door: "mcp"` rides the ctx a nested call inherits, so neither says
       // who is asking; `nested` does (the doorstep and town arms set it). Only the connector's top-level call gets its long
       // answers in pages; REST and the office's own reads keep the canonical answers.
-      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget,
+      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget, pageWait: ctx.pageWait,
         ...(ctx.door === "mcp" ? { readShape: doorShape("household") } : {}), // POS-486: the MCP door's shape only
         ...(ctx.door === "mcp" && !ctx.nested ? { connector: true } : {}) }); // CORE-88: the connector's own call (see above)
     }
@@ -1176,9 +1176,11 @@ export async function callTool(name, args, ctx) {
       const ix = tis.storeIndexPooled(clone);
       const { unreadFor } = await import("./unread-store.mjs");
       const { nextStepsFor } = await import("./queries.mjs");
-      const calendar = (await import("./events-store.mjs")).calendarForDoorstep(); // whole, in one read, given up on after about two seconds; the World's part reads the same one (POS-1997)
+      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): the house's ended events (two of the needs-you lists), the calendar, the open quests and the votes, read in turn, share about two seconds
+      const pageWait = (await import("./read-within.mjs")).oneWait();
+      const calendar = (await import("./events-store.mjs")).calendarForDoorstep(pageWait); // whole, in one read; the World's part reads the same one
       return doorstepApex(args, key, {
-        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true, calendar }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
+        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true, calendar, pageWait }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
         unread: async (h) => (await unreadFor([h], { ix })).get(h) ?? [],
         steps: async (h) => (await nextStepsFor(h, clone, { own: Boolean(key?.handles?.has?.(h)), key, ix, odb, asOf }))?.steps ?? null,
         residentOrder: (handles) => residentOrder(handles), // POS-1094: a bare doorstep's "first" is the house's own first resident

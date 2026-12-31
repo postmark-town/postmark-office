@@ -32,6 +32,7 @@
 
 import { penFor, insertAct, PenUnreachableError } from "./world2-pen.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+import { readWithin, oneWait } from "./read-within.mjs"; // one page's wait for the record (POS-1997, POS-2055)
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.events); // POS-1697: this module's pen borrows say whose they are
 import { LANDED_UNRECORDED, unrecordedOf } from "./stamp-lines.mjs"; // POS-1309: a staked event's landing, the one window
 import { householdKeyFor } from "./world2-claims.mjs";
@@ -159,49 +160,21 @@ async function write(fn, env, household = null) {
 const unread = (e) => refuse(503, "the calendar lives in the office's record, and the record cannot be read",
   "nothing is wrong with your call — ask again shortly", { cause: String(e?.message ?? e).slice(0, 160) });
 
-async function read(fn, env) {
+async function read(fn, env, wait = null) {
   try {
-    return await officeRead(fn, { env });
+    return await readWithin(wait, (f) => officeRead(f, { env }), fn);
   } catch (e) {
     throw isRefusal(e) ? e : unread(e);
   }
 }
 
-/** How long a glance waits for the calendar before it goes on without it (POS-1997; "about two seconds", Darko 2026-12-29). */
-export const CALENDAR_WAIT_MS = 2_000;
-
 /**
- * `read`, given up on after `ms` (null: no limit). The caller stops waiting at the bound, and THE READ ENDS TOO, so none is left behind it:
- *   · every statement runs under what is left of the bound (`statement_timeout`), so Postgres itself cancels one that is running when it
- *     passes; the transaction rolls back and the connection goes back to the pool (world2-pen.mjs § officeRead);
- *   · one still waiting in the pool's line holds no connection. If its turn comes after the bound, it asks the calendar nothing and gives
- *     the connection straight back; if no turn comes, the line's own limit ends it (store-pool.mjs § ACQUIRE_MS_DEFAULT).
+ * ONE DOORSTEP'S CALENDAR: a reader that asks the record once, under the page's own `wait` (read-within.mjs), and hands the same answer (or the
+ * same refusal) to every part that asks. The World's part and the town's both need it, and a house asks the World once for each resident.
  */
-async function readWithin(ms, fn, env) {
-  if (ms == null) return read(fn, env);
-  const until = Date.now() + ms;
-  const late = () => new Error(`the calendar did not answer within ${ms} ms`);
-  const reading = read((client) => fn({
-    query: async (...statement) => {
-      const left = until - Date.now();
-      if (left <= 0) throw late();
-      await client.query(`SET LOCAL statement_timeout = '${left}ms'`);
-      return client.query(...statement);
-    },
-  }), env);
-  let timer;
-  const bound = new Promise((_, reject) => { timer = setTimeout(() => reject(unread(late())), ms); });
-  try { return await Promise.race([reading, bound]); }
-  finally { clearTimeout(timer); }
-}
-
-/**
- * ONE DOORSTEP'S CALENDAR: a reader that asks the record once, bounded, and hands the same answer (or the same refusal) to every part that
- * asks. The World's part and the town's both need it, and a house asks the World once for each resident: a wait each would add up.
- */
-export function calendarForDoorstep() {
+export function calendarForDoorstep(wait = oneWait()) {
   let asked = null;
-  return () => (asked ??= calendarAtOffice({}, { withinMs: CALENDAR_WAIT_MS }));
+  return () => (asked ??= calendarAtOffice({}, { wait }));
 }
 
 /**
@@ -1399,10 +1372,10 @@ export async function eventsAsOfVia(client) {
  * marker is never newer than the events it was read beside (GET /calendar sets it as `x-postmark-events-as-of`, the site refresh's
  * quiet-key input, deploy/site-refresh.sh § events_as_of). The one-event and past reads never call it. The answer is the same either way.
  *
- * `withinMs` (POS-1997) bounds the whole calendar's read, for a reader that must not wait on it (§ calendarForDoorstep, and the World's glance);
+ * `wait` (POS-1997; read-within.mjs) bounds the whole calendar's read, for a reader that must not wait on it (§ calendarForDoorstep, and the World's glance);
  * past it the caller gets the refusal an unreadable record gets. The one-event and past reads take no bound.
  */
-export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null, withinMs = null } = {}) {
+export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null, wait = null } = {}) {
   const id = String(fields?.event ?? fields?.post ?? "").trim();
   const past = fields?.past === true || fields?.past === "true";
   if (past && id) throw refuse(422, "past lists events; event opens one", 'town { read: "calendar", args: { past: true } } — or { event: "<host>/<slug>" } for one');
@@ -1445,7 +1418,7 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
     return { as_of: new Date(now).toISOString(), event: first.view };
   }
   if (past) return read((client) => pastEvents(client, fields, now), env);
-  return readWithin(withinMs, async (client) => {
+  return read(async (client) => {
     if (onMarker) onMarker(await eventsAsOfVia(client));
     const since = new Date(now - ENDED_LIST_DAYS * 86_400_000).toISOString();
     const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE class = $1 AND ends > $2 ORDER BY starts, id`, [EVENT_CLASS, since]);
@@ -1457,7 +1430,7 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
       for (const r of rs) byEvent.set(r.post, [...(byEvent.get(r.post) ?? []), r.handle]);
     }
     return calendarFrom(events, byEvent, now, announcementsByEvent(await announcementsOf(client, events.map((e) => e.id))));
-  }, env);
+  }, env, wait);
 }
 
 /** Every act of one post class (the event's by default), oldest first — what the rebuild folds. */
