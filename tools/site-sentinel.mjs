@@ -185,6 +185,11 @@
 //                 `[town-lock] … exit=1` lines, counted over the last hour:
 //                 2 is STALE, 5 DOWN (POS-1167; Darko 2026-12-10, "Yes, the
 //                 hourly count").
+// 24. FOUNDINGS — households the office's store holds with no founding record
+//                 in the town (no berth, no address for any resident), counted
+//                 by the keep tick under its town lock (src/founding-census.mjs,
+//                 POS-2097). Any is DOWN: somebody is waiting to live here. An
+//                 unread count, none, or one older than 45 min is STALE.
 // §20 is the change log every transition is appended to, and §21 the
 // acknowledgement a standing red may carry.
 //
@@ -426,6 +431,16 @@ export const CONFIG = {
     key: "law_pen", label: "the law pen",
     path: "/srv/world2-lab/state/ingest-law.json",
     unit: "postmark-world2-law-ingest.timer",
+    staleAfterMs: 45 * MINUTE,
+  },
+
+  // §24 — the foundings (POS-2097). The keep tick writes the census every 15 minutes (*:07,22,37,52), inside its town
+  // lock and from the store it is allowed to read; this reads only the file, holds no Office credential and asks the
+  // store nothing. 45 is three missed ticks, the law pen's allowance for the same cadence. `unit` is not decoration.
+  foundings: {
+    key: "foundings", label: "the town's founding records",
+    path: "/srv/postmark-harbor/founding-census.json",
+    unit: "postmark-office-keep.timer",
     staleAfterMs: 45 * MINUTE,
   },
 
@@ -1299,6 +1314,41 @@ export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfter
   }
   const tail = String(st.detail ?? "").trim().split("\n").slice(-1)[0] ?? "";
   return { verdict: "DOWN", reason: `the law pen's last run reads ${JSON.stringify(st.status ?? null)}${st.law?.exit != null ? ` (exit ${st.law.exit})` : ""} — the store's law did not advance${tail ? `: ${tail.slice(0, 200)}` : ""}`, detail };
+}
+
+// ── §24 the foundings: does every household in the store have its founding in the town? ──
+//
+// POS-2097. A declaration writes the house and its pin into the store before its one commit, and a push that cannot land
+// leaves the two rows standing with nothing in the town; the person can finish it by asking again, but nobody was told. The
+// keep tick counts such houses against the town's own founding files (src/founding-census.mjs) and this says the count. The
+// report carries counts only, and so does every word below: the board is public.
+export function classifyFoundings({ raw = null, readError = null, nowMs, staleAfterMs = 45 * MINUTE, path = "the founding census" } = {}) {
+  if (raw == null) {
+    return { verdict: "STALE", reason: `there is no founding census at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — the keep tick has not counted, so a household the town lacks would go unseen` };
+  }
+  let st;
+  try { st = JSON.parse(raw); } catch (e) {
+    return { verdict: "STALE", reason: `the founding census at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — unread is never healthy` };
+  }
+  const at = Date.parse(st?.at ?? "");
+  if (!Number.isFinite(at)) return { verdict: "STALE", reason: `the founding census at ${path} carries no readable at — it cannot say when the households were last counted` };
+  const age = nowMs - at;
+  if (age > staleAfterMs) {
+    return { verdict: "STALE", reason: `the households were last counted ${humanDuration(age)} ago (${st.at}; stale after ${humanDuration(staleAfterMs)}) — a household the town lacks would go unseen`, detail: { at: st.at, status: st.status ?? null } };
+  }
+  if (st.status === "unread") {
+    return { verdict: "STALE", reason: `the keep tick could not count the households (${String(st.why ?? "no reason given").slice(0, 120)}) — unread is never zero`, detail: { at: st.at, status: "unread" } };
+  }
+  const n = (k) => (Number.isInteger(st[k]) && st[k] >= 0 ? st[k] : null);
+  const [households, recorded, missing, empty] = ["households", "recorded", "missing", "empty"].map(n);
+  if (st.status !== "read" || households == null || recorded == null || missing == null || empty == null) {
+    return { verdict: "STALE", reason: `the founding census at ${path} reads ${JSON.stringify(st.status ?? null)} without whole counts — it says nothing a reader can trust`, detail: { at: st.at, status: st.status ?? null } };
+  }
+  const detail = { at: st.at, households, recorded, missing, empty, town_head: typeof st.town?.head === "string" ? st.town.head.slice(0, 12) : null };
+  if (missing > 0) {
+    return { verdict: "DOWN", reason: `${plural(missing, "household")} of ${households} in the office's store ${missing === 1 ? "has" : "have"} no founding record in the town (no berth and no address for any resident): somebody is waiting to live here. The same declaration, asked again by the same account, finishes it (POS-2097); a person reads the store to tell them`, detail };
+  }
+  return { verdict: "OK", reason: `every one of the ${households} households in the office's store has its founding record in the town${empty ? ` (${empty} with no resident, counted apart)` : ""}`, detail };
 }
 
 // ── §13 the Linear handler: did its last finished run act? ───────────────────
@@ -2945,6 +2995,14 @@ export async function tick({
     try { raw = readFileSync(config.lawPen.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
     const lp = classifyLawPen({ raw, readError, nowMs, staleAfterMs: config.lawPen.staleAfterMs, path: config.lawPen.path });
     probes.push({ key: config.lawPen.key, label: config.lawPen.label, kind: "law_pen", verdict: lp.verdict, reason: lp.reason, ...(lp.detail ? { detail: lp.detail } : {}) });
+  }
+
+  // §24 — the foundings (POS-2097). A local read of the census the keep tick writes; no store, no credential.
+  if (config.foundings) {
+    let raw = null, readError = null;
+    try { raw = readFileSync(config.foundings.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
+    const fd = classifyFoundings({ raw, readError, nowMs, staleAfterMs: config.foundings.staleAfterMs, path: config.foundings.path });
+    probes.push({ key: config.foundings.key, label: config.foundings.label, kind: "foundings", verdict: fd.verdict, reason: fd.reason, ...(fd.detail ? { detail: fd.detail } : {}) });
   }
 
   // §22 — the settlement shadow on the Beelink: the manifest says whether it has moved; the receiver's slot says what
