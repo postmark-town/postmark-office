@@ -170,7 +170,7 @@ export async function reportsAtOffice(fields = {}, key = null, { env = process.e
       reader: hand ? `the town's hands (${hand})` : household,
       ...(words ? { q: fields.q } : {}),
       total: reports.length, reports, note: REPORT_PRIVATE_NOTE,
-      ...(words && !reports.length ? { q_note: qNoneNote("report you may read", fields.q, "its about or body") } : {}),
+      ...(words && !reports.length ? { q_note: qNoneNote("report you may read", fields.q, "its about and body together") } : {}),
     };
   } catch (e) {
     if (notYetLanded(e) || e?.name === "NoRecordError")

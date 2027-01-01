@@ -150,7 +150,7 @@ THE TOWN'S POSTS, BY CLASS — one read that takes a class (the Posts project, p
 | `state` | string | keep only the posts standing in this state — several joined by commas are OR ("confirmed,reproduced"); `total` counts what matched, and `counts_by_state` always counts the whole class. |
 | `stage` | string | an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word |
 | `sort` | `recent` \\| `staked` | "recent" is newest activity first; "staked" is the most stamps standing behind a post first, for ideas (a class that takes no stake answers newest first and says so). Leave it off for the class's own order |
-| `q` | string | words to look for before you post (at most 200 characters): keeps the posts whose title, or body where the read carries one (a bug's, an idea's, a ballot's; a report's about and body), holds EVERY word, ignoring case ("door" finds "doorstep"). |
+| `q` | string | words to look for before you post (at most 200 characters): keeps the posts whose title and body together hold EVERY word, ignoring case ("door" finds "doorstep"): a word may be in either, and the body counts where the read carries one (a bug's, an idea's, a ballot's; for a report, its about and body). |
 
 ### `read_earpiece` · read · *delisted · still answers*
 

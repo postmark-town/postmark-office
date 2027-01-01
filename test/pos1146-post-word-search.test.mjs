@@ -2,8 +2,8 @@
 //
 //   node --test test/pos1146-post-word-search.test.mjs
 //
-// `q` on town { read: "posts" } (and GET /posts?q=) keeps the posts whose title, or body where the read carries one, holds
-// every word of q, ignoring case, before the page is cut. THE STORE IS A JS STUB (`acts-pen-stub.mjs`), as in
+// `q` on town { read: "posts" } (and GET /posts?q=) keeps the posts whose title and body together (the body where the read
+// carries one) hold every word of q, ignoring case, before the page is cut. THE STORE IS A JS STUB (`acts-pen-stub.mjs`), as in
 // pos854-idea-post-reads.test.mjs: it proves what the read makes of the rows, nothing about Postgres. The private report's
 // search, over real row policies, is in pos757-reports.test.mjs § POS-1146. Synthetic handles and posts throughout.
 
@@ -110,7 +110,7 @@ test("q combines with state and sort; nothing found is an empty list that says s
   const none = await read({ class: "bug", q: "chimney" });
   assert.deepEqual(none.posts, []);
   assert.equal(none.total, 0);
-  assert.match(none.q_note, /no bug holds every word of q "chimney" in its title or body: nothing was found \(the record was read\)/);
+  assert.match(none.q_note, /no bug holds every word of q "chimney" in its title and body together: nothing was found \(the record was read\)/);
   assert.equal(none.unavailable, (await read({ class: "bug" })).unavailable, "found nothing adds no could-not-read: the answer's unavailable is the bare read's");
   assert.equal((await read({ class: "bug", q: "door" })).q_note, undefined, "a search that finds something carries no q_note");
 });
@@ -159,7 +159,14 @@ test("the doors carry q: the read_posts schema, its description, the HTTP parame
   const tool = TOOLS.find((x) => x.name === "read_posts");
   assert.equal(tool.inputSchema.properties.q?.type, "string");
   assert.match(tool.inputSchema.properties.q.description, /EVERY word, ignoring case/);
-  assert.match(tool.description, /q: "door refuses" \} looks for a post by its words before you file another/);
+  assert.match(tool.description, /q: "door refuses" \} looks for a post by its words before you file another: its title and body together hold every word/);
+  assert.match(tool.inputSchema.properties.q.description, /title and body together hold EVERY word.*a word may be in either/, "the words may sit across the two texts, as holdsEveryWord reads them");
+  // the explain row for the number q narrows says so (explain: "posts.total")
+  const { explainRow } = await import("../src/read-grammar.mjs");
+  assert.match(explainRow("town", "posts.total")?.what ?? "", /its state filter and its q/, "explain: \"posts.total\" names q beside the state filter");
+  assert.match(explainRow("town", "posts.counts_by_state")?.what ?? "", /never narrowed by a state filter or by q/);
+  const viaDoor = await callTool("town", { explain: "posts.total" }, { key: null });
+  assert.match(JSON.stringify(viaDoor), /its state filter and its q/, "and the town door's explain answers it");
   assert.ok(POSTS_PARAMS.includes("q"));
   assert.equal(unknownPostsParam(["class", "q"]), null, "GET /posts?q= is not a 400");
   const { readFileSync } = await import("node:fs");
