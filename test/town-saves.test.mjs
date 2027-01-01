@@ -185,7 +185,25 @@ for (const [step, deaf] of [["pull"], ["commit"], ["commit", true], ["push"], ["
   });
 }
 
-test("a household's line, in a save whose process is killed at its commit: the household is told to look at its card, and no row is written", async () => {
+test("an office that doesn't push: a save stopped at its commit is a plain failure, since nothing of it can have left the office", async () => {
+  const t = town(), stop = new AbortController();
+  t.hold("commit");
+  process.env.TOWN_PUSH = "0";
+  try {
+    const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal });
+    await t.reached();
+    stop.abort();
+    const told = await stopped.then(() => assert.fail("it was to be stopped"), (e) => e);
+    assert.match(told.message, /ended without an answer/);
+    assert.deepEqual([told.code, told.pen, told.defect, told.hint], [undefined, undefined, undefined, undefined]);
+    t.letGo();
+    assert.equal(await copyFree(t.clone), null, "the gate is open");
+  } finally { process.env.TOWN_PUSH = "1"; }
+  t.odb.close();
+});
+
+for (const [what, fields, where] of [["a household's line", { household: "The Mill" }, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "wright" \} \}/], ["another line of the card", { agent: "Wright of the Mill" }, null]])
+test(`${what}, in a save whose process is killed at its commit: the household is told ${where ? "to look at that line on its card" : "what every save says, and nothing of a line it didn't send"}, and no row is written`, async () => {
   const t = town();
   // the record, in the save's own process: this clone's own registry, in memory
   const record = join(t.dir, "record.mjs"), url = (p) => pathToFileURL(resolve(SRC, p)).href;
@@ -198,11 +216,11 @@ test("a household's line, in a save whose process is killed at its commit: the h
   const was = Object.fromEntries(["NODE_OPTIONS", "WORLD2_PG", "WORLD2_PG_URL"].map((k) => [k, process.env[k]]));
   Object.assign(process.env, { NODE_OPTIONS: `${was.NODE_OPTIONS ?? ""} --import ${pathToFileURL(record).href}`.trim(), WORLD2_PG: "1", WORLD2_PG_URL: "postgres://stub/none" });
   let told;
-  try { told = await updateAddressFields({ handle: "wright", fields: { household: "The Mill" } }, key("wright"), null, t.clone, t.odb).then(() => assert.fail("it was to be killed"), (e) => e); }
+  try { told = await updateAddressFields({ handle: "wright", fields }, key("wright"), null, t.clone, t.odb).then(() => assert.fail("it was to be killed"), (e) => e); }
   finally { for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   assert.ok(existsSync(join(t.dir, "killed")), told.message);
   assert.deepEqual([told.code, told.pen, told.defect], [503, UNCONFIRMED, UNCONFIRMED_DEFECT]);
-  assert.match(told.hint, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "wright" \} \}/);
+  if (where) assert.match(told.hint, where); else assert.equal(told.hint, UNCONFIRMED_HINT);
   assert.equal(await copyFree(t.clone), null, "the copy was tended");
   assert.equal(sh(t.clone, "status", "--porcelain"), "");
   assert.deepEqual(t.landed(), []);
@@ -238,7 +256,10 @@ async function heldShut(t, stands) {
   assert.equal(board.verdict, "DOWN"); assert.match(board.reason, /save-owed/);
 }
 
-for (const [where, step] of [["on top of the save's own", "push"], ["and the save had made none", "pull"]]) {
+// The last three have the save's own words: the message its household's every profile update has, or a copy of the save's own commit, its id with it.
+const plainOf = (m) => m.replace(/\n+Save: \S+$/, "");
+for (const [where, step, words = null] of [["on top of the save's own", "push"], ["and the save had made none", "pull"], ["with the save's own message, and the save's own had landed", "fetch", plainOf],
+  ["a copy of the save's own, which had landed", "fetch", (m) => m], ["with the save's own message, on top of the save's own", "push", plainOf]]) {
   test(`somebody else's unlanded commit, ${where}: the gate is shut to every writer until the copy is tended, and the commit is not unmade`, async () => {
     const t = town();
     t.hold(step);
@@ -249,7 +270,9 @@ for (const [where, step] of [["on top of the save's own", "push"], ["and the sav
     try {
       const stopped = townSave(t.clone, { door: "profile", args: { handle: "wright", bio: "stopped" }, key: key("wright") }, { stop: stop.signal });
       await t.reached();
-      sh(t.clone, "commit", "-q", "--allow-empty", "-m", "somebody else's row");
+      const own = sh(t.clone, "log", "-1", "--format=%B").trim();
+      if (words) assert.match(own, /\n\nSave: [0-9a-f-]{36}$/);
+      sh(t.clone, "commit", "-q", "--allow-empty", "-m", words ? words(own) : "somebody else's row");
       const theirs = sh(t.clone, "rev-parse", "HEAD");
       stop.abort();
       await assert.rejects(stopped);
@@ -264,7 +287,7 @@ for (const [where, step] of [["on top of the save's own", "push"], ["and the sav
 
       // the copy is tended, and the next writer opens the gate by itself
       t.letGo();
-      if (step === "push") {
+      if (step !== "pull") {
         // by a person, who brings it back to GitHub's
         await until(() => t.landed().length === 1, "the stopped save's push landing after all");
         sh(t.clone, "fetch", "-q");
@@ -278,7 +301,7 @@ for (const [where, step] of [["on top of the save's own", "push"], ["and the sav
       assert.ok(said.some((l) => l.includes("back as it was")));
       assert.equal(existsSync(join(t.clone, ".git", "save-owed")), false);
       assert.equal(await copyFree(t.clone), null);
-      assert.deepEqual(t.landed().map((l) => l.split(":")[0]), step === "push" ? ["wright", "limen"] : ["somebody else's row", "limen"]);
+      assert.deepEqual(t.landed().map((l) => l.split(":")[0]), step !== "pull" ? ["wright", "limen"] : ["somebody else's row", "limen"]);
     } finally { console.error = real; }
     t.odb.close();
   });

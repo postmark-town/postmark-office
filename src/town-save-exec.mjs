@@ -13,6 +13,7 @@
 // Env: TOWN_PUSH=1, BOT_NAME/BOT_EMAIL (penCommit's), TOWN_TZ, and the record's WORLD2_PG / WORLD2_PG_URL.
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { deserialize } from "node:v8";
@@ -26,7 +27,9 @@ const say = (obj) => writeSync(1, `${JSON.stringify(obj)}\n`); // written before
 async function run({ clone, door, args, key, print, env }) {
   const began = penState(clone);
   if (began) say({ began });
-  onPenCommit((message) => say({ committing: message }));
+  // every commit of this save carries an id nobody else's has: messages repeat (a household's second profile update reads like its first)
+  const id = randomUUID();
+  onPenCommit((message) => { const own = `${message}\n\nSave: ${id}`; say({ committing: own }); return own; });
   onPoke((name) => say({ poke: name }));
   if (print) {
     const { drainRegistry } = await import("../tools/registry-drain.mjs");
@@ -44,8 +47,8 @@ function thrown(e) {
 }
 
 /**
- * The undo of a save that was stopped, run under the town lock. Only its own commits are unmade, known by the messages it gave them. Any other that GitHub does
- * not hold is somebody else's work, a single one too, and is left for a person: clean files don't say that a copy is as it was. So is what somebody changed
+ * The undo of a save that was stopped, run under the town lock. Only its own commits are unmade, known by the messages it gave them, its id in each; a message
+ * whose commit GitHub already holds is spent. Any other that GitHub does not hold is somebody else's work, a single one too, and is left for a person: clean files don't say that a copy is as it was. So is what somebody changed
  * after the save was stopped: the first undo writes down which files stood changed by then (`made`), and no later one puts back any other.
  */
 function undoStopped({ clone, marked, ...given }) {
@@ -64,11 +67,13 @@ function undoStopped({ clone, marked, ...given }) {
   }
   const unlanded = () => (process.env.TOWN_PUSH === "1" ? git("rev-list", "HEAD", "^origin/main", `^${recorded}`).split("\n").filter(Boolean) : []);
   const own = committed.map((m) => execFileSync("git", ["-C", clone, "stripspace"], { input: m, encoding: "utf8" }).trim());
-  const standing = unlanded(), others = standing.filter((sha) => {
+  const isOwn = (sha) => {
     const i = own.indexOf(git("log", "-1", "--format=%B", sha));
     if (i >= 0) own.splice(i, 1);
-    return i < 0;
-  });
+    return i >= 0;
+  };
+  if (process.env.TOWN_PUSH === "1") git("rev-list", "origin/main", `^${recorded}`).split("\n").filter(Boolean).forEach(isOwn);
+  const standing = unlanded(), others = standing.filter((sha) => !isOwn(sha));
   if (others.length) throw new Error(`${others.length} commit(s) GitHub does not hold, and not this save's, stand on the copy (${others.map((s) => s.slice(0, 10)).join(", ")}): a person tends this`);
   const its = new Set([...owed.made, ...standing.flatMap((sha) => git("show", "--name-only", "--no-renames", "--format=", "-z", sha).split("\0").filter(Boolean))]);
   penUndo(clone, { recorded, before, made: owed.made });

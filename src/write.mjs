@@ -285,7 +285,7 @@ export function penCommit(clone, addPaths, message, { rebase = true } = {}) {
 
 export const LOST_RACE = "lost-race";
 
-/** Told each commit's message just before it is made, for a save whose undo may have to be run by another process (town-save-exec.mjs, POS-2091). */
+/** Told each commit's message just before it is made, and may answer the one to use, for a save whose undo may have to be run by another process (town-save-exec.mjs, POS-2091). */
 let committing = null;
 export const onPenCommit = (fn) => { committing = fn; };
 
@@ -302,7 +302,7 @@ function commitAndLand(clone, addPaths, message, { rebase = true } = {}) {
   // nothing to commit (git would exit 1 and read as an office error)
   if (!git(clone, "status", "--porcelain", "--", ...addPaths)) return null;
   const base = git(clone, "rev-parse", "HEAD");
-  committing?.(message);
+  message = committing?.(message) ?? message;
   git(clone, "-c", `user.name=${name}`, "-c", `user.email=${email}`,
       "commit", "-q", "-m", message, "--author", `${name} <${email}>`);
   // THE COMMIT THIS WRITE NAMES IS THE ONE IT MADE (POS-922). HEAD is not it:
