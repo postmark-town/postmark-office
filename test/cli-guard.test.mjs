@@ -117,6 +117,8 @@ const ROSTER = {
   "src/town-tool.mjs": { args: [], code: 2, needle: "usage: town-tool.mjs run <name> --clone <town clone>" }, // POS-994: the shell's door to a pinned town module
   "src/stamp-verify-pinned.mjs": { args: [], code: 2, needle: "usage: stamp-verify-pinned.mjs --pinned" }, // POS-994: the pinned verifier, with the pinned key
   "src/pot-stake-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
+  // POS-1305: the one change a staying pot stake may take, the stake exec's twin — no key, so it answers not-yet-open and touches nothing
+  "src/pot-keep-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
   "src/parcel-room-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
   // POS-1035: the hosting stake's executor tail (event-sparks.mjs § execMain) — no key, so it answers not-yet-open and touches nothing
   "src/event-sparks.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
@@ -273,6 +275,8 @@ const ROSTER = {
   "tools/rekey-household.mjs": { args: [], code: 1, needle: "--from <slug> --to <slug> --name" },
   // POS-788: no --handle or --to, so it refuses on usage before it reads the store, a key or a clone.
   "tools/move-resident.mjs": { args: [], code: 2, needle: "--handle <handle> --to <household> are required" },
+  // POS-1908: no --from or --to, so it refuses on usage before it reads the store, a key or a clone.
+  "tools/rename-resident.mjs": { args: [], code: 2, needle: "--from <old> --to <new> are required" },
   "tools/move-housemate.mjs": { args: [], code: 2, needle: "--handle <handle> --from <household> --to <household> are required" },
   // POS-1259: bare, it asks for --dry-run or --apply before it reads the store, the clone or GitHub
   "tools/bind-household-account.mjs": { args: [], code: 2, needle: "pass exactly one of --dry-run or --apply" },

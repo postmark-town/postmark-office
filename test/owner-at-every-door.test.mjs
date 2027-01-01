@@ -97,6 +97,16 @@ test("1 · [pin] the office's keeper and the store twin's fold both take their h
   assert.match(strip0(readFileSync(join(ROOT, "src/held-view.mjs"), "utf8")), /ownerHouseKeys\(\{ via: p \}\)/, "the twin's, from its own store");
 });
 
+test("1 · whose place a conversation is in (households.mjs § placeHouseholdNameOf): the house of the one it was given to, and its maker's while it was given to nobody", async () => {
+  const { placeHouseholdNameOf } = await import("../src/households.mjs");
+  const nameOf = placeHouseholdNameOf({ households: { masons: { name: "The Masons", residents: ["mason"] }, cys: { name: "Cy's House", residents: ["cy"] } } });
+  const tent = { id: "mason/a-tent", by: "mason", kind: "sited", class: "thing" };
+  assert.equal(nameOf(tent), "The Masons");
+  assert.equal(nameOf({ ...tent, owned_by: "cy" }), "Cy's House", "given: no longer its maker's place");
+  assert.equal(nameOf({ ...tent, owned_by: "cy", declared_household: "hh:masons" }), "The Masons", "the fold's own key answers first, as it always did");
+  assert.equal(nameOf({ ...tent, owned_by: "nobody-known" }), null, "a house the registry does not hold is never guessed, nor the maker's said for it");
+});
+
 // ── 2 · the census (a text pin, labelled) ──────────────────────────────────────
 
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
@@ -212,6 +222,8 @@ const MAKER_USES = [
   ["doorstep-stakes.mjs", "owner != null && owner !== m.by ? { owned_by: owner }", "a comparison with the maker: `owned_by` printed only when it differs (D-O1)"],
   ["event-sparks.mjs", "credit: { by: m.owner ?? d.by", "authorship credit on a spark (the store's `owner` column is the maker); a word, not title"],
   ["house-bundle.mjs", "${r.by} took ${r.thing}, which is ${r.owner}'s", "`r.by` is the taker of the act, named beside the owner"],
+  ["households.mjs", "const owner = ownedBy(mark) ?? mark.by ?? mark.household ?? null;", "a place's house: its printed owner first, and its maker where none is printed (D-O1: owned_by only when not the maker)"],
+  ["store-writedown.mjs", "rootHolds.set(m.id, { id: m.id, by: m.by ?? null", "`whose` is the mark whose filing holds the place, and `by` names whose folder the file lies in: a mark is filed under its maker, whoever owns it"],
   ["household-activity.mjs", "const owner = mark.by ?? mark.household ?? null;", "the house light's fallback key: the fold's `declared_household` (already the owner's for a thing owned apart, world-settlement § servedOwnerHouse) answers first"],
   ["ownership.mjs", "st.owner = act.by; st.outing = null;", "THE RULE: a welcomed take gives the thing to the taker (`act.by` is the taker)"],
   ["ownership.mjs", "{ from: giver, to: act.by,", "THE RULE: the transfer's seed names the taker"],

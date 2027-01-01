@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { walkStore } from "./helpers/walk-store.mjs";
 import { markRecord } from "../src/mark-record.mjs";
 
 const WORLD = worldClone();
@@ -49,7 +50,9 @@ const MARKS = [thing(CABINET, { holder: true, open: false, ...at(2) }), thing(CA
   { id: YARD, by: "sbx-ivy", slug: "the-yard", kind: "parcel", at: YARD_AT, extent: { w: 60, h: 60 } }].map((m) => ({ date: "2026-09-01T00:00:00.000Z", ...m }));
 const HOUSES = { "sbx-eve-house": ["sbx-eve", "sbx-eve-jr"], "sbx-gus-house": ["sbx-gus"], "sbx-ivy-house": ["sbx-ivy", "sbx-ivy-jr"], "sbx-hal-house": ["sbx-hal"] };
 
-let walk, pool, owner, acts, callHoldTool, resetLawSnapshot, OWNER_WORDS_SQL;
+let pool, owner, acts, callHoldTool, resetLawSnapshot, OWNER_WORDS_SQL;
+// a set-down's ground is the settlement's own walk over the store (POS-625): it walks these marks, and ivy's yard is her household's
+const walk = skip ? null : await walkStore({ db: "a_take_waits_walk", houses: HOUSES, marks: MARKS });
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
   for (const f of readdirSync(join(WORLD, "tools")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))) copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
@@ -78,8 +81,6 @@ if (!skip) {
   const snap = await import("../src/law-snapshot.mjs");
   resetLawSnapshot = snap.resetLawSnapshot;
   await snap.reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === snap.LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
-  // the settlement's own walk, over a store holding this file's ground (POS-625; test/helpers/walk-store.mjs)
-  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "a_take_waits_walk", houses: HOUSES, marks: [root, ...MARKS] });
   ({ callHoldTool } = await import("../src/world-hold.mjs"));
   ({ OWNER_WORDS_SQL } = await import("../src/hold-record.mjs"));
 }
@@ -326,7 +327,7 @@ test("a word on a thing waits while whose it is can't be read, and nothing is wr
   } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
 });
 
-test("one act rests on one reading of the household map, and waits when that can't be read", { skip }, async () => {
+test("whose a thing is rests on one reading of the household map, and the act waits when that can't be read", { skip }, async () => {
   /** The nth read of the household map (its print or the map itself) inside fn does not answer. */
   const nth = async (k, fn, unanswered = () => Promise.reject(new Error("no answer (test)"))) => { let i = 0;
     acts.__setPoolForTest({ query: (sql, params) => (HOUSES_SQL(String(sql?.text ?? sql)) && ++i === k ? unanswered() : pool.query(sql, params)) });
