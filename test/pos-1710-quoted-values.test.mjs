@@ -1,7 +1,7 @@
 // pos-1710-quoted-values.test.mjs — the Office half of WLD-281: the writer, the loss guard and the World pin follow the
 // quoted-value rule together, proved by round trips through the REAL writer (mark-record.mjs § markRecord), the REAL guard
 // (event-sparks.mjs § recordLoss, through carriedProperties) and the office's PINNED reader (src/world-pins/tools/marks-fold.mjs
-// § parseRecord, World b5e34550), never the suite clone's tools/, which sits at test/clone-pins.json's older World.
+// § parseRecord, World ed9fc31a), never the suite clone's tools/, which sits at test/clone-pins.json's older World.
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/pos-1710-quoted-values.test.mjs
 //
@@ -37,8 +37,8 @@ function roundTrip(k, v) {
 }
 const lineOf = (text, k) => text.split("\n").find((l) => l.startsWith(`${k}: `));
 
-test("the office pins World b5e34550 (train/2026-w53 as it ships, which holds World #530), whose reader exports needsQuoting", () => {
-  assert.equal(PINS.world_commit, "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61");
+test("the office pins World ed9fc31a (World #657 on train/y1-w32, which holds World #530), whose reader exports needsQuoting", () => {
+  assert.equal(PINS.world_commit, "ed9fc31a3a5c7c5a9c28dc0cba7230d64faa5a25");
   assert.equal(typeof fold.needsQuoting, "function", "the pinned reader names the texts it decodes");
 });
 
@@ -99,8 +99,10 @@ test("nested wrapping holds at every depth: a text wrapped n times reads back as
 
 const QUOTE_LED = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "wld-281-quote-led-values.json"), "utf8"));
 
-test("the fixture holds every quote-led line on the World train: 15, of which the 11 existing derived_from literals", () => {
-  assert.equal(QUOTE_LED.world_commit, PINS.world_commit, "read at the commit the office pins");
+// The lines stay the ones of week 53's World, which the quoting writer had not written yet: what it writes since opens with a quote too, and
+// is its own form, tested above. So the fixture no longer moves with the pin (POS-2196).
+test("the fixture holds every quote-led line of week 53's World: 15, of which the 11 existing derived_from literals", () => {
+  assert.equal(QUOTE_LED.world_commit, "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61");
   assert.equal(QUOTE_LED.lines.length, 15);
   assert.equal(QUOTE_LED.lines.filter((l) => l.line.startsWith("derived_from: ")).length, 11);
   assert.equal(QUOTE_LED.lines.filter((l) => l.line.startsWith("recounting: ")).length, 4);
