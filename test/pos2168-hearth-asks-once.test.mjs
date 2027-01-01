@@ -158,8 +158,7 @@ test("3 · each question once: a resident, a board, the day's ledger; fewer than
   const few = registerRead;
   registerRead = 0;
   await hearthBundle({ slug: HOUSE, nowMs: NOW }, standalone);
-  console.log(`register read ${few} times, ${registerRead} when every part asks for itself`);
-  assert.ok(few <= 5, `the register of households is read ${few} times, and ${registerRead} when every part asks for itself`);
+  assert.ok(few <= 2, `the register of households is read ${few} times, and ${registerRead} when every part asks for itself`);
   const ledger = (m) => m.get("SELECT max(seq) AS s FROM stamp_lines []");
   assert.deepEqual([ledger(before), ledger(seen)], [6, 3], "the ties' window, the last twelve hours and the day: three windows, not one for each of the four days");
   const trips = (m) => m.get("BEGIN READ ONLY []");
