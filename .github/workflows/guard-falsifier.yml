@@ -73,7 +73,10 @@ defaults:
 jobs:
   guard-falsifier:
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # POS-1774: ordinary runs take 16–30 min (27 December: the run 7, Prove-can-fail up to 17); at 30, three good runs in a day were cancelled mid-proof
+    # POS-1962: a whole run takes 2 to 3.5 minutes. By 1 January 2027 it had crept up to 38, and the limit had been raised twice before anybody saw why: the Office went
+    # through the whole holding history once for every thing (POS-1945). So 15 is enough room for a slow machine, and the next slowdown of that kind turns
+    # this red. Then look for what got slow, before raising the number.
+    timeout-minutes: 15
 
     services:
       postgres:
