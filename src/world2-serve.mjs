@@ -108,7 +108,7 @@ import { HEARING_WINDOW } from "./voices.mjs";
 import { backedRow } from "./world-stake.mjs";
 // 1.0's own settlements rules — which tags count, the order, the cap — imported
 // rather than restated; see § THE SETTLEMENTS TWIN below.
-import { storeSettlements, lockedReceiptFacts, heldFiling } from "./locked-receipt-facts.mjs";
+import { storeSettlements, lockedReceiptFacts, heldFiling, leftOut } from "./locked-receipt-facts.mjs";
 import { settlementsFrom } from "./settlements.mjs";
 import { askedCrossing, CROSSING_DERIVATION, currentCrossing } from "./crossings.mjs";
 import { myMarksRefused, myMarksLocked } from "./claim-effects.mjs";
@@ -304,7 +304,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const uncarriedIds = new Set(markRows.filter(notYetCarried).map((r) => r.slug));
   const facts = await lockedReceiptFacts(p, settled);
   for (const row of markRows) {
-    if (heldFiling(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
+    if (heldFiling(facts, row.slug, row.locked_window) || leftOut(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
   }
   const carriedRows = canonRows.filter((m) => !uncarriedIds.has(m.id));
 
@@ -658,7 +658,7 @@ export async function twinReceipt(p, id, { terrain = false, standing = false } =
   const facts = lockedNewest ? await lockedReceiptFacts(p, settled) : {};
   // POS-1947/7: a pending claim's candle, from its own windows row, the same read 1.0's receipt makes
   if (newest?.status === "pending") facts.candle = await candleOf(async (text, params) => (await p.query(text, params)).rows, newest.window_id);
-  const held = heldFiling(facts, id, newest?.window_id);
+  const held = heldFiling(facts, id, newest?.window_id) ?? leftOut(facts, id, newest?.window_id);
   const published = standing && !held && !notYetCarried && !carriedUndecidable;
   // RULED AND CARRIED, AND NO LONGER STANDING (Wright, on office #539): the
   // newest claim is locked at a candle a settlement has closed, and the mark is
@@ -1209,11 +1209,11 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     if (!e?.unknownVoiceEra) throw e;
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
-  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
-  // withCurrentPlaces, which qualifies only the live ones; a fixed room's recorded places stay history. Never part of the body.
+  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard, world }`, its own unrounded point), for world.mjs §
+  // withCurrentPlaces, which says whose place it is, a quiet one's only where it is still the same place (POS-2146). Never part of the body.
   if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
     const last = room.voices[room.voices.length - 1];
-    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard), world: last.place_world ?? null });
   }
   if (body.find?.refused) return { code: 422, body: { error: "bounce", ...body.find.refused } };
   // POS-1035 (CORE-82): a circle read carries the ACCEPTED sparks under it — standing marks only, by the spine (on it / below it)
