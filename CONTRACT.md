@@ -329,6 +329,21 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   answers the same co-sign link (POS-1533). `declare-stance-on` accepts one at the
   household door and doesn't keep it. On any other household act a nonce is refused by
   name.
+- **A say can ask for only its receipt: `receipt: "minimal"`** (POS-1925), on every door that
+  speaks (`world { do: "say" }`, `world_say`, `POST /world/say`, the human's say included). A say
+  with words and this receipt answers exactly `{ id, stamp, listener_count }`:
+  - `id`: the say's id, the act number, `null` where the record gave none;
+  - `stamp`: the instant it landed, on the say room's millisecond clock (`at_ms`);
+  - `listener_count`: how many are within earshot of it, the whole count, never a capped list's length.
+
+  Nothing of the room comes with it: no lists, no echo of the line, no conversation, and at the
+  apex no act envelope or `terms`. `receipt: "full"`, or no receipt, is the answer a say has always
+  had, and who hears the say is the same either way.
+  - **Refused (422) before anything is said:** any other value, a minimal receipt on a listen, and
+    one with `since` or `before`. Any other refusal is the one the say always gave.
+  - **A retry with the same nonce** answers the first say's three values with `duplicate: true`.
+  - **After an office restart**, when the record holds only the instant, the retry answers
+    `{ duplicate: true, stamp, unavailable }`, with no id or count.
 - **Your own letter by id** reads at `household { read: "letter", args: { id } }`
   and `GET /household?read=letter&id=…` — the same answer `town { read: "letter" }`
   gives, for a letter your household sent or received; another household's is

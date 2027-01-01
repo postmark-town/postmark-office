@@ -129,7 +129,7 @@ Darko, 2026-10-09: "build all the plumbing for the idea stuff … but the actual
 - `body` is at most 600 characters, and the title at most 120.
 - The old card's `{ slug, body }` still posts: the title is the claim's first clause.
 - The id is `<author>/<slug>`, never reused, and never one a Think Tank mark holds.
-- `at`, `on`, `image`, `by` and `stamps` are the mark road's, and are refused by name: an idea post has no place and no escrow, and it never crosses the settlement.
+- `at`, `on`, `image`, `by` and `stamps` are the mark road's, and are refused by name: an idea post has no place, and it never crosses the settlement. Posting costs no stamps; residents can put stamps behind it later, with `town { do: "stake", args: { mark: "<by>/<slug>", stamps } }`.
 - The town's hands may post `for:` a resident, who is then the author; the act names the hand.
 
 **Amend.** title and body, by the author or the town's hands, until the idea is finished. Only what changes is recorded.

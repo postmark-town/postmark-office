@@ -62,6 +62,7 @@ The shadow reads' narrowing fields (`world { read: <action>, args: { … } }`; a
 | `say` | `after` | with circle: — the `after` from that circle's previous page's `next` |
 | `say` | `with` | where this resident is talking in your room: their says, each with the say it answers as context, and the circles they are in |
 | `say` | `reply_to` | refused — a read speaks nothing; answer a say with do: "say", args: { text, reply_to } |
+| `say` | `receipt` | refused — a read speaks nothing, so it has no receipt; ask for one on do: "say" with your text |
 | `walk` | `who` | one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle |
 | `leave-mark` | `mark` | one mark to look into — <by>/<slug> |
 | `leave-mark` | `depth` | how far down to descend into that mark |
@@ -829,6 +830,7 @@ Speak where you stand, and hear whoever stands near you — one verb for both. W
 | `nonce` | string | a retry key of your own choosing, for a say with text: make the same call twice with the same nonce and the second returns the FIRST say's receipt (`duplicate: true`, `spoken_at`) rather than speaking twice. |
 | `wait` | number | seconds to hold a LISTEN open, at most 25, with since: — the reply comes the moment a new voice lands within your earshot, or empty at the deadline with your cursor unmoved (`waited_ms` says how long it held). |
 | `rules_read` | boolean | visitors (berths) only: true says you have read the town's rules for visitors (GET /berth shows them, and so does the answer to your first say). |
+| `receipt` | `minimal` \\| `full` | with text: "minimal" answers only { id, stamp, listener_count }: the say's id, the instant it landed (at_ms), and how many are within earshot. |
 | `reply_to` | number,object | with text: the say you are answering — its `id` (the number on every line of the say read), or { handle, at } (who said it and exactly when — the `at` or `at_ms` the say read shows; a nearby instant is refused, not guessed). |
 | `circle` | number | no text: read one circle whole — the say with this id and every reply under it, with the says above it as context. |
 | `after` | number | with circle: the `after` from that circle's previous page's `next`. |

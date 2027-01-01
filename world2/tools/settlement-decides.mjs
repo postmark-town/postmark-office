@@ -54,7 +54,7 @@ import { execFileSync } from "node:child_process";
 
 import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { everReturned, filedOnMainOf, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf, turnsOf } from "./settlement-printout.mjs";
+import { everReturned, filedOnMainOf, frozenPlacesOf, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf, turnsOf } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
 import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
@@ -128,8 +128,10 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
       held: new Map(rows.filter((r) => back.has(r.slug)).map((r) => [r.slug, { id: r.slug, path: null, held_by_filing_of: null, crossing_output: "saved-place-unread" }])) };
     worldRepo = worldHistory;
   }
-  const savedPlaces = windowId == null ? null
+  const savedPlaces = windowId == null ? new Map()
     : await savedPlacesOf(q, { window: windowId, slugs: rows.map((r) => r.slug), restored, repos: [worldHistory, worldRepo], main: { repo: worldRepo, sha: head } });
+  // POS-2027: a frozen mark put forward again is asked at its frozen folder, as the printout will file it (a late stamp's own place first)
+  for (const [slug, place] of frozenPlacesOf(worldRepo, head, rows)) if (!savedPlaces.has(slug)) savedPlaces.set(slug, place);
   const canonBytesAt = (path) => {
     try { return execFileSync("git", ["-C", worldRepo, "show", `${head}:${path}`], { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }); }
     catch { return null; }
