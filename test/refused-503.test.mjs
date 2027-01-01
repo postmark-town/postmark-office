@@ -72,7 +72,7 @@ test("the MCP door, through its own handler: an act refused with a 503 says so o
 });
 
 test("only the first 400 characters are searched: a sentence that repeats a long text of the caller's can't hold the office up", () => {
-  assert.equal(whyOf(`${"x".repeat(390)} GitHub`), "unclassified"); assert.equal(whyOf(`${"x ".repeat(190)}GitHub ${"x".repeat(5000)}`), "github");
+  assert.equal(whyOf(`${"x".repeat(395)} GitHub`), "unclassified"); assert.equal(whyOf(`${"x ".repeat(190)}GitHub ${"x".repeat(5000)}`), "github");
   const t0 = performance.now(); assert.equal(whyOf("law ".repeat(60_000)), "unclassified"); assert.ok(performance.now() - t0 < 500, "240,000 characters took seconds before");
 });
 
