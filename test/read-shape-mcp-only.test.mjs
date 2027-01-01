@@ -41,6 +41,15 @@ setEnv("WORLD_STORE_DB", join(tmpdir(), "pm-read-shape-no-such-world-store.db"))
 
 const { worldApex } = await import("../src/world-apex.mjs");
 const { __setPoolForTest } = await import("../src/world2-acts.mjs");
+const { __setPoolForTest: __setPenPoolForTest } = await import("../src/world2-pen.mjs");
+const { ACTIVITY_SLOW, ACTIVITY_UNAVAILABLE } = await import("../src/household-activity.mjs");
+// THE PEN'S RECORD REFUSES AT ONCE (POS-2201; world-read-shape.test.mjs had the same red, POS-1684). The reads that go through the pen (household
+// activity) used to dial WORLD2_PG_URL's made-up host. A reader waits 1.5 s for that answer, a real timer, and the first read here builds the
+// World, which holds the thread longer than that on a slow machine: it then said "did not answer within 1.5 s", the next read "could not be
+// read", and the two were not equal. Refused at once, no timer is in it.
+const PEN_UNREACHABLE = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED: this file's record holds no pen store (read-shape-mcp-only fixture)"), { code: "ECONNREFUSED" }); } };
+/** The process clock held for one test, so that no crossing falls between two reads held equal. */
+const holdClock = (t) => t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 const { callTool, TOOLS } = await import("../src/mcp.mjs");
 const { householdApex } = await import("../src/household-apex.mjs");
 
@@ -119,6 +128,7 @@ const SCHEMAS = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.prop
 const REQUIRED = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.required ?? []]));
 
 before(() => {
+  __setPenPoolForTest(PEN_UNREACHABLE);
   if (!HAVE_CLONE) return;
   dir = mkdtempSync(join(tmpdir(), "read-shape-mcp-"));
   execFileSync(process.execPath, [join(OFFICE_ROOT, "src", "world-hydrate.mjs"),
@@ -137,7 +147,7 @@ before(() => {
 });
 
 after(async () => {
-  __setPoolForTest(null);
+  __setPoolForTest(null); __setPenPoolForTest(null);
   await IX_RESTORE(); await IX.stop();
   for (const [k, v] of Object.entries(saved)) setEnv(k, v);
   for (const d of [dir, hdir]) if (d) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -145,12 +155,14 @@ after(async () => {
 
 const under = async (k, v, fn) => { setEnv(k, v); try { return await fn(); } finally { setEnv(k, undefined); } };
 
-test("world: with WORLD_READ_SHAPE=v1 the REST read (GET/POST /world/apex's ctx) keeps every card's fields; the MCP door's call is lean", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+test("world: with WORLD_READ_SHAPE=v1 the REST read (GET/POST /world/apex's ctx) keeps every card's fields; the MCP door's call is lean", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  holdClock(t);
   const full = await worldApex({ handle: WHO }, KEY, { roll: [] });
   const rest = await under("WORLD_READ_SHAPE", "v1", () => worldApex({ handle: WHO }, KEY, { roll: [] }));
   assert.ok(full.actions.length > 0 && full.actions.every((a) => a.fields && typeof a.fields === "object"), "the rig's read carries full cards");
   assert.deepEqual(rest.actions.map((a) => [a.action, a.fields]), full.actions.map((a) => [a.action, a.fields]), "REST's cards keep their fields under v1");
   assertWhole(JSON.stringify(rest), JSON.stringify(full), "REST answers the v0 read whole");
+  assert.equal(full.lit_unknown, ACTIVITY_UNAVAILABLE, `the lights say what this file's record is, and never how long it took (${ACTIVITY_SLOW.slice(0, 48)}…)`);
   const mcp = await under("WORLD_READ_SHAPE", "v1", () => callTool("world", { handle: WHO }, { key: KEY, door: "mcp" }));
   assert.equal(mcp.read_shape, "v1", "the MCP door's own call is shaped");
   assert.ok(mcp.actions.every((a) => typeof a.line === "string" && !("fields" in a)));
@@ -191,7 +203,8 @@ test("household h0 end to end: through the MCP dispatcher, unset and h0 are byte
 // (WORLD_READ_SHAPE=v2, HOUSEHOLD_READ_SHAPE=v2) are the ship's step; what a PR can hold is that, set, the
 // MCP door answers v2 and says it is the default, a call can still ask for v1, and REST is untouched.
 
-test("world: with WORLD_READ_SHAPE=v2 the MCP door's bare call is the v2 glance and says it is the default; read_shape: v1 is the older read; REST is the v0 read", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+test("world: with WORLD_READ_SHAPE=v2 the MCP door's bare call is the v2 glance and says it is the default; read_shape: v1 is the older read; REST is the v0 read", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  holdClock(t);
   const { DEFAULT_LINE } = await import("../src/read-grammar.mjs");
   const full = await worldApex({ handle: WHO }, KEY, { roll: [] });
   const rest = await under("WORLD_READ_SHAPE", "v2", () => worldApex({ handle: WHO }, KEY, { roll: [] }));
