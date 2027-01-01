@@ -285,8 +285,11 @@ async function claimUnderLock(pool, { row, token, key, by, now, storeSources, se
     if (held.unreferenced_since == null || Number(held.unreferenced_since) !== Number(token)) {
       // hung meanwhile: nothing is claimed. The store is still read, under the same lock, only to choose the words
       // (a file the town has marked as in use, and nothing else, reads one sentence); a read that fails chooses nothing.
+      // a read that fails is unread, as anywhere else: never a hang, never advice
       const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key, historyAt }).catch(() => null);
-      return done(fast?.ok ? { hung: true, inUse: fast.sources, marked: fast.marked } : { hung: true });
+      if (!fast) return done({ unread: [{ name: "store", error: "the store could not be read" }] });
+      if (!fast.ok) return done({ unread: fast.sources.filter((s) => s.error) });
+      return done({ hung: true, inUse: fast.sources, marked: fast.marked });
     }
     if (seams.underLock) await seams.underLock();
     const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key, historyAt });

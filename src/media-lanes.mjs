@@ -63,6 +63,12 @@ export function inLaneWithin(k, ms, fn) {
   });
 }
 
+/** Does a text name the media host at all? The same host media.mjs § MEDIA_BASE reads, asked without importing it. */
+export function namesMedia(text) {
+  const host = (process.env.MEDIA_BASE ?? "https://media.postmark.town").replace(/\/+$/, "").replace(/^https?:\/\//, "");
+  return String(text ?? "").includes(host);
+}
+
 /** How many callers hold or wait on key `k`. */
 export const laneDepth = (k) => DEPTH.get(k) ?? 0;
 

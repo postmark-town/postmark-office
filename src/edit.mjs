@@ -54,7 +54,7 @@ import { paperDoor } from "./town-updates.mjs";
 // time both modules are evaluated. test/profile-act.test.mjs imports the two in
 // that dangerous order on purpose, so this condition has a falsifier and not
 // just a comment.
-import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld, hangHeld, inMediaLane, ownTransaction } from "./media.mjs";
+import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld, hangHeld, inMediaLane, mediaLedgerRegistered, ownTransaction } from "./media.mjs";
 import { setHomePicture } from "./home-picture.mjs";
 import { nameRefusal } from "./resident-name.mjs"; // POS-1005
 import { lineRefusal } from "./join-fields.mjs"; // POS-1237: the directory line's one rule
@@ -1760,6 +1760,11 @@ export const updateWindow = paperDoor("window", whole(updateWindowUnlogged));
 export async function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
   const { lane = inMediaLane, transaction = ownTransaction(), ...rest } = deps;
   const made = await profileAvatarMint(args, key, clone, odb, rest);
+  // the held check first, as a hang: it clears the clock durably (an upload found again keeps its old one), so the
+  // daily sweep's stale plan cannot claim the file even if the fence's own transaction is lost after the commit lands;
+  // a clock that cannot be cleared publishes nothing. Asked of the door's own ledger (the office's, on the box); an
+  // office with no ledger at all has no clock to keep
+  if (odb || mediaLedgerRegistered()) await assertMediaHeld(made.minted.url, odb ? { odb } : undefined);
   return lane(made.minted.url, () => hangHeld(made.minted.url,
     () => penTransaction(clone, () => profileAvatarWrite(args, key, clone, made)), { transaction }));
 }

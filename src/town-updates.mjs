@@ -36,7 +36,7 @@
 // gets a STAMPED compose as well, and the stamp is what keeps a compose from
 // being a substitution nobody was told about. `pendingPaperRows` is its feed.
 
-import { inLaneNow, townLaneKey } from "./media-lanes.mjs"; // POS-737: the town clone's turn
+import { inLaneNow, namesMedia, townLaneKey } from "./media-lanes.mjs"; // POS-737: the town clone's turn
 import { appendTownJournal, pendingRows, townLogEnabled, NONCE_MAX, rowSpendingNonce } from "./town-journal.mjs";
 
 /** The paper doors, and the file each one settles. */
@@ -179,18 +179,20 @@ const paperInFlight = new Map(); // "<household>|<act>|<handle>|<nonce>" -> the 
 export function paperDoor(act, impl) {
   // A LIVE PAPER WRITE TAKES THE TOWN CLONE'S LANE (POS-737, media.mjs § inTownLane): before its file write's rollback
   // snapshot, so a household's delete makes its last town read and its claim either before or after this text, never
-  // between. The logged door (the box's: TOWN_SINGLE_LOG=1, and an async door already) also clears the clock of a file
-  // the text names first (§ touchHeld), refusing nothing, so the sweep's grace starts again. The flag-off door stays as
-  // synchronous as it always was while nothing holds the lane (it runs whole in its own turn, where nothing can come
-  // between), and waits its turn when something does. The drain's replay (key.replay) writes the drain's own worktree,
-  // synchronously, and is untouched.
+  // between. A text that names a picture first clears that file's clock, durably (§ touchHeldOrRefuse): the daily
+  // sweep is another process, which plans once and then claims by the clock, so its stale plan cannot free the file
+  // under the text; and a clock that cannot be cleared publishes nothing. Nothing is refused for naming an address.
+  // A text naming no picture on the flag-off door stays as synchronous as it always was while nothing holds the lane
+  // (it runs whole in its own turn, where nothing can come between), and waits its turn when something does. The
+  // drain's replay (key.replay) writes the drain's own worktree, synchronously, and is untouched.
   const call = paperDoorUnlaned(act, impl);
   return function paperDoorCall(args, key, db, clone, odb = null) {
     if (key?.replay) return call(args, key, db, clone, odb);
-    if (!odb || !townLogEnabled()) return clone ? inLaneNow(townLaneKey(clone), () => call(args, key, db, clone, odb)) : call(args, key, db, clone, odb);
-    return import("./media.mjs").then(({ inTownLane, touchHeld }) => inTownLane(clone, async () => {
-      // a ledger that cannot be reached holds no edit back: the lane still keeps the delete's decision whole
-      await touchHeld(JSON.stringify(args ?? {})).catch((e) => console.error(`[media] a paper write's clock touch failed: ${String(e?.message ?? e).slice(0, 160)}`));
+    const flagOff = !odb || !townLogEnabled();
+    if (flagOff && !namesMedia(JSON.stringify(args ?? {})))
+      return clone ? inLaneNow(townLaneKey(clone), () => call(args, key, db, clone, odb)) : call(args, key, db, clone, odb);
+    return import("./media.mjs").then(({ inTownLane, touchHeldOrRefuse }) => inTownLane(clone, async () => {
+      await touchHeldOrRefuse(JSON.stringify(args ?? {})); // a clock that cannot be cleared publishes nothing
       return call(args, key, db, clone, odb);
     }));
   };

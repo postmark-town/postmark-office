@@ -28,7 +28,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trippedError } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
-import { inLaneWithin, townLaneKey } from "./media-lanes.mjs"; // POS-737: the office's turn on its town clone
+import { inLaneWithin, namesMedia, townLaneKey } from "./media-lanes.mjs"; // POS-737: the office's turn on its town clone
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -78,7 +78,12 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
   if (lock.shared) return execLocked(exec, payload, env, { note, ...lock });
   const clone = env?.TOWN_CLONE ?? process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
-  return inLaneWithin(townLaneKey(clone), 30_000, () => execLocked(exec, payload, env, { note, ...lock }));
+  return inLaneWithin(townLaneKey(clone), 30_000, async () => {
+    // a file the child's text names has its clock cleared first, durably, so the daily sweep (another process, which
+    // plans once and claims by the clock) cannot free it under the text; a clock that cannot be cleared spawns nothing
+    if (namesMedia(payload)) await (await import("./media.mjs")).touchHeldOrRefuse(payload);
+    return execLocked(exec, payload, env, { note, ...lock });
+  });
 }
 function execLocked(exec, payload, env, { note = "", ...lock } = {}) {
   const [file, args] = lockArgv(exec, payload, lock);

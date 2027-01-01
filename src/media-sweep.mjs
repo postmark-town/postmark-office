@@ -683,7 +683,7 @@ export async function deleteObjects(row, del = r2Delete) {
  */
 export async function runSweep({
   odb, worldClone, townClone, replayDir = null, pool, apply = false, now = Date.now(), graceMs = GRACE_MS,
-  maxDelete = MAX_DELETE_DEFAULT, del = r2Delete, storeSources, extraClones = [], officeFiles = undefined,
+  maxDelete = MAX_DELETE_DEFAULT, del = r2Delete, storeSources, extraClones = [], officeFiles = undefined, seams = {},
 }) {
   const paper = asPaper(odb);
   const report = { at: new Date(now).toISOString(), mode: apply ? "apply" : "dry", grace_days: graceMs / DAY_MS };
@@ -722,6 +722,7 @@ export async function runSweep({
     try { await deleteObjects(r, del); await paper.run(`UPDATE media SET purged_at = ? WHERE ${KEY_WHERE} AND deleted_at IS NOT NULL AND purged_at IS NULL`, now, ...keyArgs(r)); freed.push({ ...brief(r), retried: true }); }
     catch (e) { failed.push({ ...brief(r), error: String(e?.message ?? e).slice(0, 200) }); }
   }
+  if (seams.afterPlan) await seams.afterPlan(); // the tests' seam: the plan is read, no claim made yet
   for (const r of plan.due) {
     const claimed = await paper.run(
       `UPDATE media SET deleted_at = ?, deleted_cause = 'sweep', deleted_by = ?, deleted_reason = ? WHERE ${KEY_WHERE} AND deleted_at IS NULL AND unreferenced_since IS NOT NULL AND unreferenced_since <= ?`,

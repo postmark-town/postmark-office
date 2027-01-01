@@ -251,6 +251,8 @@ export const thumbUrlFor = (household, sha, ext, size) => `${MEDIA_BASE}/${thumb
 let LEDGER = null;
 /** The paper the hanging doors check against: the server's own, at boot. */
 export function useMediaLedger(paper) { LEDGER = paper ?? null; }
+/** Is a ledger registered at all (an office with none has no clock to keep, and no sweep to keep it from)? */
+export const mediaLedgerRegistered = () => LEDGER != null;
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** What a door-minted media URL names, or null: { household, sha, ext, size }. */
@@ -475,6 +477,22 @@ export async function touchHeld(text, { odb = LEDGER } = {}) {
   if (paper.readOnly || !(await mediaLedgerHasStates(paper))) return;
   for (const { p } of heldUrlsIn(text))
     await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE household = ? AND sha = ? AND unreferenced_since IS NOT NULL${LIVE}`, p.household, p.sha);
+}
+
+/**
+ * `touchHeld`, or nothing is published (POS-737): a text naming a file whose
+ * clock cannot be cleared is not written, since the daily sweep (another
+ * process, which plans once and then claims by the clock) could otherwise free
+ * the file under it. Thrown in the media door's bounce shape; a text naming no
+ * file, or an office with no ledger registered, goes on as before.
+ */
+export async function touchHeldOrRefuse(text) {
+  try { await touchHeld(text); }
+  catch (e) {
+    console.error(`[media] a text naming a picture was not written: its clock could not be cleared (${String(e?.message ?? e).slice(0, 160)})`);
+    throw bounce(503, "the office could not record that this text names a picture, so nothing was written",
+      "the media ledger did not answer; try again in a moment");
+  }
 }
 
 /**

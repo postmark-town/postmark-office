@@ -107,15 +107,31 @@ test("A BIO HELD AT ITS CLOCK TOUCH, INSIDE THE TOWN'S LANE: the delete reads th
   } finally { if (!released) hold.release(); useMediaLedger(LEDGER); }
 });
 
+test("A BIO WHOSE PICTURE'S CLOCK CANNOT BE CLEARED IS NOT WRITTEN: the ledger does not answer, so nothing is published; a bio naming no picture is written as ever", async () => {
+  const up = await upload("lee"), clone = town();
+  const dead = fresh(1); await dead.end();
+  useMediaLedger(paperOnPool(dead)); // a ledger that does not answer
+  try {
+    await assert.rejects(bio(clone, up.url), (e) => e?.code === 503 && /could not record that this text names a picture/.test(e.defect));
+    assert.doesNotMatch(profileOf(clone), new RegExp(up.sha), "nothing published");
+    const plain = await updateProfileAtDoor({ handle: "sam", bio: "the lamp I painted" }, keyOf("sam"), null, clone, paperOnPool(fresh()));
+    assert.ok(plain, "a text naming no picture needs no clock");
+    assert.match(profileOf(clone), /the lamp I painted/);
+  } finally { useMediaLedger(LEDGER); }
+});
+
 // ── the avatar, its upload found again ('already': the same bytes, the same household) ─────────────────────────────
 const avatar = (clone) => updateProfileAvatar({ handle: "kay", image: PNG.toString("base64") }, keyOf("kay"), null, clone, paperOnPool(fresh()), { upload: uploadMedia });
 
-test("THE AVATAR FOUND AGAIN, the delete first: it comes to the file's lane while the delete decides, then is refused and commits nothing", async () => {
+const lockWaits = async () => Number((await owner.query("SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()")).rows[0].n);
+
+test("THE AVATAR FOUND AGAIN, the delete first: it comes as the claim is about to commit, waits on the claimed row, then is refused and commits nothing", async () => {
   const up = await upload("kay"), clone = town();
-  let late = null;
-  const r = await deleting("kay", up.url, { townClone: clone, seams: { inLane: async () => {
-    late = avatar(clone).then((v) => ({ v }), (e) => ({ e }));
-    await until(() => __laneDepthForTest(up.url) >= 2, "the avatar waits in the file's lane");
+  let late = null, settled = false;
+  // the delete has claimed (its row held, not yet committed): the avatar's held check, a hang's, waits on that row
+  const r = await deleting("kay", up.url, { townClone: clone, seams: { beforeCommit: async () => {
+    late = avatar(clone).then((v) => ({ v }), (e) => ({ e })).finally(() => { settled = true; });
+    await until(async () => settled || (await lockWaits()) >= 1, "the avatar waits on the claimed row");
   } } });
   assert.deepEqual([r.deleted, r.purged], [true, true], JSON.stringify(r));
   const { v, e } = await late;
