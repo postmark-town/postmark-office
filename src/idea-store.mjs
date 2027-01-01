@@ -30,14 +30,14 @@ import { rungWords } from "./post-words.mjs";
 import { apiUrl } from "./public-base.mjs";
 import { currentCrossing } from "./crossings.mjs";
 import {
-  refuse, applyPostAct, slugFromTitle, ACT_POST, ACT_AMEND_POST, ACT_ADVANCE, ACT_SIGN_UP, ACT_WITHDRAW_SIGN_UP,
+  refuse, applyPostAct, ACT_POST, ACT_AMEND_POST, ACT_ADVANCE, ACT_SIGN_UP, ACT_WITHDRAW_SIGN_UP,
   ACT_ANSWER_SIGN_UP, ACT_AWARD, RESPONSE_BUILD, RESPONSE_STAKE,
 } from "./events.mjs";
 import { POST_COLUMNS, rowOf, insertPost, updatePost, standpointHandle } from "./events-store.mjs";
 import { judgeHandleField } from "./bugs.mjs";
 import {
   IDEA_CLASS, IDEA_HANDS, AWARD_HANDS, IDEA_FINISHED, STATE_POSTED, STATE_DUPLICATE, ideaPostsOn, IDEAS_NOT_POSTS,
-  judgeIdeaText, judgeIdeaAdvance, judgeHand, judgeSignUp, judgeSignUpAnswer, judgeAward, awardLabelsOf,
+  ideaIdFromTitle, judgeIdeaText, judgeIdeaAdvance, judgeHand, judgeSignUp, judgeSignUpAnswer, judgeAward, awardLabelsOf,
 } from "./ideas.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -86,26 +86,28 @@ async function mustIdea(client, id) {
   return prev;
 }
 
+/** Every id a post or a mark holds, `author`'s or, with none named, everyone's (the conversion plans a whole list of authors, POS-2138). */
+export async function heldIdeaIds(client, author = null) {
+  const like = author ? `${author}/%` : "%";
+  const { rows: posts } = await client.query("SELECT id FROM posts WHERE id LIKE $1", [like]);
+  const { rows: marks } = await client.query("SELECT slug FROM marks WHERE slug LIKE $1", [like]);
+  return new Set([...posts.map((r) => r.id), ...marks.map((r) => r.slug)]);
+}
+
 /**
  * The id a new idea takes: `<author>/<slug>`, never reused, and never one a
  * Think Tank mark already holds (the tank shows both, so an id names one thing).
- * A slug the caller chose is theirs or refused; one minted from the title takes
- * `-2`, `-3`, … while held.
+ * A slug the caller chose is theirs or refused; one minted from the title is
+ * ideas.mjs § ideaIdFromTitle's.
  */
 async function mintIdeaId(client, author, { slug, title, base: given = null }) {
-  const { rows: posts } = await client.query("SELECT id FROM posts WHERE id LIKE $1", [`${author}/%`]);
-  const { rows: marks } = await client.query("SELECT slug FROM marks WHERE slug LIKE $1", [`${author}/%`]);
-  const held = new Set([...posts.map((r) => r.id), ...marks.map((r) => r.slug)]);
+  const held = await heldIdeaIds(client, author);
   if (slug) {
     const id = `${author}/${slug}`;
     if (held.has(id)) throw refuse(409, `"${id}" is taken`, "an id is never reused, and a Think Tank mark holds some — choose another slug, or leave slug off and the title names it", { field: "slug" });
     return id;
   }
-  const base = slugFromTitle(title) || given;   // `given`: the conversion's explicit base for a title with no letters (convertMarkToIdeaPost)
-  if (!base) throw refuse(422, "the title mints no id", "an idea's id is <author>/<slug>, from the title's letters and digits — give the title at least one, or send slug", { field: "title" });
-  if (!held.has(`${author}/${base}`)) return `${author}/${base}`;
-  for (let n = 2; n < 1000; n++) if (!held.has(`${author}/${base}-${n}`)) return `${author}/${base}-${n}`;
-  throw refuse(409, `"${author}/${base}" has been used too many times`, "give this idea a different title");
+  return ideaIdFromTitle(author, title, held, given);
 }
 
 // ── post ────────────────────────────────────────────────────────────────────

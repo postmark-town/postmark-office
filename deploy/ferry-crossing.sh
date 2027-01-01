@@ -409,6 +409,9 @@ case "$WORK" in "$SNAP"/?*) rm -rf -- "$WORK" ;; esac
   HOLD=quests; held_from="$(ferry_now_ms)"
   trap hold_undo EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
   cd "$TOWN_CLONE" || exit 1
+  # POS-2132: catch up first with what the clone has already fetched, as the seal does below and for the same reason: a writer may
+  # have landed since the landing let the lock go, and a leaderboard made on a clone left behind could not be pushed
+  git merge -q --ff-only '@{upstream}' || echo "[ferry] the quests: the town clone did not take what it had fetched, and they are counted as it stands" >&2
   stage quests && if [ "$STAMP_LINES" = store ]; then
     node /srv/postmark-office/world2/tools/quest-snapshot-run.mjs --clone "$TOWN_CLONE"
   else
