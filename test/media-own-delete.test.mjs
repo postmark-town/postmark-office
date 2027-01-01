@@ -123,7 +123,7 @@ test("POS-737/c: FAIL CLOSED — a source that cannot be read refuses, names it,
   }
   for (const [why, over, unread] of [
     ["a log short of its count", { worldClone: repo({ "WORLD/marks/alta/m/mark.md": `image: ${HUNG_MARK}`, "STATE/log/1.jsonl": "{}\n", "STATE/log/1.meta.json": JSON.stringify({ event_count: 2 }) }) }, ["world-history", "replay-frames"]],
-    ["words still owed", { worldClone: repo({ "WORLD/marks/alta/m/mark.md": `image: ${HUNG_MARK}`, ...crossing(1, [{}], { words_left_out: true }) }) }, ["world-history", "replay-frames"]],
+    ["words still owed", { worldClone: repo({ "WORLD/marks/alta/m/mark.md": `image: ${HUNG_MARK}`, ...crossing(1, [{}], { words_left_out: true, as_of_world: "0".repeat(40) }) }) }, ["world-history", "replay-frames"]],
     ["unbound replays", { replayDir: undefined }, ["replays"]],
     ["a replay cut short", { replayDir: (await import("./helpers/media-fixtures.mjs")).replays({ "index.json": '{"crossings":[{"n":1}]}', "1.json": "{" }) }, ["replays"]],
   ]) {
@@ -207,7 +207,7 @@ test("POS-737 FIX: the core keeps the raw source name and path for the operator'
   // history only, then a live holder beside it
   const hist = await own(db, "dane", OLD);
   assert.doesNotMatch(hist.refused.hint, /take it down/);
-  const mixedWorld = repo({ "WORLD/marks/dane/m/mark.md": `image: ${OLD}`, ...crossing(1, [{ say: OLD }]) });
+  const mixedWorld = repo({ "WORLD/marks/dane/m/mark.md": `image: ${OLD}` }, { then: [(c) => crossing(1, [{ say: OLD }], { as_of_world: c })] });
   const mixed = await own(db, "dane", OLD, { worldClone: mixedWorld });
   assert.ok(mixed.refused.in_use.includes("world") && mixed.refused.in_use.includes("world-history"), JSON.stringify(mixed));
   assert.match(mixed.refused.hint, /whatever is taken down elsewhere/);

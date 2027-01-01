@@ -90,7 +90,7 @@ test("FAIL CLOSED: a source that cannot be read, a store with no pool, and a wor
   const noPool = await referenceSet({ worldClone: world(), townClone: t, replayDir: replays(), pool: null });
   assert.equal(noPool.ok, false, "the store's tables are sources; with no store they cannot be read");
   assert.match(noPool.sources.find((s) => s.name === "store:posts").error, /not configured/);
-  const empty = await referenceSet({ ...sources({ worldClone: repo({ "WORLD/marks/x/mark.md": "no picture", ...crossing(1, []) }), townClone: t }), pool: null });
+  const empty = await referenceSet({ ...sources({ worldClone: repo({ "WORLD/marks/x/mark.md": "no picture" }, { then: [(c) => crossing(1, [], { as_of_world: c })] }), townClone: t }), pool: null });
   assert.equal(empty.ok, false);
   assert.match(empty.sources.find((s) => s.name === "world").error, /found no picture at all/);
 });
@@ -131,15 +131,22 @@ test("POS-737/b: a file named ONLY in a World log, ONLY in a replayed frame, or 
   assert.ok(keys.every((k) => /^media\/(eve|fay)\//.test(k)));
 });
 
-test("POS-737/b READ WHOLE: a log short of the lines its meta counts, a log with no meta, a meta counting a log that is not there, and a crossing still owed its spoken words each refuse the history; an escaped URL in a log is read", async () => {
+test("POS-737/b READ WHOLE: a log short of the lines its meta counts, a log with no meta, a meta counting a log that is not there, a crossing still owed its spoken words, and a meta naming no World commit (absent, null, not one) each refuse the history; an escaped URL in a log is read", async () => {
   const base = { "WORLD/marks/alta/mooring/mark.md": `image: ${HUNG_MARK}` };
   const cut = (files) => ({ ...base, ...files });
+  const pin = "0".repeat(40); // any commit: these refuse for another reason before the frames are asked
   for (const [why, files, re] of [
-    ["short", cut({ "STATE/log/1.jsonl": `${JSON.stringify({ say: OLD })}\n`, "STATE/log/1.meta.json": JSON.stringify({ event_count: 2 }) }), /holds 1 lines where its meta counts 2/],
+    ["short", cut({ "STATE/log/1.jsonl": `${JSON.stringify({ say: OLD })}\n`, "STATE/log/1.meta.json": JSON.stringify({ event_count: 2, as_of_world: pin }) }), /holds 1 lines where its meta counts 2/],
     ["no meta", cut({ "STATE/log/1.jsonl": `${JSON.stringify({ say: OLD })}\n` }), /has no meta counting its lines/],
-    ["a meta with no log", cut({ ...crossing(1, [{ say: "x" }]), "STATE/log/2.meta.json": JSON.stringify({ event_count: 3 }) }), /counts lines of a log that is not there/],
-    ["words owed", cut(crossing(1, [{ say: "x" }], { words_left_out: true })), /still waits for its spoken words/],
+    ["a meta with no log", cut({ ...crossing(1, [{ say: "x" }], { as_of_world: pin }), "STATE/log/2.meta.json": JSON.stringify({ event_count: 3, as_of_world: pin }) }), /counts lines of a log that is not there/],
+    ["words owed", cut(crossing(1, [{ say: "x" }], { words_left_out: true, as_of_world: pin })), /still waits for its spoken words/],
     ["no history at all", base, /holds no STATE\/log/],
+    // THE FRAME'S PIN: a replay draws this crossing at its as_of_world, so a meta without one is a frame unread, never none
+    ["no pin", cut(crossing(1, [{ say: "x" }])), /1\.meta\.json names no World commit it was read at/],
+    ["a null pin", cut(crossing(1, [{ say: "x" }], { as_of_world: null })), /names no World commit it was read at/],
+    ["a pin that is no commit", cut(crossing(1, [{ say: "x" }], { as_of_world: "main" })), /names no World commit it was read at/],
+    ["a short pin", cut(crossing(1, [{ say: "x" }], { as_of_world: "abc1234" })), /names no World commit it was read at/],
+    ["an empty crossing's pin", cut({ ...crossing(1, [{ say: "x" }], { as_of_world: pin }), "STATE/log/2.meta.json": JSON.stringify({ event_count: 0 }) }), /2\.meta\.json names no World commit/],
   ]) {
     const db = LEDGER(), { keys, del } = stubDel();
     const r = await runSweep({ odb: db, ...sources({ worldClone: repo(files) }), now: NOW + 40 * DAY_MS, apply: true, del });
@@ -150,9 +157,9 @@ test("POS-737/b READ WHOLE: a log short of the lines its meta counts, a log with
     assert.deepEqual(keys, [], `${why}: storage untouched`);
   }
   // a JSON writer that escapes its slashes: the history reader takes that spelling too
-  const escaped = repo({ ...base, ...crossing(1, [{ say: `look: ${OLD}` }]) });
+  const escaped = repo({ ...base, ...crossing(1, [{ say: `look: ${OLD}` }], { as_of_world: pin }) });
   const raw = readFileSync(join(escaped, "STATE/log/1.jsonl"), "utf8");
-  const w = repo({ ...base, "STATE/log/1.jsonl": raw.replaceAll("/", "\\/"), "STATE/log/1.meta.json": JSON.stringify({ event_count: 1 }) });
+  const w = repo({ ...base, "STATE/log/1.jsonl": raw.replaceAll("/", "\\/"), "STATE/log/1.meta.json": JSON.stringify({ event_count: 1, as_of_world: pin }) });
   assert.deepEqual([...(await sweep.historyRead(w, ["refs/heads/main"])).keys], [keyOf("dane", "d")], "an escaped URL in the log names its file");
 });
 

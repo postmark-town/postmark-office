@@ -204,7 +204,10 @@ export const WORLD_HISTORY = Object.freeze(["STATE/log"]);
  * have its meta, every meta its log, and every log exactly the lines its meta
  * counts. A crossing saved before its spoken words came in (`words_left_out`)
  * holds blanks where a spoken picture would stand, so it is unread until the
- * words are put in. Any of these is a refusal, never a history with no picture.
+ * words are put in. Every meta must name the World commit its crossing was
+ * read at (`as_of_world`, 40 hex): absent, null or anything else, the frame its
+ * replay shows cannot be found. Any of these is a refusal, never a history
+ * with no picture.
  * An amend line carries its mark's new version only; the old one stands on the
  * mark's earlier lines here, and in the frames.
  */
@@ -221,20 +224,29 @@ export async function historyRead(repo, refs, paths = WORLD_HISTORY) {
       if (m) lines.set(m[1], Number(m[2]));
     }
     const metas = new Map();
-    const FACT = /^(.*\.meta\.json):"(event_count|words_left_out|as_of_world)": *(?:"([0-9a-f]{40})"|(\d+)|(true|false))$/;
-    for (const l of (await grepOut(repo, ["grep", "-o", "-E", '"(event_count|words_left_out|as_of_world)": *("[0-9a-f]{40}"|[0-9]+|true|false)', ref, "--",
+    // Each fact as written, whatever its value: a pin that is there but not a commit (null, short, a word) is read
+    // as not pinned, never skipped, so it cannot pass for a meta that names its commit.
+    const FACT = /^(.*\.meta\.json):"(event_count|words_left_out|as_of_world)": *(.*)$/;
+    for (const l of (await grepOut(repo, ["grep", "-o", "-E", '"(event_count|words_left_out|as_of_world)": *("[^"]*"|[^,}[:space:]]+)', ref, "--",
       ...paths.map((p) => `${p}/*.meta.json`)])).split("\n").filter(Boolean)) {
       const m = FACT.exec(strip(l));
       if (!m) continue;
       const f = metas.get(m[1]) ?? {};
-      f[m[2]] = m[3] ?? (m[4] != null ? Number(m[4]) : m[5] === "true");
+      const v = m[3].trim();
+      f[m[2]] = m[2] === "as_of_world" ? (/^"([0-9a-f]{40})"$/.exec(v)?.[1] ?? null)
+        : m[2] === "event_count" ? (/^\d+$/.test(v) ? Number(v) : null)
+        : v === "true";
       metas.set(m[1], f);
     }
     for (const name of names) {
       if (name.endsWith(".meta.json")) {
         const log = name.replace(/\.meta\.json$/, ".jsonl");
         if (!have.has(log) && (metas.get(name)?.event_count ?? 0) !== 0) throw new Error(`${name} counts lines of a log that is not there at ${ref}: the history is not whole`);
-        if (metas.get(name)?.as_of_world) asOf.add(metas.get(name).as_of_world);
+        // THE FRAME'S PIN (POS-737/b): the replay page draws this crossing at `as_of_world`; a meta that names no
+        // commit there (absent, null, not 40 hex) leaves a frame this read cannot find, so the history is unread
+        const pin = metas.get(name)?.as_of_world;
+        if (!pin) throw new Error(`${name} names no World commit it was read at (as_of_world) at ${ref}, so the frame its replay shows cannot be read`);
+        asOf.add(pin);
         continue;
       }
       if (!name.endsWith(".jsonl")) continue;

@@ -712,8 +712,8 @@ test("a ledger that fits inside the bound reports itself complete", async () => 
 const { deleteMediaAtOffice, DELETE_TEACH, IN_USE_WORDS } = await import("../src/household-media.mjs");
 const { STORE_SOURCES } = await import("../src/media-sweep.mjs");
 
-/** A fixture clone: one commit on main holding these files. */
-function cloneWith(files) {
+/** A fixture clone: one commit on main holding these files, and `then`'s (given that commit) on top. */
+function cloneWith(files, then = null) {
   const dir = tempDir("pm-media-del-");
   for (const [p, body] of Object.entries(files)) {
     mkdirSync(join(dir, p, ".."), { recursive: true });
@@ -722,6 +722,12 @@ function cloneWith(files) {
   execFileSync("git", ["-C", dir, "init", "-q", "-b", "main"], { stdio: "ignore" });
   execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
   execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x"], { stdio: "ignore" });
+  if (then) {
+    const at = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"]).toString().trim();
+    for (const [p, body] of Object.entries(then(at))) { mkdirSync(join(dir, p, ".."), { recursive: true }); writeFileSync(join(dir, p), body); }
+    execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
+    execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "y"], { stdio: "ignore" });
+  }
   return dir;
 }
 const ELSEWHERE = `https://media.postmark.town/media/someone/${"9".repeat(64)}.png`; // a picture the fixture town hangs, so its sources answer
@@ -739,9 +745,11 @@ const sourcesHanging = (...urls) => sourcesWithHistory({ hanging: urls });
 const sourcesWithHistory = ({ hanging = [], log = ELSEWHERE, replay = ELSEWHERE } = {}) => ({
   worldClone: cloneWith({
     "WORLD/marks/a/mark.md": `image: ${ELSEWHERE}\n${hanging.map((u) => `image: ${u}`).join("\n")}`,
+  }, (at) => ({
     "STATE/log/1.jsonl": `${JSON.stringify({ say: log })}\n`,
-    "STATE/log/1.meta.json": JSON.stringify({ event_count: 1 }), // the history read whole: the meta counts its log
-  }),
+    // the history read whole: the meta counts its log, and names the World commit its crossing was read at
+    "STATE/log/1.meta.json": JSON.stringify({ event_count: 1, as_of_world: at }),
+  })),
   townClone: cloneWith({ "WHITE_PAGES/a/PROFILE.md": `avatar_url: ${ELSEWHERE}` }),
   replayDir: replayDirWith(replay),
   pool: null, storeSources: [], officeFiles: [],
