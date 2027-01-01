@@ -238,6 +238,19 @@ test("3 · the count: first, same, moved, wasted, and missed by name", async () 
   assert.equal((await count(null, p3)).asked, 0, "no such resident: nothing to compare");
 });
 
+test("3 · two bulk reads at once: the later one concludes nothing from the earlier, and the next one on its own does again", async () => {
+  mod.__forgetPrintsForTest();
+  const p = P({ day: "1" }, { wright: { mail: "a" } }), rows = (d) => [{ handle: "wright", doorstep: d }], stub = { ...readers };
+  await count(page(), p);
+  // both take their prints before a row lands; one composes before it and one after: the same print over two pages, and no fault of the print's
+  const one = await mod.takePrints(["wright"], { nowMs: NOW, clone, readers: stub }), two = await mod.takePrints(["wright"], { nowMs: NOW, clone, readers: stub });
+  const a = await one.count(rows(page())), b = await two.count(rows(page({ mail: { total: 2 } })));
+  assert.equal(a.overlap, 0, "nobody remembered this resident since the first took its prints");
+  assert.deepEqual([b.overlap, b.missed], [1, 0]);
+  const c = await (await mod.takePrints(["wright"], { nowMs: NOW, clone, readers: stub })).count(rows(page({ mail: { total: 2 } })));
+  assert.deepEqual([c.overlap, c.same], [0, 1]);
+});
+
 test("4 · a part that could not be read, and a page that says so, are remembered as nothing", async () => {
   mod.__forgetPrintsForTest();
   const p = P({ day: "1" }, { wright: { mail: "a" } }), gap = P({ day: "1" }, { wright: { mail: null } });
@@ -301,7 +314,7 @@ test("5 · at the door: the same answer with and without it, the numbers on the 
   assert.equal(p.asked, 3, "the three who live here");
   assert.equal(p2.missed, 0);
   if (TOWN) assert.deepEqual([p.first, p2.same, p2.unread], [3, 3, {}], "asked twice of a town that stood still, every page and every print is the same: " + JSON.stringify([p, p2]));
-  assert.equal(p2.first + p2.same + p2.moved + p2.wasted + p2.unknown + p2.not_kept, 3, "each page is counted once: " + JSON.stringify(p2));
+  assert.equal(p2.first + p2.same + p2.moved + p2.wasted + p2.missed + p2.overlap + p2.unknown + p2.not_kept, 3, "each page is counted once: " + JSON.stringify(p2));
   assert.doesNotMatch(JSON.stringify(a.line.timing) + JSON.stringify(b.line.timing), /wright|limen|postmaster|ember/, "no resident and no house on the line");
   assert.equal(c.line.timing.prints, undefined, "switched off, nothing is counted");
   // and when the town does move: a housemate's post and a delivery, both on the page, both in the print

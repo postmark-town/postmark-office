@@ -305,7 +305,8 @@ export function saysUnread(v) {
 }
 
 const PAGE_KEY = /^[a-z_]{1,32}$/;
-const kept = new Map(); // handle → { print: { part: text }, rev, parts: { page key: hash } }
+const kept = new Map(); // handle → { print: { part: text }, rev, parts: { page key: hash }, at }
+let clock = 0;          // orders a taking against a remembering, across requests this thread answers at the same time
 /** Tests only: forget every remembered page. */
 export function __forgetPrintsForTest() { kept.clear(); }
 
@@ -319,12 +320,13 @@ const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
  *   moved       both moved
  *   wasted      the print moved and the page did not; `only` names the part when it was the only one that moved
  *   missed      THE PAGE MOVED AND THE PRINT DID NOT; `page` names the page's own keys that moved
+ *   overlap     another request remembered this resident after this one took its prints: one print can then stand over two pages, so nothing is concluded
  *   unknown     a part could not be read; `unread` names it
  *   not_kept    the page says something could not be read; `said` names the page's key that says it
  * `parts` counts how often each part moved. The thread is let go between two pages: hashing one is a few milliseconds, and a request holds 25.
  */
-export async function countPrints(rows, prints) {
-  const out = { asked: 0, first: 0, same: 0, moved: 0, wasted: 0, missed: 0, unknown: 0, not_kept: 0, parts: {}, only: {}, page: {}, unread: {}, said: {} };
+export async function countPrints(rows, prints, { began = ++clock } = {}) {
+  const out = { asked: 0, first: 0, same: 0, moved: 0, wasted: 0, missed: 0, overlap: 0, unknown: 0, not_kept: 0, parts: {}, only: {}, page: {}, unread: {}, said: {} };
   for (const { handle, doorstep } of rows) {
     if (!doorstep) continue;
     if (out.asked) await new Promise((r) => setImmediate(r));
@@ -336,8 +338,9 @@ export async function countPrints(rows, prints) {
     if (says.length) { out.not_kept += 1; for (const k of says) bump(out.said, named(k)); kept.delete(handle); continue; }
     const { rev, parts } = revAndParts(doorstep);
     const was = kept.get(handle);
-    kept.set(handle, { print, rev, parts });
+    kept.set(handle, { print, rev, parts, at: ++clock });
     if (!was) { out.first += 1; continue; }
+    if (was.at > began) { out.overlap += 1; continue; }
     const moved = Object.keys(print).filter((k) => print[k] !== was.print[k]);
     for (const k of moved) bump(out.parts, k);
     if (was.rev === rev) {
@@ -358,14 +361,14 @@ export async function countPrints(rows, prints) {
  */
 export async function takePrints(handles, opts = {}) {
   if (!printsOn(opts.env)) return null;
-  const t = clockMs();
+  const t = clockMs(), began = ++clock;
   let prints = null;
   try { prints = await doorstepPrints(handles, opts); } catch { /* counted below */ }
   const ms = clockMs() - t;
   return { async count(rows) {
     const at = clockMs();
     let out;
-    try { out = prints ? await countPrints(rows, prints) : { failed: 1 }; } catch { out = { failed: 1 }; }
+    try { out = prints ? await countPrints(rows, prints, { began }) : { failed: 1 }; } catch { out = { failed: 1 }; }
     const tm = currentTiming();
     if (tm) tm.prints = { ms: Math.round(ms), count_ms: Math.round(clockMs() - at), ...out };
     return out;
