@@ -99,8 +99,8 @@ const KEPT = (h) => [`sbx-fay/${h}-withdrawn`, `sbx-fay/${h}-let-fall`], LET_GO 
 const TABLE = [...Object.keys(HOLDERS).flatMap((h) => [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]), LATE, NEW_ONE];
 const LAMP = "sbx-dee/a-lamp", CONE = "sbx-dee/a-cone", CUP = "sbx-dee/a-cup", ROPE = "sbx-dee/a-rope", SKETCH = "sbx-dee/a-sketch", BOX = "sbx-cy/a-box";
 // POS-1927: taken out by their maker; given away, then taken out by its maker; taken out by the town in its maker's name; let go by a settlement
-const OWN = "sbx-dee/a-page-of-mine", GIVEN = "sbx-dee/a-page-given-away", TOWNS = "sbx-dee/a-page-the-town-took", FELL = "sbx-dee/a-page-that-fell", HELD = "sbx-dee/a-page-in-hands";
-const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", [OWN]: "What dee wrote, and took back.", [GIVEN]: "What dee wrote, and gave to cy.", [TOWNS]: "What the town took down.", [FELL]: "What nobody stood behind.", [HELD]: "What dee wrote, and cy carries.", ...Object.fromEntries([...TABLE, ...AGAINS, ...HISTORIC.map((x) => x.id)].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
+const OWN = "sbx-dee/a-page-of-mine", GIVEN = "sbx-dee/a-page-given-away", TOWNS = "sbx-dee/a-page-the-town-took", FELL = "sbx-dee/a-page-that-fell", HELD = "sbx-dee/a-page-in-hands", BOTH = "sbx-dee/a-page-both-took", AFTER = "sbx-dee/a-page-left-again-after", WAITED = "sbx-dee/a-page-never-printed", UNTOLD = "sbx-dee/a-page-with-no-act";
+const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", [OWN]: "What dee wrote, and took back.", [GIVEN]: "What dee wrote, and gave to cy.", [TOWNS]: "What the town took down.", [FELL]: "What nobody stood behind.", [HELD]: "What dee wrote, and cy carries.", [BOTH]: "What the town took down, and dee too.", [AFTER]: "What the town took down, before dee's new draft.", [UNTOLD]: "What left, and the record does not say by whom.", ...Object.fromEntries([...TABLE, ...AGAINS, ...HISTORIC.map((x) => x.id)].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
 const PRIVATE = "Words dee has told nobody.";
 
 let pool, walk, hold, kinds, world, apex, stake, resetLawSnapshot, resetWorldGraph;
@@ -282,8 +282,8 @@ test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands 
 test("POS-1927 · the maker who took a mark out reads its last words; everybody else is told what they are told of a mark that never was", { skip }, async () => {
   const q = (sql, ...p) => owner((c) => c.query(sql, p));
   // each had its claim on the docket, as every published mark did: what a departed mark's old claim says must not give it away
-  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD]) await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (299, 'thing', 'sbx-dee', 'hh:sbx-dee', 'locked', $1, '{}', 0, '{}', $2)", WORDS[id], id);
-  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD]) await q("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 1, $2)", id, "d".repeat(40));
+  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD, BOTH, AFTER]) await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (299, 'thing', 'sbx-dee', 'hh:sbx-dee', 'locked', $1, '{}', 0, '{}', $2)", WORDS[id], id);
+  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD, BOTH, AFTER]) await q("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 1, $2)", id, "d".repeat(40));
   await act("take", { thing: HELD }, CY);
   await act("take", { thing: GIVEN }, CY); // it is cy's now, and then cy lets go of it
   await act("drop", { thing: GIVEN, accept: true }, CY);
@@ -291,7 +291,19 @@ test("POS-1927 · the maker who took a mark out reads its last words; everybody 
   await world.withdrawMarkViaOffice(repo, { mark: GIVEN }, DEE);
   await world.withdrawMarkViaOffice(repo, { mark: HELD }, DEE);
   await world.withdrawMarkViaOffice(repo, { mark: TOWNS }, null, { operator: { household: "sbx-dee", reason: "a repair of the town's (test)" } });
-  await leave([OWN, GIVEN, TOWNS, HELD], "settlement-withdraw");
+  // the town takes two more down; dee withdraws the one too, before the settlement, and the other as a draft of her own, long after it
+  for (const mark of [BOTH, AFTER]) await world.withdrawMarkViaOffice(repo, { mark }, null, { operator: { household: "sbx-dee", reason: "a repair of the town's (test)" } });
+  await world.withdrawMarkViaOffice(repo, { mark: BOTH }, DEE);
+  await leave([OWN, GIVEN, TOWNS, HELD, BOTH, AFTER, UNTOLD], "settlement-withdraw");
+  const drafted = await world.leaveMarkViaOffice(repo, { slug: AFTER.split("/")[1], kind: "sited", class: "thing", at: { x: 1010, y: 10 }, extent: { w: 1, h: 1 }, body: "A new draft under the old name." }, DEE);
+  assert.equal(drafted.error, undefined, JSON.stringify(drafted).slice(0, 300));
+  await world.withdrawMarkViaOffice(repo, { mark: AFTER }, DEE);
+  const own = await q("SELECT payload->>'was_published' AS was, payload ? 'cause' AS caused FROM acts WHERE action = 'withdraw' AND object = ANY($1) ORDER BY object, id", [BOTH, AFTER]);
+  assert.deepEqual(own.rows.map((r) => [r.was, r.caused]), [["true", true], ["true", false], ["true", true], ["false", false]], "the last act is dee's in both, and neither took the mark out");
+  // and one that was withdrawn while it waited to be printed: the store has its row, and no World ever had it
+  await q("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, status, locked_window, retired_window, retired_cause, data) VALUES ($1, $2, 'thing', 'sbx-dee', 'hh:sbx-dee', 'Never printed.', '{}', 'retired', 300, 300, 'settlement-withdraw', '{}')", randomUUID(), WAITED);
+  // and one that left by a withdrawal no act records; dee's later withdrawal of a draft under its name doesn't say that it was hers
+  for (const id of [WAITED, UNTOLD]) await q("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), 300, 'sbx-dee', 'withdraw', $1, 'mark', $2)", id, JSON.stringify({ by: "sbx-dee", was_published: false }));
   await leave([FELL], "settlement-unpublish");
 
   const asks = [["the close look", (mark, k) => world.worldInvestigate({ mark }, k)], ["read: leave-mark", async (mark, k) => (k ? (await apex.worldApex({ read: "leave-mark", handle: [...k.handles][0], args: { mark } }, k)).mark : world.worldInvestigate({ mark }, k))]];
@@ -308,7 +320,7 @@ test("POS-1927 · the maker who took a mark out reads its last words; everybody 
         assert.equal(r.receipt.crossing.s, 1);
       }
     for (const [who, k, ids] of [["another household", HOLDERS.eve, [OWN, GIVEN, TOWNS, FELL]], ["its later owner", CY, [GIVEN]], ["a housemate on a key of their own", DOT, [OWN, GIVEN]], ["no key at all", null, [OWN, GIVEN, TOWNS, FELL]],
-      ["the maker of a mark the town took down", DEE, [TOWNS]]])
+      ["the maker of a mark the town took down", DEE, [TOWNS, BOTH, AFTER]], ["the maker of one that was never printed", DEE, [WAITED]], ["the maker of one whose leaving no act records", DEE, [UNTOLD]]])
       for (const id of ids) {
         const r = await ask(id, k);
         assert.equal(r.error, "bounce", `${door} · ${who} · ${id}: ${JSON.stringify(r).slice(0, 300)}`);

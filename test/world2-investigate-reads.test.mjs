@@ -421,9 +421,9 @@ test("RECEIPT · a mark that has left the World, by whichever door: word for wor
   if (!ENGINE) return t.skip(`no world engine: ${ENGINE_WHY}`);
   const gone = "nobody/a-mark-that-left", never = "nobody/never-was";
   const claims = [{ id: "c1", slug: gone, status: "locked", window_id: 190, submitted_at: new Date("2026-09-01T00:00:00Z"), decided_at: new Date("2026-09-01T06:00:00Z"), stake: 1 }];
-  const pool = (row) => { const p = fixturePool({ claims }); return { ...p, query: async (sql, params) => (/for_a_cause/.test(String(sql)) ? { rows: params[0] === gone ? [row] : [] } : p.query(sql, params)) }; };
+  const pool = (row) => { const p = fixturePool({ claims }); return { ...p, query: async (sql, params) => (/by_own_hand/.test(String(sql)) ? { rows: params[0] === gone ? [row] : [] } : p.query(sql, params)) }; };
   const nobody = await investigate(`mark=${never}`, pool({}));
-  for (const row of [{ status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", for_a_cause: false }, { status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", for_a_cause: true }, { status: "retired", retired_cause: "settlement-unpublish", body: "Its words.", for_a_cause: null }]) {
+  for (const row of [{ status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", by_own_hand: true }, { status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", by_own_hand: false }, { status: "retired", retired_cause: "settlement-unpublish", body: "Its words.", by_own_hand: null }]) {
     const r = await investigate(`mark=${gone}`, pool(row));
     assert.equal(r.code, 404);
     assert.deepEqual(JSON.parse(JSON.stringify(r).replaceAll(gone, never)), JSON.parse(JSON.stringify(nobody)));
