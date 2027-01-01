@@ -158,13 +158,13 @@ test("POS-1839 · the place is the LATEST voice's, not the start's: an older voi
   });
 });
 
-test("POS-1839 · a closed thread keeps its words, and an unread registry adds nothing", { skip: NO_WORLD || false }, async () => {
+test("POS-1839 · a closed thread with no time to go by keeps its words (test/quiet-place.test.mjs holds the rest), and an unread registry adds nothing", { skip: NO_WORLD || false }, async () => {
   world.__setWorldForTest({ marks: MARKS_1839 });
   try {
     const latest = new Map([["t1-ada", { ...P1839.hallA, aboard: false }], ["t2-bea", { ...P1839.hallB, aboard: false }]]);
     const body = () => ({ live: [{ id: "t2-bea", live: true, place: "The Hall" }], closed: [{ id: "t1-ada", live: false, place: "The Hall" }] });
     const out = await withRegistry(() => world.withCurrentPlaces(body(), latest));
-    assert.equal(out.closed[0].place, "The Hall", "history is not relabelled from today's ownership");
+    assert.equal(out.closed[0].place, "The Hall", "history is not relabelled from today's ownership alone");
     assert.equal(out.live[0].place, "The Hall, Brick Row");
     const unread = await world.withCurrentPlaces(body(), latest);   // no registry to read
     assert.equal(unread.live[0].place, "The Hall", "an unread household is never guessed");
@@ -336,7 +336,7 @@ test("POS-1839 · what already says whose it is, or can't be told, stays as it w
   assert.equal(asked, 0, "a unique place asks for no household");
 });
 
-test("POS-1839 · on the conversations page a live thread on a shared Porch says whose; a closed one keeps its words", { skip: NO_WORLD || false }, async () => {
+test("POS-1839 · on the conversations page a live thread on a shared Porch says whose; a closed one with no time to go by keeps its words", { skip: NO_WORLD || false }, async () => {
   world.__setWorldForTest({ marks: MARKS_INNER });
   installActsPen({ households: [{ slug: "gael-mama-the-lighthouse", ord: 1, name: "Gael (Mama / the Lighthouse)", residents: ["gael"] }, { slug: "brick-row", ord: 2, name: "Brick Row", residents: ["brick"] }] });
   try {
