@@ -109,6 +109,11 @@ trap 'KEEP_SIGNAL=HUP; exit 129' HUP
 # tools/github-ids.json. Written inside the flock below; when the store cannot be
 # read nothing is written, and each tool handed the path refuses by name.
 REGISTRY_FILE="$SNAP/registry.json"
+# THE FOUNDING CENSUS (POS-2097): from the same store read, under the same flock,
+# right after the pull, how many households stand in the store with no founding
+# record in the town (counts only, src/founding-census.mjs). The site sentinel
+# reads it (tools/site-sentinel.mjs § the foundings); it never changes this tick.
+FOUNDING_CENSUS="${OFFICE_FOUNDING_CENSUS:-${KEEP_LOG%/*}/founding-census.json}"
 
 # ── THE TICK'S OWN UNLANDED COMMIT (POS-1030) ────────────────────────────────
 # 2026-11-13 15:24Z: the mint pass committed two owed bug-stage payments, its
@@ -366,7 +371,7 @@ keep_hearth_apply() {
   esac
   git -C "$WORLD_CLONE" fetch --prune -q origin || { keep_rc=$?; keep_step fetch refused "exit:$keep_rc"; exit "$keep_rc"; }
   keep_step fetch ok
-  if node /srv/postmark-office/deploy/registry-file.mjs "$REGISTRY_FILE"; then keep_step registry ok
+  if node /srv/postmark-office/deploy/registry-file.mjs "$REGISTRY_FILE" --census "$FOUNDING_CENSUS" --town "$TOWN_CLONE"; then keep_step registry ok
   else keep_step registry refused "exit:$?"
     echo "[office-keep] the store's registry could not be read — every town check below that needs it refuses this tick, by name" >&2
   fi

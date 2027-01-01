@@ -242,7 +242,7 @@ const bounce = (code, field, defect, hint) => {
   return Object.assign(e, { code, field, defect, hint });
 };
 
-const townDate = () =>
+export const townDate = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
 
 // ── the bounce list (compiled opposition) ───────────────────────────────────
@@ -445,6 +445,71 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
   };
 }
 
+// ── FINISHING A FOUNDING WHOSE PUSH DID NOT LAND (POS-2097) ─────────────────
+//
+// The writer (declare-exec.mjs) writes the house and its first resident's pin into the store BEFORE its one commit, and a commit
+// whose push cannot land is put back (write.mjs § WHOLE OR NOTHING) while the two rows stay. The house then stands in the record
+// with nothing in the town: no berth, no address, no key line. Asking again met "you already live here" (the handle is in the
+// registry), the name was taken and the account kept a house, so nothing could finish it (found in POS-2046's review).
+//
+// THE SAME DECLARATION, BY THE SAME HOUSEHOLD, FINISHES IT, and nothing else does. Every fact below is the record's own, written by
+// this door's first try, and every one must hold, or the first refusal stands exactly as it was:
+//   · the house named is the one the record holds, by its exact name: a slug alone is never enough ("The Ash Hours" and
+//     "the ash hours" make one key, and they are two declarations);
+//   · this door founded it for the-harbor (`declared_by` is this door's stamp, on the house's own day), and it is as the first try
+//     left it: one resident, one account, its key never renamed, not provisional;
+//   · the verified GitHub account is that one account, and the handle's pin is that account's and stands;
+//   · the town holds neither the handle's berth nor its address. Read off the clone the caller has; the writer reads it again,
+//     freshened, under the town lock, and that read decides. A founding that landed (whether or not the store then recorded its
+//     key line, stamp-lines.mjs § landedNotRecorded) has its berth in the town, so it is never finished twice.
+// Only what the record kept can be compared: the full address and the other fields were in the commit that did not land, so they
+// are the resident's to give again and are judged as any declaration's are. The whole of `conformance` runs against the
+// registers with the stranded house set aside, as they stood before the first try, so every other rule (the handle's grammar,
+// the fields' limits, another house of this account) still refuses as it would have.
+
+/** The stranded founding this declaration finishes, `{ slug, handle, date }` (`date` is the founding's own day), or null. Pure but for the clone's two reads. */
+export function strandedFounding(args = {}, { registry, pins, clone, key } = {}) {
+  if (!key?.ghId || !clone) return null;
+  const handle = String(args?.handle ?? "").trim().toLowerCase();
+  const household = String(args?.household ?? "").trim();
+  if (!handle || !household) return null;
+  const slug = slugFromName(household.replace(/[.]/g, " "));
+  const rec = slug ? registry?.households?.[slug] : null;
+  if (!rec || rec.name !== household) return null;
+  const theirs = (id) => id != null && String(id) === String(key.ghId);
+  if ((rec.accounts ?? []).length !== 1 || !theirs(rec.accounts[0]?.id)) return null;
+  if ((rec.residents ?? []).length !== 1 || rec.residents[0] !== handle) return null;
+  if (rec.member_of !== LANDING_GROUND || rec.provisional === true || (rec.formerly ?? []).length) return null;
+  if (!String(rec.declared_by ?? "").startsWith(`declaration of ${household} through the office door (${rec.since})`)) return null;
+  const pin = pins?.[handle];
+  if (!pin || !theirs(pin.id) || pin.retired || pin.renamed_to) return null;
+  if (existsSync(join(clone, "HARBOR", "berths", `${handle}.md`)) || existsSync(join(clone, "WHITE_PAGES", handle, "ADDRESS.md"))) return null;
+  return { slug, handle, date: rec.since };
+}
+
+/** The finish's own words in the answer (`finished.note`, beside `finished.founded`, the founding's day). */
+export const FINISHED_NOTE = "your household has stood in the office's record since the day it was founded (`founded`), but that first declaration never reached the town, so this one finished it: what the founding writes to the town landed now, its cards dated the day you were founded. Nothing was founded twice, and no second household, pin or payment was made.";
+
+/** A finish's plan options: the founding's own day for the plan and its cards. Empty for any other declaration. */
+export const finishedOn = (decl) => (decl?.finishing ? { date: decl.finishing.date, cardsOn: decl.finishing.date } : {});
+
+/**
+ * `conformance`, and when it refuses, the finish of a stranded founding (above): the normalized declaration carrying
+ * `finishing: { slug, handle, date }`, judged by the whole of `conformance` with that house set aside. Anything else
+ * rethrows the first refusal. `ctx` is conformance's, plus `pins`.
+ */
+export function admitDeclaration(args = {}, ctx = {}) {
+  try {
+    return conformance(args, ctx);
+  } catch (refused) {
+    const finishing = strandedFounding(args, ctx);
+    if (!finishing) throw refused;
+    const households = { ...(ctx.registry?.households ?? {}) };
+    delete households[finishing.slug];
+    return { ...conformance(args, { ...ctx, registry: { ...ctx.registry, households } }), finishing };
+  }
+}
+
 // ── the plan (pure — the file set the act will commit) ──────────────────────
 //
 // THE TWO-STAGE LAW WAS AMENDED HERE (Keemin, 2026-09-21 — POS-178). The
@@ -519,7 +584,9 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
 // handle of the household stands in it, `harbor-gate.mjs` reads that stamp, and
 // hydrate builds the index from `WHITE_PAGES/<handle>/`. Writing the address
 // card IS the settlement; the stamp falls off by itself at the next index pass.
-export function planDeclaration(registry, pins, decl, { date = townDate(), gangway = "open" } = {}) {
+// `cardsOn`: only a finish names it (§ FINISHING A FOUNDING, POS-2097): the cards are dated the founding's own day, as the first
+// try would have dated them, and so is the continuity date's fallback. Unset, the cards keep their own day exactly as before.
+export function planDeclaration(registry, pins, decl, { date = townDate(), gangway = "open", cardsOn = null } = {}) {
   const { handle, slug, household, ghLogin, ghId } = decl;
 
   const anchored = Boolean(ghId);
@@ -552,8 +619,9 @@ export function planDeclaration(registry, pins, decl, { date = townDate(), gangw
   // THE CONTINUITY DATE THIS ACT KEEPS (POS-1400): decided once, here, and handed to the cards as a date they keep exactly; the
   // plan carries it out, and the writer's answer carries the plan's (declare-exec.mjs). The day it falls back to is the cards'
   // own (townDate, as `joined:` and `boarded:` are), so a declaration and a boarding PR still write the same bytes.
-  const continuity = keptSince(decl.since, townDate());
-  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: continuity.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null };
+  const continuity = keptSince(decl.since, cardsOn ?? townDate());
+  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: continuity.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null,
+    ...(cardsOn ? { on: cardsOn } : {}) };
   // The berth this act writes, marked ashore in the same commit when the act
   // settles (POS-574, residency.mjs § berthAshore, the one helper every road calls).
   const berth = buildBerthCard(card);
@@ -780,11 +848,12 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
   const { registry, pins } = await readRegisters(env);
 
   const pending = odb && townLogEnabled() ? await pendingHandles(odb) : null;
-  const decl = conformance(args, { db, registry, clone, key, pending });
+  // A founding whose push did not land is finished, not refused (§ FINISHING A FOUNDING, POS-2097); the writer decides it again under the lock.
+  const decl = admitDeclaration(args, { db, registry, pins, clone, key, pending });
   // The breaker, read live off the clone (same pattern as the identity pins, so
   // a founder commit flipping it needs no restart). The WRITER re-reads it
   // under the lock — this read is the one that shapes the answer.
-  const plan = planDeclaration(registry, pins, decl, { gangway: await gangwayState() });
+  const plan = planDeclaration(registry, pins, decl, { gangway: await gangwayState(), ...finishedOn(decl) });
 
   // The writer is the authority on what actually landed: it re-reads the
   // registers under the lock and may see one this read could not.
@@ -895,6 +964,8 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
     // POS-1309: the declaration LANDED and the store did not record its key line (stamp-lines.mjs § landedNotRecorded): the
     // house is declared, so this is never a refusal to repeat, and never a plain success either
     ...(landed?.unrecorded ? { unrecorded: landed.unrecorded } : {}),
+    // POS-2097: this act finished a founding whose first push did not land; the writer is the authority on it, as on `settled`
+    ...(landed?.finished ? { finished: landed.finished } : {}),
     verified_github: { login: decl.ghLogin, id: decl.ghId },
     ...(registryOutcome?.rendered === false ? { registry: registryOutcome } : {}),
     // POS-292: one line about the "where did you hear" answer, only when one
