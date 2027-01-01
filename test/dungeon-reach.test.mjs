@@ -39,13 +39,14 @@ const withWorld = async (fn) => {
   try { return await fn(world); } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); }
 };
 
-test("reachableBy: the hall's lamp is reachable only by one whose stack holds the hall; the vault's by one in the vault; the open bench by all", { skip: NO_WORLD || false }, async () => {
+test("reachableBy: the hall's lamp is reachable only by one whose stack holds the hall; the vault's by one in the vault; the open bench by one outside", { skip: NO_WORLD || false }, async () => {
   await withWorld(async ({ reachableBy }) => {
     const as = async (occ, id) => { __setOccupancyForTest(() => occ); const r = await reachableBy("ann"); return r ? r(id) : true; };
     for (const [label, occ, hall, vault] of [["out", OUTSIDE, false, false], ["next door (the vault)", NEXT_DOOR, false, true], ["in the hall", INSIDE, true, false]]) {
       assert.equal(await as(occ, HALL_LAMP), hall, `${label}: the hall lamp`);
       assert.equal(await as(occ, VAULT_LAMP), vault, `${label}: the vault lamp`);
-      assert.equal(await as(occ, BENCH), true, `${label}: the open bench`);
+      // from inside, what stands outside is out of reach until one steps out (POS-1992); it is no secret, so the predicate says that is why
+      assert.equal(await as(occ, BENCH), occ === OUTSIDE, `${label}: the open bench`);
     }
     __setOccupancyForTest(() => new Map());
     assert.equal((await reachableBy("")) ? await (await reachableBy(""))(HALL_LAMP) : true, false, "a read with no resident has entered nothing");

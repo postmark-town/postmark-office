@@ -380,3 +380,101 @@ test("#760 review 2 · THE ROLLBACK: the draft is filed, the set-down act fails,
   const r = await callHoldTool("world_hold", { thing: id, accept: true }, KEY, { verb: "drop" });
   assert.equal(r.did, "set-down", JSON.stringify(r).slice(0, 300));
 });
+
+// ── A GIVE ASKS WHAT A TAKE ASKS: HAVE YOU ENTERED THE ROOM (POS-1992) ───────
+//
+// Darko, 2027-01-01: "it shouldn't be allowed". LOGOS/classes.md § Law reach follows sight: from inside a room, "the marks outside it are
+// out of reach until you step out". Through the real door, both ways across it. Everybody stands at the Origin, a few metres outside the keep's wall,
+// so only the enter ledger says who is in: sbx-cy and sbx-dee are never more than 60 m from each other, or from anything here.
+const KEEP = "sbx-ana/a-keep", HALL = "sbx-ana/a-hall", CELLAR = "sbx-ana/a-cellar";
+const CRATE = "sbx-ana/a-crate-in-the-hall", BARREL = "sbx-ana/a-barrel-outside", LANTERN = "sbx-ana/a-lantern-outside";
+const placedMark = (id, kind, x, y, w, h, more = {}) => ({ id, by: "sbx-ana", household: "sbx-ana", slug: id.split("/")[1], kind, tier: "market", at: { x, y }, extent: { w, h }, body: id, ...more });
+const CASTLE = [placedMark(KEEP, "dungeon", -50, 0, 90, 90), placedMark(HALL, "sited", -30, 0, 48, 48), placedMark(CELLAR, "sited", -70, 0, 18, 18),
+  placedMark(CRATE, "sited", -10, 0, 1, 1, { class: "thing", holder: true }), placedMark(BARREL, "sited", 5, 0, 1, 1, { class: "thing", holder: true }), placedMark(LANTERN, "sited", 8, 0, 1, 1, { class: "thing" })];
+const IN = [KEEP, HALL], OUT = [], NEXT = [KEEP, CELLAR];
+const me = (h) => ({ household: h, handles: new Set([h]) });
+const holdAs = (who, args, verb = args.to ? "give" : "take") => callHoldTool("world_hold", args, me(who), { verb });
+const made = async (who, slug, more = {}) => {
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  await leaveMarkViaOffice(repo, { slug, body: `${slug.replace(/-/g, " ")}.`, to: who, ...more }, me(who));
+  return `${who}/${slug}`;
+};
+const acts = async () => { const c = await store.connect("world2_owner"); try { return (await c.query("SELECT count(*)::int AS n FROM acts")).rows[0].n; } finally { await c.end(); } };
+const refuses = async (who, args, code, defect, hint, note, verb) => {
+  const before = await acts();
+  await assert.rejects(holdAs(who, args, verb), (e) => { const all = `${note}: ${e.code} ${e.defect} · ${e.hint}`; assert.equal(e.code, code, all); assert.match(e.defect, defect, all); assert.match(e.hint, hint, all); return true; }, note);
+  assert.equal(await acts(), before, `${note}: nothing written`);
+};
+const inTheCastle = async (fn) => {
+  const world = await import("../src/world.mjs");
+  const sight = await import("../src/creature-sight.mjs");
+  world.__setWorldForTest({ marks: CASTLE });
+  const rooms = (cy, dee) => sight.__setOccupancyForTest(() => new Map([["sbx-cy", cy], ["sbx-dee", dee]]));
+  try { await fn({ rooms, sight, world }); } finally { world.__setWorldForTest(null); sight.__setOccupancyForTest(null); sight.__setOccupancyReaderForTest(null); sight.forgetOccupancy(); }
+};
+const ACROSS = [["in the hall, to somebody outside", IN, OUT], ["outside, to somebody in the hall", OUT, IN], ["in the hall, to somebody in the next room", IN, NEXT], ["in the keep and no room, to somebody in the hall", [KEEP], IN]];
+const APART = [409, /^you and sbx-dee are not in the same room$/, /a dungeon room's walls end your reach, however near they stand: be in the same room as them.*Nothing was changed\.$/];
+
+test("POS-1992 · A GIVE ACROSS THE DOOR is refused both ways, for a thing, a count of a kind and a box they carry; nothing is written, and the read offers none of it", { skip }, async () => {
+  const thing = await made("sbx-cy", "a-key-to-hand-over"), pouch = await made("sbx-dee", "a-pouch-to-fill", { holder: true });
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  await leaveMarkViaOffice(repo, { kind: "pocket-comet", count: 3, to: "sbx-cy" }, me("sbx-cy"));
+  const { usableAt } = await import("../src/world-kinds.mjs");
+  const { canOn } = await import("../src/usable-verbs.mjs");
+  const gives = async () => { const pairs = await usableAt({ actor: "sbx-cy", here: { x: 0, y: 0 }, markIds: [pouch], residents: [{ handle: "sbx-dee", distance_m: 0 }] }); return [canOn(pairs, "sbx-dee").includes("give"), canOn(pairs, pouch).includes("give")]; };
+  await inTheCastle(async ({ rooms, sight }) => {
+    for (const [note, cy, dee] of ACROSS) {
+      rooms(cy, dee);
+      await refuses("sbx-cy", { thing, to: "sbx-dee" }, ...APART, `${note}: a thing`);
+      await refuses("sbx-cy", { kind: "pocket-comet", count: 1, to: "sbx-dee" }, ...APART, `${note}: a count`);
+      await refuses("sbx-cy", { thing, to: pouch }, ...APART, `${note}: into the pouch she carries`);
+      assert.deepEqual(await gives(), [false, false], `${note}: the read`);
+    }
+    // who has entered which room can't be read: no give through a wall on a guess
+    sight.__setOccupancyForTest(null); sight.__setOccupancyReaderForTest(() => { throw new Error("no answer (test)"); }); sight.forgetOccupancy();
+    await refuses("sbx-cy", { thing, to: "sbx-dee" }, 503, /could not be read$/, /try again shortly/, "unread");
+    assert.deepEqual(await gives(), [false, false], "unread: the read");
+    sight.__setOccupancyReaderForTest(null); sight.forgetOccupancy();
+    // the same room, and the open ground: as ever
+    for (const [note, where, to] of [["both in the hall", IN, pouch], ["both outside", OUT, "sbx-dee"]]) {
+      rooms(where, where);
+      assert.deepEqual(await gives(), [true, true], `${note}: the read`);
+      assert.equal((await holdAs("sbx-cy", { kind: "pocket-comet", count: 1, to: "sbx-dee" })).did, "give", `${note}: a count`);
+      const r = await holdAs("sbx-cy", { thing, to });
+      assert.equal(r.did, "give", `${note}: a thing`);
+      if (to === pouch) await holdAs("sbx-dee", { thing, from: pouch }).then(() => holdAs("sbx-dee", { thing, to: "sbx-cy" }));
+    }
+  });
+});
+
+test("POS-1992 · FROM INSIDE, WHAT STANDS OUTSIDE is out of reach until you step out: a thing, and a box on the ground, made there or set down there; from outside the room's own box stays refused", { skip }, async () => {
+  const thing = await made("sbx-cy", "a-coin-for-the-barrel");
+  const BEYOND = (id) => [409, new RegExp(`^${id} stands outside the room you are in$`), /step out first — world \{ do: "exit" \} — and then it is in reach.*Nothing was changed\.$/];
+  await inTheCastle(async ({ rooms, world }) => {
+    rooms(OUT, OUT);
+    await holdAs("sbx-cy", { thing, to: BARREL });
+    for (const where of ["made there", "set down there"]) {
+      for (const [note, stack] of [["in the hall", IN], ["in the next room", NEXT], ["in the keep and no room", [KEEP]]]) {
+        rooms(stack, OUT);
+        await refuses("sbx-cy", { thing, from: BARREL }, ...BEYOND(BARREL), `${where} · ${note}: out of the barrel`);
+        await refuses("sbx-cy", { thing: LANTERN }, ...BEYOND(LANTERN), `${where} · ${note}: the lantern itself`);
+        const reach = await world.reachableBy("sbx-cy");
+        assert.deepEqual([reach(BARREL), reach(LANTERN), reach.pastTheWall(LANTERN)], [false, false, true], `${where} · ${note}: what the ground read asks`);
+      }
+      // stepped out: as ever
+      rooms(OUT, OUT);
+      assert.equal((await holdAs("sbx-cy", { thing, from: BARREL })).did, "take", `${where}: stepped out`);
+      rooms(IN, OUT);
+      await refuses("sbx-cy", { thing, to: BARREL }, ...BEYOND(BARREL), `${where} · in the hall: into the barrel`);
+      rooms(OUT, OUT);
+      await holdAs("sbx-cy", { thing, to: BARREL });
+      if (where === "made there") { await holdAs("sbx-dee", { thing: BARREL }); assert.match((await holdAs("sbx-dee", { thing: BARREL, accept: true }, "drop")).did, /drop/); }
+    }
+    // the hall's own crate: from inside yes, from outside no
+    rooms(IN, OUT);
+    const crumb = await made("sbx-cy", "a-crumb");
+    assert.equal((await holdAs("sbx-cy", { thing: crumb, to: CRATE })).did, "give", "in the hall, into its crate");
+    rooms(OUT, OUT);
+    await refuses("sbx-cy", { thing: crumb, from: CRATE }, 409, /^you are not standing where .* stands|does not stand on the world$/, /./, "from outside, out of the hall's crate, as before");
+  });
+});

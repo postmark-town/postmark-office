@@ -435,7 +435,8 @@ export async function reachContext(thing, actor, { key = null } = {}) {
     const { mark: found, canon_marks } = await worldMarkById(thing);
     // WLD-74: a thing in a room inside a dungeon is no mark to one whose stack does not hold the room (the one sight function, world.mjs § reachableBy)
     const reachable = found ? await reachableBy(actor, key) : null;
-    const mark = found && reachable && !reachable(found.id) ? null : found;
+    const wall = found && reachable?.pastTheWall(found.id) === true; // it stands outside the room this one is in (POS-1992): no secret, and out of reach
+    const mark = found && reachable && !reachable(found.id) && !wall ? null : found;
     const within = await pointWithinMarkFn();
     const standing = await residentStandpoint(actor).catch(() => null);
     // The town's own household map, for clause 4's unit. Lazily imported like
@@ -488,7 +489,7 @@ export async function reachContext(thing, actor, { key = null } = {}) {
         if (!ownDraftExists) ownDraftNear = nearestIds(thing, live.map((m) => m.id));
       } catch { ownDraftExists = undefined; ownDraftNear = []; }
     }
-    return { mark, canon_readable: canon_marks > 0, within, standing, standsWithin, householdOf,
+    return { mark, past_the_wall: wall, canon_readable: canon_marks > 0, within, standing, standsWithin, householdOf,
              own_draft_exists: ownDraftExists, own_draft_near: ownDraftNear };
   } catch { return null; }
 }
@@ -599,6 +600,7 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
 
   // ── CLAUSE 1 · A TAKE IS A THRESHOLD ACT ──────────────────────────────────
   if (act === "take") {
+    if (ctx.past_the_wall) throw pastTheWall(thing);
     const reach = standsWithin(here, mark, { pointWithinMark: within });
     if (!reach.stands)
       throw bounce(409, `you are not standing where ${thing} stands — ${standsOff(thing, reach)}`,
@@ -612,6 +614,10 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
   return null;
 }
 
+/** The refusal of what stands outside the dungeon room its taker is in (POS-1992): one sentence for a thing and for a box, and the way to it. */
+export const pastTheWall = (id) => bounce(409, `${id} stands outside the room you are in`,
+  `a dungeon room's walls end your reach, however near it stands: step out first — world { do: "exit" } — and then it is in reach as anything is. Nothing was changed.`);
+
 /**
  * CLAUSE 3's MEASURE, in ONE place — the published give and the unpublished one.
  *
@@ -620,8 +626,16 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
  * of an arm's-length rule would be two answers to "how far is beside", which is
  * the split this lane exists to close.
  */
-export async function armsLengthOrThrow({ thing, to, here, actor, standpointOfOther = null }) {
+export async function armsLengthOrThrow({ thing, to, here, actor, standpointOfOther = null, inOneRoom = null }) {
   const { withinArmsLength } = await import("./reach.mjs");
+  // THE ROOM FIRST, AS A TAKE ASKS IT (POS-1992; Darko, 2027-01-01): a give and a take are one transfer with two ends, and a dungeon room's wall
+  // ends both. Whoever stands in is asked by the enter ledger, so a carried box is where its carrier is. A hand-built caller that hands in the
+  // other's standpoint has no world to ask; it hands in its own `inOneRoom` when the room is what it asserts.
+  const ask = inOneRoom ?? (typeof standpointOfOther === "function" ? async () => true : (await import("./world-units.mjs")).inOneRoom);
+  const together = await ask(String(actor), String(to)).catch(() => null);
+  if (together === null) throw bounce(503, `whether you and ${to} are in the same room could not be read`, "the record of who has entered which room did not answer. Nothing was changed; try again shortly.");
+  if (!together) throw bounce(409, `you and ${to} are not in the same room`,
+    "a dungeon room's walls end your reach, however near they stand: be in the same room as them, and then hand it over. Nothing was changed.");
   // A give BY KIND ("units") has no set-down to offer: setting a kind down is not built (G8, w44),
   // so the other way to reach someone is a holder they can take from (the playground's QA of part 2).
   const byKind = thing === "units";

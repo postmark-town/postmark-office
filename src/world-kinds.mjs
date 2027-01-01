@@ -21,7 +21,7 @@
 // that is not `open` refuses another household at the door.
 
 import { foldUnits, kindEdgesOf, totalOf, unitCount, refuseOverCarry, UNIT_ACTION } from "./world-stacks.mjs";
-import { holdingsOf, slotsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./world-hold.mjs";
+import { pastTheWall, holdingsOf, slotsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./world-hold.mjs";
 import { MAKE_FACE, CONSUME_FACE, WITHDRAW_FACE, madeWords, eatenWords, withdrawnWords, madeIdTaken } from "./named-making.mjs"; // POS-766: one named thing, made into a holder
 import { liveHolders, weightOf, refuseNesting } from "./holder-tree.mjs"; // the walks, cycle-safe; counts confer up
 import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
@@ -218,6 +218,7 @@ async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
     return deps.reachGive(place.holder, actor);
   }
   if (!place.moved || !place.at) return deps.reachTake(String(id), actor);
+  if (await deps.pastTheWall?.(String(id), actor)) throw pastTheWall(id); // POS-1992: it was set down outside the room this one is in
   // WLD-74: a holder set down inside a dungeon room is out of reach of one whose stack does not hold the room, as it is at its canon place
   if (deps.reachable && !(await deps.reachable(String(id), actor)))
     throw bounce(409, `you are not standing where ${id} stands`, `a holder is reached within its reach (the-town/the-reach), where it was set down, not where it was made. Walk there first. Nothing was changed.`);
@@ -787,7 +788,11 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
   const pointWithinMark = await world.pointWithinMarkFn().catch(() => null);
   const leftTheWorld = await (await import("./held-view.mjs")).leftTheWorldNow();
-  return usablePairs({ actor, here, marks, residents, fold, attachments, places, leftTheWorld,
+  // nobody is given to through a dungeon room's wall, in their hands or into what they carry, nor where that can't be told (POS-1992): the door's own question
+  const { inOneRoom } = await import("./world-units.mjs");
+  const together = [];
+  for (const r of residents) if (!r?.handle || String(r.handle) === String(actor) || await inOneRoom(String(actor), String(r.handle)).catch(() => false)) together.push(r);
+  return usablePairs({ actor, here, marks, residents: together, fold, attachments, places, leftTheWorld,
     view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });
 }
 

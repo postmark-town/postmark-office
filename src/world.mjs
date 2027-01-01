@@ -405,6 +405,10 @@ async function sightFor(w, handle, key = null, { lens = null } = {}) {
  * WHO MAY REACH A MARK (WLD-74): a thing inside a dungeon room is reachable, as ground and by a take, only by a resident whose occupancy
  * stack holds that room. Not a second containment test: the marks `sightFor` leaves in a resident's world (the one function every read asks).
  * A predicate over a mark id, or null when the world hides nothing from anyone (no dungeon), so the common case reads no ledger.
+ *
+ * AND THE OTHER WAY (POS-1992; Darko, 2027-01-01: "it shouldn't be allowed"; LOGOS/classes.md § Law reach follows sight): inside a room of a
+ * dungeon, or the dungeon itself, what stands outside it is out of reach until you step out. Told by where the mark stands NOW, so a thing set
+ * down in the room is in it. `pastTheWall(id)` says that this is why: the mark is no secret, so its refusal can name it and the way to it.
  */
 export async function reachableBy(handle, key = null) {
   const w = await heldPlaced(await world()); // a held thing is in hands, not in the room it was picked up in (POS-688)
@@ -421,8 +425,13 @@ export async function reachableBy(handle, key = null) {
   // (creature-sight.mjs § enteredBy). The dungeon itself as the room, no room, and a room mark
   // (its own outside) pass.
   const roomOf = await roomsOfInterior(w);
+  const inner = stack.length ? new Set([...((await interiorIdsNow()) ?? []), ...(await dungeonIdsNow())]) : new Set();
+  const mine = [...stack].reverse().find((id) => inner.has(id));
+  const walls = mine ? (w.marks ?? []).find((m) => m.id === mine) ?? null : null;
+  const { pointInMark } = walls ? await engineImport("portals.mjs") : {};
+  const outside = new Set(walls?.at ? (w.marks ?? []).filter((m) => m.at && !held.has(m.id) && !pointInMark(m.at, walls)).map((m) => m.id) : []);
   const seen = new Set(sighted.filter((m) => { const room = roomOf.get(m.id); return !room || room === m.id || held.has(room); }).map((m) => m.id));
-  return (id) => seen.has(String(id));
+  return Object.assign((id) => seen.has(String(id)) && !outside.has(String(id)), { pastTheWall: (id) => seen.has(String(id)) && outside.has(String(id)) });
 }
 const _roomsOf = new WeakMap(); // the published world object -> Map(interior mark id -> the id of the room it stands in), once per fold
 async function roomsOfInterior(w) {
