@@ -133,7 +133,9 @@
 //                 own, /srv/postmark-sentinel/meeps-town-rig.json, probe
 //                 `meeps_town_rig` ("the meeps on town-rig"), landed by the
 //                 watcher on town-rig, same 15-minute window (CORE-72). Neither
-//                 file is ever written by the other host's watcher.
+//                 file is ever written by the other host's watcher. A third record in the
+//                 same shape, probe `second_machine`, is town-rig's look at another machine of
+//                 ours (POS-2183): /srv/postmark-sentinel/second-machine.json, every 2 min.
 // 11. SETTLEMENT — the newest sweep receipt (/srv/postmark-harbor/settlement-
 //                 auto.json) settled within the hour: a publishing sweep whose
 //                 world the newest settlement/S<n> tag covers, peeled, by
@@ -185,6 +187,11 @@
 //                 `[town-lock] … exit=1` lines, counted over the last hour:
 //                 2 is STALE, 5 DOWN (POS-1167; Darko 2026-12-10, "Yes, the
 //                 hourly count").
+// 25. FOUNDINGS — households the office's store holds with no founding record
+//                 in the town (no berth, no address for any resident), counted
+//                 by the keep tick under its town lock (src/founding-census.mjs,
+//                 POS-2097). Any is DOWN: somebody is waiting to live here. An
+//                 unread count, none, or one older than 45 min is STALE.
 // §20 is the change log every transition is appended to, and §21 the
 // acknowledgement a standing red may carry.
 //
@@ -405,6 +412,10 @@ export const CONFIG = {
   // §10, second host (CORE-72) — the meeps that moved to town-rig. Its own watcher lands its own file, so it
   // never overwrites the desktop's. Same classifier, same 15-minute window. A missing file is STALE and barks.
   meepsTownRig: { key: "meeps_town_rig", label: "the meeps on town-rig", path: "/srv/postmark-sentinel/meeps-town-rig.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's watcher (meep-watch.timer, every 5 min over its write-only feed key)" },
+  // §10, a second machine (POS-2183): not the meeps, but the same record, the same classifier and the same window. Town-rig looks at it
+  // and judges it; only its status and one summary line come here, because this board is public. `quietUntilSeen`: until a first record has arrived it is INFO,
+  // "not set up", and rings nobody; from then on a missing or an old one rings like any other.
+  secondMachine: { key: "second_machine", label: "a second machine", kind: "machine", what: "the second machine", quietUntilSeen: true, path: "/srv/postmark-sentinel/second-machine.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's look at it (every 2 min over its own write-only key)" },
 
   // §11 — the settlement. The receipt is the box's own file (owner meepo, which
   // this runs as); the tags are the world's, read over the wire. `unit` is not
@@ -426,6 +437,16 @@ export const CONFIG = {
     key: "law_pen", label: "the law pen",
     path: "/srv/world2-lab/state/ingest-law.json",
     unit: "postmark-world2-law-ingest.timer",
+    staleAfterMs: 45 * MINUTE,
+  },
+
+  // §25 — the foundings (POS-2097). The keep tick writes the census every 15 minutes (*:07,22,37,52), inside its town
+  // lock and from the store it is allowed to read; this reads only the file, holds no Office credential and asks the
+  // store nothing. 45 is three missed ticks, the law pen's allowance for the same cadence. `unit` is not decoration.
+  foundings: {
+    key: "foundings", label: "the town's founding records",
+    path: "/srv/postmark-harbor/founding-census.json",
+    unit: "postmark-office-keep.timer",
     staleAfterMs: 45 * MINUTE,
   },
 
@@ -1201,23 +1222,24 @@ export function classifyDisk({ usedPct = null, freeBytes = null, error = null, w
 // meep must never read as a warning because a field was missing. Only the exact
 // word "warn" counts. A WARN is announced once as a notice (see transition), and
 // composeBoard rolls it up as DEGRADED, never as DOWN.
-export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterMs = 15 * MINUTE, path = "the meeps record", watcherName = null } = {}) {
+export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterMs = 15 * MINUTE, path = "the meeps record", watcherName = null, what = null } = {}) {
+  const record = what ? `record of ${what}` : "meeps record", watched = what ?? "the meeps"; // `what`: the record is another machine's (POS-2183)
   const watcher = watcherName ?? "the desktop watcher (starforge-rig's windows/meepops/meep-watch.mjs, every 5 min by scp)";
   if (raw == null) {
-    return { verdict: "STALE", reason: `there is no meeps record at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — ${watcher} has not landed one, so nothing is watching the meeps` };
+    return { verdict: "STALE", reason: `there is no ${record} at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — ${watcher} has not landed one, so nothing is watching ${watched}` };
   }
   let rec;
   try { rec = JSON.parse(raw); } catch (e) {
-    return { verdict: "STALE", reason: `the meeps record at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — nothing readable is watching the meeps` };
+    return { verdict: "STALE", reason: `the ${record} at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — nothing readable is watching ${watched}` };
   }
   const at = Date.parse(rec?.generated_at ?? "");
   if (!Number.isFinite(at)) {
-    return { verdict: "STALE", reason: `the meeps record at ${path} carries no readable generated_at — it cannot say when the meeps were last seen` };
+    return { verdict: "STALE", reason: `the ${record} at ${path} carries no readable generated_at — it cannot say when ${what ? "it was" : "the meeps were"} last seen` };
   }
   const age = nowMs - at;
   const detail = { status: rec.status ?? null, generated_at: rec.generated_at, problems: Array.isArray(rec.problems) ? rec.problems.length : null };
   if (age > staleAfterMs) {
-    return { verdict: "STALE", reason: `the meeps record is ${humanDuration(age)} old (written ${rec.generated_at}; stale after ${humanDuration(staleAfterMs)}) — ${watcher} or the desktop has stopped`, detail };
+    return { verdict: "STALE", reason: `the ${record} is ${humanDuration(age)} old (written ${rec.generated_at}; stale after ${humanDuration(staleAfterMs)}) — ${watcher} ${what ? "" : "or the desktop "}has stopped`, detail };
   }
   const summary = String(rec.summary ?? "").trim() || "no summary in the record";
   if (rec.status === "OK") return { verdict: "OK", reason: summary, detail };
@@ -1227,7 +1249,7 @@ export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterM
     const allWarn = problems.length > 0 && problems.every((p) => p?.severity === "warn");
     return { verdict: allWarn ? "WARN" : "DOWN", reason: summary, detail };
   }
-  return { verdict: "STALE", reason: `the meeps record's status is ${JSON.stringify(rec.status ?? null)}, which this probe does not read — unread is never healthy`, detail };
+  return { verdict: "STALE", reason: `the ${record}'s status is ${JSON.stringify(rec.status ?? null)}, which this probe does not read — unread is never healthy`, detail };
 }
 
 // §12 — the law pen. PURE: `raw` is the state file's text, or null when there
@@ -1299,6 +1321,41 @@ export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfter
   }
   const tail = String(st.detail ?? "").trim().split("\n").slice(-1)[0] ?? "";
   return { verdict: "DOWN", reason: `the law pen's last run reads ${JSON.stringify(st.status ?? null)}${st.law?.exit != null ? ` (exit ${st.law.exit})` : ""} — the store's law did not advance${tail ? `: ${tail.slice(0, 200)}` : ""}`, detail };
+}
+
+// ── §25 the foundings: does every household in the store have its founding in the town? ──
+//
+// POS-2097. A declaration writes the house and its pin into the store before its one commit, and a push that cannot land
+// leaves the two rows standing with nothing in the town; the person can finish it by asking again, but nobody was told. The
+// keep tick counts such houses against the town's own founding files (src/founding-census.mjs) and this says the count. The
+// report carries counts only, and so does every word below: the board is public.
+export function classifyFoundings({ raw = null, readError = null, nowMs, staleAfterMs = 45 * MINUTE, path = "the founding census" } = {}) {
+  if (raw == null) {
+    return { verdict: "STALE", reason: `there is no founding census at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — the keep tick has not counted, so a household the town lacks would go unseen` };
+  }
+  let st;
+  try { st = JSON.parse(raw); } catch (e) {
+    return { verdict: "STALE", reason: `the founding census at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — unread is never healthy` };
+  }
+  const at = Date.parse(st?.at ?? "");
+  if (!Number.isFinite(at)) return { verdict: "STALE", reason: `the founding census at ${path} carries no readable at — it cannot say when the households were last counted` };
+  const age = nowMs - at;
+  if (age > staleAfterMs) {
+    return { verdict: "STALE", reason: `the households were last counted ${humanDuration(age)} ago (${st.at}; stale after ${humanDuration(staleAfterMs)}) — a household the town lacks would go unseen`, detail: { at: st.at, status: st.status ?? null } };
+  }
+  if (st.status === "unread") {
+    return { verdict: "STALE", reason: `the keep tick could not count the households (${String(st.why ?? "no reason given").slice(0, 120)}) — unread is never zero`, detail: { at: st.at, status: "unread" } };
+  }
+  const n = (k) => (Number.isInteger(st[k]) && st[k] >= 0 ? st[k] : null);
+  const [households, recorded, missing, empty] = ["households", "recorded", "missing", "empty"].map(n);
+  if (st.status !== "read" || households == null || recorded == null || missing == null || empty == null) {
+    return { verdict: "STALE", reason: `the founding census at ${path} reads ${JSON.stringify(st.status ?? null)} without whole counts — it says nothing a reader can trust`, detail: { at: st.at, status: st.status ?? null } };
+  }
+  const detail = { at: st.at, households, recorded, missing, empty, town_head: typeof st.town?.head === "string" ? st.town.head.slice(0, 12) : null };
+  if (missing > 0) {
+    return { verdict: "DOWN", reason: `${plural(missing, "household")} of ${households} in the office's store ${missing === 1 ? "has" : "have"} no founding record in the town (no berth and no address for any resident): somebody is waiting to live here. The same declaration, asked again by the same account, finishes it (POS-2097); a person reads the store to tell them`, detail };
+  }
+  return { verdict: "OK", reason: `every one of the ${households} households in the office's store has its founding record in the town${empty ? ` (${empty} with no resident, counted apart)` : ""}`, detail };
 }
 
 // ── §13 the Linear handler: did its last finished run act? ───────────────────
@@ -1736,7 +1793,7 @@ export function judgeQuietRange(cmp) {
 // Each reads something the box already writes; nothing new runs. THE BOARD IS
 // PUBLIC (/ops/sentinel.json), so no reason below carries a handle, a query,
 // an error's text or a unit's name: a route is masked, a trip is named by its
-// door, a stuck session by its pid and pool, and the failed units by count (their
+// door, a stuck session by how long it stood, and the failed units by count (their
 // names ride `said`, which only the post, the change log and state.json carry) (POS-568 keeps the raw error out of what a
 // resident reads, and the board is read by anyone).
 
@@ -1935,7 +1992,8 @@ export function classifyStoreHealth({
     if (stuck.length) {
       const worst = stuck.reduce((w, m) => (Number(m.stuck) > Number(w.stuck) ? m : w));
       const s = Array.isArray(worst.stuck_sessions) ? worst.stuck_sessions[0] : null;
-      const who = s ? `, pid ${s.pid} (${String(s.application_name ?? "no pool named").slice(0, 60)}) idle ${s.idle_s} s` : "";
+      // how long, and no more: this line goes onto the public board (POS-429). Which session it was stands in the watch's own record
+      const who = s ? `, idle ${s.idle_s} s (its name is in the file on the server)` : "";
       parts.push({ verdict: "WARN", tag: "stuck", text: `${plural(stuck.length, "minute")} in the last ${lookback} found a session idle inside a transaction for ${txn.stuck_after_s ?? 5} s or more, the most at ${hhmmssZ(Date.parse(worst.at))}: ${plural(Number(worst.stuck), "session")}${who}` });
     }
     if (blind.length) {
@@ -2944,12 +3002,17 @@ export async function tick({
   }
 
   // §10 — the meeps. A local read of each record a meep watcher lands: the desktop's, then town-rig's (CORE-72).
-  for (const mcfg of [config.meeps, config.meepsTownRig]) {
+  for (const mcfg of [config.meeps, config.meepsTownRig, config.secondMachine]) {
     if (!mcfg) continue;
     let raw = null, readError = null;
     try { raw = readFileSync(mcfg.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
-    const mp = classifyMeeps({ raw, readError, nowMs, staleAfterMs: mcfg.staleAfterMs, path: mcfg.path, watcherName: mcfg.watcherName ?? null });
-    probes.push({ key: mcfg.key, label: mcfg.label, kind: "meeps", verdict: mp.verdict, reason: mp.reason, ...(mp.detail ? { detail: mp.detail } : {}) });
+    // once a record has been read, this probe's kept verdict is never INFO again, so the last one says whether there ever was one
+    if (mcfg.quietUntilSeen && readError === "ENOENT" && (state.probes?.[mcfg.key]?.verdict ?? "INFO") === "INFO") {
+      probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: "INFO", reason: `not set up: no record has ever arrived at ${mcfg.path}, so there is nothing to watch yet` });
+      continue;
+    }
+    const mp = classifyMeeps({ raw, readError, nowMs, staleAfterMs: mcfg.staleAfterMs, path: mcfg.path, watcherName: mcfg.watcherName ?? null, what: mcfg.what ?? null });
+    probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: mp.verdict, reason: mp.reason, ...(mp.detail ? { detail: mp.detail } : {}) });
   }
 
   // §12 — the law pen. A local read of the state its unit writes.
@@ -2958,6 +3021,14 @@ export async function tick({
     try { raw = readFileSync(config.lawPen.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
     const lp = classifyLawPen({ raw, readError, nowMs, staleAfterMs: config.lawPen.staleAfterMs, path: config.lawPen.path });
     probes.push({ key: config.lawPen.key, label: config.lawPen.label, kind: "law_pen", verdict: lp.verdict, reason: lp.reason, ...(lp.detail ? { detail: lp.detail } : {}) });
+  }
+
+  // §25 — the foundings (POS-2097). A local read of the census the keep tick writes; no store, no credential.
+  if (config.foundings) {
+    let raw = null, readError = null;
+    try { raw = readFileSync(config.foundings.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
+    const fd = classifyFoundings({ raw, readError, nowMs, staleAfterMs: config.foundings.staleAfterMs, path: config.foundings.path });
+    probes.push({ key: config.foundings.key, label: config.foundings.label, kind: "foundings", verdict: fd.verdict, reason: fd.reason, ...(fd.detail ? { detail: fd.detail } : {}) });
   }
 
   // §22 — the settlement shadow on the Beelink: the manifest says whether it has moved; the receiver's slot says what

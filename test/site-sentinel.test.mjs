@@ -695,6 +695,8 @@ const GREEN_DISK = () => ({ path: "/", usedPct: 62, freeBytes: 14 * 2 ** 30 });
 // the same reason the watcher's is: tests that walk the clock forward must not
 // trip it; its own verdicts are pinned in §10 below.
 const _meeps = join(_wdir, "meeps.json");
+const _secondMachine = join(_wdir, "second-machine.json"); // POS-2183: town-rig's look at another machine, fresh and OK
+_wf(_secondMachine, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "a second machine is well", problems: [] }));
 const _meepsTownRig = join(_wdir, "meeps-town-rig.json"); // CORE-72: the second host's record, fresh and OK like the first
 _wf(_meepsTownRig, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 3 meeps answering on town-rig", problems: [], meeps: {} }));
 _wf(_meeps, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 9 meeps answering; every round due in the last 3 h fired", problems: [], meeps: {} }));
@@ -710,6 +712,10 @@ _wf(_settle, JSON.stringify({ at: "2026-08-25T06:00:02Z", status: "published", w
 // ONLY, for the clock-walking tests; its own verdicts are pinned in §12 below.
 const _law = join(_wdir, "ingest-law.json");
 _wf(_law, JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), mode: "law", status: "ok", law: { exit: 0, sha: "a".repeat(40) }, detail: "law: ingested law" }));
+// §25 fixture (POS-2097), same discipline: a real temp founding census, every household recorded, a minute before the
+// fixed clock, so the healthy tick never reads the box's own /srv/postmark-harbor/founding-census.json. 6h IN THE FIXTURE ONLY.
+const _found = join(_wdir, "founding-census.json");
+_wf(_found, JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "read", town: { head: "b".repeat(40) }, households: 308, recorded: 308, missing: 0, empty: 0 }));
 // §14, §15 and §18 fixtures (POS-968), same discipline: real temp files, so the healthy tick exercises each probe and
 // the suite never reads the box's own /srv files. The store watch looks every minute and the access log carries the
 // sentinel's own GET /api/ every five, from an hour before the fixed clock to three hours after it, so the tests that
@@ -733,12 +739,14 @@ const FIXTURE_CONFIG = {
   accessLog: { dir: _access },
   backup: { ..._CFG.backup, path: _backup },
   lawPen: { ..._CFG.lawPen, path: _law, staleAfterMs: 6 * 60 * 60_000 },
+  foundings: { ..._CFG.foundings, path: _found, staleAfterMs: 6 * 60 * 60_000 },
   settlement: { ..._CFG.settlement, receipt: _settle },
   clones: [{ key: "town_clone", label: "the office's town clone", path: _clone }],
   watchers: [{ key: "usdc_watch", label: "the usdc-watch timer", state: _wstate, cadenceMs: 6 * 60 * 60_000 }],
   siteRefresh: { ..._CFG.siteRefresh, report: _rrep, cadenceMs: 6 * 60 * 60_000 },
   meeps: { ..._CFG.meeps, path: _meeps, staleAfterMs: 6 * 60 * 60_000 },
   meepsTownRig: { ..._CFG.meepsTownRig, path: _meepsTownRig, staleAfterMs: 6 * 60 * 60_000 },
+  secondMachine: { ..._CFG.secondMachine, path: _secondMachine, staleAfterMs: 6 * 60 * 60_000 },
 };
 // cadence is 6h IN THE FIXTURE ONLY: the LOUDLY test advances its clock ~1h to
 // exercise held-alert semantics, and the watcher must stay inside its window
@@ -2971,7 +2979,7 @@ function boxAt(fromMs, toMs, { access = [], minutes = null, backup = null } = {}
   const bk = join(dir, "backup.json");
   _wf(bk, backup ?? BACKUP({ at: new Date(fromMs - 4 * HOUR).toISOString().replace(/\.\d{3}Z$/, "Z") }));
   return {
-    ...FIXTURE_CONFIG, settlement: null, linearHandler: null, lawPen: null, meeps: null, watchers: [], siteRefresh: null, clones: [], disk: null,
+    ...FIXTURE_CONFIG, settlement: null, linearHandler: null, lawPen: null, foundings: null, meeps: null, watchers: [], siteRefresh: null, clones: [], disk: null,
     storeHealth: { ...CONFIG.storeHealth, path: txn }, accessLog: { dir: tel }, backup: { ...CONFIG.backup, path: bk },
   };
 }
@@ -3113,14 +3121,15 @@ test("§14 POS-963: the kill at 18:09:50Z beside the resident's 500 is DOWN; the
   assert.match(blind.reason, /the access log could not be read to say whether a 500 came of it \(EACCES\)/);
 });
 
-test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool, never the query; an unasked minute too", () => {
+test("§14 the store watch: a stuck minute is a WARN saying how long, never which session or its query; an unasked minute too", () => {
   const nowMs = at11("18:12:00");
   const minutes = Array.from({ length: 30 }, (_, i) => TXN_MINUTE(nowMs - 29 * MINUTE + i * MINUTE + 10_605));
   // the store watch's worst_24h of 11-08, in its own words
   minutes[26] = TXN_MINUTE(at11("18:09:10.605"), { stuck: 1, stuck_sessions: [{ pid: 1730459, application_name: "postmark-office:pen:t2", state: "idle in transaction", idle_s: 6, xact_s: 6, query: "SELECT json FROM town_residents WHERE handle = $1" }] });
   const r = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
   assert.equal(r.verdict, "WARN");
-  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, pid 1730459 (postmark-office:pen:t2) idle 6 s");
+  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, idle 6 s (its name is in the file on the server)");
+  assert.doesNotMatch(JSON.stringify(r), /1730459|postmark-office:pen/, "which session it was stays out of the answer (POS-429)");
   assert.doesNotMatch(r.reason, /SELECT|town_residents/, "the board is public: no query");
   minutes[27] = TXN_MINUTE(at11("18:10:10.605"), { looked: false, error: "timeout expired" });
   const both = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
@@ -3129,7 +3138,7 @@ test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool
   // a stuck minute beside a kill and a 500: DOWN leads, and the stuck minute is still said
   const down = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes), kills: [at11("18:09:50.275")], answered500: [answeredAt(POS963_500)] });
   assert.equal(down.verdict, "DOWN");
-  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s; 1 minute .*could not ask the store/);
+  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s \(its name is in the file on the server\); 1 minute .*could not ask the store/);
 });
 
 test("§14 a missing, torn or stale store watch, and an unread journal, are STALE: unread is never calm", () => {
@@ -4100,4 +4109,66 @@ test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe,
   const none = await run(shadowManifest("retired"), join(tempDir("sentinel-shadow-empty-"), "slot"));
   assert.deepEqual([none.verdict, none.detail.state], ["WARN", "missing"]);
   assert.equal((await run(join(tempDir("sentinel-shadow-nomanifest-"), "none.json"), fresh)).verdict, "STALE");
+});
+
+// ── §25 the foundings (POS-2097) ────────────────────────────────────────────
+//
+// The keep tick counts, under its town lock, the households the store holds with no founding record in the town
+// (src/founding-census.mjs, written by deploy/registry-file.mjs --census); this reads the file and nothing else. Missing,
+// unread and stale are three different words, and none of them is zero.
+import { classifyFoundings } from "../tools/site-sentinel.mjs";
+const OFFICE = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const CENSUS = (over = {}) => JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "read", town: { head: "c".repeat(40) }, households: 308, recorded: 300, missing: 0, empty: 8, ...over });
+
+test("§25 every household recorded is OK, and the empty ones are counted apart, never as missing", () => {
+  const r = classifyFoundings({ raw: CENSUS(), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
+  assert.equal(r.verdict, "OK", r.reason);
+  assert.match(r.reason, /every one of the 308 households .* \(8 with no resident, counted apart\)/);
+  assert.deepEqual([r.detail.missing, r.detail.recorded, r.detail.empty], [0, 300, 8]);
+});
+
+test("§25 one household with no founding record in the town is DOWN, said as a count with no name", () => {
+  const r = classifyFoundings({ raw: CENSUS({ recorded: 299, missing: 1 }), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
+  assert.equal(r.verdict, "DOWN");
+  assert.match(r.reason, /^1 household of 308 in the office's store has no founding record in the town .* somebody is waiting to live here/);
+  const many = classifyFoundings({ raw: CENSUS({ recorded: 297, missing: 3 }), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
+  assert.match(many.reason, /^3 households of 308 .* have no founding record/);
+  // the board is public: a report that somehow carried a name never reaches the reason or the detail
+  const named = classifyFoundings({ raw: CENSUS({ missing: 1, recorded: 299, slugs: ["the-secret-hours"] }), nowMs: T0, staleAfterMs: CONFIG.foundings.staleAfterMs });
+  assert.doesNotMatch(JSON.stringify(named), /the-secret-hours/);
+});
+
+test("§25 unread, absent, unparseable, partial and stale are STALE, never OK and never DOWN", () => {
+  const stale = CONFIG.foundings.staleAfterMs;
+  const unread = classifyFoundings({ raw: JSON.stringify({ at: new Date(T0 - 60_000).toISOString(), status: "unread", why: "the store's registry could not be read" }), nowMs: T0, staleAfterMs: stale });
+  assert.equal(unread.verdict, "STALE");
+  assert.match(unread.reason, /could not count .* unread is never zero/);
+  assert.equal(classifyFoundings({ raw: null, readError: "ENOENT", nowMs: T0, staleAfterMs: stale }).verdict, "STALE");
+  assert.equal(classifyFoundings({ raw: "{", nowMs: T0, staleAfterMs: stale }).verdict, "STALE");
+  assert.equal(classifyFoundings({ raw: CENSUS({ missing: "1" }), nowMs: T0, staleAfterMs: stale }).verdict, "STALE", "a count that is not a whole number is not a count");
+  const old = classifyFoundings({ raw: CENSUS({ at: new Date(T0 - stale - MINUTE).toISOString(), missing: 2, recorded: 298 }), nowMs: T0, staleAfterMs: stale });
+  assert.equal(old.verdict, "STALE", "an old count of two is not today's count of two");
+});
+
+test("§25 the allowance is three of the keep tick's 15-minute fires, read off its timer", () => {
+  const unit = readFileSync(join(OFFICE, "deploy", CONFIG.foundings.unit), "utf8");
+  const minutes = /^OnCalendar=\*:([\d,]+)$/m.exec(unit)?.[1].split(",").map(Number);
+  assert.deepEqual(minutes, [7, 22, 37, 52], `${CONFIG.foundings.unit} fires at ${minutes}`);
+  assert.equal(CONFIG.foundings.staleAfterMs, 3 * 15 * MINUTE);
+});
+
+test("§25 the probe rides the tick: a census on disk reaches the board as foundings, and the tick writes it from the store's one read", async () => {
+  const dir = tempDir("sentinel-foundings-");
+  const path = join(dir, "founding-census.json");
+  _wf(path, CENSUS({ recorded: 299, missing: 1 }));
+  const { probes, alerts } = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0,
+    config: { ...FIXTURE_CONFIG, foundings: { ...CONFIG.foundings, path } }, readDisk: GREEN_DISK });
+  const p = probes.find((x) => x.key === "foundings");
+  assert.deepEqual([p.verdict, p.kind, p.detail.missing], ["DOWN", "foundings", 1]);
+  assert.deepEqual(alerts.map((a) => a.key), ["foundings"], "a missing founding on an otherwise green town alerts, and nothing else does");
+  // the producer: the keep tick hands registry-file.mjs the census path and its own town clone, inside the arrival flock
+  const sh = readFileSync(join(OFFICE, "deploy", "office-keep.sh"), "utf8");
+  assert.match(sh, /deploy\/registry-file\.mjs "\$REGISTRY_FILE" --census "\$FOUNDING_CENSUS" --town "\$TOWN_CLONE"/);
+  assert.match(sh, /FOUNDING_CENSUS="\$\{OFFICE_FOUNDING_CENSUS:-\$\{KEEP_LOG%\/\*\}\/founding-census\.json\}"/);
+  assert.equal(join("/srv/postmark-harbor", "founding-census.json"), CONFIG.foundings.path, "the sentinel reads where the tick's default receipt folder puts it");
 });

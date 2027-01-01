@@ -567,7 +567,8 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * declares, no record between the two, nothing filed beneath it since, and nobody else's file. A place that couldn't be read
  * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess; and so is a parent filed in another folder since
  * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically"). `{ path, cannot }` is a place the
- * printout found it can't write the mark at; `cannot` is the hold's name.
+ * printout found it can't write the mark at; `cannot` is the hold's name. A frozen mark put forward again (POS-2027) is in it too, at its
+ * frozen folder, with `parent`: the mark it continues, which its old row names in no `parent_id`.
  *
  * `turn` (POS-2025): Map(id → number), whose turn it is when two marks of the batch would be filed at one place (§ TWO MARKS, ONE PLACE);
  * `noPlace`: those of the batch that can't be filed at all, so they take nobody's.
@@ -639,10 +640,12 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     onHold: (_r, why) => holdWhy.set(m.id, why),
   }));
   /** The place a returning mark goes back to (`savedPlaces`), or null when the mark can't stand there: held, with why. */
-  const savedPath = (m, rec, seen, parentPathOf) => {
-    const { path, filedBeneath, unread, cannot } = savedOf(m);
+  const savedPath = (m, record, seen, parentPathOf) => {
+    const { path, filedBeneath, unread, cannot, parent = null } = savedOf(m);
     if (unread || cannot) { holdWhy.set(m.id, unread ? "saved-place-unread" : cannot); return null; }
     const dir = path.replace(/\/mark\.md$/, "");
+    // POS-2027: a frozen mark's old row has no `parent_id`; the place says which mark it continues (settlement-printout.mjs § frozenPlacesOf)
+    const rec = { ...record, parent_id: record.parent_id ?? parent };
     if (takesNoteBranch(rec)) {   // its folder is the only thing that says whose note it is
       const parentDir = parentPathOf(rec.parent_id);
       if (!parentDir) return null;
@@ -686,7 +689,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     // belongs, and filing it at its maker's id would be a guess; it is held (not written, reported, its row untouched) rather than placed under the root, the
     // fallback that is gone. A mark with no maker is held the same way. A supplier's own `plannedPath` never gets here (it is a path).
     if (!p && !m.plannedPath && (m.fileRec?.kind ?? m.kind ?? null)) {
-      const declared = m.fileRec?.parent_id ?? null;
+      const declared = m.fileRec?.parent_id ?? savedOf(m)?.parent ?? null;
       rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
         path: null, held_by_filing_of: null, declared_parent: declared,
         // POS-1874: a note the maker-folder rule held says why ("household-unresolved" | "maker-folder-is-a-record")

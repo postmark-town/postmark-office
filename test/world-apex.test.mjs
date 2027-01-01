@@ -1524,9 +1524,9 @@ test("PARITY · an unknown envelope field on a shadow read bounces BY NAME, with
   assert.equal(r.defect, 'unknown argument "bogus" for world { read: "say" }');
   // `nonce` (POS-265) and `rules_read` (POS-300) are declared the way `text` is: named here, then answered
   // by the shadow's own teaching refusal rather than the generic one.
-  // POS-1035: the circle reads (circle, after, with) ride here, and reply_to is declared to be refused by name, as text is
-  assert.equal(r.hint, "this read takes: text, since, before, nonce, rules_read, wait, circle, after, with, reply_to", "and the hint names what this shadow does answer to");
-  assert.deepEqual(r.accepted, ["text", "since", "before", "nonce", "rules_read", "wait", "circle", "after", "with", "reply_to"]);
+  // POS-1035: the circle reads (circle, after, with) ride here, and reply_to is declared to be refused by name, as text is; POS-1925's receipt too
+  assert.equal(r.hint, "this read takes: text, since, before, nonce, rules_read, wait, circle, after, with, reply_to, receipt", "and the hint names what this shadow does answer to");
+  assert.deepEqual(r.accepted, ["text", "since", "before", "nonce", "rules_read", "wait", "circle", "after", "with", "reply_to", "receipt"]);
 });
 
 // ── #2559 · THE SHADOW CARRIES THE CURSOR IT WAS HANDED ─────────────────────
@@ -2470,3 +2470,52 @@ test("v2 LIGHTS · the deep reads: read: \"view\" carries its rows' lit and, whe
   assert.ok(rows.some((r) => r.lit === null), `a house in the deep view is unknown: ${JSON.stringify(rows.map((r) => [r.id, r.lit]))}`);
   assert.equal(typeof slow.lit_unknown, "string", "the deep view carries lit_unknown");
 });
+
+// POS-1925: `receipt: "minimal"` on a say. The receipt is the say's three values and nothing else, at the apex and through the real doors'
+// serialized replies; "full" and no receipt are the answer a say always had; a receipt the say can't honour is refused before anything is said.
+test("POS-1925 · a minimal receipt is the say's { id, stamp, listener_count } alone, at the apex and through the real MCP and REST replies", async () => {
+  on();
+  const THREE = ["id", "stamp", "listener_count"];
+  // Earlier tests in this file speak as these residents, and a voice waits 15 seconds for the next: the in-process part runs ten minutes on
+  // (the spawned office below keeps its own clock)
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60_000;
+  try {
+  const said = await worldApex({ do: "say", args: { text: "a short one, please", receipt: "minimal" } }, KEY_BETA);
+  assert.deepEqual(Object.keys(said), THREE, JSON.stringify(said).slice(0, 300));
+  assert.ok(Number.isFinite(said.stamp) && Number.isInteger(said.listener_count), JSON.stringify(said));
+  const full = await worldApex({ do: "say", args: { text: "and the whole answer", receipt: "full" } }, KEY_GAMMA);
+  assert.equal(full.did, "say", "explicit full keeps the act's envelope");
+  assert.ok(full.terms && full.result?.spoke === true && Array.isArray(full.result.listeners), JSON.stringify(full).slice(0, 300));
+  const bare = await worldApex({ do: "say", args: { text: "and no receipt at all" } }, KEY_DELTA);
+  assert.deepEqual(Object.keys(bare).sort(), Object.keys(full).sort(), "no receipt is the full answer, key for key");
+  // refused before speaking: an unknown value, a minimal receipt on a listen, a minimal receipt asked to carry the room
+  const alphaSays = async () => ((await worldApex({ do: "say" }, KEY_ALPHA)).result?.voices ?? []).filter((v) => v.handle === "alpha").length;
+  const before = await alphaSays();
+  for (const [args, defect] of [[{ text: "hm", receipt: "quiet" }, /receipt is "minimal" or "full"/], [{ receipt: "minimal" }, /receipt rides a say with words/],
+    [{ text: "hm", receipt: "minimal", since: 1 }, /a minimal receipt carries no room/]]) {
+    const r = await worldApex({ do: "say", args }, KEY_ALPHA);
+    assert.equal(r.error, "bounce", JSON.stringify(r).slice(0, 300));
+    assert.match(r.defect, defect);
+  }
+  assert.equal(await alphaSays(), before, "none of the refused calls said anything");
+  } finally { Date.now = realNow; }
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    const { body } = await rpc("tools/call", { name: "world", arguments: { do: "say", args: { text: "a short one, over MCP", receipt: "minimal" } } });
+    assert.notEqual(body.result.isError, true, JSON.stringify(body).slice(0, 300));
+    assert.equal(body.result.content.length, 1);
+    const text = body.result.content[0].text;
+    assert.deepEqual(Object.keys(JSON.parse(text)), THREE, `the serialized MCP text: ${text}`);
+    const rest = (payload) => fetch(`${BASE}/world/say`, { method: "POST", headers: { authorization: "Bearer apexkey", "content-type": "application/json" }, body: JSON.stringify(payload) })
+      .then(async (res) => ({ status: res.status, text: await res.text() }));
+    const again = await rest({ text: "too soon", receipt: "minimal" });
+    assert.equal(again.status, 422, "a refusal is a refusal, never a receipt");
+    assert.ok(!Object.keys(JSON.parse(again.text)).includes("listener_count"), again.text);
+    const human = await rest({ text: "from the household's human", human: true, receipt: "minimal" });
+    assert.equal(human.status, 200, human.text);
+    assert.deepEqual(Object.keys(JSON.parse(human.text)), THREE, `the serialized REST body: ${human.text}`);
+    const bad = await rest({ text: "hm", receipt: "nope", human: true });
+    assert.equal(bad.status, 422, bad.text);
+  });
+});
+

@@ -38,7 +38,7 @@ import {
   importBlessedWorldTool,
   importEngineAt,
   mainRef,
-  publishedSkeleton,
+  publishedSnapshot,
   publishedState,
   readAtRef,
   resolvedWorldHousehold,
@@ -102,7 +102,7 @@ import { byBand, presenceEnabled, presentNear, near as presenceNear, everyone as
 import { MEDIA_BASE, mediaUrlOk, mediaHeldRefusal } from "./media.mjs"; // the mark door's image allowlist: only the town's own media hangs on marks, and only what the ledger holds (POS-738)
 import { imageFormat, MEDIA_FORMATS } from "./edit.mjs"; // the bytes decide the type, never the filename (with_image, below)
 import { everyonePlaced, withFrames } from "./positions.mjs"; // where is everyone: walk records ∪ parcel households, one derivation — plus Stage D's frame overlay
-import { createPlacement, createPositionGrid, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
+import { createGridKeeper, createPlacement, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
 import { announce, onAnnounce } from "./read-workers.mjs"; // POS-266: the workers learn what a walk moved
 import { boardAt, pinSnapshot, pinsAt, publicPin } from "./event-pins.mjs"; // POS-281: the pinned board reads the calendar
 import { ORIGIN, NO_GROUND_NEIGHBOURHOOD, isGroundlessDefault, groundlessStandpoint } from "./groundless.mjs"; // where a resident with no ground stands: the Origin, said once (#2900)
@@ -138,6 +138,8 @@ let _worldAsks = 0;        // how many times world() was asked (test/one-world-p
 export const __worldAsksForTest = () => _worldAsks;
 /** Tests only: how many assembled Worlds the cache holds (POS-1831: one, the live settlement's). */
 export const __heldWorldsForTest = () => _worlds.size;
+/** Tests only: what one read of the published World was assembled from, and its receipt (POS-1833). */
+export const __worldRawForTest = async () => (await world())._raw;
 
 // THE ENGINE COMES FROM A REF, NOT THE WORKING TREE (2026-08-04).
 //
@@ -309,12 +311,13 @@ export const __setWorldForTest = (w) => { _worldSeam = w ?? null; };
 async function world() {
   if (_worldSeam) return _worldSeam;
   _worldAsks += 1;
-  const selected = publishedState(WORLD_CLONE);
+  // one selection for everything assembled from it: state, skeleton and receipt are one settlement's, whatever is blessed while mods() is awaited (POS-1833)
+  const selected = publishedSnapshot(WORLD_CLONE);
   const cached = _worlds.get(selected.ref);
   if (cached?.sha === selected.sha) return cached.world;
   const { build } = await mods();
   const worldState = selected.state;
-  const skeleton = publishedSkeleton(WORLD_CLONE).skeleton;
+  const skeleton = selected.skeleton;
   const assembled = build.assembleWorld({ worldState, skeleton });
   // THE HOUSEHOLD MAP THE PUBLISHED WORLD WAS FOLDED WITH (POS-368, 2026-10-05).
   // A resident with no parcel of their own is at home on their household's
@@ -998,11 +1001,12 @@ export async function projectedHeardFrom(voice, t, room = null) {
 
 // ── near(point, radius), over the projection ─────────────────────────────────
 //
-// The grid is rebuilt whenever what it was built from moves: a recorded walk
-// (the projection's epoch), a new fold (the world's sha), or a change in who
-// rides (the rider frames' handles). Each is a pure recompute over the
-// projection's hundred-odd rows; none reads the record.
-let _grid = null;   // { key, grid }
+// The grid follows whatever it was built from: a recorded walk (the
+// projection's epoch) updates it for who moved (POS-2158), and a new fold (the
+// world's sha), a change in who rides (the rider frames' handles) or a rebuilt
+// projection rebuilds it whole. Each is a recompute over the projection's
+// rows; none reads the record.
+const _grid = createGridKeeper();   // the one grid held, and what it stands at (position-projection.mjs § createGridKeeper)
 
 /**
  * Presence's rows, from the projection: the vessel is a mark that moves and is
@@ -1040,9 +1044,13 @@ async function projectedPresenceRows(atMs) {
     const want = new Set(handles);
     return rows.filter((r) => want.has(r.handle));
   };
-  const key = `${positionProjection.epoch}|${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
-  if (_grid?.key !== key) _grid = { key, grid: await createPositionGrid({ rowsFor, frames }).build(atMs) };
-  return { grid: _grid.grid, rowsFor };
+  // POS-2158: a recorded walk updates the held grid for who moved; a new fold, a change in who rides and anything else builds it whole.
+  // The epoch is the SNAPSHOT's, never a second read of the projection's: a walk recorded while the snapshot is on its way back is in the
+  // second and not in these rows, and a grid stamped with it would be updated from the wrong epoch and keep that walker in their old cell.
+  const epoch = snap.epoch;
+  const base = `${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
+  const grid = await _grid.at({ base, epoch, changed: (from) => positionProjection.changedSince(from, epoch), rowsFor, frames, atMs });
+  return { grid, rowsFor };
 }
 
 /** Everyone within `radiusM` of a point, nearest first — the projection's `near`. */
@@ -1077,11 +1085,13 @@ export async function projectedNearby(at, { room = null } = {}) {
 //
 // `everyonePlaced` is kept per projection epoch, fold and roll
 // (position-projection.mjs § createPlacement), and only the residents who are
-// walking are placed again at each question. Every door that asks the plural
-// question over the projection comes through here: orient, open-your-eyes, the
-// witness, GET /world/present, the hearing grid and the walkers door. Each
-// thread keeps its own; a read worker places the town once per change too,
-// never once per request.
+// walking are placed again at each question. Since POS-2158 a recorded walk
+// carries the placement to the new epoch and places the walker again, and
+// nobody else; any other change places the town whole. Every door that asks the
+// plural question over the projection comes through here: orient,
+// open-your-eyes, the witness, GET /world/present, the hearing grid and the
+// walkers door. Each thread keeps its own; a read worker places the town once
+// per whole change too, never once per request.
 const keptPlacement = createPlacement();
 const _objectIds = new WeakMap();
 let _objectIdNext = 0;
@@ -1095,14 +1105,33 @@ const objectIdOf = (o) => {
 // answer must not cross from one to the other.
 const worldIdOf = (w) => (!w ? "no-fold" : w._raw?.sha ?? `fold-${objectIdOf(w)}`);
 
+// THE NAMES THE DEPARTURES ANSWER TO (POS-2158). A rename moves no epoch, and the walkers door reads the snapshot through the lens
+// at each call (POS-1908), so the same epoch can hand over a resident under a new name. Before the delta the next walk placed
+// everyone again; a placement carried across walks would keep the old name. While the lens knows any rename, the handles the
+// placement is given are part of its base, so a rename makes it whole. A town with no rename pays nothing.
+const namesOf = (departures) => (!lensNow().size ? ""
+  : `|names-${createHash("sha256").update((departures ?? []).map((d) => d?.handle ?? "").join("\n")).digest("hex").slice(0, 16)}`);
+
 /** An `everyonePlaced` whose answer is kept for this epoch. `tag` names which departures the caller passes. */
 function placedAt(tag, epoch) {
-  return (args) => keptPlacement.rows({
-    key: `${tag}|${epoch}|${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}`,
-    at: args.at,
-    place: (only, at) => everyonePlaced({ ...args, at, only }),
-  });
+  // POS-2158: `base` is the key without the epoch, and `changed` who walked since an earlier one, so a walk re-places the walker alone
+  const asked = (args) => {
+    const rest = `${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}${namesOf(args.departures)}`;
+    return {
+      key: `${tag}|${epoch}|${rest}`, base: `${tag}|${rest}`, epoch,
+      changed: (from) => positionProjection.changedSince(from, epoch),
+      at: args.at,
+      place: (only, at) => everyonePlaced({ ...args, at, only }),
+    };
+  };
+  const placed = (args) => keptPlacement.rows(asked(args));
+  /** Who of those rows stands within `radiusM` of `point`, asked of the placement's cells; null when it answers by rows alone. */
+  placed.near = (args, point, radiusM, apart = null) => keptPlacement.near(asked(args), point, radiusM, apart);
+  return placed;
 }
+
+/** For a test and the operator (POS-2158): how the kept placement and the held grid have been answering on this thread. */
+export const placementCensus = () => ({ placement: keptPlacement.tally(), grid: _grid.census() });
 
 /**
  * What a presence read is handed when this office keeps positions: the
@@ -2670,7 +2699,16 @@ export const earshotSnapshot = () => voices.earshotSnapshot();
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
 // `roll`: the door's trusted town roll, for the say's witness stamp only (POS-1549); never a field of `args`.
-export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })); }
+export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); }
+// POS-1925: a say that asked for the minimal receipt answers with that receipt, and nothing the act's watch adds after it. The creatures
+// still perceive the say and answer it (their turns, their reactions and any charge run as for every act, act-watch.mjs § perceived); their
+// lines ride a full answer, never a receipt that promised three values. Only a minimal answer's own fields stay: the three values, and on a
+// retry `duplicate` (and `unavailable` where the values are gone). A refusal, and every full answer, goes out exactly as it came.
+const RECEIPT_FIELDS = Object.freeze(["id", "stamp", "listener_count", "duplicate", "unavailable"]);
+export function receiptAnswer(args, out) {
+  if (args?.receipt !== "minimal" || !out || typeof out !== "object" || out.error || "spoke" in out) return out;
+  return Object.fromEntries(RECEIPT_FIELDS.filter((k) => Object.hasOwn(out, k)).map((k) => [k, out[k]]));
+}
 /** A call's words (POS-672 D4: public like a say, heard by the shared ear), spoken unperceived: the creature it was aimed at answers it, and no other (D7). */
 export async function sayForCall(args = {}, key = null) { return sayAct(args, key); }
 
@@ -2693,6 +2731,22 @@ function circleArgsOf(args = {}, { speaking, withAllowed = true } = {}) {
   };
 }
 
+// THE MINIMAL RECEIPT (POS-1925). `receipt: "minimal"` rides a say with words, and its answer is the say's `{ id, stamp, listener_count }`
+// and nothing of the room; "full", or no receipt at all, is the answer a say has always had. Judged here, before anything is spoken or
+// recorded (a berth's rules acknowledgement included): a value it does not know, a minimal receipt on a listen, and a minimal receipt
+// asked to carry the room (`since`, `before`) are refused by name.
+export const SAY_RECEIPTS = Object.freeze(["minimal", "full"]);
+function receiptOf(args = {}, { speaking } = {}) {
+  const has = (k) => args[k] != null && args[k] !== "";
+  const no = (defect, hint) => ({ bounce: { error: "bounce", code: 422, defect, hint } });
+  if (!has("receipt")) return { receipt: null };
+  if (!SAY_RECEIPTS.includes(args.receipt)) return no(`receipt is "minimal" or "full"`, 'pass receipt: "minimal" for only the say\'s id, stamp and listener count, or leave it out for the whole answer');
+  if (args.receipt === "full") return { receipt: null };
+  if (!speaking) return no("receipt rides a say with words", 'a listen answers the room; pass text: with receipt: "minimal" to speak and get back only the receipt');
+  if (has("since") || has("before")) return no("a minimal receipt carries no room", 'leave out since: and before: to speak with receipt: "minimal", and hear the room with a listen (since: and wait:, no text)');
+  return { receipt: "minimal" };
+}
+
 // THE DOOR'S ADDITIONS, ASKED BEFORE THE ROOM IS SIZED (POS-1035; Rivet 17:28Z): the circle budget counts the final MCP text, so the
 // voices module is told what this door will add after it answers — `log` on a flipped say, `standing_with` on a human's, and the
 // notice board where the reply stands (withNoticeBoard's own read). The same three lines below add them; this only names them first.
@@ -2709,6 +2763,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
   await residentLens();   // POS-1908: the voices' sync reads (circles, participants, hearing) take the lens as the store holds it now
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2733,8 +2790,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
       const { waitMs, bounce: badWait } = waitMsOf(args);
       if (badWait) return badWait;
       const doorExtra = sayDoorExtra();
-      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll })
+      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll, receipt })
         : waitMs ? await sayPush.wait(speaker, { since, waitMs }) : await voices.hear(speaker, { since, before, circleAsk, doorExtra });
+      if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
       withNoticeBoard(r);
       return r;
     } catch (e) {
@@ -2757,8 +2815,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
     // served by the push's one-room-per-voice fan-out (say-push.mjs).
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
-    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll })
+    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll, receipt })
       : waitMs ? await sayPush.wait(choice.handle, { since, waitMs }) : await voices.hear(choice.handle, { since, before, circleAsk, doorExtra: sayDoorExtra() });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Which store is the RECORD for a spoken voice — said in the answer when the
     // lane is flipped, as the stance door says it.
     if (r && !r.error && r.spoke && laneFlipped("say")) r.log = "acts";
@@ -2864,13 +2923,16 @@ async function humanStand(args = {}, key = null) {
 export const __humanStandForTest = humanStand;
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })); } // `roll` as worldSay's
+export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); } // `roll` as worldSay's; the receipt as worldSay's
 async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   await residentLens();   // POS-1908: as sayAct
   // POS-1035: circles on the human's say too — but here `with` keeps its older meaning, the housemate the human stands beside
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()), withAllowed: false });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });   // POS-1925: as sayAct
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2885,8 +2947,9 @@ async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
     const doorExtra = sayDoorExtra({ standingWith: standAs });
-    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll })
+    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll, receipt })
       : waitMs ? await sayPush.wait(speaker, { standAs, since, waitMs }) : await voices.hear(speaker, { standAs, since, before, circleAsk, doorExtra });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Whose body you borrowed, said out loud. A human has no place of their own
     // — they stand with a housemate — and until this line the reply named the
     // PLACE but never the person, so landing somewhere unexpected was a mystery
@@ -7876,8 +7939,15 @@ export function unwalkableTarget(mark, within = null) {
   const defect = `"${mark.id}" is a parcel — ground held on the record, not somewhere you can stand`;
   if (within === null)
     return { defect, hint: "a parcel holds sited marks and those are what you arrive at — open your eyes nearby to see which, and walk to one of them" };
-  if (!within.length)
-    return { defect, hint: "and nothing is sited within it yet, so there is nothing inside to arrive at — give x/y if you mean to stand on the ground itself" };
+  if (!within.length) {
+    // THE REFUSAL HANDS OVER THE POINT IT MEANS (postmark#4734). "Give x/y" sent a guest off to look up two numbers the mark in this function's
+    // hand already carries, and three guests of an hour hosted on a bare parcel bounced here (moose/the-quay-workshop, 2026-11-15). The names are
+    // the world door's (to_x/to_y); the flat tool's x/y are said beside them. enter_on_arrival is named because it is the next thing a guest tries,
+    // and a point refuses it. A parcel whose record carries no point keeps the sentence without numbers.
+    const x = mark.at?.x, y = mark.at?.y;
+    const point = Number.isFinite(x) && Number.isFinite(y) ? `walk to to_x: ${x}, to_y: ${y} (x and y on the flat tool)` : "give x/y";
+    return { defect, hint: `and nothing is sited within it yet, so there is nothing inside to arrive at — ${point} if you mean to stand on the ground itself, and leave enter_on_arrival off: a point is not enterable` };
+  }
   // WHAT STANDS ON IT FIRST (POS-335, Office Hours 2026-10-02 Q12). A walk to
   // wright/the-trueing-house-parcel was answered with eleven sited marks in the
   // record's file order: the house, then its desk, its kettle ring and its
@@ -9115,6 +9185,8 @@ export const WORLD_TOOLS = [
       // no new verb: a berth's first say is refused with the town's rules for
       // visitors, and this field on a say says they were read.
       rules_read: { type: "boolean", description: "visitors (berths) only: true says you have read the town's rules for visitors (GET /berth shows them, and so does the answer to your first say). Recorded once; residents never need it." },
+      // THE MINIMAL RECEIPT (POS-1925): one opt-in on the speaking call. Who hears it is the same either way.
+      receipt: { type: "string", enum: ["minimal", "full"], description: "with text: \"minimal\" answers only { id, stamp, listener_count }: the say's id, the instant it landed (at_ms), and how many are within earshot. No lists, no echo of your line, no room. \"full\", or leaving it out, is the whole answer. Who hears you is the same either way; hear the room with a listen." },
       // CIRCLES (POS-1035; CORE-70 calls 3, 11, 21, 25). The reply edge rides a say with text; the three selectors are reads.
       reply_to: { type: ["number", "object"], description: "with text: the say you are answering — its `id` (the number on every line of the say read), or { handle, at } (who said it and exactly when — the `at` or `at_ms` the say read shows; a nearby instant is refused, not guessed). It must be in an open conversation within earshot of where you stand (even one carried across a settlement), and your reply joins that say's conversation. Without reply_to you speak to the room, even if you mention a name or @handle." },
       circle: { type: "number", description: "no text: read one circle whole — the say with this id and every reply under it, with the says above it as context. Paged: pass the `next` it returns." },
