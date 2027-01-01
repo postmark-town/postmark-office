@@ -32,7 +32,9 @@
 // and crossing-exec refuses a second enter for the same walk inside the
 // write's own transaction (`arrivalOnceGuard`). So a tick that crashes between
 // the write and the settle re-runs safely: the pen answers with the first
-// enter's act, and the row is settled as entered.
+// enter's act, and the row is settled by what that act recorded
+// (`recordedOutcome`): a way in that stopped at a door short of the mark is an
+// enter act too, and no entry into the mark (Bevel, POS-2216).
 
 import { actsQuery, world2Enabled } from "./world2-acts.mjs";
 import { importEngineAt } from "./world-branches.mjs"; // the engine at the newest blessing
@@ -82,7 +84,7 @@ const CURRENT_SQL = `
    LIMIT 1`;
 const WALK_SQL = `SELECT id, at, crossing, actor, action, payload FROM acts WHERE id = $1::bigint`;
 // The enter an arrival already wrote, if any: the guard's own read, asked first on a re-run.
-export const PRIOR_SQL = `SELECT id::text AS id FROM acts WHERE actor = $1 AND action = 'enter' AND payload->>'arrival_of' = $2 ORDER BY acts.id LIMIT 1`;
+export const PRIOR_SQL = `SELECT id::text AS id, object, payload->>'via' AS via, payload->'lines' AS lines FROM acts WHERE actor = $1 AND action = 'enter' AND payload->>'arrival_of' = $2 ORDER BY acts.id LIMIT 1`;
 // Who has a line on their standpoint: a pending row whose walk is still the
 // current departure, or a refusal (or an expiry) with no act of theirs since it:
 // "until their next act", Darko's G3, and no other bound.
@@ -125,7 +127,8 @@ export function precheckVerdict(answer) {
     return { would: false, why: "the mark refuses you as its law stands now. Its own words are above" };
   if (answer.choose)
     return { would: false, why: "this portal leads more than one way: walk again with into: <one of choose> to have the entry made on arrival" };
-  if (answer.awaiting && !answer.entered?.length)
+  // whatever doors stand open before it: terms not accepted queue nothing (G2; Bevel, POS-2216)
+  if (answer.awaiting)
     return { would: false, why: "this mark asks for your word: walk again with accept: true to have the entry made on arrival" };
   if (answer.refused)
     return { would: false, why: `the way in refuses you at ${answer.stranded_at ?? "a threshold"} as its law stands now` };
@@ -194,7 +197,8 @@ function refusalOf(e) {
  */
 export function arrivalOutcome({ answer = null, error = null, seq = null } = {}) {
   if (error) {
-    if (error.arrival_settled != null) return { outcome: "entered", enterActId: String(error.arrival_settled) };
+    // the pen holds this walk's enter already: what it recorded is the settle, and the tick reads it (recordedOutcome), now or next time
+    if (error.arrival_settled != null) return { held: "this walk's entry is already on the record" };
     // a later departure reached the record while the entry waited for the pen: G4, nothing written
     if (error.arrival_overtaken) return { outcome: "overtaken" };
     if (error.code === 503 || error.name === "PenUnreachableError") return { held: error.defect ?? "the office's record could not be reached" };
@@ -206,12 +210,34 @@ export function arrivalOutcome({ answer = null, error = null, seq = null } = {})
   if (answer.error === "bounce")
     return answer.code === 503 ? { held: answer.defect ?? "the world is frozen" } : { outcome: "refused", words: wordsOf(answer.defect, answer.hint) };
   if (answer.choose) return { outcome: "refused", words: wordsOf(answer.note ?? "this portal leads more than one way, and the way you named is not one of them") };
-  if (answer.awaiting && !answer.entered?.length)
-    return { outcome: "refused", words: wordsOf("the mark now asks for your word before you enter, and you had not given it", "walk again with accept: true, or enter by hand") };
+  if (answer.awaiting) {
+    // doors on the way that asked for nothing are entered and stay so: the act is kept, and they are named (Bevel, POS-2216)
+    const way = answer.entered?.length ? answer.entered.join(", ") : null;
+    return { outcome: "refused", ...(way ? { enterActId: seq } : {}),
+      words: wordsOf(way ? `you entered ${way}, and ${answer.awaiting.mark ?? "the next door"} now asks for your word before you enter, and you had not given it`
+        : "the mark now asks for your word before you enter, and you had not given it", "walk again with accept: true, or enter by hand") };
+  }
   if (answer.refused) return { outcome: "refused", enterActId: seq, words: wordsOf(`refused at ${answer.stranded_at ?? answer.refused?.mark ?? "a threshold"}`, answer.note) };
   if (answer.already) return { outcome: "already" };
   if (!answer.entered?.length) return { outcome: "refused", words: wordsOf(answer.crossed_nothing ?? "nothing was crossed") };
   return { outcome: "entered", enterActId: seq };
+}
+
+/**
+ * What an enter ALREADY ON THE RECORD for this walk came to, read off its own
+ * lines (World tools/enter-exit.mjs § the grammar: a threshold that refused is an
+ * `enters` line whose word is opposed). The act's `object` is the mark the entry was
+ * for, or where its portal leads. Pure.
+ */
+export function recordedOutcome(act, { mark } = {}) {
+  const lines = (Array.isArray(act.lines) ? act.lines : []).map((l) => / · enters (\S+) · .*?(?: · word (\S+))?$/.exec(String(l))).filter(Boolean);
+  const shut = lines.find((m) => m[2] === "opposed")?.[1] ?? null;
+  const way = lines.filter((m) => m[2] !== "opposed").map((m) => m[1]);
+  const enterActId = String(act.id);
+  // a portal passed by somebody already inside where it leads writes no new `enters`, and was passed all the same
+  if (way.includes(act.object) || (act.via === mark && Array.isArray(act.lines) && !shut)) return { outcome: "entered", enterActId };
+  return { outcome: "refused", enterActId, words: shut ? wordsOf(`refused at ${shut}`)
+    : wordsOf(`${way.length ? `you entered ${way.join(", ")}, and ` : ""}the record shows no entry into ${mark} itself`, "enter it by hand, and its door says what it asks") };
 }
 
 const deferred = new Map();   // walk act id → the ms before which this process skips it
@@ -228,13 +254,13 @@ const deferred = new Map();   // walk act id → the ms before which this proces
  *
  * deps (all injectable; the defaults are the office's own):
  *   query(text, params)  the store (actsQuery)
- *   prior(row)           an enter already carrying this walk's `arrival_of` (a re-run after a crash)
+ *   prior(row)           the enter already carrying this walk's `arrival_of`, as PRIOR_SQL reads it (a re-run after a crash), or null
  *   current(handle)      the walker's current departure act id
  *   arrival(row)         { arrived, target, why? } from the walk act and the clock
  *   enter(row)           { answer, seq } from the ordinary enter, or throws
  */
 export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, current, arrival, enter, batch = ARRIVAL_TICK_BATCH, deferredIds = deferred } = {}) {
-  prior ??= async (row) => (await query(PRIOR_SQL, [row.handle, String(row.walk)]))?.[0]?.id ?? null;
+  prior ??= async (row) => (await query(PRIOR_SQL, [row.handle, String(row.walk)]))?.[0] ?? null;
   current ??= (h) => currentDeparture(h, { query });
   arrival ??= (row) => arrivalOf(row, { query, now });
   enter ??= enterAtArrival;
@@ -250,7 +276,7 @@ export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, 
       // A RE-RUN AFTER A CRASH between the write and the settle: the enter that
       // was written is the answer, never a second judgement (review, finding 2).
       const done = await prior(row);
-      if (done) settle = { outcome: "entered", enterActId: String(done) };
+      if (done) settle = recordedOutcome(done, row);
       else if ((await current(row.handle)) !== walk) settle = { outcome: "overtaken" };
       else {
         const a = await arrival(row);
@@ -262,7 +288,11 @@ export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, 
         } else {
           let r;
           try { r = arrivalOutcome(await enter(row, a)); }
-          catch (error) { r = arrivalOutcome({ error }); }
+          catch (error) {
+            // the pen found this walk's enter already written: what it recorded is the answer, as above
+            const had = error?.arrival_settled != null ? await prior(row) : null;
+            r = had ? recordedOutcome(had, row) : arrivalOutcome({ error });
+          }
           if (r.held) { out.held.push({ walk, why: r.held }); defer(walk); continue; }   // could not try: an outage never expires
           settle = r;
         }

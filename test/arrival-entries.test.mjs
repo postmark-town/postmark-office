@@ -20,7 +20,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   ARRIVAL_DEFER_MS, ARRIVAL_OUTCOMES, arrivalLine, arrivalOutcome, arrivalTick, enterAtArrival, entryAtTheWalk,
-  precheckVerdict, startArrivalTick, stopArrivalTick,
+  precheckVerdict, recordedOutcome, startArrivalTick, stopArrivalTick,
 } from "../src/arrival-entries.mjs";
 import { enterViaOffice } from "../src/world-crossings.mjs";
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
@@ -36,7 +36,7 @@ function queue(rows, { priors = {} } = {}) {
       return rows.filter((r) => !r.settled && Date.parse(r.due_at) <= now && !skip.has(String(r.walk))).slice(0, params[1]);
     }
     // the re-run's read: an enter already carrying this walk's arrival_of
-    if (/payload->>'arrival_of' = \$2/.test(text)) return priors[params[1]] ? [{ id: priors[params[1]] }] : [];
+    if (/payload->>'arrival_of' = \$2/.test(text)) return priors[params[1]] ? [priors[params[1]]] : [];
     if (/^\s*UPDATE arrival_entries/.test(text)) {
       const r = rows.find((x) => String(x.walk) === params[0] && !x.settled);
       if (!r) return [];
@@ -50,6 +50,9 @@ function queue(rows, { priors = {} } = {}) {
 }
 const row = (walk, extra = {}) => ({ walk: String(walk), handle: "ann", household: "ann-house", mark: "a/room",
   accept: false, into_mark: null, due_at: "2026-10-14T12:00:00.000Z", ...extra });
+/** An enter act as the record gives it back: what it was for, and the ledger's own lines for what it crossed ("x!" refused at x). */
+const enterAct = (id, object, crossed, via = null) => ({ id, object, via, lines: crossed.map((m) =>
+  `- 2026-10-14T12:00:00.000Z · ann · enters ${m.replace("!", "")} · ferry 248.5 · word ${m.endsWith("!") ? "opposed" : "neutral"}`) });
 const NOW = Date.parse("2026-10-14T12:00:05.000Z");
 const bounce = (code, defect, hint, extra = {}) => Object.assign(new Error(defect), { code, defect, hint, ...extra });
 
@@ -116,7 +119,8 @@ test("A WORLD FREEZE HOLDS — the enter's freeze answer (a value, not a throw) 
 });
 
 test("A RE-RUN AFTER A CRASH settles as the enter already written, for a mark and a portal alike, and never judges again", async () => {
-  const q = queue([row(10), row(11, { handle: "bea", mark: "spire/doors-outside" })], { priors: { 10: "55", 11: "56" } });
+  const q = queue([row(10), row(11, { handle: "bea", mark: "spire/doors-outside" })], { priors: {
+    10: enterAct("55", "a/room", ["a", "a/room"]), 11: enterAct("56", "spire/vestibule", ["spire/the-spire", "spire/vestibule"], "spire/doors-outside") } });
   let entered = 0;
   await arrivalTick({ deferredIds: new Map(), now: NOW, query: q.query, current: async (h) => (h === "ann" ? "10" : "11"), arrival: async () => ({ arrived: true }),
     enter: async () => { entered += 1; throw bounce(409, "you are not at that portal ~22 m"); } });
@@ -143,9 +147,9 @@ test("HEAD-OF-LINE — rows that cannot be read stand aside and never starve the
 });
 
 test("NEVER TWICE — a re-run whose enter the pen already holds is settled as that enter, not written again", async () => {
-  const q = queue([row(10)]);
+  const priors = {}, q = queue([row(10)], { priors });
   await arrivalTick({ deferredIds: new Map(), now: NOW, query: q.query, current: async () => "10", arrival: async () => ({ arrived: true }),
-    enter: async () => { throw bounce(409, "walk 10 was already entered on arrival, by act 55", "nothing was written a second time", { arrival_settled: "55" }); } });
+    enter: async () => { priors[10] = enterAct("55", "a/room", ["a/room"]); throw bounce(409, "walk 10 was already entered on arrival, by act 55", "nothing was written a second time", { arrival_settled: "55" }); } });
   assert.deepEqual(q.settled, [{ walk: "10", outcome: "entered", enter_act_id: "55", words: null }]);
 });
 
@@ -182,6 +186,9 @@ test("arrivalOutcome — every answer of the ordinary enter has one settle", () 
   assert.deepEqual(arrivalOutcome({ answer: { entered: ["a"] }, seq: "5" }), { outcome: "entered", enterActId: "5" });
   assert.deepEqual(arrivalOutcome({ answer: { entered: [], already: true } }), { outcome: "already" });
   assert.equal(arrivalOutcome({ answer: { entered: [], awaiting: { terms: {} } } }).outcome, "refused", "a mark that now asks for terms is a refusal of the queued entry");
+  const shown = arrivalOutcome({ answer: { entered: ["a", "a/hall"], awaiting: { mark: "a/room", terms: {} } }, seq: "7" });
+  assert.deepEqual([shown.outcome, shown.enterActId], ["refused", "7"], "doors on the way were entered, the mark was not: no entry, and the act they stand in is kept (POS-2216)");
+  assert.match(shown.words, /^you entered a, a\/hall, and a\/room now asks for your word before you enter, and you had not given it — walk again with accept: true/);
   assert.equal(arrivalOutcome({ answer: { entered: [], choose: [{ id: "x" }] } }).outcome, "refused");
   assert.deepEqual(arrivalOutcome({ answer: { entered: ["a"], refused: { mark: "a/b" }, stranded_at: "a/b" }, seq: "6" }),
     { outcome: "refused", enterActId: "6", words: "refused at a/b" }, "a chain refused part-way keeps the act it wrote");
@@ -268,6 +275,9 @@ test("precheckVerdict — only an answer that enters is queued", () => {
   assert.deepEqual(precheckVerdict({ entered: ["a"] }), { would: true });
   assert.equal(precheckVerdict({ entered: ["a"], refused: { mark: "b" }, stranded_at: "b" }).would, false, "a chain that stops part-way is not an entry");
   assert.equal(precheckVerdict({ entered: [], crossed_nothing: "x" }).would, false);
+  const asked = precheckVerdict({ entered: ["a"], awaiting: { mark: "a/room", terms: {} } });
+  assert.equal(asked.would, false, "nor is one that stops at a door whose terms are not accepted, whatever it passed before (POS-2216)");
+  assert.match(asked.why, /accept: true/);
 });
 
 // ── ON THE WALKER'S OWN STANDPOINT (G3) ──────────────────────────────────────
@@ -361,6 +371,73 @@ test("THE TRANSCRIPT · at arrival on the Gilded Doors' outside face, the walker
   assert.deepEqual(o.stops, [], "and no walk is written");
   assert.deepEqual(answer.landed, { ...STEPPED_IN, mark: "spire/doors-inside", clamped: false, recorded: true, via: "spire/doors-outside" });
   assert.equal("walk_ended" in answer, false, "#2859 holds: the arrived walk is not stopped again");
+});
+
+// ── A DOOR THAT ASKS FOR A WORD, WITH AND WITHOUT A DOOR BEFORE IT (POS-2216) ──
+//
+// FOUND mending enter's words (POS-1768): a walk to a door with terms, `enter_on_arrival` and no `accept`, was queued when a place on the way
+// stood open, and settled "entered", though the door itself was never entered. On the clone's own verbs: the Grounds ask for nothing, the tea
+// house inside them asks for a word, and so does the kiosk, which stands in nothing.
+const ASKS = { word: "welcomed", edge: "guest", consequence: "you keep the house's hours" };
+const TEA = { id: "spire/tea-house", kind: "sited", by: "spire", at: { x: 1200, y: 1150 }, extent: { w: 20, h: 20 }, body: "The tea house.", entry: ASKS };
+const KIOSK = { id: "spire/kiosk", kind: "sited", by: "spire", at: { x: 2000, y: 2000 }, extent: { w: 20, h: 20 }, body: "The kiosk.", entry: ASKS };
+async function atTheDoor(mark) { const o = await officeAt({ published: mark.at }); (await o.base.world()).marks.push(TEA, KIOSK); return o; }
+
+test("THE WALK to a door with terms queues its entry only with the walker's accept, whether or not a place on the way stands open", { skip: SKIP }, async () => {
+  const { walkEntryReceipt } = await import("../src/world.mjs");
+  for (const [mark, way] of [[TEA, ["spire/grounds"]], [KIOSK, []]]) for (const accept of [false, true]) {
+    const o = await atTheDoor(mark), queued = [];
+    let answer;
+    const r = await entryAtTheWalk({ ...WALK, mark: mark.id, target: mark.at, accept, arrived: false }, { crossingDeps: () => o.base,
+      enter: async (p, k, d) => (answer = await enterViaOffice(CLONE, p, k, d)), queue: async (q) => { queued.push(q.mark); return { queued: true }; } });
+    const what = `${mark.id}, accept ${accept}`;
+    assert.deepEqual(answer.entered, accept ? [...way, mark.id] : way, `${what}: what the pre-check would cross`);
+    assert.equal(r.queued, accept, what);
+    assert.deepEqual(queued, accept ? [mark.id] : [], what);
+    assert.equal(o.records.length, 0, `${what}: a pre-check writes nothing`);
+    const { entry } = walkEntryReceipt(r.entry, { arrived: false, stop: mark.id, eta: 250, queued: r.queued, why: r.why });
+    assert.equal(entry.queued_for_arrival, accept, what);
+    assert.equal(entry.awaiting?.mark, accept ? undefined : mark.id, `${what}: the door that asks is named`);
+    if (!accept) assert.match(entry.note, /^nothing is queued: this mark asks for your word: walk again with accept: true .*Nothing has been entered$/);
+  }
+});
+
+test("AT ARRIVAL, a door that has come to ask for a word since the walk is refused, and what was entered on the way stays, with its act, and is named", { skip: SKIP }, async () => {
+  for (const [mark, way] of [[TEA, ["spire/grounds"]], [KIOSK, []]]) for (const accept of [false, true]) {
+    const o = await atTheDoor(mark), q = queue([row(10, { mark: mark.id, accept })]);
+    await arrivalTick({ deferredIds: new Map(), now: NOW, query: q.query, current: async () => "10", arrival: async () => ({ arrived: true }),
+      enter: (r, a) => enterAtArrival(r, a, { base: o.base, enter: enterViaOffice, worldClone: CLONE }) });
+    const [s] = q.settled, what = `${mark.id}, accept ${accept}`;
+    assert.equal(s.outcome, accept ? "entered" : "refused", what);
+    assert.equal(s.enter_act_id, accept || way.length ? "901" : null, `${what}: the act that stands, when one was written`);
+    assert.equal(o.records.length, accept || way.length ? 1 : 0, what);
+    if (!accept && way.length) assert.match(s.words, /^you entered spire\/grounds, and spire\/tea-house now asks for your word/);
+    if (!accept) assert.match(arrivalLine({ mark: mark.id, settled_at: new Date(NOW), ...s }).arrival.words, /asks for your word/, "the walker reads it where they stand");
+  }
+});
+
+test("AFTER A BREAK between the write and the settle, the row says what the act recorded: an enter act that stopped short of the mark is no entry into it", { skip: SKIP }, async () => {
+  for (const accept of [false, true]) {
+    const o = await atTheDoor(TEA), priors = {}, q = queue([row(10, { mark: TEA.id, accept })], { priors });
+    // the office wrote the enter and stopped before it settled the row
+    await enterAtArrival({ ...row(10), mark: TEA.id, accept }, { arrived: true }, { base: o.base, enter: enterViaOffice, worldClone: CLONE });
+    const [p] = o.records;
+    priors[10] = { id: "901", object: p.mark, via: p.via ?? null, lines: p.lines };
+    await arrivalTick({ deferredIds: new Map(), now: NOW, query: q.query, current: async () => "10", arrival: async () => ({ arrived: true }), enter: async () => assert.fail("never judged again") });
+    const [s] = q.settled;
+    assert.deepEqual([s.outcome, s.enter_act_id], [accept ? "entered" : "refused", "901"], `accept ${accept}`);
+    if (!accept) assert.match(s.words, /^you entered spire\/grounds, and the record shows no entry into spire\/tea-house itself — enter it by hand/);
+  }
+});
+
+test("recordedOutcome: what an enter act on the record came to, by its own lines", () => {
+  const of = (act, mark = "a/room") => { const r = recordedOutcome(act, { mark }); return [r.outcome, r.words ?? null]; };
+  assert.deepEqual(of(enterAct("5", "a/room", ["a", "a/room"])), ["entered", null]);
+  assert.deepEqual(of(enterAct("5", "a/room", ["a", "a/room!"])), ["refused", "refused at a/room"], "as the live answer says it");
+  assert.deepEqual(of(enterAct("5", "b/hall", ["b/hall"], "a/door"), "a/door"), ["entered", null], "a portal is entered where it leads");
+  assert.deepEqual(of({ ...enterAct("5", "b/hall", [], "a/door"), lines: ["- 2026-10-14T12:00:00.000Z · ann · exits b/attic · ferry 248.5"] }, "a/door"), ["entered", null], "a passage back to where they already were");
+  assert.deepEqual(of(enterAct("5", "a/door", ["a/door!"], "a/door"), "a/door"), ["refused", "refused at a/door"]);
+  assert.equal(of({ id: "5", object: "a/room", via: null, lines: null })[0], "refused", "an act that shows no entry is none");
 });
 
 test("ORDERING · the arrival's row is stamped at its own write: ferry and iso are one reading, never ahead of the rows before it", { skip: SKIP }, async () => {
