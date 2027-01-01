@@ -67,7 +67,7 @@ const LAW = [
 const KIT = { household: "sbx-kit", handles: new Set(["sbx-kit"]) }, LU = { household: "sbx-lu", handles: new Set(["sbx-lu"]) };
 const LUZ = { household: "sbx-lu", handles: new Set(["sbx-luz"]) }, MO = { household: "sbx-mo", handles: new Set(["sbx-mo"]) }; // luz is lu's housemate; mo is nobody to them
 /** The boxes, by what each is for. All are open holders of Kit's unless it says otherwise. */
-const BOXES = { carried: {}, put_down: {}, keeps: { keeps: true }, shut: { open: false }, gift: {}, outer: {}, middle: {}, inner: {}, outer_k: {}, middle_k: { keeps: true }, inner_k: {}, gone_in: {}, keeper: { keeps: true }, unmade: {}, back: { keeps: true }, anew: {}, hands: {} };
+const BOXES = { carried: {}, put_down: {}, keeps: { keeps: true }, shut: { open: false }, gift: {}, outer: {}, middle: {}, inner: {}, outer_k: {}, middle_k: { keeps: true }, inner_k: {}, gone_in: {}, keeper: { keeps: true }, unmade: {}, back: { keeps: true }, anew: {}, hands: {}, empty: {} };
 const box = (n) => `sbx-kit/${n.replace(/_/g, "-")}`;
 const BY = globalThis.__sbxPlaces = { "sbx-kit": { x: 1010, y: 10 }, "sbx-mo": { x: 1011, y: 11 }, "sbx-lu": { x: 4010, y: 10 }, "sbx-luz": { x: 4010, y: 11 } };
 const at = BY["sbx-kit"], extent = { w: 2, h: 2 };
@@ -287,6 +287,14 @@ test("H · a mark that is no longer a holder opens the same way", { skip }, asyn
   assert.deepEqual((await (await import("../src/held-view.mjs")).yoursInBoxesThatLeft(LU)).rows.filter((r) => r.box === B), [{ thing: nail, box: B, box_name: "Unmade", no_longer_a_holder: true }]);
   await refused(KIT, { thing: nail }, 403, /is not yours to take · .*is no longer a holder/, "Kit");
   await taken(LU, { thing: nail }, B);
+});
+
+test("H2 · what the look offers, as the page asks it (usableAt): a carried box that has left can be let go and not given", { skip }, async () => {
+  await act("take", { thing: box("empty") }, MO);
+  const can = async () => (await kinds.usableAt({ actor: "sbx-mo", here: BY["sbx-mo"], markIds: [box("keeper")], residents: [{ handle: "sbx-kit", ...at }] })).map((p) => p.verb);
+  assert.ok((await can()).includes("give"), "while it stands in the World it can be given");
+  await leave([box("empty")]);
+  assert.deepEqual((await can()).filter((v) => v === "give" || v === "drop"), ["drop"]);
 });
 
 test("I · whose it is NOW: a thing Lu gave away comes back to the one she gave it to, and not to her, its maker", { skip }, async () => {
