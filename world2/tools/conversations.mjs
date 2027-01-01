@@ -70,6 +70,7 @@
 import { placedCentreOfRow } from "../../src/held.mjs"; // a held anchor's last place (POS-688, W4)
 import { markIdOf, sayIdOf, sayLines, circleIndex, findConversation, ROOM_VOICES_MAX } from "../../src/circles.mjs"; // POS-1035: the one flat say line and its circle, shared with voices.mjs
 import { coveredVoice } from "../../src/covered-words.mjs"; // a word in a spoken line that a household asks us to hide: the one list, shared with voices.mjs
+import { worldCommit } from "../../src/place-history.mjs"; // POS-2146: which World a say's place words were read from
 import { roomOpen } from "../../src/hearing-window.mjs"; // CORE-97: the ONE room-across-a-settlement policy
 import { roomsOf, roomsOfInSteps, roomIdOf, roomKeyOf, isRoomId } from "../../src/rooms.mjs"; // POS-1185: which room a say is in, decided once — shared with voices.mjs, never a second copy
 export { roomsOf, roomsOfInSteps }; // the record's rooms, for every reader of this module (the door's kept rooms, an event's rooms)
@@ -364,7 +365,7 @@ export function voiceOf(row, centreOf = null) {
     const id = sayIdOf(row.id), replyTo = sayIdOf(p?.reply_to);
     return { era: "live", voice: {
       handle, text: String(p?.text ?? ""), ...coveredVoice({ id: row.id, at, handle, text: p?.text }), at, x: point.x, y: point.y,
-      place: p?.place ?? null, aboard: Boolean(p?.aboard), act_id: String(row.id),
+      place: p?.place ?? null, ...(worldCommit(p?.place_world) ? { place_world: p.place_world } : {}), aboard: Boolean(p?.aboard), act_id: String(row.id), // place_world: POS-2146, never on a served line
       ...(id != null ? { id } : {}), ...(replyTo != null ? { reply_to: replyTo } : {}),
       // POS-1185: the conversation this say joined, as its act recorded it when it was spoken (`payload.conversation`, a room id). An act
       // written before that has none; rooms.mjs names it as it was when spoken, and nothing here makes one up.

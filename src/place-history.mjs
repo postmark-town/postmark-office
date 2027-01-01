@@ -3,44 +3,38 @@
 // A conversation that has gone quiet says whose place it was at, as a live one does (POS-1839), only when that is certain. The heading
 // tells where the talk WAS, so it must never name a household that wasn't there then.
 //
-// THE RECORD THAT CAN TELL is the World's own: every settlement is a tag, `settlement/S<n>`, and the marks each one published are in it
-// (WORLD/world-state.json: where a mark stood, its size, its outline, its name, the household it was declared for). A say's place words
-// were read from the newest settlement tagged by then. So the World published when the last line was spoken is set beside the World
-// published now, once for a settlement, and what differs is kept:
+// THE SAY KEEPS WHICH WORLD ITS WORDS CAME FROM: the commit of the published World its place was read from, written beside the words as they are
+// made (world.mjs § placeWordsAndWorld) and never worked out afterwards from the hour. This office can be on an older World than the newest for
+// as long as a fetch fails, so the hour can't tell. A say without one (every say before this, and one spoken where no World gave the words)
+// keeps its recorded words. That World (its WORLD/world-state.json: where a mark stood, its size, its outline, its name, the household it was
+// declared for) is set beside the one published now, and what differs is kept:
 //   · `gone`: the marks of then that have left, moved, changed shape or name, or changed hands, as they stood THEN and as they stand now;
 //   · `came`: the ids of the marks of now that weren't there then.
-// A place is the same place, unchanged, when nothing `gone` is at that spot, and what `came` since isn't what names it. Anything the
-// record can't tell (no such tag, an unreadable one, a talk before the first) is not certain, and the recorded words stay.
+// A place is the same place, unchanged, when nothing `gone` is at that spot, and what `came` since isn't what names it. A World this clone
+// doesn't hold, or holds no longer, can't tell, and the recorded words stay.
 //
 // ONLY WHAT THE PUBLIC MAY SEE is compared: both sides are handed in with every dungeon's inside already left out (world.mjs §
 // currentPlacePrep), so a change inside one shows nowhere.
 
 import { execFile } from "node:child_process";
-import { SETTLEMENT_TAG } from "./settlements.mjs";
 
-/**
- * WHICH WORLD A SAY'S WORDS CAME FROM isn't on record, only when it was spoken. A tag comes in with the clone's own fetch, every fifteen
- * minutes, and a fetch that fails or a tick that stands still leaves this office on the World before, for hours if need be (25 August 2026:
- * nearly four). So a say may hold the words of the settlement before as well, however long after the tag it was spoken, and both must agree.
- * Settlements closer together than this may have come in with one fetch: they count as one, and the World before them all is asked too.
- */
-export const SERVED_LAG_MS = 30 * 60_000;
-/** Settlements compared and kept per published World, the oldest asked for dropped first: a page is a few days, and a crawl through years keeps no more. */
+/** A World's commit as a say records it, or null for anything else. */
+export const worldCommit = (v) => (typeof v === "string" && /^[0-9a-f]{40}$/.test(v) ? v : null);
+/** Worlds compared and kept per published World, the oldest asked for dropped first: a page is a few days, and a crawl through years keeps no more. */
 export const CHANGES_KEPT = 64;
 const AT_ONCE = 4;
 
-const run = (repo, args) => new Promise((ok, fail) => {
-  execFile("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, windowsHide: true }, (e, out) => (e ? fail(e) : ok(out)));
-});
-
-/** The World's own record of itself: `list()` is every settlement `{ n, at }` by the instant it was TAGGED (ms, oldest first), `marks(n)` what it published. */
-export const settlementRecord = (repo) => ({
-  async list() {
-    const out = await run(repo, ["for-each-ref", "--format=%(refname:short) %(creatordate:unix)", "refs/tags/settlement/"]);
-    return out.split("\n").map((l) => l.trim().split(" ")).filter(([tag, at]) => SETTLEMENT_TAG.test(tag) && Number(at) > 0)
-      .map(([tag, at]) => ({ n: Number(SETTLEMENT_TAG.exec(tag)[1]), at: Number(at) * 1000 })).sort((a, b) => a.at - b.at || a.n - b.n);
-  },
-  async marks(n) { return JSON.parse(await run(repo, ["show", `settlement/S${n}:WORLD/world-state.json`])).marks; },
+/**
+ * What the World published at a commit, read from the clone alone: `marks(commit)`, or null when git says it isn't there. `protocol.allow=never`:
+ * a clone made without every file would go and fetch a missing one, and a read never waits on the network.
+ */
+export const worldRecord = (repo) => ({
+  marks: (commit) => new Promise((ok, fail) => {
+    execFile("git", ["-C", repo, "-c", "protocol.allow=never", "show", `${commit}:WORLD/world-state.json`], { encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, windowsHide: true }, (e, out) => {
+      if (e) return e.code === 128 ? ok(null) : fail(e);
+      try { ok(JSON.parse(out).marks); } catch (bad) { fail(bad); }
+    });
+  }),
 });
 
 /** What makes a mark the same place: where it is, its shape, its name, and whose it is. Its words, its stamps and its picture may change. */
@@ -60,61 +54,39 @@ export function groundChange(then, now) {
 }
 
 /**
- * Is the place at `p` the same place, unchanged, as when the last line was spoken at `at` (ms)? `history` is `placeHistory`'s, over
- * the same `now`; `within` is how near a mark may stand and name a spot no mark holds; `ends(ground, p)` gives the ids of the marks that
- * name `p` over a list of ground: the innermost and the outermost that hold it, or the nearest. `frame` is the World's own edge, no place.
+ * Is the place at `p` the same place, unchanged, as in the World `then` was compared from (§ groundChange, over the same `now`)? `within` is how
+ * near a mark may stand and name a spot no mark holds; `ends(ground, p)` gives the ids of the marks that name `p` over a list of ground: the
+ * innermost and the outermost that hold it, or the nearest. `frame` is the World's own edge, no place. PURE.
  * It counts on two things the published World has always kept: its marks stay in one order, and a mark keeps its kind.
  */
-export async function samePlaceSince(history, { p, at, now, verbs, within, frame, ends }) {
-  const [then, ...before] = await history.at(at);
-  if (!then) return false;   // no World on record from then
+export function samePlace(then, { p, now, verbs, within, frame, ends }) {
   const holds = (m) => verbs.pointWithinMark(p, m), isNear = (m) => Math.hypot(m.at.x - p.x, m.at.y - p.y) <= within;
   const marks = now.ground.filter((m) => m.at && m.id !== frame), held = marks.filter(holds);
   const here = held.length ? held : marks.filter(isNear);   // what can name this spot: the marks that hold it, or on open ground those near it
-  const named = (m) => m.id !== frame && (holds(m) || (!held.length && isNear(m)));
-  if ([then, ...before].some((change) => change.gone.some(named))) return false;
+  if (then.gone.some((m) => m.id !== frame && (holds(m) || (!held.length && isNear(m))))) return false;
   // nothing that stood here is gone, so what stood here then is what stands here now, less what came
-  const today = ends(here, p), stood = (change) => { const s = here.filter((m) => !change.came.has(m.id)); return s.length === here.length ? today : ends(s, p); };
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), names = (ids) => ids.map((id) => now.nameById.get(id));
-  // and in a World that may still have been served, other marks must not have given the spot these same words
-  if (before.some((change) => !same(stood(change), today) && same(names(stood(change)), names(today)))) return false;
-  return same(stood(then), today);
+  return JSON.stringify(ends(here.filter((m) => !then.came.has(m.id)), p)) === JSON.stringify(ends(here, p));
 }
 
 /**
- * The history of one published World, made once and kept as long as that World is (world.mjs keys it on the preparation). `at(ms)` gives
- * `[change, ...before]`: what differs between the World settled by that instant and `now`, then the same for each older World this office
- * may still have been serving (§ SERVED_LAG_MS). `[null]` is "no World on record from then"; a record that can't be read just now is thrown
- * and not kept, so the next read asks again.
+ * What differs between a World, by its commit, and the one published now (`now`), made once and kept as long as that World is (world.mjs keys it on
+ * the preparation). Null is a World this clone doesn't hold; a read that fails is thrown and not kept, so the next one asks again.
  */
 export function placeHistory({ record, now, prepare }) {
-  let list = null, running = 0;
+  let running = 0;
   const waiting = [], changes = new Map();
   const turn = async (job) => {
     if (running >= AT_ONCE) await new Promise((go) => waiting.push(go));
     running += 1;
     try { return await job(); } finally { running -= 1; waiting.shift()?.(); }
   };
-  const changeOf = (n) => {
-    if (!changes.has(n)) {
+  return (commit) => {
+    if (!changes.has(commit)) {
       if (changes.size >= CHANGES_KEPT) changes.delete(changes.keys().next().value);
-      const change = turn(async () => groundChange(prepare(await record.marks(n)), now));
-      change.catch(() => changes.delete(n));
-      changes.set(n, change);
+      const change = turn(async () => { const marks = await record.marks(commit); return marks && groundChange(prepare(marks), now); });
+      change.catch(() => changes.delete(commit));
+      changes.set(commit, change);
     }
-    return changes.get(n);
-  };
-  return {
-    async at(ms) {
-      try { list = await (list ??= record.list()); } catch (e) { list = null; throw e; }
-      let i = list.length - 1;
-      while (i >= 0 && list[i].at > ms) i -= 1;
-      if (i < 0) return [null];   // before the first settlement on record, or no time to go by
-      const since = (k) => list[i].at - list[k].at;
-      let j = Math.max(0, i - 1);
-      while (j > 0 && since(j) < SERVED_LAG_MS) j -= 1;
-      if (since(j) < SERVED_LAG_MS && ms - list[i].at < SERVED_LAG_MS) return [null];   // what was served before the first is on no record
-      return Promise.all(list.slice(j, i + 1).reverse().map(({ n }) => changeOf(n)));
-    },
+    return changes.get(commit);
   };
 }

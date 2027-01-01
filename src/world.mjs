@@ -1587,6 +1587,17 @@ export async function placeWords({ x, y, aboard = false, moving = false, handle 
   } catch { return both.outside; }
 }
 
+/**
+ * The words placeWords answers everybody at a point, WITH the commit of the World they were read from: `{ words, world }` (POS-2146). The two come
+ * out of one derivation, or out of the memory of it (§ placeWordsBoth), so `world` is the words' own World even when a newer one is published
+ * by now. Null where no World gave the words: aboard, or a World that couldn't be read.
+ */
+export async function placeWordsAndWorld({ x, y, aboard = false, moving = false } = {}) {
+  if (aboard) return { words: await placeWords({ aboard, moving }), world: null };
+  const both = await placeWordsBoth({ x, y });
+  return { words: both?.outside ?? null, world: both?.world ?? null };
+}
+
 async function placeWordsBoth({ x, y } = {}) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   // POS-1559: keyed on the ACTUAL point. It was a ten-metre cell (round(x/10), round(y/10)), so two points in one cell shared one
@@ -1618,7 +1629,7 @@ async function placeWordsBoth({ x, y } = {}) {
       fold: async () => {
         const w = await world(); // place names are public — always published main
         const { verbs } = await mods();
-        return bothWords(w, { x, y }, verbs);
+        return { ...bothWords(w, { x, y }, verbs), world: w._raw?.sha ?? null };
       },
       store: async (snap) => {
         const { verbs } = await mods();
@@ -1628,7 +1639,7 @@ async function placeWordsBoth({ x, y } = {}) {
         // what it may answer has not replaced anything.
         const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
         const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
-        return veto ? cannotAnswer(veto) : bothWords({ marks: snap.marks }, { x, y }, verbs);
+        return veto ? cannotAnswer(veto) : { ...bothWords({ marks: snap.marks }, { x, y }, verbs), world: snap.asOfWorld };
       },
     });
   } catch { return null; } // no world to read: the coordinates still speak
@@ -1886,14 +1897,14 @@ async function placeWithHouse(place, v, prepared, nameOf, ask = currentPlaceAt) 
 const QUIET_KEPT = 4096;
 const _quietOf = new WeakMap();
 let _recordSeam = null;
-/** Tests only: the World's record of its settlements (place-history.mjs § settlementRecord), or null for the clone's. */
-export const __setSettlementRecordForTest = (r) => { _recordSeam = r ?? null; };
-async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
-  if (!Number.isFinite(at) || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return null;
-  const { placeHistory, samePlaceSince, settlementRecord } = await import("./place-history.mjs");
+/** Tests only: what the World published at a commit (place-history.mjs § worldRecord), or null for the clone's. */
+export const __setWorldRecordForTest = (r) => { _recordSeam = r ?? null; };
+async function quietPlace(place, v, { prep, verbs, geom }, nameOf) {
+  const { placeHistory, samePlace, worldCommit, worldRecord } = await import("./place-history.mjs"), from = worldCommit(v.world);
+  if (!from || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return null;   // a say that doesn't say which World its words came from keeps them
   let q = _quietOf.get(prep);
-  if (!q) _quietOf.set(prep, (q = { said: new Map(), history: placeHistory({ record: _recordSeam ?? settlementRecord(WORLD_CLONE), now: prep, prepare: (marks) => currentPlacePrep({ marks }, verbs) }) }));
-  const key = `${v.x},${v.y},${at},${place}`, kept = q.said.get(key);
+  if (!q) _quietOf.set(prep, (q = { said: new Map(), history: placeHistory({ record: _recordSeam ?? worldRecord(WORLD_CLONE), now: prep, prepare: (marks) => currentPlacePrep({ marks }, verbs) }) }));
+  const key = `${v.x},${v.y},${from},${place}`, kept = q.said.get(key);
   if (kept && kept.asked.every(([m, house]) => nameOf(m) === house)) return kept.whole;
   const asked = [], p = { x: v.x, y: v.y };
   // only the household the mark was DECLARED for: its author's house of today may not be the one that was there. The town's own marks
@@ -1902,7 +1913,7 @@ async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
   // asked of the World the answer is compared with and kept for, never read again: a settlement may land meanwhile, and a failed read would be kept
   let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared, () => currentPlaceFrom(prep.from, p, verbs, declared, prep));
   const ends = (ground, at) => { const { spine, near } = placeMarksOnGround(ground, at, verbs); return spine.length ? [spine[spine.length - 1].id, spine[0].id] : near ? [near.id] : []; };
-  if (whole && !(await samePlaceSince(q.history, { p, at, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends }))) whole = null;
+  if (whole) { const then = await q.history(from); if (!then || !samePlace(then, { p, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends })) whole = null; }
   if (q.said.size >= QUIET_KEPT) q.said.delete(q.said.keys().next().value);
   q.said.set(key, { whole, asked });
   return whole;
@@ -1910,7 +1921,7 @@ async function quietPlace(place, v, at, { prep, verbs, geom }, nameOf) {
 
 /**
  * The conversations body (worldConversations's), with each thread's place qualified where its name is shared: the page's threads, live
- * and quiet (§ quietPlace), and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
+ * and quiet (§ quietPlace), and a found room's header. `latest` is `Map(thread id → { x, y, aboard, world })`, the latest voice of each thread as the read
  * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
  */
 export async function withCurrentPlaces(body, latest, ready = null) {
@@ -1926,7 +1937,7 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   for (const t of threads) {
     const v = latest.get(t.id);
     if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
-    if (t.live !== true) { quiet.push(quietPlace(t.place, v, Date.parse(t.latest), prepared, nameOf).then((whole) => { if (whole) t.place = whole; }, () => {})); continue; }   // a fault costs the page nothing: the recorded words
+    if (t.live !== true) { quiet.push(quietPlace(t.place, v, prepared, nameOf).then((whole) => { if (whole) t.place = whole; }, () => {})); continue; }   // a fault costs the page nothing: the recorded words
     const whole = await placeWithHouse(t.place, v, prepared, nameOf);
     if (whole) t.place = whole;
   }
@@ -2418,6 +2429,8 @@ function voiceEntry(voice, spoken, { at, witnesses, crossing, nonce = null }) {
     payload: {
       text: voice.text,
       place: voice.place ?? null,
+      // POS-2146: the commit of the published World those words were read from. Never on a page; public in the archive, as the World's own record is.
+      ...(voice.place_world ? { place_world: voice.place_world } : {}),
       ...(voice.aboard ? { aboard: true } : {}),
       ...(voice.room ? { room: voice.room } : {}), // WLD-74: spoken inside a dungeon room: its record is shown only to readers in that room
       // POS-1152: the mark this conversation's ROOT started at, recorded once on that root say (no reply_to), derived by the office at the
@@ -2595,7 +2608,7 @@ const voices = createVoices({
     if (here?.placed) return here;
     return { handle, placed: true, x: ORIGIN.x, y: ORIGIN.y, aboard: false, moving: false };
   },
-  place: (at) => placeWords(at),
+  place: (at) => placeWordsAndWorld(at),
   placeMark: (at) => placeMarkAt(at), // POS-1152: the conversation's start-place mark, one derivation with the witnessed line
   parcelGround: (at) => parcelGroundAt(at), // POS-1836: the parcel household a say is filed by (not the start-place mark above)
   markGround: (id) => parcelGroundOfMark(id), // POS-1836: a room founded before it, read from its recorded start-place mark

@@ -1209,11 +1209,11 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     if (!e?.unknownVoiceEra) throw e;
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
-  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
+  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard, world }`, its own unrounded point), for world.mjs §
   // withCurrentPlaces, which says whose place it is, a quiet one's only where it is still the same place (POS-2146). Never part of the body.
   if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
     const last = room.voices[room.voices.length - 1];
-    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard), world: last.place_world ?? null });
   }
   if (body.find?.refused) return { code: 422, body: { error: "bounce", ...body.find.refused } };
   // POS-1035 (CORE-82): a circle read carries the ACCEPTED sparks under it — standing marks only, by the spine (on it / below it)
