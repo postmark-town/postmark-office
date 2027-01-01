@@ -172,7 +172,7 @@ buildStore();
 // ── the code under test ──────────────────────────────────────────────────────
 
 const serve = await import("../src/world-serve.mjs");
-const { placeWords } = await import("../src/world.mjs");
+const { placeWords, placeWordsAndWorld } = await import("../src/world.mjs");
 
 const off = () => { delete process.env.WORLD_STORE_READS; delete process.env.WORLD_STORE_SHADOW; };
 const shadowOnly = () => { delete process.env.WORLD_STORE_READS; process.env.WORLD_STORE_SHADOW = "1"; };
@@ -538,6 +538,7 @@ test("a rehydration invalidates the place-word cache in serve mode", async () =>
   serve.resetStoreSnapshot();
   assert.equal(await placeWords({ x: 100, y: 100 }), "The Renamed Well, Town Square",
     "a cache hit returns before the harness — only the store's epoch can retire it");
+  assert.equal((await placeWordsAndWorld({ x: 100, y: 100 })).world, serve.storeSnapshot().asOfWorld, "and the words say which World they came from (POS-2146)");
   buildStore();
   serve.resetStoreSnapshot();
 });
