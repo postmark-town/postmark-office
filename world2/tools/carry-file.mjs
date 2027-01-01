@@ -86,7 +86,7 @@ export async function asItStandsNow(q, plan) {
   }
 }
 
-/** A ruling runs between settlements, so the change is still waiting when the thing has moved: it waits for the new place from here on, its words and its size as they were. */
+/** Where the change is still waiting when the thing has moved (a ruling runs between settlements; in the candle, one that goes on to the next window): it waits for the new place from here on, its words and its size as they were. */
 export async function changesFollow(q, plan, along, { mover }) {
   const act = placeActOf(mover.data);
   for (const r of plan.riders.filter((x) => along.has(x.slug))) {

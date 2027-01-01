@@ -1,6 +1,6 @@
-// a-given-thing-never-stops-a-settlement.test.mjs: WHATEVER ITS MAKER AND ITS OWNER DO IN ONE WINDOW, THE SETTLEMENT PRINTS (CORE-442).
+// a-given-thing-moves-with-its-owners-parcel.test.mjs: WHATEVER ITS MAKER AND ITS OWNER DO IN ONE WINDOW (CORE-442).
 //
-//   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/world-pins-env.mjs --test test/a-given-thing-never-stops-a-settlement.test.mjs
+//   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/world-pins-env.mjs --test test/a-given-thing-moves-with-its-owners-parcel.test.mjs
 //
 // THE LAW (LOGOS/edit-law.md § Amend, World #654): what a household owns moves with its ground, what it made and gave away stays, and "its maker's waiting
 // change to its words never holds your move up: the thing goes along, and the change is settled on it at its new place." Where the change also asks
@@ -77,6 +77,7 @@ async function seed({ inHands = [], wide = [], bare = [] } = {}) {
     await q("TRUNCATE acts, escrow_projection, stamp_projection, claims, marks, windows, settlements, settlement_publications, world_snapshots, projection_heads, households, household_pins CASCADE");
     await q("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law',$1,now()),('town',$2,now())", [LAW, TOWN]);
     await q("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('alfas', 0, 'Alfa', ARRAY['alfa'], '2026-08-01', 'alfa', '[]'), ('bravos', 1, 'Bravo', ARRAY['bravo'], '2026-08-01', 'bravo', '[]')");
+    await q("INSERT INTO stamp_projection (town_sha, handle, household, balance) VALUES ($1, 'bravo', $2, 5)", [TOWN, HOUSE.bravo]);
     await q("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('alfa', 'alfa', 204, '2026-08-01'), ('bravo', 'bravo', 205, '2026-08-01')");
     for (const w of [WIN - 1, WIN]) await q("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at, receipts) VALUES ($1::int, $5::timestamptz + ($1::int - 700) * interval '12 hours', $5::timestamptz + ($1::int - 699) * interval '12 hours', $2, $3, $4)", [w, w === WIN ? "open" : "closed", w === WIN ? null : new Date().toISOString(), w === WIN ? null : JSON.stringify({ hold_through: 0 }), new Date(Date.now() - 6 * 3600e3).toISOString().slice(0, 13) + ":00:00Z"]);
     for (const [i, m] of ALL.entries()) { const held = inHands.includes(m.slug);
@@ -100,10 +101,10 @@ async function seed({ inHands = [], wide = [], bare = [] } = {}) {
 const seal = (w) => as("clearing_job", async (q) => { await q("BEGIN"); await sealSnapshot(q, { windowId: w, settlement: ++settlement }); await q("COMMIT"); });
 let clock = 0;
 /** A household changes a mark of its making: its claim, as the leave door files it, in the window that is open. */
-const change = async (m, { at = null, ext = null, body = "New words." } = {}) => { const mark = ALL.find((x) => x.slug === m.slug), g = { slug: m.slug, at: at ?? mark.at, extent: ext ?? mark.ext };
+const change = async (m, { at = null, ext = null, body = "New words.", late = false } = {}) => { const mark = ALL.find((x) => x.slug === m.slug), g = { slug: m.slug, at: at ?? mark.at, extent: ext ?? mark.ext };
   const [a] = await read("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), $1, $2, 'amend', $3, 'mark', '{}') RETURNING id::text", [WIN, mark.maker, m.slug]);
-  await read("INSERT INTO claims (window_id, class, claimant, household, status, submitted_at, body, geometry, bbox, stake, data, slug, supersedes) VALUES ((SELECT max(id) FROM windows WHERE status = 'open'),$1,$2,$3,'pending',now() + $4 * interval '1 millisecond',$5,$6,$7::box,0,$8,$9,(SELECT id FROM marks WHERE slug = $9))",
-    [mark.kind, mark.maker, HOUSE[mark.maker], ++clock, body, JSON.stringify(g), box(g.at, g.extent), JSON.stringify({ by: mark.maker, kind: mark.kind, ...(mark.class ? { class: mark.class } : {}), date: "2026-08-21", _act_id: a.id }), m.slug]); };
+  await read("INSERT INTO claims (window_id, class, claimant, household, status, submitted_at, body, geometry, bbox, stake, data, slug, supersedes) VALUES ((SELECT max(id) FROM windows WHERE status = 'open'),$1,$2,$3,'pending',CASE WHEN $10 THEN (SELECT max(closes_at) FROM windows WHERE status = 'open') ELSE now() END + $4 * interval '1 millisecond',$5,$6,$7::box,$10::int,$8,$9,(SELECT id FROM marks WHERE slug = $9))",
+    [mark.kind, mark.maker, HOUSE[mark.maker], ++clock, body, JSON.stringify(g), box(g.at, g.extent), JSON.stringify({ by: mark.maker, kind: mark.kind, ...(mark.class ? { class: mark.class } : {}), date: "2026-08-21", _act_id: a.id }), m.slug, late]); };
 const clear = (w) => { const r = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "clearing-job.mjs"), "--window", String(w)], { cwd: ROOT, encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") } }); assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`.slice(-1500)); return r.stdout; };
 /** The clearing, then its World sealed with a settlement's number and printed, as the crossing does. Answers the clearing's log. */
 async function settle(w = WIN) {
@@ -155,3 +156,14 @@ test("a gift whose maker is on no household's list any more: it is left where it
   await yardMoves(); const log = clear(WIN); // the store alone: how a mark of somebody off the roll is printed or held is the settlement's own decision (POS-2025)
   const at = new Map((await read("SELECT slug, geometry->'at' AS at FROM marks")).map((r) => [r.slug, r.at]));
   assert.deepEqual([yard, MINE, GIFT, GAVE, THEIRS].map((m) => at.get(m.slug)), [moved(yard), moved(MINE), GIFT.at, GAVE.at, THEIRS.at]); assert.match(log, new RegExp(`${GIFT.slug} stayed behind \\(its maker bravo is on no household's list`)); });
+
+// THE CHANGE WAITS ON: filed after the window closed, with a stamp the ledger hasn't got yet, it goes on to the next window. The yard moves to open ground.
+const OPEN = (m) => off(m.at, 0, 900), toOpenGround = () => change(yard, { at: OPEN(yard), body: "Old words." });
+const stampLands = () => read("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1,$2,'bravo',$3,$3,1,1)", [TOWN, GIFT.slug, HOUSE.bravo]);
+for (const [what, more] of [["words", {}], ["words and another place", { at: off(GIFT.at, 7, 9) }], ["words and its size", { ext: { w: 6, h: 6 } }]])
+  orders(`the maker's change of a gift (${what}) goes on to the next window while its owner moves the yard: it is settled where the move put the gift`, toOpenGround, () => change(GIFT, { ...more, late: true }), async () => {
+    assert.match(await settle(), new RegExp(`carried: ${GIFT.slug}`)); assert.deepEqual([printed(yard).at, printed(GIFT)], [OPEN(yard), { at: OPEN(GIFT), w: 4, body: "Old words." }]);
+    await stampLands(); await settle(WIN + 1); assert.deepEqual(printed(GIFT), { at: OPEN(GIFT), w: more.ext?.w ?? 4, body: "New words." }); }, { bare: [GIFT.slug] });
+test("the same change, and the owner's move is refused: it waits as its maker filed it, and counts in full at the next settlement", { skip }, async () => {
+  await seed({ bare: [GIFT.slug] }); await toOpenGround(); await change(MINE); await change(GIFT, { at: off(GIFT.at, 400, 0), late: true }); await settle(); assert.deepEqual([printed(yard).at, printed(GIFT).at], [yard.at, GIFT.at]);
+  await stampLands(); await settle(WIN + 1); assert.deepEqual(printed(GIFT), { at: off(GIFT.at, 400, 0), w: 4, body: "New words." }); });

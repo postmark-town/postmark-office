@@ -81,7 +81,7 @@ import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
 import { carryPlan, carrySentence, settledAt } from "./carry.mjs";
-import { carryWaiting, riderStuck, fileRiders, changesAlong, asItStandsNow } from "./carry-file.mjs";
+import { carryWaiting, riderStuck, fileRiders, changesAlong, asItStandsNow, changesFollow } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
@@ -719,6 +719,8 @@ try {
     await materializeClaims(q, { claims: [c], amends, revives, windowId, label: `window ${windowId}`, refuseEach: fail });
     if (!failed) await asItStandsNow(q, plan);
     if (!failed) await fileRiders(q, { mover: c, plan, windowId, leftBefore, fail, label: `window ${windowId} carry of ${plan.slug}` });   // carry-file.mjs
+    // a change that goes on to the next window (its stamp came late) waits for the new place from now on
+    if (!failed) await changesFollow(q, plan, new Map([...along].filter(([, x]) => outcomes.get(x.id)?.status === "carried")), { mover: c });
     if (failed) {
       await q("ROLLBACK TO SAVEPOINT file_one_move");
       await q("RELEASE SAVEPOINT file_one_move");
