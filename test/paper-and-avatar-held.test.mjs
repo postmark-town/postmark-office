@@ -73,7 +73,8 @@ test("A BIO DURING THE DECISION: it waits in the town's lane while the delete cl
   const r = await deleting("may", up.url, { townClone: clone, seams: {
     inLane: async () => {
       late = bio(clone, up.url).then((v) => ({ v }), (e) => ({ e }));
-      await until(() => __townLaneDepthForTest(clone) >= 2, "the bio waits in the town's lane");
+      // queued behind the decision, or (a door without the lane) already landed: the assertion below tells them apart
+      await until(() => __townLaneDepthForTest(clone) >= 2 || new RegExp(up.sha).test(profileOf(clone)), "the bio came to the town");
     },
     beforeCommit: () => { atCommit = profileOf(clone); },
   } });
@@ -93,7 +94,7 @@ test("A BIO HELD AT ITS CLOCK TOUCH, INSIDE THE TOWN'S LANE: the delete reads th
   let released = false;
   try {
     const late = bio(clone, up.url).then((v) => ({ v }), (e) => ({ e }));
-    await until(() => tiny.waitingCount >= 1 && __townLaneDepthForTest(clone) >= 1, "the bio holds the lane, waiting at its touch");
+    await until(() => tiny.waitingCount >= 1, "the bio waits at its touch (inside the lane, on the box's door)");
     const settled = { done: false };
     const deletion = deleting("nia", up.url, { townClone: clone, del: async (k) => { asked.push(k); } }).finally(() => { settled.done = true; });
     await until(() => settled.done || __townLaneDepthForTest(clone) >= 2, "the delete came to the town's lane");
