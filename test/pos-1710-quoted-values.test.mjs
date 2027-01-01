@@ -95,28 +95,41 @@ test("nested wrapping holds at every depth: a text wrapped n times reads back as
 });
 
 // ── THE EXISTING QUOTE-LED VALUES, BYTE-UNCHANGED (the eleven derived_from literals, and the four recountings that are not whole
-// literals), read from World train b5e34550's own records and frozen in test/fixtures/wld-281-quote-led-values.json ──
+// literals), read from the pinned World's own records and frozen in test/fixtures/wld-281-quote-led-values.json ──
 
 const QUOTE_LED = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "wld-281-quote-led-values.json"), "utf8"));
 
-// The lines stay the ones of week 53's World, which the quoting writer had not written yet: what it writes since opens with a quote too, and
-// is its own form, tested above. So the fixture no longer moves with the pin (POS-2196).
-test("the fixture holds every quote-led line of week 53's World: 15, of which the 11 existing derived_from literals", () => {
-  assert.equal(QUOTE_LED.world_commit, "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61");
-  assert.equal(QUOTE_LED.lines.length, 15);
-  assert.equal(QUOTE_LED.lines.filter((l) => l.line.startsWith("derived_from: ")).length, 11);
-  assert.equal(QUOTE_LED.lines.filter((l) => l.line.startsWith("recounting: ")).length, 4);
+// A line that opens with a quote is one of two things: a value somebody wrote that way before the quoting writer came (read exactly as it
+// stands), or a whole text the writer itself put in quotes since (read back as that text). The reader's own rule tells them apart.
+const quotedText = (raw) => { let text; try { text = JSON.parse(raw); } catch { return null; } return typeof text === "string" && fold.needsQuoting(text) ? text : null; };
+const LINES = QUOTE_LED.lines.map(({ path, line }) => { const [, key, raw] = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/); return { path, line, key, raw, text: quotedText(raw) }; });
+
+test("the fixture holds every quote-led line at the pinned World: the 15 older ones, of which the 11 existing derived_from literals, and 3 the writer quoted since", () => {
+  assert.equal(QUOTE_LED.world_commit, PINS.world_commit, "read at the commit the office pins");
+  const asWritten = LINES.filter((l) => l.text === null);
+  assert.equal(asWritten.length, 15);
+  assert.equal(asWritten.filter((l) => l.key === "derived_from").length, 11);
+  assert.equal(asWritten.filter((l) => l.key === "recounting").length, 4);
+  assert.equal(LINES.length - asWritten.length, 3);
 });
 
 test("THE 11 EXISTING VALUES (and the 4 other quote-led ones) read exactly as written, and the writer writes each one back byte for byte", () => {
-  for (const { path, line } of QUOTE_LED.lines) {
-    const [, key, raw] = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
+  for (const { path, line, key, raw } of LINES.filter((l) => l.text === null)) {
     assert.equal(fold.needsQuoting(raw), false, `${path}: the rule does not decode it ("Every other value, including the 11 existing ones, reads exactly as today")`);
     const read = fold.parseRecord(`---\n${line}\n---\nb\n`, path)[key];
     assert.equal(read, raw.trim(), `${path}: read as written, quotes and escapes kept`);
     assert.equal(S.recordLoss(read), null, `${path}: the guard accepts it, as today`);
     const written = markRecord({ kind: "thing", by: "the-town", [key]: read }, "b");
     assert.equal(lineOf(written, key), line, `${path}: re-rendered byte for byte`);
+  }
+});
+
+test("the texts the writer quoted since are read back as those texts, and it writes each one back byte for byte", () => {
+  for (const { path, line, key, text } of LINES.filter((l) => l.text !== null)) {
+    const read = fold.parseRecord(`---\n${line}\n---\nb\n`, path)[key];
+    assert.equal(read, text, `${path}: the text itself, its line breaks back`);
+    assert.equal(S.recordLoss(read), null, `${path}: the guard accepts it`);
+    assert.equal(lineOf(markRecord({ kind: "thing", by: "the-town", [key]: read }, "b"), key), line, `${path}: re-rendered byte for byte`);
   }
 });
 
