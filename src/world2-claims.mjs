@@ -546,6 +546,10 @@ export async function claimTxFromJournal(client, row, seq, { household, actId = 
       // it is filed). Its two reads are of `marks`, so asking them before the retraction below changes no answer.
       const { kind, slug, geometry, bbox, supersedes, parent, body, stamps, put_forward, rest } = await claimFrameOf(client, { action: row.action, actor: row.actor, payload });
       const status = put_forward === true ? "pending" : "draft";
+      // A CLAIM THAT GOES PUBLIC HERE HAS ITS PICTURE ASKED FOR AGAIN (POS-737): a mark left with a stake, an amend
+      // of a pending claim, a set-down's re-filing. Under the ledger row, in this transaction, before anything is
+      // written (media.mjs § assertMediaHeldIn). A draft is asked at its own put-forward (§ promoteDraftOnStake).
+      if (status === "pending") await (await import("./media.mjs")).assertMediaHeldIn(client, JSON.stringify(rest ?? {}), { env });
 
       // ONE PENDING CLAIM PER MARK PER WINDOW (POS-241 phase 1, ruling 1,
       // 2026-09-26: "a second amend in one window replaces the first"). A claim
@@ -900,10 +904,14 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
     // read as a stake on an already-public mark and the draft never goes
     // forward — `promoted: false`, which is a lawful answer on this path.
     const { rows: [draft] } = await c.query(
-      `SELECT id, data->'_deferred_act' AS held FROM claims
+      `SELECT id, data->'_deferred_act' AS held, data::text AS record FROM claims
         WHERE status = 'draft' AND claimant = $1 AND slug = $2 AND household = ANY($3)`,
       [actor, slug, keys]);
     if (!draft) return null;
+    // PUT FORWARD, ITS PICTURE IS ASKED FOR AGAIN (POS-737): the draft's stored record, under the ledger row, in
+    // this transaction. A picture freed since the draft was composed refuses the stake by the held check's own
+    // words, and nothing goes forward (media.mjs § assertMediaHeldIn).
+    await (await import("./media.mjs")).assertMediaHeldIn(c, draft.record, { env });
     // Put forward, it replaces the author's earlier pending claim on this mark
     // (ruling 1): the same rule the filing arm keeps.
     await retractReplaced(c, { windowId: win.id, slug, claimant: actor, except: draft.id });

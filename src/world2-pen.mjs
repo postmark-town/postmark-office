@@ -536,6 +536,7 @@ export async function penWrite(row, { claimFn = null, household = null, act = tr
   } catch (err) {
     if (err?.name === "LateCrossingError") throw err; // the pen REFUSED, it was not unreachable — the door says which
     if (guard && err?.defect) throw err;              // the guard refused, under its lock — a door's own answer
+    if (err?.mediaHeld && err?.defect) throw err;     // the claim's picture is no longer held (POS-737, media.mjs § assertMediaHeldIn) — a door's own answer
     state.refused += 1;
     state.lastError = String(err?.message ?? err);
     console.error(`[world2-pen] FLIPPED WRITE REFUSED (${row.actor} ${row.action}): ${state.lastError}`);
