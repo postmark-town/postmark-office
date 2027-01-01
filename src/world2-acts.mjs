@@ -247,7 +247,13 @@ export function mirrorAct(row, seq, env = process.env) {
       // `mirrorLaneAct` passes `null`, and `actsInsert` has no column for it.
       // Nothing pairs the two stores any more.
       const { text, values } = actsInsert(guarded, household);
-      await p.query(text, values);
+      // A PICTURE THE ACT NAMES IS TAKEN WITH IT (POS-737, media.mjs § touchHeldIn), in one transaction with the
+      // insert, as the pen's insertAct does; a row naming no picture is the one statement it always was
+      const payload = typeof guarded.payload === "string" ? guarded.payload : JSON.stringify(guarded.payload ?? null);
+      const { touchHeldIn, MEDIA_BASE } = await import("./media.mjs");
+      if (payload.includes(MEDIA_BASE.replace(/^https?:\/\//, "")))
+        await actsTransaction(async (client) => { await touchHeldIn(client, payload, { env }); await client.query(text, values); }, env);
+      else await p.query(text, values);
       state.written += 1;
     } catch (err) {
       state.failed += 1;

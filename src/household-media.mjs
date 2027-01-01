@@ -262,16 +262,16 @@ export const DELETE_TEACH = 'household { do: "delete-media", args: { url } } del
 
 /**
  * Where a file is in use, or what could not be read, in a resident's words (`in_use`, `unread`): two kinds
- * only, something in the town now, or the town's record of past crossings. The sources themselves are the
- * office's, in its log; a resident reads the kind, which is what decides whether taking something down could
- * ever help (a past crossing's record is kept as it was). A file the town has marked as in use counts as used,
+ * only, something in the town now, or the town's record (its acts, the logs of its crossings, a public replay).
+ * The sources themselves are the office's, in its log; a resident reads the kind, which is what decides whether
+ * taking something down could ever help (the record is kept as it was; an act need not be in a log yet). A file the town has marked as in use counts as used,
  * and reads as the first kind.
  */
 export const IN_USE_WORDS = Object.freeze({
   now: "something in the town now",
-  past: "the town's record of past crossings (a log or a public replay)",
+  past: "the town's record (its acts, the logs of its crossings, or a public replay)",
 });
-const PAST_SOURCES = new Set(["world-history", "replay-frames", "replays"]);
+const PAST_SOURCES = new Set(["world-history", "replay-frames", "replays", "store:acts"]);
 const wordsFor = (names) => {
   const past = names.some((n) => PAST_SOURCES.has(n)), now = !names.length || names.some((n) => !PAST_SOURCES.has(n));
   return [...(now ? [IN_USE_WORDS.now] : []), ...(past ? [IN_USE_WORDS.past] : [])];

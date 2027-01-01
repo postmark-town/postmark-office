@@ -346,6 +346,22 @@ export async function assertMediaHeldIn(client, text, { env = process.env } = {}
   }
 }
 
+/**
+ * AN ACT THAT NAMES A PICTURE TAKES ITS ROW (POS-737): the public acts are a
+ * source of the reference set (media-sweep.mjs § STORE_SOURCES), so the
+ * transaction that writes one also takes each named file's ledger row and
+ * clears its clock, as a hang does. A household's delete holds that row from
+ * before its last read until its claim commits, so an act committed before the
+ * claim is in that read, and one that waited commits after it. It refuses
+ * nothing: an act may name any address, and one naming a file already freed
+ * simply finds no live row. On the store only, like the ledger.
+ */
+export async function touchHeldIn(client, text, { env = process.env } = {}) {
+  if (!paperworkStoreOn(env) || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return;
+  for (const { p } of heldUrlsIn(text))
+    await client.query("UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL", [p.household, p.sha]);
+}
+
 /** `mediaHeldRefusal`, thrown in the media door's own bounce shape. */
 export async function assertMediaHeld(url, opts) {
   const r = await mediaHeldRefusal(url, opts);
@@ -399,6 +415,41 @@ export async function hangHeld(text, write, { env = process.env, transaction = n
     return landed.value;
   }
 }
+
+/**
+ * THE FILE'S LANE IN THIS OFFICE (POS-737). A write outside the store (the
+ * profile's town-file commit) cannot be stopped once it has started, and the
+ * ledger row it holds goes with its session: a session the store ends, before
+ * or after the commit lands, lets a household's delete take the row and claim.
+ * So that write and the delete's fenced decision also take turns on the file
+ * here, in the one process that runs them both (server.mjs: the profile door
+ * and the household door), and this lane is not a session's. The delete, in
+ * its turn, reads again whatever moved since its slow read
+ * (media-own-delete.mjs), so a write that landed first is found and a write
+ * that comes after finds the file claimed. Files are taken in one order, so
+ * two lanes never wait on each other. The daily sweep is another process and
+ * needs no lane: a hang restarts its grace.
+ */
+const LANES = new Map(), DEPTH = new Map();
+const laneKeys = (text) => [...new Set(heldUrlsIn(text).map(({ p }) => `${p.household}/${p.sha}`))].sort();
+export function inMediaLane(text, fn) {
+  return laneKeys(text).reduceRight((inner, k) => () => oneLane(k, inner), fn)();
+}
+function oneLane(k, fn) {
+  const before = LANES.get(k) ?? Promise.resolve();
+  let release;
+  const mine = new Promise((ok) => { release = ok; });
+  const tail = before.then(() => mine);
+  LANES.set(k, tail);
+  DEPTH.set(k, (DEPTH.get(k) ?? 0) + 1);
+  return before.then(fn).finally(() => {
+    release();
+    if (DEPTH.get(k) > 1) DEPTH.set(k, DEPTH.get(k) - 1); else DEPTH.delete(k);
+    if (LANES.get(k) === tail) LANES.delete(k);
+  });
+}
+/** Test seam: how many calls hold or wait in a file's lane. */
+export const __laneDepthForTest = (text) => Math.max(0, ...laneKeys(text).map((k) => DEPTH.get(k) ?? 0));
 
 /**
  * `hangHeld`'s transaction on a connection of its own, for a write outside the

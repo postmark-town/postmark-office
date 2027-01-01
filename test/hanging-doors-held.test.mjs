@@ -29,7 +29,7 @@ const ENV = { OFFICE_PAPERWORK_STORE: "1", WORLD2_PG: "1", WORLD2_PG_URL: store.
 Object.assign(process.env, ENV); // the ledger on the store, as on the box
 
 const pg = (await import("pg")).default;
-const { uploadMedia, useMediaLedger, ownTransaction } = await import("../src/media.mjs");
+const { uploadMedia, useMediaLedger, ownTransaction, mediaQuota, inMediaLane, __laneDepthForTest } = await import("../src/media.mjs");
 const { deleteOwnUpload } = await import("../src/media-own-delete.mjs");
 const { paperOnPool, paperworkPoolTypes } = await import("../src/paperwork.mjs");
 const acts = await import("../src/world2-acts.mjs");
@@ -46,7 +46,7 @@ const owner = await store.connect("world2_owner");
 after(() => owner.end());
 
 const keyOf = (h) => ({ household: h, handles: new Set([h]) });
-const FILES = ["ash", "bay", "cob", "dun", "elm", "fen", "gum", "hob"]; // a file's own household, one per case
+const FILES = ["ash", "bay", "cob", "dun", "elm", "fen", "gum", "hob", "ivy", "jon"]; // a file's own household, one per case
 for (const [i, h] of [...FILES, "sam", "errant"].entries())
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1)", [h, i]);
 await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ('starforge', 20, 'Starforge', ARRAY['wright'], '2026-08-01', 'wright')");
@@ -56,9 +56,9 @@ useMediaLedger(paperOnPool(fresh())); // the doors' first check asks the ledger 
 
 const upload = (h) => uploadMedia({}, keyOf(h), paperOnPool(fresh()), { put, bytes: PNG });
 const ledgerOf = async (h) => (await owner.query("SELECT deleted_at, deleted_cause FROM office_media WHERE household = $1", [h])).rows[0];
-const deleting = (h, url, { townClone = town(), seams = {} } = {}) => deleteOwnUpload({
+const deleting = (h, url, { townClone = town(), seams = {}, del = async () => {} } = {}) => deleteOwnUpload({
   odb: paperOnPool(fresh()), household: h, by: h, url, pool: fresh(), draftsOf: keyOf(h),
-  worldClone: world(), townClone, replayDir: replays(), now: NOW, log: () => {}, del: async () => {}, seams });
+  worldClone: world(), townClone, replayDir: replays(), now: NOW, log: () => {}, del, seams });
 const FREED = "the town no longer holds that file";
 
 /** The door started and held at its transaction (it has passed its first check): `pool`'s one connection is held. */
@@ -138,9 +138,10 @@ test("THE PROFILE PICTURE, the delete first: the door waits at its transaction, 
   const gate = new Promise((ok) => { open = ok; });
   let waiting;
   const came = new Promise((ok) => { waiting = ok; });
-  // the seam holds the door where a busy store would: after its first check, before its transaction opens
-  const transaction = async (fn) => { waiting(); await gate; return ownTransaction(ENV)(fn); };
-  const door = updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null, { transaction }).then((value) => ({ value }), (error) => ({ error }));
+  // the seam holds the door where a busy office would: after its first check, before it comes to the file's lane (the
+  // delete's decision takes that lane too, so the door waits outside it)
+  const lane = async (text, fn) => { waiting(); await gate; return inMediaLane(text, fn); };
+  const door = updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null, { lane }).then((value) => ({ value }), (error) => ({ error }));
   await Promise.race([came, door]); // a door that never asks again writes at once, and the test fails on what it wrote
   try { freedWhole(await deleting("elm", up.url, { townClone: clone })); } finally { open(); }
   const { error } = await door;
@@ -155,6 +156,82 @@ test("THE PROFILE PICTURE, the door first: committed between the delete's slow r
     seams: { afterSlow: () => updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null) } });
   await keptHung("fen", r);
   assert.match(profileOf(clone), new RegExp(up.sha));
+});
+
+// ── the profile's session lost, before and after its publication, while a delete contends ───────────────────────────
+//
+// The row a write outside the store holds goes with its session. Here the store ends the profile door's session (as
+// pg_terminate_backend does) at each side of its town-file commit, while a household's delete of that file contends.
+// The public reference wins both times: the profile names the file, and nothing is claimed, deleted or taken off the
+// wall. What holds it is the file's lane (media.mjs § inMediaLane), which no session carries: the delete's decision
+// waits there for the write to land, then reads the town that moved.
+const until = async (cond, what) => { for (const by = Date.now() + 20_000; !(await cond());) { if (Date.now() > by) throw new Error(`never: ${what}`); await new Promise((ok) => setTimeout(ok, 10)); } };
+const lockWaits = async () => Number((await owner.query("SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()")).rows[0].n);
+// as the store ends it: from another session of the same role (office_api may end its own role's backends), and seen to end
+const endSession = async (pid) => {
+  const { rows: [r] } = await fresh(1).query("SELECT pg_terminate_backend($1) AS ended", [pid]);
+  assert.equal(r.ended, true, "the door's session was ended");
+  await until(async () => !(await owner.query("SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid])).rows.length, "the door's session is gone");
+};
+const stored = async (h) => ({ ledger: await ledgerOf(h), used: (await mediaQuota(paperOnPool(fresh()), h)).used });
+/** The delete queued behind the door in the file's lane, or already done (which is how a door without one loses). */
+const behindOrDone = (url, settled) => until(() => settled.done || __laneDepthForTest(url) >= 2, "the delete came to the file's lane");
+
+test("THE PROFILE'S SESSION LOST AFTER ITS COMMIT LANDED: the delete read the town before, took its token, and contends; the store ends the door's session; the delete finds the profile and frees nothing", async () => {
+  const up = await upload("ivy");
+  const clone = town();
+  const before = await stored("ivy");
+  let resume, reached;
+  const gate = new Promise((ok) => { resume = ok; }), at = new Promise((ok) => { reached = ok; });
+  const settled = { done: false };
+  // the seam: the door holds (in its lane, its transaction open) until the delete has read; then fences and commits
+  // the town file; then the store ends its session before its transaction ends
+  const transaction = (fn) => ownTransaction(ENV)(async (client) => {
+    const pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    reached(); await gate;
+    const out = await fn(client);
+    await endSession(pid);
+    await behindOrDone(up.url, settled);
+    return out;
+  });
+  const door = updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null, { transaction }).then((value) => ({ value }), (error) => ({ error }));
+  await at; // the door's first check cleared the clock, durably; the delete now stamps its token over it
+  const asked = [];
+  const r = await deleting("ivy", up.url, { townClone: clone, del: async (k) => { asked.push(k); }, seams: { afterSlow: () => resume() } }).finally(() => { settled.done = true; });
+  await door;
+  assert.deepEqual([r.refused?.code, r.refused?.defect], [409, "that file is still in use"], JSON.stringify(r));
+  assert.match(profileOf(clone), new RegExp(up.sha), "the public reference stands");
+  assert.deepEqual(await stored("ivy"), before, "nothing claimed, nothing off the wall");
+  assert.deepEqual(asked, [], "storage untouched");
+});
+
+test("THE PROFILE'S SESSION LOST BEFORE ITS COMMIT: the door holds the row, a delete waits on it, the store ends the door's session while its town-file write is still to come; the delete waits for the write and frees nothing", async () => {
+  const up = await upload("jon");
+  const clone = town();
+  const before = await stored("jon");
+  let fenced, go;
+  const held = new Promise((ok) => { fenced = ok; }), onward = new Promise((ok) => { go = ok; });
+  // the seam: once the fence has taken the row (its UPDATE answered), the door stops there, before its town-file write
+  const transaction = (fn) => ownTransaction(ENV)(async (client) => {
+    const pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    const watched = { query: async (...a) => { const r = await client.query(...a); if (/UPDATE office_media/.test(String(a[0]))) { fenced(pid); await onward; } return r; } };
+    return fn(watched);
+  });
+  const door = updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null, { transaction }).then((value) => ({ value }), (error) => ({ error }));
+  const pid = await held;
+  const settled = { done: false };
+  const asked = [];
+  const deleting_ = deleting("jon", up.url, { townClone: clone, del: async (k) => { asked.push(k); } }).finally(() => { settled.done = true; });
+  await until(async () => (await lockWaits()) >= 1, "the delete waits on the door's row"); // its stamp, behind the fence
+  await endSession(pid); // the row is free; the door's write is still to come
+  await behindOrDone(up.url, settled);
+  go(); // the write runs, and lands, with its session gone
+  const r = await deleting_;
+  await door;
+  assert.deepEqual([r.refused?.code, r.refused?.defect], [409, "that file is still in use"], JSON.stringify(r));
+  assert.match(profileOf(clone), new RegExp(up.sha), "the public reference stands");
+  assert.deepEqual(await stored("jon"), before, "nothing claimed, nothing off the wall");
+  assert.deepEqual(asked, [], "storage untouched");
 });
 
 // ── a bug reveal's candidates (events-store.mjs § revealAtTown, in the pen's own transaction) ───────────────────────

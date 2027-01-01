@@ -83,7 +83,7 @@ test("POS-737/b: the household's own delete refuses a file named ONLY in a World
     const r = await own(db, h, file, { del });
     assert.deepEqual([r.refused?.code, r.refused?.defect], [409, "that file is still in use"], `${h}: ${JSON.stringify(r)}`);
     assert.deepEqual(r.refused.in_use, [where], `${h}: it names the history source that holds it`);
-    assert.match(r.refused.hint, /record of a past crossing .* a picture it shows stays and cannot be deleted/, `${h}: and says that history stays`);
+    assert.match(r.refused.hint, /the town's record \(an act, a log of a crossing, or a public replay\) names it.* a picture it names stays and cannot be deleted/, `${h}: and says that history stays`);
     assert.doesNotMatch(r.refused.hint, /take it down/, `${h}: and never advises taking a past record down`);
     assert.deepEqual(keys, [], `${h}: storage untouched`);
     assert.equal(untouched(db), 0, `${h}: not claimed, and no clock left running`);

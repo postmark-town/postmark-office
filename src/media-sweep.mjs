@@ -189,6 +189,11 @@ export async function townRefs(repo) {
   return refs;
 }
 
+/** The commits the town's refs stand at, in order: what moved since a read is what differs (POS-737, the delete's lane). */
+export async function townTips(repo) {
+  return (await gitOut(repo, ["rev-parse", ...await townRefs(repo)])).trim();
+}
+
 export const WORLD_HISTORY = Object.freeze(["STATE/log"]);
 
 /**
@@ -389,6 +394,12 @@ export const STORE_SOURCES = Object.freeze([
   { table: "town_bulletin", why: "the bulletin" },
   // WLD-83: every six-panel sheet made of a resident (the household's own, the town's seeds), kept whole
   { table: "depictions", why: "the six-panel sheets (WLD-83)" },
+  // THE PUBLIC ACTS, EVERY ONE (POS-737/b): the record the history is written from (state-log-from-store.mjs renders a
+  // window's acts; the crossing save its voices), so an act names a picture before any log or replay shows it, and
+  // whether or not one ever does. Read whole, never from a newest crossing or id: a late or backfilled act is as much
+  // the record. No row of it is private (no row security; a private draft's act waits inside its claim row, which
+  // stays unread). Its writers take a named file's row with the act (media.mjs § touchHeldIn).
+  { table: "acts", why: "the town's public acts, every one: the record itself" },
 ]);
 
 /**

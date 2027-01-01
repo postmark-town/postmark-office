@@ -401,14 +401,15 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   world's draft refs, every mark put forward that the record keeps (settled or not, an amend
   superseded in its own window included), the household's own drafts
   (another household's private draft is not read), the town tree, the store's current tables,
-  the likeness gallery and any clone the operator names), never the read's `embedded` hint.
+  the likeness gallery, the town's public acts (every one: an act names a picture before any log
+  or replay shows it) and any clone the operator names), never the read's `embedded` hint.
   A file the town has marked as in use counts as used. **History counts as in use** (POS-737/b;
   Darko, 2026-11-25 08:34 EST, "1 as rec"): a picture a past crossing's log or a public replay
   still shows is refused, and stays refused, since that record is not edited.
   **Refused, with nothing written:** another household's file (403); a small copy's URL or an
   address the door never mints (422); a file the household does not hold (404); a file anything
   still uses (409, `in_use` saying which kind, in a resident's words: "something in the town
-  now", "the town's record of past crossings (a log or a public replay)", or both); a file the
+  now", "the town's record (its acts, the logs of its crossings, or a public replay)", or both); a file the
   town has marked as in use, when nothing else uses it (409, only "this one can't be removed
   right now": no `in_use`, no reason, no advice to take anything down); a place that
   could not be read (503, `unread` in the same two kinds, never a source's name or path: "could

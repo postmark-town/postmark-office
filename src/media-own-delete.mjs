@@ -30,8 +30,8 @@
 
 import { asPaper } from "./paperwork.mjs";
 import { faultLogged } from "./fault-words.mjs"; // a storage refusal's own words go to the log; the resident reads the office's (POS-578)
-import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
-import { KEY_WHERE, deleteObjects, keyArgs, referenceSet, rowKey, storeReferences } from "./media-sweep.mjs";
+import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, inMediaLane, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
+import { KEY_WHERE, deleteObjects, gitKeys, keyArgs, referenceSet, rowKey, storeReferences, townRefs, townTips } from "./media-sweep.mjs";
 
 // ── the household's own delete ──────────────────────────────────────────────
 
@@ -98,14 +98,14 @@ export async function deleteOwnUpload({
   if (row.deleted_at != null) return finishClaimed(paper, row, { now, del, log }); // the sweep claimed it first
   const token = row.unreferenced_since;
   // POS-737/b: the town's past record counts as in use, and a record is not edited, so that part never goes
-  const REMEMBERED = new Set(["world-history", "replay-frames", "replays"]);
+  const REMEMBERED = new Set(["world-history", "replay-frames", "replays", "store:acts"]); // the record: kept as it was
   // The words never advise taking a past record down: the record is kept as it was, so what it shows stays.
   const inUse = (holders) => {
     const past = holders.some((h) => REMEMBERED.has(h)), live = holders.some((h) => !REMEMBERED.has(h));
     return refusal(409, "that file is still in use",
       !past ? "it hangs somewhere in the town, so it cannot be deleted: take it down from there first, then ask again. A mark's picture is in use until the change is published at a settlement"
-      : !live ? "the town's record of a past crossing (a log or a public replay) shows it, and that record is kept as it was, so a picture it shows stays and cannot be deleted"
-      : "it hangs somewhere in the town, and the town's record of a past crossing (a log or a public replay) shows it too. That record is kept as it was, so a picture it shows stays and cannot be deleted, whatever is taken down elsewhere",
+      : !live ? "the town's record (an act, a log of a crossing, or a public replay) names it, and that record is kept as it was, so a picture it names stays and cannot be deleted"
+      : "it hangs somewhere in the town, and the town's record (an act, a log of a crossing, or a public replay) names it too. That record is kept as it was, so a picture it names stays and cannot be deleted, whatever is taken down elsewhere",
       { in_use: holders });
   };
   // A FILE THE TOWN HAS MARKED AS IN USE, AND NOTHING ELSE: one sentence, no reason and no advice, since no
@@ -129,6 +129,8 @@ export async function deleteOwnUpload({
 
   // 1 · THE SLOW HALF, outside any lock: git and files (the world, its history and the frames its replays
   // show, the public replays, the town, the gallery). Seconds; nothing is held while it runs.
+  // where the town stood when the slow half read it: the lane below reads again whatever moved since
+  const townBefore = townClone ? await townTips(townClone).catch(() => null) : null;
   const slow = await referenceSet({ worldClone, townClone, replayDir, pool, storeSources, extraClones, officeFiles, locate: key, parts: "slow" });
   if (!slow.ok) return unread(slow.sources.filter((s) => s.error));
   if (slow.keys.has(key)) {
@@ -147,9 +149,23 @@ export async function deleteOwnUpload({
       try { session = await draftSession(pool, draftsOf); }
       catch { return unread([{ name: "store:drafts", error: "the household's own drafts could not be opened" }]); }
     }
-    const d = await claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
+    // IN THE FILE'S LANE (media.mjs § inMediaLane), which a write outside the store (the profile's town file) holds from
+    // its fence until its commit has landed or failed: a commit that landed since the slow read is read here, and one
+    // still to come waits for this decision, then finds the file claimed. No session's loss opens this.
+    const d = await inMediaLane(mediaUrlFor(row.household, row.sha, row.ext), async () => {
+      if (seams.inLane) await seams.inLane();
+      const moved = await townMovedHolds(townClone, townBefore, key);
+      if (moved) return moved;
+      return claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
+    });
+    if (d.townHolds) {
+      await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE ${KEY_WHERE} AND deleted_at IS NULL`, ...keyArgs(row));
+      return inUse(["town"]);
+    }
     if (d.claimedBy) return finishClaimed(paper, d.claimedBy, { now, del, log }); // another hand freed it meanwhile
-    if (d.hung) return d.marked && !holders(d.inUse ?? []).length ? cannotNow() : hungMeanwhile();
+    // hung meanwhile: what the fenced read found chooses the words, so a record that named it (an act) never reads
+    // as something to take down; with nothing found (a door still writing), the hang's own words
+    if (d.hung) return holders(d.inUse ?? []).length ? inUse(holders(d.inUse)) : d.marked ? cannotNow() : hungMeanwhile();
     if (d.unread) return unread(d.unread);
     if (d.inUse) return inUseBy([...holders(slow.sources), ...holders(d.inUse)], d.marked);
     if (d.noCause) {
@@ -232,6 +248,21 @@ async function draftSession(pool, key) {
  * would). No claim is ever committed and then taken back, so no retry that purges a committed claim can act
  * on one this delete would have refused.
  */
+/**
+ * The town read again, in the lane, when its refs moved since the slow half read it (a commit landed meanwhile):
+ * { townHolds } when it now names the file, { unread } when it cannot be read, null when nothing moved or it names
+ * nothing. The town alone: the lane's other writer is the profile's town file.
+ */
+async function townMovedHolds(townClone, before, key) {
+  if (!townClone) return null;
+  try {
+    if (before && (await townTips(townClone)) === before) return null;
+    return (await gitKeys(townClone, await townRefs(townClone))).has(key) ? { townHolds: true } : null;
+  } catch {
+    return { unread: [{ name: "town", error: "the town could not be read again after it moved" }] };
+  }
+}
+
 async function claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams = {}, historyAt = undefined }) {
   const client = await pool.connect();
   let discard = false;

@@ -812,7 +812,7 @@ test("delete-media (POS-737/b): a file named only in a World log, or only in a p
     const r = await deleteMediaAtOffice({ url: hung.url }, key(), { odb: db, sources: sourcesWithHistory(over(hung.url)), del: async (k) => { deleted.push(k); } });
     assert.deepEqual([r.error, r.code, r.defect], ["bounce", 409, "that file is still in use"], `${where}: ${JSON.stringify(r)}`);
     assert.deepEqual(r.in_use, [words], `${where}: it says where`);
-    assert.match(r.hint, /record of a past crossing .* a picture it shows stays and cannot be deleted/, `${where}: and that a record is kept`);
+    assert.match(r.hint, /the town's record \(an act, a log of a crossing, or a public replay\) names it.* a picture it names stays and cannot be deleted/, `${where}: and that a record is kept`);
     assert.doesNotMatch(r.hint, /take it down/, `${where}: never advising a past record be taken down`);
     assert.deepEqual(deleted, [], `${where}: storage untouched`);
     assert.deepEqual((await mediaLedgerRows(db, "testers")).map((u) => u.url), [hung.url], `${where}: the upload stands`);
@@ -830,9 +830,16 @@ test("delete-media (POS-737/b): the door reads the replay directory from the off
   const without = await ask(env());
   assert.deepEqual([without.code, without.defect], [503, "the town could not check every place this file could hang, so nothing was deleted"], JSON.stringify(without));
   assert.ok(without.unread.includes(IN_USE_WORDS.past), "the unbound replay directory is told, in the public words: the record of past crossings");
-  // bound: the replay source reads (the store's tables are still unreadable here: this odb has no pool)
-  const bound = await ask(env({ MEDIA_SWEEP_REPLAY_DIR: s.replayDir }));
-  assert.equal(bound.unread.includes(IN_USE_WORDS.past), false, "bound, the door's own env reaches the reference set, and the history reads whole");
+  // bound: the replay source reads (the store's tables are still unreadable here: this odb has no pool, and the acts among
+  // them are the record's kind too, so the resident's words cannot tell the two apart; the office's own log line can)
+  const said = [], was = console.log;
+  console.log = (l) => { said.push(String(l)); };
+  let bound;
+  try { bound = await ask(env({ MEDIA_SWEEP_REPLAY_DIR: s.replayDir })); } finally { console.log = was; }
+  assert.equal(bound.code, 503, JSON.stringify(bound));
+  const line = said.find((l) => l.includes("delete-media")) ?? "";
+  assert.match(line, /could not read .*store:acts/, "what is unread is the store's tables");
+  assert.doesNotMatch(line, /replays|world-history/, "bound, the door's own env reaches the reference set, and the history and replays read whole");
   assert.deepEqual(deleted, [], "and nothing was deleted either way");
 });
 
@@ -926,5 +933,5 @@ test("delete-media (POS-737 FIX): `unread` is in the public words, an extra clon
   const mixed = await deleteMediaAtOffice({ url: both.url }, key(), { odb: db, sources: sourcesWithHistory({ hanging: [both.url], log: both.url }) });
   assert.equal(mixed.code, 409);
   assert.deepEqual(mixed.in_use, [IN_USE_WORDS.now, IN_USE_WORDS.past]);
-  assert.match(mixed.hint, /That record is kept as it was, so a picture it shows stays and cannot be deleted, whatever is taken down elsewhere/);
+  assert.match(mixed.hint, /That record is kept as it was, so a picture it names stays and cannot be deleted, whatever is taken down elsewhere/);
 });
