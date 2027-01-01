@@ -184,11 +184,14 @@ keep_settle_unlanded() {
 #   · OFF THE LOCK (the plan): a snapshot clone of exactly that commit, in SNAP, never the shared clone. The arrival verify, the
 #     mint (or the store mint's decision and signature), the welcome, invite, stage and ballot passes, and the strict verify over
 #     any bytes they changed all run THERE. The shared clone is never written while a candidate is in progress.
-#   · UNDER THE LOCK, SHORT (the landing): the candidate lands only on its unchanged baseline, the same clean head with no unlanded
+#   · UNDER THE LOCK, SHORT (the landing): the candidate lands on its unchanged baseline, the same clean head with no unlanded
 #     record; anything else is stale and nothing lands (its rows re-derive on the next tick, which decides from the new head; a
-#     signed line is never moved onto another tail). The landing is the protocol it always was: the commit, the unlanded record,
-#     the push and its settling, or the store's own short transaction. Then the sparks, told the verified head, and the Hearth
-#     joins, and the head the panes publish is recorded; the publication snapshot is cloned at that head after the lock.
+#     signed line is never moved onto another tail). POS-2185: with STAMP_LINES=store it may also land on a later clean head whose
+#     every change since the arrival is a file the pass never reads (the turned list, src/keep-unread-changes.mjs), onto the same
+#     stamp chain's head and with the store's own inputs asked again; that landing's head is not called verified whole
+#     (keep_verdict_landed). The landing is the protocol it always was: the commit, the unlanded record, the push and its settling,
+#     or the store's own short transaction. Then the sparks, told the verified head, and the Hearth joins, and the head the panes
+#     publish is recorded; the publication snapshot is cloned at that head after the lock.
 # The verifier reads the whole town view, not the ledger alone (signatures, the witnessed mail, the keys, the ballots and pots, the
 # dials), so the freshness is the whole view: the same commit and nothing tracked or staged changed. What lands is a commit, so the
 # view verified is the commit's tree: an untracked file (a resident's stray draft, a room directory nobody committed) is in no
@@ -196,6 +199,18 @@ keep_settle_unlanded() {
 # ran in the shared clone and could read such a room into the derivation; the snapshot cannot.)
 KEEP_BASE="$SNAP/arrival"
 KEEP_VERDICT="$SNAP/verdict"
+# THE VERDICT AFTER A STORE LANDING (POS-2185, Alance's fourth condition): the landed head is "verified whole" only when its commit
+# stands on the arrival itself, so its tree is exactly the candidate's, verified off the lock. A landing CARRIED over later commits
+# (its parent is not the arrival) has a tree this tick never verified: no verdict is written for it, the one recorded stays the
+# arrival's, which no longer names the clone's head, so the sparks wait and their rounds verify the new head themselves.
+keep_verdict_landed() {
+  # on the arrival itself (a landing that committed nothing leaves the clone there), or its commit's parent is the arrival
+  if [ "$(git rev-parse -q --verify HEAD 2>/dev/null)" = "$1" ] || [ "$(git rev-parse -q --verify HEAD^ 2>/dev/null)" = "$1" ]; then
+    git rev-parse HEAD > "$KEEP_VERDICT" || true
+  else
+    echo "[office-keep] the landing was CARRIED over later commits, so its head is not the tree this tick verified whole: no verdict is written for it, and the sparks verify it for themselves (POS-2185)" >&2
+  fi
+}
 KEEP_CANDIDATE="$SNAP/candidate.ledger"
 KEEP_MINT_PLAN="$SNAP/mint-plan.json"
 KEEP_WORK="$SNAP/work"
@@ -612,7 +627,8 @@ keep_release "$KEEP_WORK"
 keep_sparks_prepare
 
 # ── THE LANDING, UNDER THE LOCK AGAIN, SHORT (POS-1166) ──────────────────────
-# Only the candidate's exact verified bytes, only onto the shared clone's unchanged arrival view; then the sparks and the Hearth
+# Only the candidate's exact verified bytes, only onto the shared clone's unchanged arrival view (or, with STAMP_LINES=store, a later
+# clean head that changed only files the pass never reads, POS-2185, § the landing below); then the sparks and the Hearth
 # joins, as before, and the head the panes publish. Fatal like the first hold: a lock not granted within 300 s ends the tick.
 (
   flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
@@ -623,14 +639,27 @@ keep_sparks_prepare
     base_head="" base_view="" base_rec=""
     read -r base_head base_view base_rec < "$KEEP_BASE" || true
     now_view="$(keep_view)" || now_view=""
-    # STALE IS NEVER LANDED: another commit, a change nobody committed, or an unlanded record since the arrival means the
-    # verdict was not about this view. Nothing is written; every row in the candidate re-derives on the next tick, which decides
-    # from the new head (a signed line is never moved onto another tail).
-    if [ -z "$base_head" ] || [ "$now_view" != "$base_head clean none" ]; then
+    now_head="${now_view%% *}"
+    # STALE IS NEVER LANDED: a change nobody committed, an unlanded record, or another commit since the arrival means the verdict
+    # was not about this view. Nothing is written; every row in the candidate re-derives on the next tick, which decides from the
+    # new head (a signed line is never moved onto another tail). ONE EXCEPTION (POS-2185, the turned list; Darko, 2027-01-01):
+    # with STAMP_LINES=store, later clean commits whose every changed file is one the pass never reads (src/keep-unread-changes.mjs
+    # names them, exactly) do not make it stale. The candidate is CARRIED over them: the same signed lines, on the same stamp
+    # chain's head, through the store's landing, which asks the list again at every try and the store's own inputs once more.
+    carry=""
+    if [ -n "$base_head" ] && [ -n "$now_head" ] && [ "$now_head" != "$base_head" ] && [ "$now_view" = "$now_head clean none" ] \
+        && [ "${STAMP_LINES:-}" = store ] \
+        && timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" node /srv/postmark-office/src/keep-unread-changes.mjs --clone "$TOWN_CLONE" --from "$base_head" --to "$now_head"; then
+      carry=1
+      echo "[office-keep] the town clone moved since this tick's arrival, by commits that change only files the pass never reads (the line above counts them): the candidate is CARRIED over them (POS-2185)" >&2
+    fi
+    if [ -z "$base_head" ] || { [ "$now_view" != "$base_head clean none" ] && [ -z "$carry" ]; }; then
       echo "[office-keep] mint catch-up NOT LANDED — the town clone moved since this tick's arrival (another writer's commit, or a change nobody committed), so the plan verified against it is stale; nothing was written and the next tick decides from the new head" >&2
       keep_step commit refused moved
       exit 0
     fi
+    # the head the candidate's bytes are put on: the arrival, or the later head it is carried onto
+    put_head="$now_head"
     armed=0
     # The candidate's bytes go back off the shared clone only over the head they were put on (POS-447): a landing that lost its
     # push race has been unmade to the remote's tip already, whose ledger holds the other writer's lines, so then nothing is put
@@ -638,7 +667,7 @@ keep_sparks_prepare
     restore() {
       if [ "$armed" = 1 ]; then
         armed=0
-        if [ "$(git rev-parse HEAD 2>/dev/null)" != "$base_head" ] || { git reset -q -- "$LEDGER" && git checkout -q HEAD -- "$LEDGER"; }; then
+        if [ "$(git rev-parse HEAD 2>/dev/null)" != "$put_head" ] || { git reset -q -- "$LEDGER" && git checkout -q HEAD -- "$LEDGER"; }; then
           echo "[office-keep] mint catch-up ROLLED BACK — the town clone's ledger is back to its arrival bytes (or to the remote's tip after a lost push race); the rows re-derive on the next tick" >&2
           keep_step rollback ok rolled-back
         else
@@ -671,7 +700,10 @@ keep_sparks_prepare
       land_msg="mint: tick catch-up pass"
       if grep -q '"appended":0' "$KEEP_MINT_PLAN"; then land_msg="mint: tick pass (welcome, bug stages)"; fi
       land_rc=0
-      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "$land_msg" || land_rc=$?
+      # POS-2185: the arrival and the candidate's bytes go with the plan, so the landing can carry it over proved-unread commits and
+      # try again after a lost push (at most three tries, the list asked again at each); without them it is what it was
+      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "$land_msg" \
+          --arrival "$base_head" --candidate "$KEEP_CANDIDATE" || land_rc=$?
       if [ "$land_rc" -eq 0 ]; then
         armed=0
         keep_step rollback ok not-needed
@@ -679,7 +711,7 @@ keep_sparks_prepare
         keep_step push ok
         node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE" || { keep_step sync refused sync-failed; exit 1; }
         keep_step sync ok
-        git rev-parse HEAD > "$KEEP_VERDICT" || true
+        keep_verdict_landed "$base_head"
         exit 0
       fi
       # POS-1309: 5 is LANDED and NOT RECORDED. The tick's lines are on the town (never re-planned or paid again), and the store
@@ -699,7 +731,7 @@ keep_sparks_prepare
         else
           keep_step sync refused sync-failed
         fi
-        git rev-parse HEAD > "$KEEP_VERDICT" || true
+        keep_verdict_landed "$base_head"
         exit 5
       fi
       if [ "$land_rc" -eq 4 ]; then keep_step commit refused moved; else keep_step commit refused mint-failed; fi

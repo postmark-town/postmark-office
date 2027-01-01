@@ -25,7 +25,7 @@
 // baseline-red proof: the train's script leaves no receipt).
 //
 // suite-file-timeout: 600000
-// (83 whole keep ticks, each the shipped script under sh with its own scratch town; no one test is long (the largest
+// (86 whole keep ticks, each the shipped script under sh with its own scratch town; no one test is long (the largest
 // ~10 s) and the process exits within ~1 s of its last test, so the file is the sum of its ticks. CI measured it at 173.6 s
 // on week 53 (run 49115036420, shard 3) and cut it at the 180 s default five times on week 52 (run 49115018463 twice,
 // run 49119829676 among them) with tests 67–83 not yet reported, its first 66 alone 146.1 s, so ~186 s whole. The cap
@@ -312,6 +312,8 @@ if (a.includes("--prepare")) {
 }
 if (a.includes("--land")) {
   trail("land");
+  // POS-2185: whether the shell handed the landing the arrival it may carry the candidate from
+  appendFileSync(process.env.STUB_CALLS + ".land", (a.includes("--arrival") ? "arrival " + a[a.indexOf("--arrival") + 1] : "no arrival") + "\\n");
   await outcome("land");
   if (process.env.STUB_STORE_MOVED) { console.error("FATAL: the stamp chain's head moved since the plan was decided"); process.exit(4); }
   execFileSync("git", ["-C", clone, "commit", "-qam", "mint: store pass"]);
@@ -425,6 +427,8 @@ function fixture(ledger = ["row 1", "row 2"], { realFlock = false } = {}) {
   write(fx.office, {
     "src/town-tool.mjs": readFileSync(join(OFFICE, "src", "town-tool.mjs"), "utf8"),
     "src/stamp-verify-pinned.mjs": readFileSync(join(OFFICE, "src", "stamp-verify-pinned.mjs"), "utf8"),
+    // POS-2185: the turned list, real, as the landing asks it (node builtins only)
+    "src/keep-unread-changes.mjs": readFileSync(join(OFFICE, "src", "keep-unread-changes.mjs"), "utf8"),
   });
   pinTown(fx.town, join(fx.office, "src", "town-pins"));
   for (const d of [fx.bin, fx.harbor, fx.tmp]) mkdirSync(d, { recursive: true });
@@ -1302,6 +1306,66 @@ test("POS-1166 · STAMP_LINES=store: another writer lands during the plan: the l
   // the store's plan ran the full verify over its own signed lines (--prepare), so the strict verify had no new bytes to read
   assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun" });
   assert.equal(calls(fx).includes("land"), false, "the store's landing never ran against a moved clone");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
+  assert.equal(status(fx), "");
+});
+
+// ── POS-2185: THE TURNED LIST AT THE LANDING ──────────────────────────────────
+// Darko, 2027-01-01: "build more now". A window written while the tick plans (the commonest miss on 31 December) no longer throws
+// the checked candidate away with STAMP_LINES=store: the landing finds only files the pass never reads (the real
+// src/keep-unread-changes.mjs, copied into the fixture office) and carries the candidate over them, writing no verdict for that
+// head (Alance's fourth condition: the sparks are told the arrival's, which no longer names the clone). A letter in the same room,
+// and the switch-off road, still refuse moved. KEEP_BASELINE_REF=5b2fa20b (the train before this change) is the control: the
+// first test is red there, `commit refused:moved`, the blanket head guard.
+const ROOM_WINDOW = "WHITE_PAGES/a-room/WINDOW/window.html";
+/** The fixture with a room that stands at the tick's arrival: its address and its window, committed and pushed before the tick. */
+function withRoom(fx) {
+  write(fx.town, { [ROOM_WINDOW]: "<p>a window</p>\n", "WHITE_PAGES/a-room/ADDRESS.md": "github: a-room\n" });
+  fx.g("-C", fx.town, "add", "-A"); fx.g("-C", fx.town, "commit", "-qm", "a-room arrives"); fx.g("-C", fx.town, "push", "-q");
+  return fx;
+}
+const WINDOW_WRITE = `cd "$TOWN" && echo "<p>a window, changed during the plan</p>" > ${ROOM_WINDOW} && git commit -qam "a-room: window updated" && git push -q`;
+const LETTER_WRITE = `cd "$TOWN" && mkdir -p WHITE_PAGES/a-room/outbox && echo "a letter" > WHITE_PAGES/a-room/outbox/a-letter.md && git add -A && git commit -qm "a-room: a letter" && git push -q`;
+const landArgs = (fx) => (existsSync(join(fx.root, "calls.txt.land")) ? readFileSync(join(fx.root, "calls.txt.land"), "utf8").trim().split("\n") : []);
+
+test("POS-2185 · STAMP_LINES=store: a resident's window changed during the plan: the candidate is CARRIED over it and lands once, and its head gets no verdict", { skip: flockSkip }, async () => {
+  const fx = withRoom(fixture(["row 1", "row 2"], { realFlock: true }));
+  const arrival = fx.g("-C", fx.town, "rev-parse", "HEAD").trim();
+  const r = await whileVerifying(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3" }, WINDOW_WRITE);
+  assert.equal(r.competitor.status, 0, r.competitor.stderr);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", sync: "ok" }, r.stderr);
+  assert.match(r.stderr, /1 changed file\(s\) since the arrival, each on the list of files the pass never reads/);
+  assert.match(r.stderr, /the candidate is CARRIED over them \(POS-2185\)/);
+  assert.deepEqual(landArgs(fx), [`arrival ${arrival}`], "the landing is handed the arrival it carries the candidate from");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "store row 3"], "the checked line landed once");
+  assert.match(fx.g("-C", fx.origin, "show", `main:${ROOM_WINDOW}`), /changed during the plan/, "and the resident's window stands");
+  // Alance's fourth condition: the landed head is not the tree the tick verified, so the sparks are told the arrival's verdict
+  assert.match(r.stderr, /the landing was CARRIED over later commits, so its head is not the tree this tick verified whole/);
+  assert.deepEqual(verdicts(fx), [arrival], "the sparks heard only the arrival's verdict, never the carried head's");
+  assert.notEqual(fx.g("-C", fx.origin, "rev-parse", "main").trim(), arrival);
+  assert.equal(status(fx), "");
+});
+
+test("POS-2185 · STAMP_LINES=store: a letter written in that room during the plan is not on the list: the landing refuses moved, nothing lands", { skip: flockSkip }, async () => {
+  const fx = withRoom(fixture(["row 1", "row 2"], { realFlock: true }));
+  const r = await whileVerifying(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3" }, LETTER_WRITE);
+  assert.equal(r.competitor.status, 0, r.competitor.stderr);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun" }, r.stderr);
+  assert.match(r.stderr, /not carried: WHITE_PAGES\/a-room\/outbox\/a-letter\.md changed, and it is not on the list/);
+  assert.equal(calls(fx).includes("land"), false, "the store's landing never ran");
+  assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
+  assert.equal(status(fx), "");
+});
+
+test("POS-2185 · the switch-off road (no STAMP_LINES) keeps the blanket guard: a window during the plan still refuses moved", { skip: flockSkip }, async () => {
+  const fx = withRoom(fixture(["row 1", "row 2"], { realFlock: true }));
+  const r = await whileVerifying(fx, { ...OWED }, WINDOW_WRITE);
+  assert.equal(r.competitor.status, 0, r.competitor.stderr);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(steps(receipt(fx)).commit, "refused:moved", r.stderr);
+  assert.doesNotMatch(r.stderr, /CARRIED/);
   assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
   assert.equal(status(fx), "");
 });
