@@ -108,6 +108,20 @@ test("near a place, on open ground: the nearest is still the nearest, and nothin
   assert.deepEqual(await says([FRAME, ...BRICKS], yard), [held], "the nearest came since");
 });
 
+test("open ground just after a settlement: one that put another household's Porch nearer may not have been served yet, so the spot names nobody", { skip }, async () => {
+  // Rivet, reading this on 31 December 2026: nothing old has moved or gone, both Worlds say "near the Porch", and the household isn't the same
+  const p = { x: FAR.x + 100, y: 0 }, held = "near the Porch", yard = [FRAME, ...place("gael/the-porch", FAR, 20, "the Porch", "gaels-house"), ...BRICKS];
+  const nearer = place("brick/a-new-porch", { x: p.x + 50, y: 0 }, 20, "the Porch", "brick-row"), now = [...yard, ...nearer], soon = S2 + 1, later = S2 + SERVED_LAG_MS;
+  const says = (then, at) => headings([{ at, p, place: held }], { now, record: recordOf([then, now]) });
+  assert.deepEqual(await says(yard, soon), [held]);
+  assert.deepEqual(await says(yard, later), ["near the Porch, Brick Row"], "once the older World can't have been served any more");
+  assert.deepEqual(await says(now, soon), ["near the Porch, Brick Row"], "nothing new at that settlement");
+  // the older World said other words here, or none: the recorded ones can only be the new one's
+  const bench = place("gael/the-bench", { x: p.x - 60, y: 0 }, 5, "the Bench", "gaels-house");
+  assert.deepEqual(await headings([{ at: soon, p, place: held }], { now: [...now, ...bench], record: recordOf([[...yard, ...bench], [...now, ...bench]]) }), ["near the Porch, Brick Row"]);
+  assert.deepEqual(await says([FRAME, ...BRICKS, ...yard.slice(1, 3).map((m) => (m.at ? { ...m, id: "gael/far-porch", at: { x: FAR.x + 5_000, y: 0 } } : { ...m, parent: "gael/far-porch" }))], soon), ["near the Porch, Brick Row"]);
+});
+
 test("what the record can't tell keeps the recorded words: no settlement by then, none at all, no time, a tag still on its way", { skip }, async () => {
   const moved = with_("gael/the-porch", { declared_household: "hh:brick-row" });
   assert.deepEqual(await headings([{ at: S1 - HOUR }, { at: null }], { now: TOWN, record: recordOf([TOWN]) }), [BARE, BARE]);

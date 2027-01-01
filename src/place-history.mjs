@@ -66,12 +66,12 @@ export function groundChange(then, now) {
 export async function samePlaceSince(history, { p, at, now, verbs, within, frame, ends }) {
   const [then, before] = await history.at(at);
   if (!then || before === null) return false;   // no World on record from then
-  const holds = (m) => verbs.pointWithinMark(p, m);
-  const here = now.ground.filter((m) => m.at && m.id !== frame && holds(m));
-  const named = (m) => m.id !== frame && (holds(m) || (!here.length && Math.hypot(m.at.x - p.x, m.at.y - p.y) <= within));   // open ground is named by what's near
+  const holds = (m) => verbs.pointWithinMark(p, m), isNear = (m) => Math.hypot(m.at.x - p.x, m.at.y - p.y) <= within;
+  const marks = now.ground.filter((m) => m.at && m.id !== frame), held = marks.filter(holds);
+  const here = held.length ? held : marks.filter(isNear);   // what can name this spot: the marks that hold it, or on open ground those near it
+  const named = (m) => m.id !== frame && (holds(m) || (!held.length && isNear(m)));
   if (then.gone.some(named) || before?.gone.some(named)) return false;
   // nothing that stood here is gone, so what stood here then is what stands here now, less what came
-  if (!here.length) return ends(now.ground, p).every((id) => !then.came.has(id));
   const today = ends(here, p), stood = (change) => { const s = here.filter((m) => !change.came.has(m.id)); return s.length === here.length ? today : ends(s, p); };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), names = (ids) => ids.map((id) => now.nameById.get(id));
   // and in the World served just before, other marks must not have given the spot these same words
