@@ -348,8 +348,9 @@ export async function run(argv = process.argv.slice(2), env = process.env, { gh 
   const watching = blocks ? "" : "watching only, nothing is refused yet. ";
   const sha = (s) => /^[0-9a-f]{40}$/.test(s ?? "");
   try {
-    const at = flag(argv, "at");
-    if (at) {
+    const atRef = flag(argv, "at");
+    if (atRef) {
+      const at = gitOut(repo, ["rev-parse", "--verify", `${atRef}^{commit}`]).toString("utf8").trim();
       const { list, from } = listAt(repo, at);
       const edges = reachesOf({ ...treeAt(repo, at), list });
       const c = countOf(edges);
