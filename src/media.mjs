@@ -67,7 +67,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve as resolvePath, sep } from "node:path";
 import { decodeWhole, imageFormat, loadSharp, MAX_IMAGE, MAX_PIXELS, MEDIA_FORMATS, MEDIA_TYPE_BY_EXT } from "./edit.mjs";
-import { asPaper } from "./paperwork.mjs";
+import { asPaper, paperworkStoreOn } from "./paperwork.mjs";
 import { readBodyBytes } from "./body.mjs";
 import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849
 
@@ -123,8 +123,11 @@ export function ensureMediaTable(odb) {
 //                       (cleared again by any sweep or door that finds it hung)
 //   deleted_at          the row is CLAIMED for deletion: it is no longer held,
 //                       and its bytes leave the household's wall at once
-//   deleted_cause       'sweep' (unhung past the grace) or 'takedown' (an
-//                       operator, at once, with a reason)
+//   deleted_cause       'sweep' (unhung past the grace), 'takedown' (an
+//                       operator, at once, with a reason) or 'household' (the
+//                       household itself, at once, because nothing used it:
+//                       POS-737/c, migration 110; media-own-delete.mjs §
+//                       THE HOUSEHOLD'S OWN DELETE)
 //   deleted_by, deleted_reason   who, and why: the receipt
 //   purged_at           storage answered the DELETE for the original and its
 //                       copies; a claimed row without it is retried next run
@@ -138,6 +141,8 @@ export const MEDIA_STATE_FILE_COLUMNS = Object.freeze([
   ["deleted_by", "TEXT"], ["deleted_reason", "TEXT"], ["purged_at", "INTEGER"],
 ]);
 const STATE_COLUMNS = MEDIA_STATE_FILE_COLUMNS.map(([c]) => c);
+/** The cause a household's own delete records (POS-737/c). The store admits it from 110 on. */
+export const MEDIA_HOUSEHOLD_CAUSE = "household";
 const statesSeen = new WeakSet(); // a paper that has them keeps them; one that lacks them is asked again
 
 /** True when this ledger carries the states (the store has taken 080, or the file was given them). */
@@ -283,6 +288,11 @@ export async function mediaHeldRefusal(url, { odb = LEDGER } = {}) {
     await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE household = ? AND sha = ? AND ext = ? AND unreferenced_since IS NOT NULL${LIVE}`,
       p.household, p.sha, p.ext);
   const row = await paper.get(`SELECT ${states ? "deleted_at, deleted_cause" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ? AND ext = ?`, p.household, p.sha, p.ext);
+  return heldRefusalOf(u, row);
+}
+
+/** The held check's answer for a ledger row as read (absent, freed, or held: null), in its one set of words. */
+function heldRefusalOf(u, row) {
   if (!row)
     return { code: 422, defect: "the town holds no file at that URL",
       hint: `nothing was ever uploaded at ${u.slice(0, 140)} — ${MEDIA_NOT_HELD_HINT}` };
@@ -290,9 +300,45 @@ export async function mediaHeldRefusal(url, { odb = LEDGER } = {}) {
     return row.deleted_cause === "takedown"
       ? { code: 422, defect: "the town took that file down",
         hint: "a file the town's operators took down hangs nowhere; hang a different picture — if you think the takedown was a mistake, tell the office (a letter to wright works)" }
+      : row.deleted_cause === MEDIA_HOUSEHOLD_CAUSE
+      ? { code: 422, defect: "the town no longer holds that file",
+        hint: `its household deleted it — ${MEDIA_NOT_HELD_HINT}` }
       : { code: 422, defect: "the town no longer holds that file",
         hint: `it hung nowhere for ${MEDIA_GRACE_DAYS} days and was freed — ${MEDIA_NOT_HELD_HINT}` };
   return null;
+}
+
+/**
+ * THE HELD CHECK AT THE PUT-FORWARD (POS-737): every picture a claim going
+ * public names (`text`, the claim's stored record), asked of the ledger INSIDE
+ * that claim's own transaction on the store. Each file's ledger row is taken
+ * and its clock cleared in the one statement (a hang is a reference, as
+ * `mediaHeldRefusal` says), so the row stays held until the claim commits: a
+ * deletion that wants the same row waits, and then finds its clock gone (its
+ * claim misses) and the claim's row among the store's sources. A deletion that
+ * committed first leaves a freed row, and this refuses in the held check's own
+ * words. Throws the refusal with `mediaHeld: true`; nothing of the claim is
+ * written.
+ *
+ * On the store only. An office whose ledger is its file (no paperwork store)
+ * asks the file, as every hanging door does: one process writes that file.
+ */
+export async function assertMediaHeldIn(client, text, { env = process.env } = {}) {
+  const urls = new Map();
+  for (const m of String(text ?? "").replace(/\\+\//g, "/").matchAll(new RegExp(`${MEDIA_BASE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/media/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{64}(-[0-9]+)?\\.[a-z0-9]+`, "g"))) {
+    const p = mediaUrlParts(m[0]);
+    if (p) urls.set(`${p.household}/${p.sha}`, { p, u: mediaUrlFor(p.household, p.sha, p.ext) });
+  }
+  for (const { p, u } of urls.values()) {
+    let refused;
+    if (paperworkStoreOn(env)) {
+      const held = await client.query(
+        "UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL RETURNING household", [p.household, p.sha]);
+      refused = held.rowCount ? null : heldRefusalOf(u, (await client.query(
+        "SELECT deleted_at, deleted_cause FROM office_media WHERE household = $1 AND sha = $2", [p.household, p.sha])).rows[0] ?? null);
+    } else refused = await mediaHeldRefusal(u);
+    if (refused) throw { error: "bounce", ...refused, mediaHeld: true };
+  }
 }
 
 /** `mediaHeldRefusal`, thrown in the media door's own bounce shape. */
@@ -952,7 +998,7 @@ export async function uploadMedia(args = {}, key = null, odb = null,
   if (states && await asPaper(odb).get("SELECT 1 AS down FROM media WHERE sha = ? AND deleted_cause = 'takedown'", sha))
     throw bounce(403, "the town took this file down",
       "a file the town's operators took down cannot be uploaded again, by any household — if you think the takedown was a mistake, tell the office (a letter to wright works)");
-  const had = await asPaper(odb).get(`SELECT ${states ? "deleted_at, purged_at" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ?`, household, sha);
+  const had = await asPaper(odb).get(`SELECT ${states ? "deleted_at, deleted_cause, purged_at" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ?`, household, sha);
   // Same bytes, same wall: answer with the URL that already exists. This sits
   // BEFORE the quota check on purpose — re-sending what you already hold can
   // never be refused for fullness.
@@ -961,9 +1007,14 @@ export async function uploadMedia(args = {}, key = null, odb = null,
   // A FREED FILE COMES BACK as a fresh upload: the bytes are put again and its
   // row lives again. Not while the sweep is between its claim and storage's
   // answer, because then the sweep's DELETE could land after this PUT.
+  // A household's own delete (POS-737/c) is finished by the same call again,
+  // and the daily sweep only retries a claim on a run that applies.
   if (had && had.purged_at == null)
-    throw bounce(409, "the town is freeing this exact file right now",
-      "the daily sweep claimed it and storage has not answered yet — send it again after the next sweep");
+    throw had.deleted_cause === MEDIA_HOUSEHOLD_CAUSE
+      ? bounce(409, "the town is freeing this exact file right now",
+        `your household deleted it and storage has not confirmed yet — finish the delete (household { do: "delete-media", args: { url: "${url}" } }), then send it again`)
+      : bounce(409, "the town is freeing this exact file right now",
+        "the daily sweep claimed it and storage has not answered yet — send it again after the next sweep");
   if (used + bytes.length > ceiling)
     throw bounce(413, "your household's media is full",
       `${fmtMB(used)} of ${fmtMB(ceiling)} used and this file is ${fmtMB(bytes.length)} — the wall is ${fmtMB(QUOTA_PER_HOUSEHOLD)} per household; the ceiling is a dial, and a genuine need is a letter to the founders`);
