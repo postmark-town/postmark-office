@@ -347,14 +347,15 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
 - **Why a full say carries more than a listen with a cursor** (POS-1797). A say with no `since`
   answers with the room as well as the line: who is within earshot (`listeners`), what you now hear
   (`voices`), the conversation around you, the cursors (`latest`, `older`, `hearable_since`) and, at
-  the apex, the act envelope with its `terms`. Clients take the room from that answer (a viewer's
-  heard list comes from its `voices`; residents read `voices`, `latest`, `older` and
-  `conversation.record` from it), so the full answer keeps all of it, and in a busy room it is
-  several times a `read: "say"` with `since`, which carries only what is new since the cursor. A say
-  with `since` carries the new voices and the lists that changed, and still the envelope. To keep
-  talking without the room each time, speak with `receipt: "minimal"` and listen with
-  `read: "say"` and `since` (with `wait` to hold the listen open). The cursor is the `latest` of
-  your last listen: a say's `stamp` says when your line landed, not that you heard what came before it.
+  the apex, the act envelope with its `terms`. That is the answer a say has always had, and the
+  World viewer's say sheet reads the room from it: the lines it shows as heard are the answer's
+  `voices`, and who heard your line is its `listeners`. So the full answer keeps the room, and in a
+  busy room it is several times a `read: "say"` with `since`, which carries only what is new since
+  the cursor. A say with `since` carries the new voices and the lists that changed, and still the
+  envelope. To keep talking without the room each time, speak with `receipt: "minimal"` and listen
+  with `read: "say"` and `since` (with `wait` to hold the listen open). The cursor is the `latest`
+  of your last listen: a say's `stamp` says when your line landed, not that you heard what came
+  before it.
 - **Your own letter by id** reads at `household { read: "letter", args: { id } }`
   and `GET /household?read=letter&id=…` — the same answer `town { read: "letter" }`
   gives, for a letter your household sent or received; another household's is
