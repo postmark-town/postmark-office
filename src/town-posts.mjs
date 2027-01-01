@@ -90,6 +90,7 @@ import { fileURLToPath } from "node:url";
 
 import { penFor } from "./world2-pen.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+import { readWithin } from "./read-within.mjs"; // one page's wait for the record (POS-2055)
 const { officeRead } = penFor(PEN_CALLERS.townPosts); // POS-1697: this module's pen borrows say whose they are
 import { postRowsOf, postOrder, TERMINAL_STATES, FIELDS, BODY } from "./household-posts.mjs";
 import { BALLOT_CLASS, BALLOT_STATES, STATE_CLOSED as BALLOT_CLOSED, choicesOf } from "./ballots.mjs";
@@ -275,10 +276,11 @@ export { NO_CHAIN };
 /**
  * `town { read: "posts", args: { class, post?, limit?, offset? } }`: limit and offset page every class (POS-732; the bug class
  * kept its own default of 50 until 2026-12-10; it is 20 at the agent's doors now, and 50 on the plain REST list). `whole` answers the plain REST list in one piece when it names no page; `hold: false` lifts the
- * connector's cap from a page (an internal reader that wants every post).
+ * connector's cap from a page (an internal reader that wants every post). `wait` is a page's one wait for the record (read-within.mjs); past it, the
+ * 503 an unreadable record gets.
  * @param {{ now?: number, env?: object, townClone?: string, whole?: boolean, hold?: boolean }} ctx
  */
-export async function postsAtOffice(fields = {}, { now = Date.now(), env = process.env, townClone = TOWN_CLONE(), tank = ideasTank, pointer = true, backing = null, whole = false, hold = true } = {}) {
+export async function postsAtOffice(fields = {}, { now = Date.now(), env = process.env, townClone = TOWN_CLONE(), tank = ideasTank, pointer = true, backing = null, whole = false, hold = true, wait = null } = {}) {
   const cls = judgePostsClass(fields);
   const wanted = judgeStateFilter(fields, cls);
   const sortAsked = judgeSort(fields);
@@ -287,12 +289,12 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
   let history = null;
   let extras = null;
   try {
-    ({ rows, history, extras } = await officeRead(async (client) => {
+    ({ rows, history, extras } = await readWithin(wait, (f) => officeRead(f, { env }), async (client) => {
       const rows = await postRowsOf(client, cls, now);
       const ids = rows.map((r) => r.id).filter((id) => !one || id === one);
       return { rows, history: await postHistoryVia(client, cls, ids),
         extras: cls === IDEA_CLASS ? await ideaExtrasVia(client, ids) : null };
-    }, { env }));
+    }));
   } catch (e) {
     if (e && typeof e.code === "number" && typeof e.defect === "string") throw e;
     throw refuse(503, "the posts live in the office's record, and the record cannot be read",

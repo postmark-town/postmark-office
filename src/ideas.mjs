@@ -50,7 +50,7 @@
 // award moves money, and a meep never handles stamps (Wright, 2026-10-09).
 
 import {
-  refuse, TITLE_MAX, INVITATION_MAX, ACT_POST, ACT_ADVANCE, ACT_SIGN_UP, ACT_WITHDRAW_SIGN_UP, ACT_ANSWER_SIGN_UP,
+  refuse, slugFromTitle, TITLE_MAX, INVITATION_MAX, ACT_POST, ACT_ADVANCE, ACT_SIGN_UP, ACT_WITHDRAW_SIGN_UP, ACT_ANSWER_SIGN_UP,
   ACT_AWARD, ACT_STAKE, ACT_UNSTAKE, ACT_RETURN, RESPONSE_BUILD, RESPONSE_STAKE,
 } from "./events.mjs";
 import { handsOf, holdsHand, notThisHand } from "./named-hand.mjs";
@@ -182,6 +182,19 @@ export function judgeIdeaText(input, { partial = false, titleOf = null } = {}) {
     out.title = t.slice(0, TITLE_MAX);
   }
   return out;
+}
+
+/**
+ * The id an idea takes from its title: `<author>/<slug>`, then `-2`, `-3`, … while `held` has it. PURE. The one rule for the post step
+ * (idea-store.mjs § mintIdeaId) and for the conversion's plan, which has to name the very id that step will make (POS-2138). `given` is
+ * the conversion's explicit base for a title with no letters.
+ */
+export function ideaIdFromTitle(author, title, held, given = null) {
+  const base = slugFromTitle(title) || given;
+  if (!base) throw refuse(422, "the title mints no id", "an idea's id is <author>/<slug>, from the title's letters and digits — give the title at least one, or send slug", { field: "title" });
+  if (!held.has(`${author}/${base}`)) return `${author}/${base}`;
+  for (let n = 2; n < 1000; n++) if (!held.has(`${author}/${base}-${n}`)) return `${author}/${base}-${n}`;
+  throw refuse(409, `"${author}/${base}" has been used too many times`, "give this idea a different title");
 }
 
 /** The note an advance, a sign-up's answer or an award may carry. */

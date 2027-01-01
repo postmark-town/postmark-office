@@ -622,3 +622,34 @@ test("call 6 and C2: an entry and a landing inside 10 s of world time are one re
   assert.deepEqual(calls.map((c) => JSON.parse(c[0].payload).moment), ["entry"], "the landing 3.6 s later is inside the window");
   __setCreaturesForTest(null);
 });
+
+// POS-1925: a say that asked for the minimal receipt answers with it, and the creatures' answer does not ride it. The hook still runs
+// (the wolf reacts, its row is written); world.mjs § worldSay and § worldSayHuman hand what perceived returns to receiptAnswer.
+test("POS-1925 · a minimal receipt stays the say's three values when a creature answers the say; the reaction still lands, and a full answer still carries it", async () => {
+  const { receiptAnswer } = await import("../src/world.mjs");
+  const minimalArgs = { text: "hello", receipt: "minimal" };
+  const answerOf = async (answer, id) => {
+    const { calls, write } = recordingWrite();
+    __setCreaturesForTest(livingWith(spawnRow()), { centreOf, around: quiet, ask: jev({ watch: 1 }), write, env: ENV });
+    try {
+      const out = await perceived(async () => { noteActWritten({ ...penRow(), id: String(id) }, id); return answer; });
+      return { out, calls };
+    } finally { __setCreaturesForTest(null); }
+  };
+  const receipt = await answerOf({ id: 9100, stamp: NOW, listener_count: 3 }, 9100);
+  assert.equal(receipt.out.creatures?.length, 1, "the wolf answered the say: the hook ran");
+  assert.equal(receipt.calls.length, 1, "and its reaction was written");
+  assert.deepEqual(receiptAnswer(minimalArgs, receipt.out), { id: 9100, stamp: NOW, listener_count: 3 }, "the final answer is the receipt alone");
+  // a retry's own fields stay; a refusal and a full answer go out as they came
+  const retried = await answerOf({ id: 9101, stamp: NOW, listener_count: 3, duplicate: true }, 9101);
+  assert.deepEqual(receiptAnswer(minimalArgs, retried.out), { id: 9101, stamp: NOW, listener_count: 3, duplicate: true });
+  assert.deepEqual(receiptAnswer(minimalArgs, { duplicate: true, stamp: NOW, unavailable: "gone", nerve_said: "x" }), { duplicate: true, stamp: NOW, unavailable: "gone" });
+  const refusal = { error: "bounce", code: 422, defect: "you just spoke", hint: "wait" };
+  assert.equal(receiptAnswer(minimalArgs, refusal), refusal);
+  const full = await answerOf({ spoke: true, listeners: [], voices: [] }, 9102);
+  assert.equal(receiptAnswer({ text: "hello" }, full.out).creatures?.length, 1, "a full answer carries the creatures, as it always has");
+  // the wiring: both say doors hand perceived's answer to receiptAnswer
+  for (const n of ["worldSay", "worldSayHuman"])
+    assert.match(src("world.mjs"), new RegExp(`export async function ${n}\\([^)]*\\) \\{ return perceived\\(\\(\\) => \\w+Act\\([^)]*\\)\\)\\.then\\(\\(out\\) => receiptAnswer\\(args, out\\)\\); \\}`), `${n} applies the receipt after the watch`);
+});
+
