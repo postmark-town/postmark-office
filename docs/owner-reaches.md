@@ -176,7 +176,7 @@ Alance tells their authors before the check refuses anything.
 
 ## The workflow, and switching it on
 
-The workflow file is Jetto's to write (HANDBOOK CI, "Workflow files: who may change them"). Until it exists, nothing runs this check on a pull request; the suite runs its tests. This is the proposed `.github/workflows/owner-reaches.yml`, following `owners.yml`:
+The workflow file is Jetto's to write (HANDBOOK CI, "Workflow files: who may change them"). He wrote `.github/workflows/owner-reaches.yml` on this branch, byte for byte as proposed here, in commit `0d59459d`. This is that file, following `owners.yml`:
 - **Rule and names:** the rule comes from `main`; the list comes from the pull request's head, as data.
 - **Token:** read-only, and no secret.
 - **Candidate code:** none of it runs.
@@ -252,9 +252,12 @@ jobs:
 
 ### To switch it on
 
-1. Make the dry run above true again on the day.
-2. Alance tells the authors.
-3. In this file, set `OWNER_REACHES_BLOCK: "1"` and remove the `continue-on-error` lines.
+Letting it refuse is its own ask. Darko's yes at the top of CORE-439 is for the check; letting it refuse is asked again, as it was for the owners check (Jetto, 1 January 2027). The workflow's header says a reviewed edit turns it on; that edit comes only after that yes. The order:
+
+1. **Measure again on `main`** once Office #1852 and the small correction of the list are in. Make the dry run above true again on the day.
+2. **Alance tells the authors** of the pull requests it would refuse.
+3. **Ask, separately, for the check to refuse.** Record the yes.
+4. **Only then, Jetto edits the workflow file:** set `OWNER_REACHES_BLOCK: "1"` and remove the `continue-on-error` lines. It is reviewed like any other change, and a workflow file is his to write.
 
 Whether it becomes a required check is a ruleset question, and is not part of this change.
 
