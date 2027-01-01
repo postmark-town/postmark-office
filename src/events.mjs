@@ -274,8 +274,8 @@ export function refuseBareOrigin(shape) {
 }
 
 /**
- * A mark row as a place. The row is the store's `marks` row for the slug, of
- * ANY status, or null. A draft is not in `marks` at all (it is a claim), so it
+ * A mark row as a place. The row is the one standing under the slug
+ * (standing-mark.mjs), or null. A draft is not in `marks` at all (it is a claim), so it
  * is refused in the same words as a mark that does not exist — which is also
  * what keeps a private draft from being confirmed to exist by this door. A mark
  * that has left the World is refused in those words too (POS-1927).

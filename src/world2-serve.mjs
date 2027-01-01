@@ -45,6 +45,7 @@ import { pathToFileURL } from "node:url";
 import { readDraftClaims, keyHouseholdOf, withHousehold, claimRowsForSlug, lastAmendedRow } from "./world2-claims.mjs";
 import { receiptFrom, candleOf, NONE_STANDS } from "./mark-receipt.mjs";
 import { departed } from "./makers-own-words.mjs"; // POS-1927: a name whose mark has left is told as any name no mark stands under
+import { standingMark } from "./standing-mark.mjs"; // POS-1927: the mark that stands under a name, or none
 import { sessionKeysVia, resolveHouse, houseRowsVia } from "./household-deriver.mjs";
 
 /**
@@ -1311,7 +1312,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // STANDING ONLY (POS-2134), the register's own predicate: a mark that has left the World is answered as one that was
     // never there, the same 404 and the same words. Its row stays in the store, and the holder's last words (POS-1805) keep
     // their own keyed road (held-view.mjs § goneInHands); this keyless door is not it.
-    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1 AND status = 'standing'", [slug]);
+    const mark = await standingMark(p, slug, "*");
     if (!mark) return { code: 404, body: { error: "bounce", defect: `no mark "${slug}"` } };
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }

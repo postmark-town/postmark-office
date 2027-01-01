@@ -279,7 +279,56 @@ test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands 
 // RULED (Darko, 2027-01-01, POS-1927/only-the-maker-in-private): "yes, only you", asked whether the maker of a mark taken out of the World may
 // still read its words in private. One reader a line, by the two doors a name is asked at; everybody else gets, word for word, what a name that
 // never was gets.
-test("POS-1927 · the maker who took a mark out reads its last words; everybody else is told what they are told of a mark that never was", { skip }, async () => {
+/**
+ * EVERY PLACE THAT TAKES A MARK'S NAME, by the field that takes it, and how the test below asks it: `(id, key, handle) => an answer`. A place with a
+ * test of its own names its file, and a field that takes another kind of name says which. The fields are read off the tools' own schemas.
+ */
+const tool = (name, fields) => async (id, k, handle) => (await import("../src/mcp.mjs")).callTool(name, { ...fields(id), ...(handle ? { handle } : {}) }, { key: k, canWrite: true, clone: NO_TOWN });
+const byHand = (verb, args) => (id, k) => act(verb, args(id), k), leaves = (fields) => (id, k) => world.leaveMarkViaOffice(repo, { slug: "asks-by-name", body: "A word.", preview: true, ...fields(id) }, k);
+const bare = (args) => (id, k) => apex.worldApex(args(id), k);
+const WHERE = { at: { x: 1010, y: 10 }, extent: { w: 1, h: 1 } };
+const ASKED = {
+  "world_investigate.mark": tool("world_investigate", (mark) => ({ mark })),
+  "world_leave_mark.parent_id": leaves((parent_id) => ({ kind: "predicated", parent_id, slot: "mood", value: "calm" })),
+  "world_leave_mark.to": leaves((to) => ({ class: "pocket-comet", to })),
+  "world_leave_mark.accepts": leaves((id) => ({ kind: "sited", class: "thing", holder: true, accepts: [id], ...WHERE })),
+  "world_leave_mark.properties": leaves((parent) => ({ class: "spark", kind: "sited", properties: { parent }, ...WHERE })),
+  "world_spark.parent_spark": tool("world_spark", (parent_spark) => ({ title: "A moment", recounting: "It went so.", experienced_at: "2026-12-01", parent_spark, preview: true })),
+  "world_walk.mark_id": tool("world_walk", (mark_id) => ({ mark_id })),
+  "world_withdraw_mark.mark": tool("world_withdraw_mark", (mark) => ({ mark })),
+  "world_stake.mark": tool("world_stake", (mark) => ({ mark, stamps: 1 })),
+  "world_unstake.mark": tool("world_unstake", (mark) => ({ mark, stamps: 1, preview: true })),
+  "world_stake_read.mark": tool("world_stake_read", (mark) => ({ mark })),
+  "world_hold.thing": [byHand("take", (thing) => ({ thing })), byHand("drop", (thing) => ({ thing })), byHand("give", (thing) => ({ thing, to: "sbx-cy" })), byHand("give", (thing) => ({ thing, to: "sbx-dot" })), byHand("consume", (thing) => ({ thing }))],
+  "world_hold.to": [byHand("give", (to) => ({ thing: ROPE, to })), byHand("give", (to) => ({ kind: "pocket-comet", count: 1, to }))],
+  "world_hold.from": [byHand("take", (from) => ({ kind: "pocket-comet", count: 1, from })), byHand("take", (from) => ({ thing: ROPE, from }))],
+  "world_hold.chest": byHand("give", (chest) => ({ act: "refill", chest, kind: "pocket-comet", count: 1 })),
+  "town_stake.mark": tool("town_stake", (mark) => ({ mark, stamps: 1 })),
+  "town_unstake.mark": tool("town_unstake", (mark) => ({ mark, stamps: 1 })),
+  "town_stake_read.mark": tool("town_stake_read", (mark) => ({ mark })),
+  "town_post.on": async (on, k, handle) => (await import("../src/mcp.mjs")).callTool("town_post", { class: "idea", slug: "asks-by-name", body: "A claim.", on, ...(handle ? { by: handle } : {}) }, { key: k, canWrite: true, clone: NO_TOWN }),
+  "town_post.place": "events.test.mjs", "town_amend.place": "events.test.mjs", "town_advance.of": "idea-post.test.mjs",
+  "world.mark": bare((mark) => ({ mark })), "world.find": bare((find) => ({ find })), "world.at": bare((at) => ({ at })), "world.read: leave-mark": bare((mark) => ({ read: "leave-mark", args: { mark } })),
+  "household: declare-stance-on": async (on, k, handle) => (await import("../src/household-apex.mjs")).householdApex({ do: "declare-stance-on", args: { on, stance: "welcomed", ...(handle ? { handle } : {}) } }, k),
+  "GET /world2/mark": async (slug) => (await import("../src/world2-serve.mjs")).world2Serve("/world2/mark", new URLSearchParams({ slug })),
+  "GET /world2/investigate": "world2-investigate-reads.test.mjs",
+};
+const ANOTHER_NAME = {
+  "read_calendar.event": "an event", "read_earpiece.event": "an event", "world_spark.event": "an event", "read_posts.post": "a post", "town_amend.post": "a post", "town_close.post": "a post",
+  "town_advance.post": "a post", "town_advance.link": "a post", "town_reveal.post": "a post", "world_walk.x": "a number", "world_withdraw_mark.handle": "a resident",
+};
+const NAMES_ONE = /<[a-z]+>\/<[a-z]+>|\bmark(?:'s)? ids?\b/;
+
+test("POS-1927 · every field that takes a mark's name is on the list", async () => {
+  const fields = [], walk = (at, props) => { for (const [k, v] of Object.entries(props ?? {})) { if (NAMES_ONE.test(String(v.description ?? ""))) fields.push(`${at}.${k}`); walk(`${at}.${k}`, v.properties); } };
+  const { TOOLS } = await import("../src/mcp.mjs");
+  for (const t of TOOLS) walk(t.name, t.inputSchema?.properties);
+  assert.ok(fields.length > 25, `the schemas were read: ${fields.length}`);
+  assert.deepEqual(fields.filter((f) => !(f in ASKED) && !(f in ANOTHER_NAME)), [], "a field takes a mark's name and nobody has asked what it says of one that left: add it to ASKED, and the test below asks it");
+  for (const f of Object.values(ASKED)) if (typeof f === "string") assert.match(readFileSync(new URL(f, import.meta.url), "utf8"), /POS-1927/, `${f} has its own test of it`);
+});
+
+test("POS-1927 · the maker who took a mark out reads its last words; everybody else is told what they are told of a mark that never was", { skip }, async (t) => {
   const q = (sql, ...p) => owner((c) => c.query(sql, p));
   // each had its claim on the docket, as every published mark did: what a departed mark's old claim says must not give it away
   for (const id of [OWN, GIVEN, TOWNS, FELL, HELD, BOTH, AFTER]) await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (299, 'thing', 'sbx-dee', 'hh:sbx-dee', 'locked', $1, '{}', 0, '{}', $2)", WORDS[id], id);
@@ -328,6 +377,20 @@ test("POS-1927 · the maker who took a mark out reads its last words; everybody 
         assert.deepEqual(r, await never(ask, k, id), `${door} · ${who} · ${id}: word for word what a name that never was gets`);
       }
   }
+  await t.test("every place that takes a mark's name answers for one that left as for a name that never was", async () => {
+    const said = async (ask, id, k) => {
+      let r; try { r = { answer: await ask(id, k, k ? [...k.handles][0] : null) }; } catch (e) { r = { code: e.code, defect: e.defect ?? String(e), hint: e.hint }; }
+      return JSON.stringify(r).replaceAll(id, "<id>").replaceAll(id.split("/")[1], "<name>").replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>");
+    };
+    const before = await actsNow();
+    for (const [place, how] of Object.entries(ASKED)) if (typeof how !== "string")
+      for (const [i, ask] of [how].flat().entries())
+        for (const [who, k] of [["another household", HOLDERS.eve], ["a housemate on a key of their own", DOT], ["a holder of other things", CY], ["no key at all", null]]) {
+          const never = await said(ask, "sbx-dee/a-page-that-never-was", k);
+          for (const id of [OWN, GIVEN, TOWNS, FELL]) assert.equal(await said(ask, id, k), never, `${place} (${i}) · ${who} · ${id}`);
+        }
+    assert.equal(await actsNow(), before, "and nothing was written for any of them");
+  });
   // one still in somebody's hands (POS-1805): its holder and its maker have its words and the truth of it; whoever else asks learns whose hands it is in, as before, and no more
   for (const [who, k, knows] of [["its holder", CY, true], ["its maker", DEE, true], ["another household", HOLDERS.eve, false], ["no key at all", null, false]]) {
     const r = await world.worldInvestigate({ mark: HELD }, k);
