@@ -7,11 +7,16 @@
 // law; this file reads GitHub and judges it, before the act is written:
 //
 //   to fixed    the linked pull request (links.fixed, on the advance's own
-//               `link`) is MERGED. Open, a draft or closed unmerged: refused.
+//               `link`) is MERGED. Open or a draft: refused. Closed unmerged:
+//               accepted only as a CARRIED FIX (QUA-13, POS-2169), when a
+//               merged carrier proves the four walls (bug-credit.mjs §
+//               carriedFixOf); the proof names that carrier, and the advance
+//               records it on the post (fields.carrier).
 //   to shipped  the advance's `link` names a release tag, a commit or a
 //               settlement tag on the SAME repo as the fix, the tag exists,
 //               and it CONTAINS the fix's merge commit (GitHub's compare says
-//               the merge is an ancestor of it: "ahead" or "identical").
+//               the merge is an ancestor of it: "ahead" or "identical"). A
+//               carried fix's merge is its recorded carrier's.
 //
 // Every other stage, and a bug whose fixed rung was skipped (no fix to prove),
 // pass untouched. NEVER PASS ON DOUBT: GitHub unreachable, rate-limited or
@@ -27,7 +32,7 @@
 // tag's ref and one compare.
 
 import { refuse } from "./events.mjs";
-import { githubGet } from "./bug-credit.mjs";
+import { carriedFixOf, githubGet } from "./bug-credit.mjs";
 import { STATE_FIXED, STATE_SHIPPED, earnedRef } from "./bugs.mjs";
 
 const REPO = "([A-Za-z0-9_-][A-Za-z0-9._-]*)";
@@ -68,7 +73,7 @@ async function pullOf(ref, ctx, link, forceable) {
   const b = got.body ?? {};
   if (typeof b.merged !== "boolean" || typeof b.state !== "string") throw cannot(`the merge of ${refName(ref)}`, forceable);
   return { ref, merged: b.merged === true, sha: typeof b.merge_commit_sha === "string" ? b.merge_commit_sha : null,
-    open: b.state === "open", draft: b.draft === true };
+    open: b.state === "open", draft: b.draft === true, body: b };
 }
 
 /** Refuse a fix that is not merged, naming what it is instead. */
@@ -90,6 +95,12 @@ export async function stageProofOf(j, prev, { env = process.env, fetchImpl = fet
   if (j?.to === STATE_FIXED) {
     // judgeEarnedLink already made j.earned a pull request link for this stage.
     const p = await pullOf(j.earned, ctx, j.link, false);
+    // A CARRIED FIX (QUA-13): the resident's own PR, closed without merging, stands when a merged carrier proves the
+    // four walls; anything short of that refuses, naming it, and only a founder's force goes past (as for any fix).
+    if (!p.merged && !p.open) {
+      const carrier = await carriedFixOf(p.ref, p.body, ctx);
+      return { stage: STATE_FIXED, fix: refName(p.ref), sha: carrier.sha, carrier };
+    }
     mustBeMerged(p, "fixed");
     return { stage: STATE_FIXED, fix: refName(p.ref), sha: p.sha };
   }
@@ -107,7 +118,18 @@ export async function stageProofOf(j, prev, { env = process.env, fetchImpl = fet
     throw refuse(422, `${j.link} is on ${ship.repo}, and the fix ${refName(fix)} is on ${fix.repo}`,
       `shipped links the tag or commit on ${fix.repo}, where the fix merged`, { field: "link" });
 
-  const p = await pullOf(fix, ctx, fixLink, true);
+  let p = await pullOf(fix, ctx, fixLink, true);
+  // A carried fix (QUA-13) never merged itself: its merge is the carrier's the fixed advance proved and recorded.
+  // The carrier is re-read here for its merge commit; the four walls were proven at fixed, and are not asked again.
+  let carrier = null;
+  const recorded = prev?.fields?.carrier;
+  if (!p.merged && !p.open && recorded) {
+    const c = earnedRef(String(recorded));
+    if (c?.kind !== "pull" || c.repo.toLowerCase() !== fix.repo.toLowerCase())
+      throw refuse(409, `the carrier recorded on "${prev.id}" is not a pull request on ${fix.repo}, so the office can't tell what shipped`, `${FORCE_NOTE}`, { field: "link" });
+    p = await pullOf(c, ctx, String(recorded), true);
+    carrier = refName(c);
+  }
   mustBeMerged(p, "shipped");
   const repo = `/repos/postmark-town/${fix.repo}`;
   if (ship.kind === "tag") {
@@ -124,8 +146,8 @@ export async function stageProofOf(j, prev, { env = process.env, fetchImpl = fet
   const status = cmp.body?.status;
   if (status !== "ahead" && status !== "identical") {
     if (status !== "behind" && status !== "diverged") throw cannot(`that ${ship.name} holds the merge`, true);
-    throw refuse(409, `${ship.name} does not hold ${refName(fix)}'s merge (${p.sha.slice(0, 9)})`,
+    throw refuse(409, `${ship.name} does not hold ${refName(fix)}'s merge (${p.sha.slice(0, 9)}${carrier ? `, by its carrier ${carrier}` : ""})`,
       `shipped waits for a ${ship.kind === "tag" ? "tag" : "commit"} cut after the merge; ${FORCE_NOTE}`, { field: "link" });
   }
-  return { stage: STATE_SHIPPED, fix: refName(fix), sha: p.sha, ref: ship.name };
+  return { stage: STATE_SHIPPED, fix: refName(fix), sha: p.sha, ref: ship.name, ...(carrier ? { carrier } : {}) };
 }
