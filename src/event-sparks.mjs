@@ -28,8 +28,10 @@ import { PUBLIC_ACTS } from "./world-read-v2.mjs";
 import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
+import { readWithin } from "./read-within.mjs"; // one page's wait for the record (POS-2055)
 import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
 import { keepsAllSparks } from "./events.mjs"; // POS-1808: the host's one switch, read in one place (events.mjs is pure)
+import { cancellingHint, hinted, hostingHint, wentRead } from "./unconfirmed.mjs"; // POS-2046
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -594,6 +596,9 @@ const asAnswer = (e) => {
   throw e;
 };
 
+/** An act's answer with its own words for a landing that is not known (unconfirmed.mjs); any other answer as it is. */
+const answerHinted = (a, hint) => (a?.error ? { ...a, error: hinted(a.error, hint) } : a);
+
 /** The town's engine and the ledger as it stands, for one act under the lock. */
 async function ledgerOf(clone) {
   const { readFileSync } = await import("node:fs");
@@ -608,6 +613,7 @@ async function ledgerOf(clone) {
 
 /** Post an event with its hosting stake: the posting resident's own liquid EVENT_STAKE, firm, or nothing at all. */
 export async function stakedPost({ handle, input, door, now = Date.now(), date, via = "api" }, { clone, keyPem, env = process.env }) {
+  let id = null; // the event's id once it is minted: an unconfirmed landing names it (POS-2046)
   try {
     const store = await import("./events-store.mjs");
     const { planStampedCommit, landPlannedVia } = await import("./stamp-lines.mjs");
@@ -618,12 +624,12 @@ export async function stakedPost({ handle, input, door, now = Date.now(), date, 
     if (liquid < EVENT_STAKE)
       return refusal(422, `hosting an event stakes ${EVENT_STAKE} of your own stamps, and ${handle} holds ${liquid}`,
         `a household without ${EVENT_STAKE} stamps can't host yet — the stake is ${handle}'s own (no housemate's, never part of it); nothing was written. They are held while the event runs, and all ${EVENT_STAKE} come home when it ends or is cancelled`);
-    const id = await store.nextEventId(handle, input?.title, { now, env });
+    id = await store.nextEventId(handle, input?.title, { now, env });
     mint.appendSigned(clone, [mint.postStakeLine({ date, handle, post: id, n: EVENT_STAKE, side: "for", via })], keyPem);
     const plan = await planStampedCommit(clone, { env });
     return await store.postStakedEvent(handle, input, { now, env, door, stake: { id, n: EVENT_STAKE, by: handle,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake: ${handle} -> ${id} · ${EVENT_STAKE} (via ${via})`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), hostingHint(id, wentRead())); }
 }
 
 /** Cancel a staked event: the whole position comes home to the one who paid it, in the cancellation's own act — once. */
@@ -645,7 +651,7 @@ export async function stakedCancel({ handle, id, door, now = Date.now(), date },
     const plan = await planStampedCommit(clone, { env });
     return await store.closeStakedEvent(handle, id, { now, env, door, stakeReturn: { n: Number(staked.n), to: staked.by,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake home: ${id} -> ${staked.by} · ${staked.n} (cancelled)`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), cancellingHint(id)); }
 }
 
 // ── THE COMPLETION (call 22; Darko 11:00 EST "a spark anyway, 1 kept"; Rivet's seam responses) ──────────────────────────────
@@ -901,14 +907,20 @@ export async function draftRecountingsVia(events, draftsOf, { own = null } = {})
   return out;
 }
 
+/** A host's drafts of these events, read under their own household's keys (the write pen declares them; it writes nothing here), within the page's wait. */
+const draftsWithin = (pen, householdFor, { env, wait }) => async (host, ids) => {
+  const household = await householdFor({ actor: host }, env);
+  return readWithin(wait, (f) => pen.officeWrite(f, { household, env }), async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows);
+};
+
 /**
  * The same, through the office's own pens (house-bundle § needsYou's default reader): the staked events' through the read pen, and a
  * free event's drafts under its own household's keys. Every failure is thrown — an office pointed at no record included
  * (NoRecordError: the events live only there, so the list cannot be established; that is unknown, not empty, Rivet 03:56Z) — and
  * the caller says the list is unknown, never empty. Known empty is a successful empty read. Newest completion first, at most
- * RECOUNTINGS_AWAITING_MAX events.
+ * RECOUNTINGS_AWAITING_MAX events. `wait` is a page's one wait for the record (read-within.mjs, POS-2055); past it, every read here is a failed one.
  */
-export async function recountingsAwaitingAtOffice(handles, { env = process.env } = {}) {
+export async function recountingsAwaitingAtOffice(handles, { env = process.env, wait = null } = {}) {
   const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return [];
@@ -916,13 +928,13 @@ export async function recountingsAwaitingAtOffice(handles, { env = process.env }
   // bookkeeping and core-field filter alone (draftAsItStands § own)
   let own = null;
   try { own = Object.keys((await import("./world-classes.mjs")).classOwnProperties(SPARK_CLASS) ?? {}); } catch { own = null; }
-  const staked = await pen.officeRead((q) => recountingsAwaitingVia(q, list, { own }), { env });
-  const free = (await pen.officeRead((q) => q.query(FREE_COMPLETED_SQL, [list]), { env })).rows;
+  const read = (fn) => readWithin(wait, (f) => pen.officeRead(f, { env }), fn);
+  const staked = await read((q) => recountingsAwaitingVia(q, list, { own }));
+  const free = (await read((q) => q.query(FREE_COMPLETED_SQL, [list]))).rows;
   // a draft is visible only under its household's own keys — the household the host's own acts file drafts in (world2-claims §
   // claimHouseholdFor, the one the completion wrote them under); the write pen is the one that declares them (it writes nothing here)
   const { claimHouseholdFor } = await import("./world2-claims.mjs");
-  const drafted = await draftRecountingsVia(free, async (host, ids) =>
-    pen.officeWrite(async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows, { household: await claimHouseholdFor({ actor: host }, env), env }), { own });
+  const drafted = await draftRecountingsVia(free, draftsWithin(pen, claimHouseholdFor, { env, wait }), { own });
   return [...staked, ...drafted.map(recountingInvitation)]
     .sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || String(a.event).localeCompare(String(b.event)))
     .slice(0, RECOUNTINGS_AWAITING_MAX);
@@ -990,16 +1002,15 @@ export async function sparksToChooseVia(events, draftsOf, { own = null } = {}) {
 }
 
 /** The same, through the office's own pens (house-bundle § needsYou's default reader). Every failure is thrown: unknown, never empty. */
-export async function sparksToChooseAtOffice(handles, { env = process.env } = {}) {
+export async function sparksToChooseAtOffice(handles, { env = process.env, wait = null } = {}) {
   const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return { rows: [], not_shown: 0 };
   let own = null;
   try { own = Object.keys((await import("./world-classes.mjs")).classOwnProperties(SPARK_CLASS) ?? {}); } catch { own = null; }
-  const events = (await pen.officeRead((q) => q.query(CHOSEN_COMPLETED_SQL, [list]), { env })).rows;
+  const events = (await readWithin(wait, (f) => pen.officeRead(f, { env }), (q) => q.query(CHOSEN_COMPLETED_SQL, [list]))).rows;
   const { claimHouseholdFor } = await import("./world2-claims.mjs");
-  return sparksToChooseVia(events, async (host, ids) =>
-    pen.officeWrite(async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows, { household: await claimHouseholdFor({ actor: host }, env), env }), { own });
+  return sparksToChooseVia(events, draftsWithin(pen, claimHouseholdFor, { env, wait }), { own });
 }
 
 /** The most sparks one event's completion makes (Darko 23:10 EST: "whatever 20 make the cut … is the way it'll be for now"). */

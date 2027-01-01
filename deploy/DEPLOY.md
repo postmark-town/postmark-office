@@ -1620,6 +1620,29 @@ funding watcher or another write), so the probe doesn't either. Read it after a 
 jq -r '.probes[] | select(.key=="write_bounces") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
 ```
 
+### Households the town has no founding for (POS-2097)
+
+A declaration writes the house and its pin into the store before its one commit, so a push that cannot land leaves a house
+in the store and nothing in the town. The person can finish it themselves by asking again with the same declaration
+(`src/declare.mjs` § FINISHING A FOUNDING), but nobody was told. One probe says so (`tools/site-sentinel.mjs` §25).
+
+The keep tick is the producer: `deploy/registry-file.mjs --census` counts, from the same store read it already makes, inside
+the arrival flock right after the pull, and writes `/srv/postmark-harbor/founding-census.json` (counts only, no name). The
+sentinel is the consumer: it reads that file and nothing else, with no Office credential, store access or new unit, timer,
+endpoint or webhook.
+
+| Probe | Reads | Says |
+|---|---|---|
+| `foundings` | `/srv/postmark-harbor/founding-census.json`, written by the keep tick | **DOWN:** any household in the store with residents and no berth or address for any of them in the town. **STALE:** no report, an `unread` one (the store or the clone could not be read), or one older than 45 min. A house with no resident is counted apart, never as missing. |
+
+Apply: deploy the release as usual. Both units run from `/srv/postmark-office`, so the next keep tick writes the report and the
+next sentinel tick reads it; no unit file changes. Check it after a deploy with:
+
+```sh
+jq . /srv/postmark-harbor/founding-census.json
+jq -r '.probes[] | select(.key=="foundings") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
+```
+
 ## The operator dashboards (`/ops/`, hub generated since 2026-08-11)
 
 Seven static surfaces under `/ops/`, all written to `/var/www/postmark-ops/`
@@ -2375,10 +2398,11 @@ that carries it is not an instruction to install or start any unit below.
 **What changes on the box.**
 - **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
   `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
-  same steps, but it takes `town.lock` only in short holds:
-  - delivery;
+  same steps, but it takes `town.lock` only in short holds (the first and the
+  last were two in one until POS-2128):
+  - the drain, then the delivery;
   - the landing onto an unmoved record;
-  - quests and the seal.
+  - the quests, then the seal.
 
   The mint, the ballot plan and every whole-ledger verify run off the lock, on
   a snapshot it cuts under the lock. Each hold logs
@@ -4309,6 +4333,11 @@ The privacy page says we can hide something from the site and the town's current
 
 - **The list lies only on the server.** `COVERED_WORDS_FILE` in the office's settings names it, and is read at a start; the list itself is read again whenever it changes. Its folder must be one the office's service may write (it keeps a copy of the last good list beside it), that nobody but the office's user reads, and that no backup and no public place carries. **Write `[]` into the list before the setting is added:** a named list that isn't there covers every spoken line.
 - **An entry is made with `tools/cover-word.mjs`,** run as the office's own user, never by hand: `--act <n>` shows the line, every word as its place and its length; `--word <k> --instead "<words>"` shows what readers would see; `--write` writes it; `--remove --write` takes it out, and the old line shows again. It prints no word of the line.
+- **After every write, two things.** The tool says both when it has written.
+  1. **Rely on the list only when it and its last good copy are the same.** While they differ, a list that broke would give way to the older one, at the Office and on the website. The tool compares them and says "same" or "NOT YET". By hand: `cmp -s "$COVERED_WORDS_FILE" "$COVERED_WORDS_FILE.last-good" && echo same || echo "not yet"`. The Office makes the copy when it next reads a spoken line, so open the conversations page once if it says not yet. If it stays so, the journal's `[covered-words]` lines say why.
+  2. **Replacing an entry whose line is already saved in the World's log takes a different `--instead`.** The website knows a saved cover by the words that stand there. With the same words, it takes the new entry for the old one, and whatever only the new one covers would show; with other words, it covers the whole line.
 - **To clear the list, write `[]` into it.** Deleting the file does not clear it: the last good list stands, as it does while the file is broken. Broken or gone at a start with no copy beside it, every spoken line reads `[covered]`, and the journal says so. `journalctl` lines marked `[covered-words]` name act numbers, never words.
 - **nginx can still hand out an old page, once per address,** for up to 15 minutes after that address was last asked for (`nginx-worldcache.conf`). After an entry, empty `/var/cache/nginx/pmworld` (it fills again by itself), or open the line's own room and circle links twice.
-- **What it does not reach:** the World's public log (`STATE/log`), what the crossing save writes there, and anything built from those files. An office on another store or voices log needs its own list.
+- **The World's public log (`STATE/log`) follows the list:** a line covered before it is saved is written there as readers see it, by the crossing save and by the settlement's journal, and the Worldkeeper's source read shows the same line. A file already written is not changed for a later entry.
+- **With neither the list nor its copy to be read, nothing is held up:** the save and the journal write every spoken line covered for now, their metas say `words_left_out`, and the sentinel rings (the save's unit ends as failed; the settlement's reading is DOWN). What rings says which of two it is: the list could not be read, or the list reads and the store has no act for a line. For the first, mend the list. The next save and the next settlement put the lines in by themselves; for the save, `sudo systemctl start postmark-crossing-save` does it at once.
+- **What it does not reach:** files already published, and an office on another store or voices log, which needs its own list.

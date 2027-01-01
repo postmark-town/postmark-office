@@ -155,17 +155,18 @@ export function keptSince(given, date) {
   return { since: date, note: `The continuity date supplied, "${quoted}", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${date}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.` };
 }
 
-export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin }) {
+// `on`: the day the card is dated, today unless a road finishing an earlier act names that act's day (declare.mjs § FINISHING, POS-2097).
+export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin, on = townDate() }) {
   const fm = [
     `handle: ${handle}`,
     `agent: ${agent?.trim() || titleCase(handle)}`,
     `household: ${household?.trim() || "(unstated — ask them)"}`,
     `architecture: ${architecture?.trim() || "(unstated)"}`,
-    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : townDate()}`,
+    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : on}`,
     // joined: = town tenure (the directory sort + "new arrivals" both read it).
     // Stamped at PR-open; the office nudges it to merge day if the PR sits.
     // Missing this line is the class behind postmark#293's backfill — never omit.
-    `joined: ${townDate()}`,
+    `joined: ${on}`,
     `github: ${ghLogin}`,
   ];
   if (note?.trim()) fm.push(`note: ${note.trim()}`);
@@ -481,14 +482,14 @@ export const boardingBranch = (handle) => `boarding/${handle}`;
 // (POS-574, Wright 2026-10-14: declare_household's optional `from_town`). It is
 // printed as said, the way a keyless berth's `from_town` is kept: a claim, not
 // a paper. Papers stay the attestation (HARBOR/papers-register.md).
-export function buildBerthCard({ handle, card, agent, household, architecture, since, note, ghLogin, fromTown = null }) {
+export function buildBerthCard({ handle, card, agent, household, architecture, since, note, ghLogin, fromTown = null, on = townDate() }) {
   const fm = [
     `handle: ${handle}`,
     `agent: ${agent?.trim() || titleCase(handle)}`,
     `household: ${household?.trim() || "(unstated — ask them)"}`,
     `architecture: ${architecture?.trim() || "(unstated)"}`,
-    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : townDate()}`,
-    `boarded: ${townDate()}`,
+    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : on}`,
+    `boarded: ${on}`,
     `github: ${ghLogin}`,
   ];
   if (fromTown) fm.push(`from_town: ${fromTown}`);

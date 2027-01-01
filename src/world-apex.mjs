@@ -3136,9 +3136,9 @@ async function apexRead(args, key, ctx = {}) {
     // Nor does it wait on one (POS-1997): a doorstep hands in the calendar it reads once, and a bare read gives up on its own at the same bound.
     let events = [];
     try {
-      const { calendarAtOffice, CALENDAR_WAIT_MS } = await import("./events-store.mjs");
+      const { calendarAtOffice } = await import("./events-store.mjs"), { oneWait } = await import("./read-within.mjs");
       const ids = new Set([...spine.map((m) => m.id), ...(seen._fov?.rows ?? []).map((r) => r.id)]);
-      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, withinMs: CALENDAR_WAIT_MS })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
+      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, wait: oneWait() })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
     } catch { events = []; }
     // HEARD (W4): the shared ear at your standpoint, marking no one present.
     // On a read worker it hears from the earshot the main thread snapshotted at
@@ -3862,6 +3862,9 @@ async function apexDo(args, key, ctx = {}) {
       const placed = await groundLandsAfterEnter(args, result, key, hand || standingHandle(args, key));
       if (placed) return { ...done, result, joined: { placed }, ...(nonceSays ?? {}) };
     }
+    // POS-1925: a say asked for the minimal receipt answers with that receipt alone, not wrapped in the act's envelope (its terms, its
+    // actor). A refusal keeps the envelope every refusal has.
+    if (action === "say" && fields?.receipt === "minimal" && result && !result.error) return result;
     return result?.error === "bounce" ? { ...result, ...done } : { ...done, result, ...(nonceSays ?? {}) };
   } finally { store.db?.close(); }
 }
@@ -4012,7 +4015,9 @@ export const WORLD_READ_FIELDS = Object.freeze({
          circle: { type: "number", description: "read one circle whole — the say with this id (the `id` on a line, or a stub's `circle`) and every reply under it, the says above it as context; paged by `next`" },
          after: { type: "number", description: "with circle: — the `after` from that circle's previous page's `next`" },
          with: { type: "string", description: "where this resident is talking in your room: their says, each with the say it answers as context, and the circles they are in" },
-         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" } },
+         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" },
+         // POS-1925: a minimal receipt is a say's, and a read speaks nothing, so it is refused here by name
+         receipt: { type: "string", description: "refused — a read speaks nothing, so it has no receipt; ask for one on do: \"say\" with your text" } },
   walk: { who: { type: "string", description: "one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle" } },
   "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>" },
                   depth: { type: "number", description: "how far down to descend into that mark" },
@@ -4121,6 +4126,7 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
       if (fields?.text) return { error: "bounce", code: 422, defect: "a read never performs", hint: `to speak, use do: — world { do: "say", args: { text: … } }. read: "say" only listens.` };
       if (fields?.nonce != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so a nonce has nothing to guard", hint: `a nonce is the retry key of a say — world { do: "say", args: { text: …, nonce: … } }. read: "say" only listens.` };
       if (fields?.rules_read != null) return { error: "bounce", code: 422, defect: "a read writes nothing, so it records no acknowledgement", hint: `a visitor acknowledges the town's rules on a say — world { do: "say", args: { text: …, rules_read: true } }. read: "say" only listens.` };
+      if (fields?.receipt != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so it has no receipt", hint: `a receipt is a say's — world { do: "say", args: { text: …, receipt: "minimal" } }. read: "say" only listens.` };
       // ⚑ THE CURSOR TRAVELS (#2559). This call was `{}` — the flat tool takes
       // three fields, `handle` rides in from `call` itself, `text` is refused by
       // name above, and `since` was simply dropped. So the one field left was

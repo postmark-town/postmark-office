@@ -138,7 +138,7 @@ systemctl is-enabled postmark-town-verify-snapshot.socket                # enabl
 
 **6. That crossing is the proof.** Afterwards:
 - `systemctl show postmark-ferry.service -p Result` says `success`;
-- `journalctl -u postmark-ferry` has the letter delivered, and a `[ferry] town lock held … ms` line for `delivery`, for `landing 1.0` and for `quests-seal`;
+- `journalctl -u postmark-ferry` has the letter delivered, and a `[ferry] town lock held … ms` line for `drain`, for `delivery`, for `landing 1.0`, for `quests` and for `seal`;
 - its `✓ stamp-ledger verifies` is followed by the `handoff:` line, whose handoff key's range ends later than it did in step 3: that is the new stamp;
 - `journalctl -u 'postmark-town-verify-snapshot@*'` says `[town-tool] verify-snapshot: exit 0`;
 - the next keep tick is green.
