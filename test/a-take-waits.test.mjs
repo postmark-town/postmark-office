@@ -446,3 +446,89 @@ test("a shut box is judged by one record: whose it is and whose household that i
   await assert.rejects(aroundTheMap(() => hold(went, { thing: spoons[went], to: CABINET3 }), { after: () => leaves(went, "sbx-ivy") }), (e) => e.code === 403 && /only its owner's household \(sbx-ivy's\)/.test(e.hint), "no longer of the household");
   assert.equal((await aroundTheMap(() => hold(came, { thing: spoons[came], to: CABINET3 }), { after: () => movesIn(came, "sbx-ivy") })).did, "give", "of the household now");
 });
+
+// ── THE WORLD WITH WHAT IS CARRIED LAID OVER IT (POS-2219; src/world.mjs § heldPlaced, src/held-view.mjs § heldView) ──
+//
+// It is kept while the World and everything the hold record rests on are as they were, and worked out again for any change. Each step below changes one thing it is
+// made of and asks at once: the answer must be the one worked out from scratch, and a different one from before.
+//
+// WHAT THE KEEPING RESTS ON is held too: every change to the hold record is a NEW record, and the old one is never touched. A record changed in place would leave
+// the kept World standing with nothing to tell it so.
+test("POS-2219 · the World with what is carried is kept while nothing changed, and new at the very next look for every kind of change", { skip }, async (t) => {
+  const { heldPlaced, __heldPlacedForTest } = await import("../src/world.mjs");
+  const { HOLD_THROUGH_SQL, PLACED_SQL } = await import("../src/held-view.mjs");
+  const { viewOf, unplaceHeld, PLACED, HELD_BY } = await import("../src/held.mjs");
+  const { holdRecordNow } = await import("../src/world-kinds.mjs");
+  const KEPT_HELD = "sbx-eve/a-held-print"; // printed in eve's hands, and let go at no place of its own
+  const w = { ref: "one", marks: [...MARKS.map((m) => Object.freeze({ ...m })), Object.freeze({ id: KEPT_HELD, by: "sbx-eve", slug: "a-held-print", kind: "sited", class: "thing", [HELD_BY]: "sbx-eve" })] };
+  const scratch = async (of = w) => {
+    const [cut] = (await owner.query(HOLD_THROUGH_SQL)).rows;
+    const placed = new Map((await owner.query(PLACED_SQL)).rows.map((r) => [r.slug, r.placed]));
+    return unplaceHeld(of, viewOf({ record: await holdRecordNow(), from: cut.from, through: cut.through, placed }));
+  };
+  const partsOf = ({ top, epoch, cutoff, fold, attachments, drops, places, made }) => ({ top, epoch, cutoff, fold, attachments, drops, places, made });
+  const step = async (what, change, { record = true } = {}) => {
+    const rec = await holdRecordNow(), recWas = structuredClone(partsOf(rec));
+    const before = await heldPlaced(w);
+    assert.equal(await heldPlaced(w), before, what + ": the same object while nothing changed");
+    await change();
+    const now = await heldPlaced(w);
+    assert.equal(rec === await holdRecordNow(), !record, what + (record ? ": a new hold record" : ": the hold record is as it was"));
+    assert.deepEqual(structuredClone(partsOf(rec)), recWas, what + ": and the old one was not touched");
+    assert.deepEqual(now, await scratch(), what + ": as worked out from scratch");
+    assert.notDeepEqual(now, before, what + ": it shows at the very next look");
+    assert.equal(await heldPlaced(w), now, what + ": and that one is kept");
+    return now;
+  };
+  const markIn = (world, id) => world.marks.find((m) => m.id === id);
+  const aMinute = () => t.mock.timers.tick(61_000); // the cutoffs and the last places are read again after a minute (held-view.mjs § KEEP_MS)
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+  // the hold record: who holds what, where a thing was set down, what was made in hand
+  const taken = await step("a take", () => hold("sbx-eve", { thing: STOOL3 }));
+  assert.equal(markIn(taken, STOOL3).held_by, "sbx-eve");
+  await step("a give", () => hold("sbx-eve", { thing: STOOL3, to: "sbx-hal" }));
+  const down = await step("a set-down", () => setDown("sbx-hal", STOOL3));
+  assert.ok(markIn(down, STOOL3).at && !markIn(down, STOOL3).held_by);
+  let kite; const made = await step("a thing made in hand", async () => { kite = await make("sbx-hal", "a-kept-kite"); });
+  assert.equal(markIn(made, kite).held_by, "sbx-hal");
+  await step("that thing given away", () => hold("sbx-hal", { thing: kite, to: "sbx-ivy" }));
+
+  // an act saved late under an earlier number: the record's newest number doesn't move, and a door that must be sure reads it in
+  const late = await store.connect("world2_owner");
+  try {
+    await late.query("BEGIN");
+    await late.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload, household) VALUES (now() + interval '1 second', 300, 'sbx-gus', 'take', $1, 'holding', $2, 'hh:sbx-gus-house')",
+      [STOOL3, JSON.stringify({ thing: STOOL3, holder: "sbx-gus", previous_holder: null, made_by: "sbx-eve", policy: "cascade" })]);
+    await something(); await heldPlaced(w);
+    await step("an act saved late", async () => { await late.query("COMMIT"); await holdRecordNow({ decides: true }); });
+  } finally { await late.end(); }
+  await setDown("sbx-gus", STOOL3);
+
+  // the cutoffs: what the settlements have printed through, the newest and the first
+  const top = (await lastOn(STOOL3)).id;
+  assert.equal((await lastOn(STOOL3)).action, "drop", "set down, and not printed yet");
+  const window = (id, through) => owner.query("INSERT INTO windows (id, opens_at, closes_at, status, receipts) VALUES ($1, '2031-01-01'::timestamptz + ($1 - 100001) * interval '12 hours', '2031-01-01'::timestamptz + ($1 - 100000) * interval '12 hours', 'closed', $2) ON CONFLICT (id) DO UPDATE SET receipts = $2", [id, JSON.stringify({ hold_through: through })]);
+  await window(100001, 1); await window(100002, 2); aMinute(); await heldPlaced(w);
+  await step("a newer cutoff", async () => { await window(100002, top + 1000); aMinute(); }, { record: false });
+  await step("another first cutoff", async () => { await window(100001, top + 1000); aMinute(); }, { record: false });
+
+  // where a held thing last stood
+  await owner.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload, household) VALUES (now(), 300, 'sbx-eve', 'drop', $1, 'holding', $2, 'hh:sbx-eve-house')",
+    [KEPT_HELD, JSON.stringify({ thing: KEPT_HELD, holder: null, previous_holder: "sbx-eve", made_by: "sbx-eve", policy: "detach" })]);
+  const stood = (x) => owner.query(`INSERT INTO marks (id, slug, kind, owner, status, body, geometry, bbox, locked_window, data) VALUES (gen_random_uuid(), $1, 'sited', 'sbx-eve', 'standing', '', '{}', box(point(0,0), point(0,0)), 100001, $2)
+    ON CONFLICT (slug) DO UPDATE SET data = $2`,
+    [KEPT_HELD, JSON.stringify({ [PLACED]: { at: { x, y: 7 }, extent: { w: 1, h: 1 } } })]);
+  await stood(70); aMinute(); await heldPlaced(w);
+  const moved = await step("where it last stood", async () => { await stood(71); aMinute(); }, { record: false });
+  assert.deepEqual(markIn(moved, KEPT_HELD).at, { x: 71, y: 7 });
+
+  // another World: its own answer, and the first one's stands
+  const next = { ...w, ref: "two", marks: w.marks.filter((m) => m.id !== CABINET) };
+  const first = await heldPlaced(w);
+  assert.deepEqual(await heldPlaced(next), await scratch(next));
+  assert.equal((await heldPlaced(next)).ref, "two");
+  assert.equal(await heldPlaced(w), first);
+  const { asked, kept } = __heldPlacedForTest();
+  assert.ok(kept > 0 && kept < asked);
+});

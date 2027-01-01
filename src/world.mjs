@@ -357,9 +357,23 @@ async function world() {
 /** `carrying: N` on each holder's row of a presence block (POS-688 D5; held-view.mjs § withCarrying). */
 async function withCarryingNow(present) { return (await import("./held-view.mjs")).withCarrying(present); }
 
+// KEPT UNTIL THE WORLD OR THE HOLD RECORD CHANGES (POS-2219). Every look asks this, some of them several times, and going through every mark of the World for it
+// was a third of what a large house's own page cost. One answer per World, for the view it was worked out from; `heldView` hands out a new view for any change,
+// so a take or a set-down shows at the next look. A World no longer in use takes its answer with it. Nobody may write into what this hands out: it is shared.
+const _heldPlaced = new WeakMap(); // the World as published -> { view, placed }
+const _heldPlacedCounts = { asked: 0, kept: 0 };
+export const __heldPlacedForTest = () => ({ ..._heldPlacedCounts });
 export async function heldPlaced(w, { pool = null, markRows = null } = {}) {
   const [{ heldView, heldViewFrom }, { unplaceHeld }] = await Promise.all([import("./held-view.mjs"), import("./held.mjs")]);
-  return unplaceHeld(w, await (pool ? heldViewFrom(pool, { markRows }) : heldView()));
+  if (pool) return unplaceHeld(w, await heldViewFrom(pool, { markRows }));
+  const view = await heldView();
+  if (!w || !view) return unplaceHeld(w, view);
+  _heldPlacedCounts.asked += 1;
+  const was = _heldPlaced.get(w);
+  if (was?.view === view) { _heldPlacedCounts.kept += 1; return was.placed === null ? w : was.placed; }
+  const placed = unplaceHeld(w, view);
+  _heldPlaced.set(w, { view, placed: placed === w ? null : placed }); // the World itself is never its own entry's, which would keep it for good
+  return placed;
 }
 
 // ── WHAT THIS STANDPOINT SEES INSIDE A DUNGEON (WLD-5, Darko 2026-10-13 20:31) ──
