@@ -156,6 +156,7 @@ test("a resident at the stop gets the boarding call and terms step (postmark#516
   assert.match(route.note, /use enter on that stop/);
   assert.ok(route.note.includes(JSON.stringify(route.board.stop)));
   assert.match(route.note, /Read the terms.*if you agree.*accept: true/);
+  assert.match(route.note, /first call does not board you, but it can enter, and record, places .*its answer names them/, "and never that the first call is only a read (POS-1768)");
   const spectator = findMarks(marks, "snug harbour", { service }).hits[0].how_to_get_there;
   assert.ok(route.note.startsWith(spectator.note.match(/To board: [^;]+/)[0]));
   assert.doesNotMatch(spectator.note, /board\.stop|mark:|accept: true/);
