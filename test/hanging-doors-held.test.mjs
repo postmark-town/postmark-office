@@ -64,8 +64,11 @@ const FREED = "the town no longer holds that file";
 /** The door started and held at its transaction (it has passed its first check): `pool`'s one connection is held. */
 async function heldAtItsTransaction(pool, run) {
   const hold = await pool.connect();
-  const door = run().then((value) => ({ value }), (error) => ({ error }));
-  for (const by = Date.now() + 20_000; pool.waitingCount < 1;) {
+  let settled = false;
+  const door = run().then((value) => ({ value }), (error) => ({ error })).finally(() => { settled = true; });
+  // a door that never comes to a transaction (one that writes without asking again) goes on at once: the test then
+  // fails on what it wrote, rather than waiting here
+  for (const by = Date.now() + 20_000; pool.waitingCount < 1 && !settled;) {
     if (Date.now() > by) { hold.release(); throw new Error("the door never came to its transaction"); }
     await new Promise((ok) => setTimeout(ok, 10));
   }
@@ -87,8 +90,7 @@ test("THE HOUSE'S PICTURE, the delete first: the door waits at its transaction, 
   try {
     const up = await upload("ash");
     const { door, release } = await heldAtItsTransaction(tiny, () => setHome(up.url));
-    freedWhole(await deleting("ash", up.url));
-    release();
+    try { freedWhole(await deleting("ash", up.url)); } finally { release(); }
     const { error } = await door;
     assert.equal(error?.defect, FREED, JSON.stringify(error));
     assert.equal(Object.values(await homeImages()).includes(up.url), false, "no house shows a freed picture");
@@ -112,8 +114,7 @@ test("THE RESIDENT'S SHEET, the delete first: the door waits at its transaction,
   try {
     const up = await upload("cob");
     const { door, release } = await heldAtItsTransaction(tiny, () => keep(up.url));
-    freedWhole(await deleting("cob", up.url));
-    release();
+    try { freedWhole(await deleting("cob", up.url)); } finally { release(); }
     const { error } = await door;
     assert.equal(error?.defect, FREED, JSON.stringify(error));
     assert.equal((await sheets()).includes(up.url), false, "no sheet names a freed picture");
@@ -140,9 +141,8 @@ test("THE PROFILE PICTURE, the delete first: the door waits at its transaction, 
   // the seam holds the door where a busy store would: after its first check, before its transaction opens
   const transaction = async (fn) => { waiting(); await gate; return ownTransaction(ENV)(fn); };
   const door = updateProfileAtDoor({ handle: "sam", image: up.url }, keyOf("sam"), null, clone, null, { transaction }).then((value) => ({ value }), (error) => ({ error }));
-  await came;
-  freedWhole(await deleting("elm", up.url, { townClone: clone }));
-  open();
+  await Promise.race([came, door]); // a door that never asks again writes at once, and the test fails on what it wrote
+  try { freedWhole(await deleting("elm", up.url, { townClone: clone })); } finally { open(); }
   const { error } = await door;
   assert.equal(error?.defect, FREED, JSON.stringify(error));
   assert.doesNotMatch(profileOf(clone), new RegExp(up.sha), "the town file never names a freed picture");
@@ -175,8 +175,7 @@ test("A BUG REVEAL'S CANDIDATES, the delete first: the door waits at its transac
   try {
     const up = await upload("gum");
     const { door, release } = await heldAtItsTransaction(tiny, () => reveal(id, up.url));
-    freedWhole(await deleting("gum", up.url));
-    release();
+    try { freedWhole(await deleting("gum", up.url)); } finally { release(); }
     const { error } = await door;
     assert.deepEqual([error?.defect, error?.field], [FREED, "candidates"], JSON.stringify(error));
     assert.equal(await revealOf(id), null, "no reveal names a freed picture");

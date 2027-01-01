@@ -147,7 +147,7 @@ export async function deleteOwnUpload({
       try { session = await draftSession(pool, draftsOf); }
       catch { return unread([{ name: "store:drafts", error: "the household's own drafts could not be opened" }]); }
     }
-    const d = await claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams });
+    const d = await claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
     if (d.claimedBy) return finishClaimed(paper, d.claimedBy, { now, del, log }); // another hand freed it meanwhile
     if (d.hung) return d.marked && !holders(d.inUse ?? []).length ? cannotNow() : hungMeanwhile();
     if (d.unread) return unread(d.unread);
@@ -159,7 +159,7 @@ export async function deleteOwnUpload({
   } else {
     // THE FILE LEDGER (an office with no store, a development copy): one process holds the file, so there is no
     // second writer to fence against; the store half is read as it stands and the claim rides the token.
-    const fast = await storeReferences(pool, { storeSources, locate: key });
+    const fast = await storeReferences(pool, { storeSources, locate: key, historyAt: slow.historyAt });
     if (!fast.ok) return unread(fast.sources.filter((s) => s.error));
     if (fast.keys.has(key)) {
       await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE ${KEY_WHERE} AND deleted_at IS NULL`, ...keyArgs(row));
@@ -223,15 +223,16 @@ async function draftSession(pool, key) {
  *   2. the row as it stands once held: claimed by another hand, or its clock no longer the token this delete
  *      stamped (a hang cleared it), and nothing is claimed;
  *   3. the store's sources read again, each statement taking its snapshot NOW, after the wait (READ COMMITTED),
- *      never an earlier one: public claims, the household's own drafts, standing marks and the rest, and the
- *      in-use list;
+ *      never an earlier one: public claims, the household's own drafts, standing marks and the rest, the
+ *      in-use list, and the settlement's record of what it printed (a printout recorded since the slow half
+ *      read the history is history it never saw: unread, media-sweep.mjs § printedAt);
  *   4. the claim, only if none of them names the file; then COMMIT.
  *
  * A refusal rolls everything back (a found reference commits only the clock it clears, as the sweep's read
  * would). No claim is ever committed and then taken back, so no retry that purges a committed claim can act
  * on one this delete would have refused.
  */
-async function claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams = {} }) {
+async function claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams = {}, historyAt = undefined }) {
   const client = await pool.connect();
   let discard = false;
   const lost = () => { discard = true; };
@@ -251,11 +252,11 @@ async function claimUnderLock(pool, { row, token, key, by, now, storeSources, se
     if (held.unreferenced_since == null || Number(held.unreferenced_since) !== Number(token)) {
       // hung meanwhile: nothing is claimed. The store is still read, under the same lock, only to choose the words
       // (a file the town has marked as in use, and nothing else, reads one sentence); a read that fails chooses nothing.
-      const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key }).catch(() => null);
+      const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key, historyAt }).catch(() => null);
       return done(fast?.ok ? { hung: true, inUse: fast.sources, marked: fast.marked } : { hung: true });
     }
     if (seams.underLock) await seams.underLock();
-    const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key });
+    const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key, historyAt });
     if (!fast.ok) return done({ unread: fast.sources.filter((s) => s.error) });
     if (fast.keys.has(key)) {
       await client.query("UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL", [row.household, row.sha]);

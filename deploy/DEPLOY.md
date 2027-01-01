@@ -4144,7 +4144,9 @@ The webroot is a symlink the site refresh swaps at every :10 and :40. The sweep 
 
 **The replays' frames need no new setting.** A replay page draws the town's marks from `WORLD/world-state.json` as it stood at each crossing's `as_of_world` commit (each log's `N.meta.json`). So the reference set reads that file at every such commit in `WORLD_CLONE`. A commit the clone does not hold is unread, not empty: the clone keeps its full history, as it does now (never a shallow clone).
 
-**History is read whole the same way.** Every `STATE/log/N.jsonl` needs its `N.meta.json`, and its line count must equal the meta's `event_count`. A log that left words out (`words_left_out`) is unread, not short.
+**History is read whole the same way.** Every `STATE/log/N.jsonl` needs its `N.meta.json`, and its line count must equal the meta's `event_count`. Every meta names the World commit its crossing was read at (`as_of_world`). A log that left words out (`words_left_out`) is unread, not short, and so is a meta with no commit.
+
+**The history must reach the settlement's newest printout.** The settlement commits a window's journal in its own clone, pushes it, and then records the printout's commit in the store (`world_snapshots.printout_sha`, 095). If `WORLD_CLONE` does not yet hold that commit, the history stops short, so it is unread: the sweep refuses its run, and a household's delete answers 503. A printout recorded while a read runs does the same. This needs no setting. It clears when the clone holds the commit, and the dry read-back below shows it (`world-history` with no `error`).
 
 **110** makes two changes, and nothing else:
 - It widens 080's check on `office_media.deleted_cause` to admit `'household'`.

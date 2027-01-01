@@ -172,6 +172,7 @@ test("POS-737/c: A HANG DURING THE CHECK keeps the file — the claim needs the 
   const pool = { query: async (sql) => {
     if (/pg_class/.test(sql)) return { rows: [{ rls: false, can: true, policy: false }] };
     if (/office_media_in_use/.test(sql)) return { rows: [] };
+    if (/world_snapshots/.test(sql)) return { rows: [] }; // the settlement has printed nothing (media-sweep.mjs § printedAt)
     assert.equal(await mediaHeldRefusal(up.url, { odb: db }), null, "the hanging door's check passes: the file is live");
     hung += 1;
     return { rows: [] };

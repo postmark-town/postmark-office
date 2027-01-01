@@ -192,6 +192,32 @@ export async function townRefs(repo) {
 export const WORLD_HISTORY = Object.freeze(["STATE/log"]);
 
 /**
+ * HOW FAR THE HISTORY REACHES, BY ITS WRITER'S OWN RECORD (POS-737/b). Two
+ * writers add to `STATE/log`: the crossing save, which commits into this very
+ * clone (postmark-crossing-save.service and the office both take WORLD_CLONE
+ * from /etc/postmark-office.env, tools/crossing-save.mjs § CLONE), and the
+ * settlement's photograph, which commits a window's journal in a clone of its
+ * own (deploy/settlement-auto.sh, SETTLEMENT_CLONE), pushes it with the
+ * printout, and then records the printout's commit in the store
+ * (`record_printout`, 095: world_snapshots.printout_sha). So the newest recorded
+ * printout is a commit this clone must hold for its history to be read at all;
+ * a clone that has not fetched it yet reads a history that stops short. Null
+ * when nothing has been printed.
+ */
+const PRINTED_SQL = `SELECT sealed_settlement AS settlement, printout_sha AS sha FROM world_snapshots
+  WHERE printout_sha IS NOT NULL ORDER BY sealed_settlement DESC LIMIT 1`;
+export async function printedAt(q) {
+  const row = (await q.query(PRINTED_SQL)).rows[0];
+  return row ? { settlement: row.settlement, sha: row.sha, at: `S${row.settlement}@${row.sha}` } : null;
+}
+async function holdsPrintout(repo, refs, printed) {
+  for (const ref of refs) {
+    try { await gitOut(repo, ["merge-base", "--is-ancestor", printed.sha, ref]); return true; } catch { /* not this ref, or not held */ }
+  }
+  return false;
+}
+
+/**
  * THE WORLD'S HISTORY, READ WHOLE (POS-737/b): every media key in `STATE/log/`
  * at `refs`, and the World commit each saved crossing was read at
  * (`as_of_world`, § frameKeys). The box writes the history (tools/crossing-save.mjs,
@@ -348,9 +374,11 @@ export const OFFICE_GALLERY = new URL("./likeness-gallery.json", import.meta.url
 export const STORE_SOURCES = Object.freeze([
   { table: "marks", where: "status = 'standing'", why: "standing marks (a retired mark's picture is still held by the world's log and the public replays, the history sources above)" },
   // A mark put forward lives only here until its settlement locks it (then `marks`), and any household may hang any
-  // held picture. 'pending' and 'held_review' are public under 007's claims_read, so the read sees every such row;
-  // a private draft (and 108's set_aside) is not readable by the office's roles, and is never asked for here.
-  { table: "claims", where: "status IN ('pending', 'held_review')", why: "marks put forward and not yet settled" },
+  // held picture. EVERY PUBLIC ROW, not only the open ones (POS-737/b): an amend superseded in its own window is
+  // 'retracted' at once, and its picture is named by that window's acts, which the history shows once the settlement
+  // writes them down; until then this row is where that use stands. Every status but a private draft (and 108's
+  // set_aside) is public under claims_read, so the read sees every such row; those two are never asked for here.
+  { table: "claims", where: "status NOT IN ('draft', 'set_aside')", why: "every mark put forward that the record keeps, settled or not" },
   { table: "posts", why: "posts: bug reveals, events, notices" },
   { table: "responses", why: "answers to posts" },
   { table: "households", why: "home pictures (home_images)" },
@@ -486,6 +514,7 @@ export async function referenceSet({ worldClone, townClone, replayDir = null, po
   // The replays' directory is resolved ONCE, here, before any source is read: the
   // site's webroot is a symlink the refresh swaps, and a run reads one release of it.
   let replayRoot = null, replayWhy = null;
+  let historyAt; // the settlement's newest printout the history was read against (§ printedAt); undefined when not read
   if (parts !== "fast") try { replayRoot = replayDir ? await realpath(replayDir) : null; } catch (e) { replayWhy = e; }
   if (parts !== "fast") {
     await take("world", true, worldClone && (async () => {
@@ -496,6 +525,13 @@ export async function referenceSet({ worldClone, townClone, replayDir = null, po
     let asOf = null;
     await take("world-history", false, worldClone && (async () => {
       const refs = await worldRefs(worldClone);
+      // read as far as the settlement says it printed, or not at all (§ printedAt); the fast half asks again
+      if (pool) {
+        const printed = await printedAt(pool);
+        if (printed && !(await holdsPrintout(worldClone, refs, printed)))
+          throw new Error(`the world clone does not hold S${printed.settlement}'s printout (${printed.sha.slice(0, 12)}), which the settlement has recorded: its history stops short until the clone is fetched`);
+        historyAt = printed?.at ?? null;
+      }
       const h = await historyRead(worldClone, refs);
       asOf = h.asOf;
       return { found: h.keys, refs };
@@ -524,7 +560,7 @@ export async function referenceSet({ worldClone, townClone, replayDir = null, po
       });
   }
   if (parts !== "slow") {
-    const fast = await storeReferences(pool, { storeSources, locate });
+    const fast = await storeReferences(pool, { storeSources, locate, historyAt });
     for (const k of fast.keys) keys.add(k);
     sources.push(...fast.sources);
   }
@@ -536,7 +572,7 @@ export async function referenceSet({ worldClone, townClone, replayDir = null, po
     const { keys: found, files } = await replayKeys(replayRoot);
     return { found, files };
   });
-  return { keys, sources, ok: sources.every((s) => !s.error) };
+  return { keys, sources, ok: sources.every((s) => !s.error), historyAt };
 }
 
 /**
@@ -547,10 +583,20 @@ export async function referenceSet({ worldClone, townClone, replayDir = null, po
  * read: it is folded into the keys and never named on its own (no line, no
  * count, no holder), and a list that could not be read refuses the whole read.
  */
-export async function storeReferences(q, { storeSources = STORE_SOURCES, drafts = false, locate = null } = {}) {
+export async function storeReferences(q, { storeSources = STORE_SOURCES, drafts = false, locate = null, historyAt = undefined } = {}) {
   const keys = new Set();
   const sources = [];
   const take = sourceTaker(keys, sources, locate);
+  // THE HISTORY DID NOT MOVE WHILE IT WAS READ (POS-737/b): a printout the settlement recorded after the slow half
+  // checked (`historyAt`, the newest it found) is history that read never saw, so it is unread. Asked here, fresh
+  // (under the delete's row lock, after the wait), by the same read as the check.
+  if (q && historyAt !== undefined) {
+    try {
+      const now = await printedAt(q);
+      if ((now?.at ?? null) !== historyAt)
+        sources.push({ name: "world-history", error: `the settlement recorded S${now?.settlement}'s printout while the history was read, so what was read stops short` });
+    } catch { sources.push({ name: "world-history", error: "the settlement's record of what it printed could not be read" }); }
+  }
   for (const src of storeSources)
     await take(`store:${src.table}`, false, q && (async () => ({ found: await storeKeys(q, src) })));
   if (drafts) await take("store:drafts", false, q && (async () => ({ found: await draftKeysIn(q) })));

@@ -398,7 +398,8 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   `read: "media"` lists. The decision is the daily sweep's own reference set (the world at the
   blessing and main, the world's own record of past crossings (`STATE/log`), the World as each
   past crossing was read, which the public replays show, the public replays themselves, the
-  world's draft refs, marks put forward and not yet settled, the household's own drafts
+  world's draft refs, every mark put forward that the record keeps (settled or not, an amend
+  superseded in its own window included), the household's own drafts
   (another household's private draft is not read), the town tree, the store's current tables,
   the likeness gallery and any clone the operator names), never the read's `embedded` hint.
   A file the town has marked as in use counts as used. **History counts as in use** (POS-737/b;
@@ -412,9 +413,10 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   right now": no `in_use`, no reason, no advice to take anything down); a place that
   could not be read (503, `unread` in the same two kinds, never a source's name or path: "could
   not look" is never "not used"); a store without migration 110 (503). The history must read
-  whole: every log with the meta that counts its lines, the lines it counts, and its spoken words
-  put in, and every replay the replays' index lists; otherwise it is a place that could not be
-  read. Otherwise the file is deleted for good with its small copies, at once (no 30-day grace),
+  whole: every log with the meta that counts its lines, the lines it counts, its spoken words put
+  in and the World commit its crossing was read at, and every replay the replays' index lists. It
+  must also reach the newest printout the settlement has recorded, and none may be recorded while
+  it is read; otherwise it is a place that could not be read. Otherwise the file is deleted for good with its small copies, at once (no 30-day grace),
   and the answer carries `deleted`, `purged`, `freed_bytes`, `receipt` (url, household, bytes,
   uploaded_by, cause `household`, deleted_by, objects, at), `quota` (the wall after) and `note`.
   Its bytes leave the household's wall at the claim, once: asking again answers `already: true`
