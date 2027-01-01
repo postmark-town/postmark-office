@@ -471,6 +471,6 @@ test("the enter ledger is folded once a second, not once a call, and an enter or
   assert.equal(folds.n - before, 2, "forgotten at once by a passage");
   __setOccupancyReaderForTest(null); forgetOccupancy();
   const crossings = (await import("node:fs")).readFileSync(new URL("../src/world-crossings.mjs", import.meta.url), "utf8");
-  assert.match(crossings, /enterAct\(worldClone, payload, key, deps\)\.finally\(forgetOccupancy\)/);
-  assert.match(crossings, /exitAct\(worldClone, payload, key, deps\)\.finally\(forgetOccupancy\)/);
+  assert.match(crossings, /const enterAct = \(\.\.\.act\) => aPassage\(\(\) => enterPassage\(\.\.\.act\)\);/);
+  assert.match(crossings, /const exitAct = \(\.\.\.act\) => aPassage\(\(\) => exitPassage\(\.\.\.act\)\);/);
 });

@@ -25,7 +25,7 @@
 // door that says it cannot read it.
 
 import { worldFreezeBounce } from "./freeze.mjs";
-import { forgetOccupancy } from "./creature-sight.mjs"; // WLD-74: a passage written is forgotten by the shared occupancy read
+import { aPassage } from "./creature-sight.mjs"; // WLD-74: where anyone stood before a passage is forgotten by the shared occupancy read
 import { perceived } from "./act-watch.mjs";
 import { actSpan, currentTiming } from "./read-timing.mjs"; // POS-1110: where an enter or an exit's time goes, under its request (measurement only)
 import { standsWithin } from "./reach.mjs"; // the ONE "do you truly stand there" test — shared with the hold door (the-town/the-reach)
@@ -473,9 +473,10 @@ async function enterViaPortal(portal, { who, w, at, iso, occupancy, here, thresh
  * writes), `ledger()` (the threshold ledger's text), `record(payload)` (the pen).
  */
 const TOWN_ROOT = "the-town/let-there-be-light"; // POS-1147: the canonical root id (world.mjs § WORLD_FRAME, world-journal.mjs § WORLD_ANCHOR; not imported, to keep this module's imports as they are)
-export async function enterViaOffice(worldClone, payload = {}, key = null, deps = {}) { return perceived(() => enterAct(worldClone, payload, key, deps).finally(forgetOccupancy)); }
+export async function enterViaOffice(worldClone, payload = {}, key = null, deps = {}) { return perceived(() => enterAct(worldClone, payload, key, deps)); }
 // POS-637 PR-B: the export above is this act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-async function enterAct(worldClone, payload = {}, key = null, deps = {}) {
+const enterAct = (...act) => aPassage(() => enterPassage(...act));
+async function enterPassage(worldClone, payload = {}, key = null, deps = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const who = actorFrom(payload, key);
   const markId = String(payload.mark ?? payload.mark_id ?? "").trim();
@@ -942,9 +943,10 @@ async function leaveTheDungeon(answer, { who, at, markId, held, key, deps, fled 
 }
 
 /** exit(mark) — the walker nullifying his own side of the edge he authored. */
-export async function exitViaOffice(worldClone, payload = {}, key = null, deps = {}) { return perceived(() => exitAct(worldClone, payload, key, deps).finally(forgetOccupancy)); }
+export async function exitViaOffice(worldClone, payload = {}, key = null, deps = {}) { return perceived(() => exitAct(worldClone, payload, key, deps)); }
 // POS-637 PR-B: the export above is this act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
+const exitAct = (...act) => aPassage(() => exitPassage(...act));
+async function exitPassage(worldClone, payload = {}, key = null, deps = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const who = actorFrom(payload, key);
   deps = timedDeps(deps); // POS-1110

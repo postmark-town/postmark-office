@@ -42,12 +42,19 @@ export const OCCUPANCY_TTL_MS = 1000;
 let memo = null; // { at, p }
 // A READ THAT FAILS FOR A MOMENT IS ANSWERED BY THE LAST ONE THAT CAME BACK (POS-1992), since a give and a take wait for this record and the whole
 // town hands things around. That answer is still the true one: whoever enters or leaves does it by the two doors, on the main thread (the arrivals
-// and a flee too), and both forget it here as they write. So it is never older than the last passage, nor than LAST_READ_MS. Without one, the read
-// fails. The main thread's alone: a read worker hears of no passage, and keeps none.
+// and a flee too), each from beginning to end inside § aPassage, which forgets it before and after and keeps none meanwhile: the passage is
+// written long before its act is over (the landing comes after it). So it is never older than the last passage, nor than LAST_READ_MS. Without one,
+// the read fails. The main thread's alone: a read worker hears of no passage, and keeps none.
 export const LAST_READ_MS = 60_000;
 let last = null; // { at, m }
+let passing = 0; // how many passages are under way
 const orTheLast = (p) => p.catch((e) => { if (last && Date.now() - last.at < LAST_READ_MS) return last.m; throw e; });
 export function forgetOccupancy() { memo = null; last = null; }
+/** One enter or exit, whole: `run()`'s own answer or failure, and nobody is told where anyone stood before it, neither during it nor after. */
+export async function aPassage(run) {
+  passing += 1; forgetOccupancy();
+  try { return await run(); } finally { passing -= 1; forgetOccupancy(); }
+}
 /** How many times the ledger has been folded since the process began (the load, measured). */
 export const folds = { n: 0 };
 
@@ -67,7 +74,7 @@ export async function occupancyAllStrict() {
   if (memo && now - memo.at < OCCUPANCY_TTL_MS) return orTheLast(memo.p);
   const mine = { at: Infinity, p: readOccupancy() }; // valid while it is being read; its second starts when it lands
   memo = mine;
-  mine.p.then((m) => { if (memo !== mine) return; if (isMainThread && m.size) last = { at: Date.now(), m }; if (m.size) mine.at = Date.now(); else memo = null; }, () => { if (memo === mine) memo = null; }); // an empty or failed read is not kept
+  mine.p.then((m) => { if (memo !== mine) return; if (passing) { memo = null; return; } if (isMainThread && m.size) last = { at: Date.now(), m }; if (m.size) mine.at = Date.now(); else memo = null; }, () => { if (memo === mine) memo = null; }); // an empty or failed read is not kept
   return orTheLast(mine.p);
 }
 let readerSeam = null;
