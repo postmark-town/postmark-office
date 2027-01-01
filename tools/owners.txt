@@ -225,6 +225,7 @@ both deploy/world2-rehearse.sh
 both deploy/world2-restore-rehearse.sh
 both? dev/
 both? docs/
+both docs/owner-reaches.md
 both? ops/
 both? package-lock.json
 both? package.json
@@ -680,6 +681,8 @@ shared tools/move-resident.mjs
 both tools/ops-activity.mjs
 both? tools/ops-awareness.mjs
 both tools/ops-index.mjs
+both tools/owner-reach-exceptions.json
+both tools/owner-reaches.mjs
 world tools/party-replay.mjs
 shared tools/paypal-watch.mjs
 world tools/pos156-flip-the-insert.sh

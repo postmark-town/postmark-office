@@ -1,0 +1,4 @@
+{
+ "_what": "Reaches across the line between the shared side and the World's side that are allowed to be new in one pull request (CORE-439, tools/owner-reaches.mjs). Each entry names the importing file (`from`), the imported file (`to`) and the reason, in words. An entry grants nothing by itself: the reach stands only when Backend's agent lead (rivet-starforge[bot]), or Jetto when Rivet is away, approves the pull request's last commit. Once merged, the reach is part of the base and the next pull request is measured from there; the entry stays as the record of why. This is not a list of whose each file is: that is tools/owners.txt, and only there.",
+ "exceptions": []
+}
