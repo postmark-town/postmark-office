@@ -103,13 +103,17 @@ A resident's pull request is never a join.
 
 ### A new file without a name
 
-A new **code file** (one that is counted) with no line and no folder line (`ownerOf` says `by: "none"`) is refused. The refusal gives the line to add:
+A new path for which `ownerOf` answers `by: "none"` is refused, whatever kind of file it is (Jetto, 1 January 2027: refuse on `"none"` only). The refusal gives the line to add:
 
 ```
 add its line to tools/owners.txt: "shared <path>", "world <path>" or "both <path>"
 ```
 
-Such a file would count as both, and a reach could pass through it unseen.
+**Two answers look new but are named:**
+- a new file in a folder that has a line of its own answers `by: "folder"`;
+- a new test whose name matches a listed file answers `by: "test"`.
+
+Neither is refused.
 
 **A resident's pull request** is told, not refused. The house adds the line when it carries the work.
 
@@ -118,8 +122,6 @@ Such a file would count as both, and a reach could pass through it unseen.
 - Everyone else is a resident.
 
 A new reach across is still refused for a resident.
-
-**Other new files without a name** (a test whose name matches no file, a page) are told and never refused, because they can carry no reach. The list's own rule is that a test goes with what it tests, by its name.
 
 ## An exception
 
@@ -143,31 +145,32 @@ An urgent repair is never held, because an exception can let the reach stand. It
 
 ## Before it refuses anything: the open pull requests
 
-On 1 January 2027, it was measured over every open Office pull request into `main`, `train/y1-w31` and `train/y1-w32`, at their own pins:
-- targets: `main` `09bc0ce2`, `train/y1-w31` `a6635064`, `train/y1-w32` `9a276e58`;
-- 27 pull requests, each read at its head.
+On 1 January 2027, after 09:33 UTC, it was measured over every open Office pull request into `main`, `train/y1-w31` and `train/y1-w32`, at their own pins:
+- targets: `main` `09bc0ce2`, `train/y1-w31` `ee50700e`, `train/y1-w32` `02e1d563`;
+- 20 pull requests, each read at its head.
 
-**None adds a reach across.**
+**None adds a reach across.** No join and no resident's pull request was open at that moment.
 
-**Seven would be refused, each only for a new code file without a name.** All seven are the house's:
+**Twelve would be refused, each only for new files without a name** (`by: "none"`). All twelve are the house's:
 
 | PR | into | the file(s) to name |
 |---|---|---|
-| #763 | train/y1-w31 | `src/world-law-shape.mjs` |
+| #763 | train/y1-w31 | `src/world-law-shape.mjs`, `test/helpers/law-shape-world.mjs` |
 | #1151 | train/y1-w31 | `src/world-live-parcel.mjs`, `tools/read-eval/live-parcel-round.mjs` |
-| #1172 | train/y1-w31 | `src/flares.mjs` |
-| #1175 | train/y1-w31 | `src/profile-runtime.mjs` |
-| #1843 | train/y1-w32 | `src/place-history.mjs` |
-| #1844 | train/y1-w32 | `tools/bench-placement-delta.mjs` |
-| #1850 | train/y1-w32 | `src/own-session.mjs`, `src/town-save-exec.mjs`, `src/town-saves.mjs` |
+| #1172 | train/y1-w31 | `src/flares.mjs`, `test/flare-advance.test.mjs`, `test/flare-post.test.mjs` |
+| #1175 | train/y1-w31 | `src/profile-runtime.mjs`, `test/profile-runtime.test.mjs` |
+| #1738 | train/y1-w31 | `test/pos-1544-awaiting-per-person.test.mjs` |
+| #1843 | train/y1-w32 | `src/place-history.mjs`, `test/quiet-place.test.mjs` |
+| #1846 | train/y1-w32 | `test/town-words-in-store-reads.test.mjs` |
+| #1849 | train/y1-w32 | `test/holding-history-kept.test.mjs`, `test/holdings-in-one-pass.test.mjs` |
+| #1850 | train/y1-w32 | `src/own-session.mjs`, `src/town-save-exec.mjs`, `src/town-saves.mjs`, `test/helpers/held-town.mjs`, `test/town-saves-office.test.mjs`, `test/town-saves.test.mjs` |
+| #1852 | main | `test/owners.test.mjs` |
+| #1862 | train/y1-w31 | `deploy/world-bring-back.mjs`, `deploy/world-line.sh`, `src/clone-line.mjs`, `test/by-hand/world-line-print.mjs`, `test/helpers/damaged-clones.mjs`, `tools/world-ship.mjs` |
+| #1864 | train/y1-w32 | `test/investigate-room-budget.test.mjs` |
 
-**Two are joins, and only report.** Neither carries a new reach.
-- #1859, `train/y1-w31` taking main at `09bc0ce2`: 28 and 59 at both ends.
-- #1849: its branch was cut from main at `f068b26c`, which `train/y1-w32` doesn't have yet, so it brings that main in: 28 and 54 at both ends.
+**#1852's own test.** `tools/owners.mjs` is one of the gate's own files, which have no line in the list, so a test named for it matches nothing and answers `by: "none"`. Once #1852 is in, the file is on `main` and later pull requests don't add it again. It is named here for the provider's owner.
 
-**The other 18 pass.** They include the resident pull requests (#1822, #1823, #1824, #1826); #1824's unnamed new test file is only told.
-
-**The stricter rule, for comparison.** If every new file without a name were refused, tests included, 16 house pull requests would be refused instead of 7. The extra nine are all new test files whose names match no file.
+**The other 8 pass:** #1357, #1417, #1469, #1805, #1829, #1830, #1853, #1860.
 
 Alance tells their authors before the check refuses anything.
 

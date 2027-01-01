@@ -19,10 +19,10 @@
 // repository, or it is the house's and its head carries work of main or another train that its base doesn't have (Git's answer,
 // not its name). A reach that neither its base nor the branch it brings in had is new, and refused like any other.
 //
-// A NEW CODE FILE WITHOUT A NAME (one this check counts, and `ownerOf` says `by: "none"`) is refused with the line to add: it
-// would count as both, and a reach could pass through it unseen. A resident's pull request is told, not refused: the house adds
-// the line when it carries the work. Any other new file without a name (a test whose name matches no file, a page) is told and
-// never refused, since it can carry no reach. Who opened it is GitHub's answer, never the description's.
+// A NEW FILE WITHOUT A NAME (`ownerOf` says `by: "none"`: no line of its own, no folder's, and no file a test is named for) is
+// refused with the line to add. A file in a named folder (`folder`) or a test named for a listed file (`test`) has its name. A
+// resident's pull request is told, not refused: the house adds the line when it carries the work. Who opened it is GitHub's
+// answer, never the description's.
 //
 // AN EXCEPTION: the reach, its reason written beside it in tools/owner-reach-exceptions.json, and an approval of the head
 // commit by Backend's agent lead (rivet-starforge[bot]), or by Jetto when Rivet is away. The file alone grants nothing.
@@ -201,7 +201,7 @@ export function approvedBy(reviews, headSha, approvers = EXCEPTION_APPROVERS) {
 
 /** The verdict. `cmp` from compare, `unnamed` the new files with no name, `kind` from kindOf, `exceptions` the head's entries,
  *  `approver` from approvedBy (null in a run that read no reviews). Pure. */
-export function decide({ cmp, unnamed = [], advisory = [], kind = "house", carried = null, exceptions = [], approver = null }) {
+export function decide({ cmp, unnamed = [], kind = "house", carried = null, exceptions = [], approver = null }) {
   const join = kind === "join";
   const excused = [], grown = [], brought = [];
   for (const e of cmp.added) {
@@ -212,7 +212,7 @@ export function decide({ cmp, unnamed = [], advisory = [], kind = "house", carri
     else grown.push({ ...e, ...(x ? { waiting: true } : {}) });
   }
   const refuseNames = !join && kind !== "resident" && unnamed.length > 0;
-  return { ok: !grown.length && !refuseNames, kind, grown, brought, excused, removed: cmp.removed, unnamed, advisory, refuseNames, counts: cmp.counts };
+  return { ok: !grown.length && !refuseNames, kind, grown, brought, excused, removed: cmp.removed, unnamed, refuseNames, counts: cmp.counts };
 }
 
 const way = (w) => w === "shared→world" ? "the shared side reaches into the World's" : "the World's side reaches into the shared side";
@@ -235,7 +235,6 @@ export function words(v) {
   for (const e of v.excused) out.push(`excepted: ${e.from} imports ${e.to}, approved by ${e.approver}: ${e.reason.slice(0, 160)}`);
   for (const e of v.removed) out.push(`gone: ${e.from} no longer imports ${e.to}; it can't come back without this check seeing it`);
   for (const p of v.unnamed) out.push(`${v.refuseNames ? "NO NAME" : "no name yet"}: ${p}: ${NAME_LINE(p)}${v.kind === "resident" ? ". The house adds it when it carries this work." : ""}`);
-  for (const p of v.advisory ?? []) out.push(`no name yet, not refused (this check doesn't count it): ${p}: ${NAME_LINE(p)}`);
   return out;
 }
 
@@ -323,7 +322,7 @@ export function measure({ repo = ".", base, head, kind = "house", others = [], e
   const { renames, added } = changesOf(repo, from, head);
   const none = added.filter((p) => ownerOf(p, list).by === "none");
   const ex = readExceptions(exceptionsText === undefined ? showAt(repo, head, EXCEPTIONS) : exceptionsText);
-  const v = decide({ cmp: compare({ base: before, head: after, renames }), unnamed: none.filter(isCode), advisory: none.filter((p) => !isCode(p)), kind, carried, exceptions: ex.entries, approver });
+  const v = decide({ cmp: compare({ base: before, head: after, renames }), unnamed: none, kind, carried, exceptions: ex.entries, approver });
   return { ...v, mergeBase: from, listFrom, exceptionsError: ex.error ?? null };
 }
 

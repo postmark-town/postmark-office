@@ -213,7 +213,7 @@ test("a renamed file keeps its reaches: moving a file with a reach across is not
 
 // ── names, joins, who opened it ─────────────────────────────────────────────
 
-test("A NEW CODE FILE WITHOUT A NAME · refused for the house with the line to add; a resident is told; a join only reports", () => {
+test("A NEW FILE WITHOUT A NAME · refused for the house with the line to add; a folder's or a test's name is a name; a resident is told; a join only reports", () => {
   const r = office();
   r.branch("pr-new", r.base);
   const head = r.commit({
@@ -222,12 +222,14 @@ test("A NEW CODE FILE WITHOUT A NAME · refused for the house with the line to a
   });
   const house = measure({ repo: r.dir, base: r.base, head, kind: "house" });
   assert.equal(house.ok, false);
-  assert.deepEqual(house.unnamed, ["src/brand-new.mjs"], "a file in a named folder has its folder's name, and a test goes by what it tests");
-  assert.deepEqual(house.advisory, ["notes/readme.md", "test/unmatched-name.test.mjs"], "a new file that can carry no reach is told, never refused");
+  assert.deepEqual(house.unnamed, ["notes/readme.md", "src/brand-new.mjs", "test/unmatched-name.test.mjs"],
+    "every new path ownerOf answers by: none; a file in a named folder has its folder's name, and test/walk.test.mjs goes with src/walk.mjs");
   assert.match(words(house).join("\n"), /NO NAME: src\/brand-new\.mjs: add its line to tools\/owners\.txt: "shared src\/brand-new\.mjs", "world src\/brand-new\.mjs" or "both src\/brand-new\.mjs"/);
-  assert.match(words(house).join("\n"), /no name yet, not refused \(this check doesn't count it\): test\/unmatched-name\.test\.mjs/);
-  const onlyTests = r.commit({ "src/brand-new.mjs": null });
-  assert.equal(measure({ repo: r.dir, base: r.base, head: onlyTests, kind: "house" }).ok, true, "unnamed tests and pages alone refuse nothing");
+  assert.match(words(house).join("\n"), /NO NAME: test\/unmatched-name\.test\.mjs: /);
+  const namedOnly = r.commit({ "src/brand-new.mjs": null, "test/unmatched-name.test.mjs": null, "notes/readme.md": null });
+  const named = measure({ repo: r.dir, base: r.base, head: namedOnly, kind: "house" });
+  assert.equal(named.ok, true, "a new file under a named folder, and a test named for a listed file, are named");
+  assert.deepEqual(named.unnamed, []);
   const resident = measure({ repo: r.dir, base: r.base, head, kind: "resident" });
   assert.equal(resident.ok, true);
   assert.match(words(resident).join("\n"), /no name yet: src\/brand-new\.mjs: .* The house adds it when it carries this work\./);
