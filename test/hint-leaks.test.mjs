@@ -69,7 +69,7 @@ const EDITS = {
     "if (process.env.SYNTH_THROW) ${THROW} if (process.env.SYNTH_RETURN) return JSON.parse(process.env.SYNTH_RETURN);"]],
   "/src/declare-exec.mjs": [["main().catch((e) => { console.error(String(e?.stack ?? e)); process.exit(1); });", "export { mintRefusal }; //", "replace"]],
   "/src/votes.mjs": [["export function votesAvailable(clone) {", "if (process.env.SYNTH_THROW) return true;"],
-    ["export async function voteList(clone, { env = process.env } = {}) {", "if (process.env.SYNTH_THROW) ${THROW}"]],
+    ["export async function voteList(clone, { env = process.env, wait = null } = {}) {", "if (process.env.SYNTH_THROW) ${THROW}"]],
   // the two children whose last word is classifyFatal's: loaded as modules, not run
   "/src/fund-exec.mjs": [["main().catch((e) => { console.error(String(e?.stack ?? e)); process.exit(1); });", "export { classifyFatal }; //", "replace"]],
   "/src/gift-exec.mjs": [["main().catch((e) => { console.error(String(e?.stack ?? e)); process.exit(1); });", "export { classifyFatal }; //", "replace"]],

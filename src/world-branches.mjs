@@ -1047,15 +1047,41 @@ export function publishedState(repo) {
   // returns rides along so the answer can say WHICH settlement it served and
   // whether main holds a candidate ahead of it.
   const canon = blessed(repo);
-  let state;
-  let read = false;
+  const state = readOnce(repo, canon, "WORLD/world-state.json");
   return {
     ref: canon.ref,
     sha: canon.sha,
-    get state() {
-      if (!read) { state = readJsonAtRef(repo, canon.ref, "WORLD/world-state.json"); read = true; }
-      return state;
-    },
+    get state() { return state(); },
+    blessed: canon,
+  };
+}
+
+// ONE SETTLEMENT'S FILES, AT THE COMMIT THAT WAS SELECTED (POS-1833). A lazy read used to name the blessing's ref again when it was first asked for,
+// after whatever the caller awaited in between; a re-cut tag, or main moving under a World with no tag, then gave another commit's file under this one's
+// receipt. The commit is the sha `blessed` peeled, so a file read later is still the selected settlement's, and the parse is kept by that sha (§ readJsonAtRef).
+function readOnce(repo, canon, path) {
+  let value;
+  let read = false;
+  return () => {
+    if (!read) { value = readJsonAtRef(repo, canon.sha, path); read = true; }
+    return value;
+  };
+}
+
+/**
+ * THE PUBLISHED SETTLEMENT, SELECTED ONCE (POS-1833): its ref, sha and blessing, and its state and skeleton, both read from that one commit. The office's
+ * `world()` (world.mjs) assembles from it, so a blessing that lands while the assembly awaits its engine cannot pair one settlement's state with the next
+ * one's skeleton under the first one's receipt. Both files are read when first asked for, never before: a cached World found by ref and sha reads neither.
+ */
+export function publishedSnapshot(repo) {
+  const canon = blessed(repo);
+  const state = readOnce(repo, canon, "WORLD/world-state.json");
+  const skeleton = readOnce(repo, canon, "WORLD/skeleton.json");
+  return {
+    ref: canon.ref,
+    sha: canon.sha,
+    get state() { return state(); },
+    get skeleton() { return skeleton(); },
     blessed: canon,
   };
 }

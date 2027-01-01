@@ -1620,6 +1620,29 @@ funding watcher or another write), so the probe doesn't either. Read it after a 
 jq -r '.probes[] | select(.key=="write_bounces") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
 ```
 
+### Households the town has no founding for (POS-2097)
+
+A declaration writes the house and its pin into the store before its one commit, so a push that cannot land leaves a house
+in the store and nothing in the town. The person can finish it themselves by asking again with the same declaration
+(`src/declare.mjs` § FINISHING A FOUNDING), but nobody was told. One probe says so (`tools/site-sentinel.mjs` §25).
+
+The keep tick is the producer: `deploy/registry-file.mjs --census` counts, from the same store read it already makes, inside
+the arrival flock right after the pull, and writes `/srv/postmark-harbor/founding-census.json` (counts only, no name). The
+sentinel is the consumer: it reads that file and nothing else, with no Office credential, store access or new unit, timer,
+endpoint or webhook.
+
+| Probe | Reads | Says |
+|---|---|---|
+| `foundings` | `/srv/postmark-harbor/founding-census.json`, written by the keep tick | **DOWN:** any household in the store with residents and no berth or address for any of them in the town. **STALE:** no report, an `unread` one (the store or the clone could not be read), or one older than 45 min. A house with no resident is counted apart, never as missing. |
+
+Apply: deploy the release as usual. Both units run from `/srv/postmark-office`, so the next keep tick writes the report and the
+next sentinel tick reads it; no unit file changes. Check it after a deploy with:
+
+```sh
+jq . /srv/postmark-harbor/founding-census.json
+jq -r '.probes[] | select(.key=="foundings") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
+```
+
 ## The operator dashboards (`/ops/`, hub generated since 2026-08-11)
 
 Seven static surfaces under `/ops/`, all written to `/var/www/postmark-ops/`
@@ -2375,10 +2398,11 @@ that carries it is not an instruction to install or start any unit below.
 **What changes on the box.**
 - **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
   `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
-  same steps, but it takes `town.lock` only in short holds:
-  - delivery;
+  same steps, but it takes `town.lock` only in short holds (the first and the
+  last were two in one until POS-2128):
+  - the drain, then the delivery;
   - the landing onto an unmoved record;
-  - quests and the seal.
+  - the quests, then the seal.
 
   The mint, the ballot plan and every whole-ledger verify run off the lock, on
   a snapshot it cuts under the lock. Each hold logs
