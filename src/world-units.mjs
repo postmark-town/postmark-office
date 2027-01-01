@@ -890,22 +890,34 @@ export async function chestsRead(deps = null) {
  * someone carries it, `held_by`.
  */
 export async function residentHolds(handle, deps = null) {
+  return holdsReader(await holdsRows(deps))(handle);
+}
+
+/** The record `residentHolds` answers from, read once: for a reader that asks for many residents (POS-1445, doorstep-prints.mjs). */
+export async function holdsRows(deps = null) {
   const d = deps ?? await liveReadDeps();
   const view = d.classes();
   const [units, attachments, marks] = await Promise.all([d.units(), d.attachments(), d.marks()]);
+  return { view, units, attachments, marks };
+}
+
+/** `(handle) => what that resident holds`, over one reading of the record (§ holdsRows). Pure. */
+export function holdsReader({ view, units, attachments, marks }) {
   const fold = foldUnits(units);
   const stocked = stockedChests(units);
   const labels = view.labels();
-  const mine = labelOfCreator(labels, handle);
   const inside = thingsInChests(attachments, marks);
-  const h = String(handle);
-  const chests = marks.filter((m) => markClassOf(m) === "chest"
-      && (String(m.by ?? String(m.id).split("/")[0]) === h || liveHolder(attachments, String(m.id)) === h))
-    .map((mark) => chestFace({ mark, fold, stocked, labels, view, heldBy: liveHolder(attachments, String(mark.id)), things: inside.get(String(mark.id)) ?? [] }));
-  return {
-    holds: holdsBlock(fold, handle, view),
-    ...(mine ? { label: mine } : {}),
-    chests,
+  const chestMarks = marks.filter((m) => markClassOf(m) === "chest").map((mark) => ({ mark, heldBy: liveHolder(attachments, String(mark.id)) }));
+  return (handle) => {
+    const mine = labelOfCreator(labels, handle);
+    const h = String(handle);
+    const chests = chestMarks.filter(({ mark: m, heldBy }) => String(m.by ?? String(m.id).split("/")[0]) === h || heldBy === h)
+      .map(({ mark, heldBy }) => chestFace({ mark, fold, stocked, labels, view, heldBy, things: inside.get(String(mark.id)) ?? [] }));
+    return {
+      holds: holdsBlock(fold, handle, view),
+      ...(mine ? { label: mine } : {}),
+      chests,
+    };
   };
 }
 

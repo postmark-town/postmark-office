@@ -25,6 +25,7 @@ export const PEN_CALLERS = Object.freeze({
   ballots: "ballots",
   creatureTick: "creature-tick",
   creatures: "creatures",
+  doorstepPrints: "doorstep-prints",
   durableKeep: "durable-keep",
   earpiece: "earpiece",
   encounter: "encounter",
