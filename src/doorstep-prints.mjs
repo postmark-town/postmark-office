@@ -321,12 +321,13 @@ const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
  *   missed      THE PAGE MOVED AND THE PRINT DID NOT; `page` names the page's own keys that moved
  *   unknown     a part could not be read; `unread` names it
  *   not_kept    the page says something could not be read; `said` names the page's key that says it
- * `parts` counts how often each part moved.
+ * `parts` counts how often each part moved. The thread is let go between two pages: hashing one is a few milliseconds, and a request holds 25.
  */
-export function countPrints(rows, prints) {
+export async function countPrints(rows, prints) {
   const out = { asked: 0, first: 0, same: 0, moved: 0, wasted: 0, missed: 0, unknown: 0, not_kept: 0, parts: {}, only: {}, page: {}, unread: {}, said: {} };
   for (const { handle, doorstep } of rows) {
     if (!doorstep) continue;
+    if (out.asked) await new Promise((r) => setImmediate(r));
     out.asked += 1;
     const print = { ...prints.town, ...prints.of.get(handle) };
     const unread = Object.keys(print).filter((k) => print[k] === null || print[k] === undefined);
@@ -361,10 +362,10 @@ export async function takePrints(handles, opts = {}) {
   let prints = null;
   try { prints = await doorstepPrints(handles, opts); } catch { /* counted below */ }
   const ms = clockMs() - t;
-  return { count(rows) {
+  return { async count(rows) {
     const at = clockMs();
     let out;
-    try { out = prints ? countPrints(rows, prints) : { failed: 1 }; } catch { out = { failed: 1 }; }
+    try { out = prints ? await countPrints(rows, prints) : { failed: 1 }; } catch { out = { failed: 1 }; }
     const tm = currentTiming();
     if (tm) tm.prints = { ms: Math.round(ms), count_ms: Math.round(clockMs() - at), ...out };
     return out;

@@ -2438,7 +2438,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return { handle, doorstep: d };
         }))
           .then(async (rows) => {
-            (await prints)?.count(rows);
+            await (await prints)?.count(rows);
             if (!known) return j(res, 200, { doorsteps: rows.map((r) => ({ handle: r.handle, doorstep: withRev(r.doorstep) })) });
             const first = rows.find((r) => r.doorstep);
             return j(res, 200, {

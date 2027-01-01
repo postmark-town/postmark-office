@@ -217,35 +217,35 @@ test("2 · the clock: the notice that a mark left the world goes after fourteen 
 // ── 3 and 4. the count ──────────────────────────────────────────────────────
 const P = (town, of) => ({ town, of: new Map(Object.entries(of)) });
 const page = (more = {}) => ({ handle: "wright", as_of: "x", mail: { total: 1 }, posts: { rows: [] }, ...more });
-const count = (d, p, handle = "wright") => mod.countPrints([{ handle, doorstep: d }], p);
+const count = async (d, p, handle = "wright") => mod.countPrints([{ handle, doorstep: d }], p);
 
-test("3 · the count: first, same, moved, wasted, and missed by name", () => {
+test("3 · the count: first, same, moved, wasted, and missed by name", async () => {
   mod.__forgetPrintsForTest();
   const p = P({ day: "1" }, { wright: { mail: "a" } }), p2 = P({ day: "1" }, { wright: { mail: "b" } }), p3 = P({ day: "2" }, { wright: { mail: "c" } });
-  assert.equal(count(page(), p).first, 1);
-  assert.equal(count(page(), p).same, 1);
-  assert.equal(count(page({ as_of: "y" }), p).same, 1, "a leaf that is everybody's is not the page's own move");
-  let r = count(page(), p2);
+  assert.equal((await count(page(), p)).first, 1);
+  assert.equal((await count(page(), p)).same, 1);
+  assert.equal((await count(page({ as_of: "y" }), p)).same, 1, "a leaf that is everybody's is not the page's own move");
+  let r = await count(page(), p2);
   assert.deepEqual([r.wasted, r.only, r.parts], [1, { mail: 1 }, { mail: 1 }]);
-  r = count(page({ mail: { total: 2 } }), p3);
+  r = await count(page({ mail: { total: 2 } }), p3);
   assert.deepEqual([r.moved, r.wasted, r.parts, r.only], [1, 0, { day: 1, mail: 1 }, {}]);
-  r = count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3);
+  r = await count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3);
   assert.deepEqual([r.missed, r.page], [1, { mail: 1, posts: 1 }], "THE ONE THAT MATTERS: the page moved and its print did not");
   assert.doesNotMatch(JSON.stringify(r), /secret|wright/, "names of parts, never a resident or a word of theirs");
-  assert.equal(count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3).same, 1, "and it is measured from the page it last saw");
-  assert.equal(count(null, p3).asked, 0, "no such resident: nothing to compare");
+  assert.equal((await count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3)).same, 1, "and it is measured from the page it last saw");
+  assert.equal((await count(null, p3)).asked, 0, "no such resident: nothing to compare");
 });
 
-test("4 · a part that could not be read, and a page that says so, are remembered as nothing", () => {
+test("4 · a part that could not be read, and a page that says so, are remembered as nothing", async () => {
   mod.__forgetPrintsForTest();
   const p = P({ day: "1" }, { wright: { mail: "a" } }), gap = P({ day: "1" }, { wright: { mail: null } });
-  count(page(), p);
-  const r = count(page(), gap);
+  await count(page(), p);
+  const r = await count(page(), gap);
   assert.deepEqual([r.unknown, r.unread, r.same], [1, { mail: 1 }, 0]);
-  assert.equal(count(page(), p).first, 1, "after an unknown one there is nothing to compare with");
-  const said = count(page({ stakes: { unavailable: "the record could not be read" } }), p);
+  assert.equal((await count(page(), p)).first, 1, "after an unknown one there is nothing to compare with");
+  const said = await count(page({ stakes: { unavailable: "the record could not be read" } }), p);
   assert.deepEqual([said.not_kept, said.said], [1, { stakes: 1 }]);
-  assert.equal(count(page(), p).first, 1, "the page that could not read is not what the next is measured by");
+  assert.equal((await count(page(), p)).first, 1, "the page that could not read is not what the next is measured by");
   assert.equal(mod.saysUnread({ next_steps: { steps: [], unread: ["the paper gaps (not read here)"] } }), false, "what a keyless page never reads is no failure");
   for (const bad of [{ posts: { unavailable: ["x"] } }, { stances: { set_downs_unavailable: "x" } }, { alerts_unread: [{ kind: "*" }] }, { a: [{ unavailable: "x" }] }]) assert.equal(mod.saysUnread(bad), true, JSON.stringify(bad));
   for (const fine of [{ posts: { unavailable: [] } }, { stakes: { unavailable: null } }]) assert.equal(mod.saysUnread(fine), false, JSON.stringify(fine));
