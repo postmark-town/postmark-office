@@ -199,6 +199,8 @@ const CLOCKS = [
   ["a settlement", "2026-11-18T17:59:59Z", "2026-11-18T18:00:00Z", { town: ["settlement"] }],
   ["midnight by the world's clock is a crossing, not the town's day", "2026-11-18T23:59:59Z", "2026-11-19T00:00:00Z", { town: ["crossing"] }],
   ["the town's midnight", "2026-11-19T04:59:59Z", "2026-11-19T05:00:00Z", { town: ["day"] }],
+  ["a month does not turn by the world's clock", "2026-11-30T23:59:59Z", "2026-12-01T00:00:00Z", { town: ["crossing"] }],
+  ["THE MONTH'S TURN, at the town's midnight: the count of invited neighbours starts again (Wright, POS-1445: proved here, not waited for)", "2026-12-01T04:59:59Z", "2026-12-01T05:00:00Z", { town: ["day"] }],
 ];
 for (const [what, a, b, want] of CLOCKS) test(`2 · the clock: ${what}`, async () => {
   assert.deepEqual(moved(await take(Date.parse(a)), await take(Date.parse(b))), { town: want.town ?? [], of: want.of ?? {} });
