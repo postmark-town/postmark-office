@@ -794,7 +794,7 @@ export async function callTool(name, args, ctx) {
       const rollFor = () => townIndexStore.storeRollHandles();
       // the read's shape rides the MCP door's own calls only (POS-486, #455 finding 1): REST reaches this
       // dispatcher too (GET/POST /town/apex), without the marker, and keeps the full read
-      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}), ...(ctx.calendar ? { calendar: ctx.calendar } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
+      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}), ...(ctx.calendar ? { calendar: ctx.calendar } : {}), ...(ctx.worldParts ? { parts: ctx.worldParts } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
       if (r !== null) return r;
     } catch (e) {
       // The same extras as world-apex.mjs § the act branch, from the one list
