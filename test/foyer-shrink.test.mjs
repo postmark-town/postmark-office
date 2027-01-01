@@ -1777,6 +1777,56 @@ test("F8g · POS-1769: nothing standing, a letter in the outbox — one call end
   });
 });
 
+// POS-1769, after review: the pending page was held under PAGE_BYTES counting its rows alone, and the crossing, the ladder, the
+// outbox's explanation, the note and the reading law were added after, so a page near the budget went out over it. The WHOLE
+// delivered answer is measured now, with the shared textBytes the connector's cap is judged by.
+test("F8h · POS-1769: a page near the budget holds the WHOLE answer under PAGE_BYTES, and its walk covers every standing letter once", async (t) => {
+  const { textBytes, PAGE_BYTES } = await import("../src/household-read-page.mjs");
+  await flagOn(async () => {
+    const inOutbox = await settledOf("wright");
+    assert.equal(inOutbox, 1, "wright's outbox letter: an indexed-outbox count beside the standing rows");
+    const odb = logDb();
+    const clone = mailClone();
+    const N = 40;
+    for (let i = 1; i <= N; i++) await sendLetterAsRow(letter({ title: `a long standing letter, number ${String(i).padStart(2, "0")}, whose title runs on so that forty of them fill a page`, body: `Limen —\n\nLetter ${i}.` }), KEY, null, clone, odb);
+    const read = (args = {}) => householdApex({ read: "mail", view: "pending", handle: "wright", ...args }, KEY, ctx({ odb, clone, slim: true }));
+    const first = await read({ limit: 200 });
+    const bytes = textBytes(first);
+    const rowsOnly = textBytes({ standing: first.standing });
+    t.diagnostic(`first page: ${first.shown} of ${N} standing rows; the whole answer ${bytes} B (PAGE_BYTES ${PAGE_BYTES}); its rows alone ${rowsOnly} B`);
+    assert.ok(bytes <= PAGE_BYTES, `the whole delivered answer is ${bytes} B, over PAGE_BYTES ${PAGE_BYTES}`);
+    assert.ok(first.shown < N, "the fixture must fill past one page, or the hold proves nothing");
+    assert.ok(first.shown > 1);
+    assert.equal(first.limit, first.shown, "limit names the rows the page carried");
+    assert.match(first.limit_note, /the page was full at \d+ standing letters of the 200 asked for/);
+    assert.equal(first.total, N + inOutbox, "total is both halves");
+    assert.equal(first.freshness.standing_in_log, N, "the ladder counts every standing row, not the page");
+    assert.equal(first.in_outbox?.count, inOutbox);
+    assert.equal(first.complete, false);
+    // the walk, by the note's own call, to the end: every standing letter once, in order, each page held whole
+    const seen = [...first.standing.map((s) => s.seq)];
+    let at = first;
+    let pages = 1;
+    while (!at.complete) {
+      assert.ok(at.next_offset != null, "an unfinished walk names its next step");
+      const next = Number(/call again with offset: (\d+)/.exec(at.more_note)[1]);
+      assert.equal(next, at.next_offset, "the note and next_offset agree");
+      at = await read({ limit: 200, offset: next });
+      pages += 1;
+      assert.ok(textBytes(at) <= PAGE_BYTES, `page ${pages} is ${textBytes(at)} B`);
+      assert.equal(at.total, N + inOutbox);
+      seen.push(...at.standing.map((s) => s.seq));
+    }
+    t.diagnostic(`walk: ${pages} pages, ${seen.length} rows`);
+    assert.equal(seen.length, N, "every standing letter was listed");
+    assert.equal(new Set(seen).size, N, "none twice");
+    assert.deepEqual(seen, [...(await read({ limit: 200, offset: 0 })).standing.map((s) => s.seq), ...seen.slice(first.shown)], "in order");
+    assert.equal(at.complete, true, "the last standing page ends the walk, with the outbox letter counted beside it");
+    assert.equal(at.in_outbox?.count, inOutbox);
+    odb.close();
+  });
+});
+
 test("F8d · POS-1769: both halves — the outbox letters are counted, never listed, and the last standing page ends the walk", async () => {
   await flagOn(async () => {
     const inOutbox = await settledOf("wright");
