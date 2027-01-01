@@ -31,7 +31,7 @@
 // what it says, and a caller who may not read one is answered the same whether
 // it exists or not (REPORT_NOT_FOUND).
 
-import { refuse, INVITATION_MAX } from "./events.mjs";
+import { refuse } from "./events.mjs";
 
 export const REPORT_CLASS = "report";
 
@@ -55,7 +55,9 @@ export const REPORT_MOVES = Object.freeze({
 export const REPORT_HANDS = Object.freeze(["wright", "keemin", "worldkeeper"]);
 
 export const ASKS = Object.freeze(["adjudication"]);
-export const BODY_MAX = INVITATION_MAX;
+// A REPORT'S OWN ROOM (POS-2198): up to 3,000 characters, "room enough to say it". It was an event's invitation's
+// (events.mjs INVITATION_MAX, 600), which keeps its own; the store's table holds the same 3,000 (migration 109, POS-2200).
+export const BODY_MAX = 3000;
 export const NOTE_MAX = 600;
 /** A household's or a resident's name as the town spells one. */
 export const ABOUT_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
@@ -131,7 +133,7 @@ export const REPORT_EXPLAIN = Object.freeze({
   what: "a private post: report a resident or a household, or ask the town to adjudicate a conflict",
   post: 'town { do: "post", args: { class: "report", about, body, asks? } }',
   fields: Object.freeze({
-    about: "the household or the resident's handle the report is about (never your own household)",
+    about: "the household or the resident's handle the report is about; your own household too, to ask for something of its own to be taken down",
     body: `what happened, in your own words, at most ${BODY_MAX} characters`,
     asks: '"adjudication" asks the town for a ruling; leave it off to report and nothing more',
     handle: "which of your residents files it (omit if your key holds one)",
