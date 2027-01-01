@@ -453,7 +453,7 @@ async function roomsOfInterior(w) {
       if (room && !dungeons.has(room.id)) out.set(m.id, room.id);
     }
   }
-  _roomsOf.set(w, out);
+  if (interior) _roomsOf.set(w, out); // an unread interior is this question's answer only: kept, it would open every room for as long as this World stands
   return out;
 }
 
