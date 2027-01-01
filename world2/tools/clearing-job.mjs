@@ -85,7 +85,7 @@ import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting, ownerHousesVia } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
 
@@ -574,6 +574,9 @@ try {
   //     store has to write it). It replaces the move guard, which refused every
   //     such move outright.
   //
+  //     WHOSE A THING IS, NOW (CORE-442): its owner's, read off the record here as
+  //     step 6.2 reads it, so what was given away in this same window counts.
+  //
   //     LAST OF THE GATES, deliberately, for 5.6's reason: a mover refused above
   //     carries nothing, and its riders must not be judged on its behalf.
   //
@@ -593,7 +596,7 @@ try {
         `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body
            FROM marks WHERE status = 'standing'`);
       const waiting = carryWaiting(pending);   // carry-file.mjs: the one answer the ruling asks too
-      const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes });
+      const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes, ownerHouse: await ownerHousesVia(q, { houseOrRefusal }) });
       const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
       const notLocking = [...outcomes.keys()].map(String);
       for (const [claimId, plan] of plans) {

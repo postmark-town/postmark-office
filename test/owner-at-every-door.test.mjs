@@ -254,6 +254,36 @@ test("2b · THE NEW-READER CENSUS: every owner-meaning maker shortcut in src/ is
   assert.deepEqual(stale, [], "every allowance still names a line the census finds (an allowance that names nothing would hide the next one)");
 });
 
+// THE SETTLEMENT'S HALF (CORE-442). Under world2/ a mark's household is the `household` column or the walk's `_cred`, both its MAKER's, and a row's
+// `owner` column is the maker too, so the census above sees nothing there. What it can see is a tool that compares two marks' households: each one must ask who owns
+// the thing now, or be named here with why it needs not. A text pin again: a compare spelled another way passes it.
+const HOUSE_COMPARE = /(?:_cred|\.household|[hH]ouse(?:Now|Of)?\([^()]*(?:\([^()]*\)[^()]*)*\))\)*\s*[!=]==|[!=]==\s*(?:\w+\()?(?:\w+\.)*(?:_cred|household|moverHouse)\b/;
+const HOUSE_USES = [
+  ["carry.mjs", "if (houseNow(rec) !== moverHouse)", "asks the owner now (CORE-442)"],
+  ["earpiece-deliver.mjs", "w.household === key", "a stored address of a house, no mark"],
+  ["hold-through.mjs", 'r.kind === "parcel" && live(String(r.household))', "a parcel: it is never given away"],
+  ["live-reads.mjs", "p.household === handle", "a parcel: it is never given away"],
+  ["live-reads.mjs", "parcel.household === handle", "a parcel: it is never given away"],
+  ["live-reads.mjs", "p.household !== handle", "a parcel: it is never given away"],
+  ["live-reads.mjs", 'p.household !== String(p.id).split("/")[0]', "a parcel: it is never given away"],
+  ["escrow-ingest.mjs", "r.household !== rows[i].household", "whose stamps they are, no mark's household"],
+  ["fold-input.mjs", "p.household !== own", "whose stamps they are, no mark's household"],
+  ["guard-reads.mjs", "if (declared !== household)", "the caller's own household, no mark's"],
+  ["household-key-census.mjs", "k === own && houseOf(k) === k", "counts how a house is spelled, and decides nothing of a mark"],
+  ["household-key-census.mjs", "if (houseOf(k) !== k)", "counts how a house is spelled, and decides nothing of a mark"],
+  ["settlement-decides.mjs", "const onNoList = (by)", "where a mark's file lies is its maker's"],
+  ["standing.mjs", "(mark?.by ?? mark?.household) === TOWN", "the town's own marks, which it gives to nobody"],
+];
+const worldTools = () => readdirSync(join(ROOT, "world2", "tools")).filter((f) => f.endsWith(".mjs") && !/^falsifier|self-test/.test(f));
+const houseCompares = (file, source) => blank(source).split("\n").map((l, i) => ({ file, line: i + 1, text: l.trim() })).filter((h) => HOUSE_COMPARE.test(h.text));
+test("2b · THE SETTLEMENT'S TOOLS: every compare of two marks' households asks the owner, or is named with why it needs not", () => {
+  const hits = worldTools().flatMap((f) => houseCompares(f, read(`world2/tools/${f}`)));
+  const named = (h) => HOUSE_USES.some(([f, has]) => f === h.file && h.text.includes(has));
+  assert.deepEqual(hits.filter((h) => !named(h)).map((h) => `world2/tools/${h.file}:${h.line} ${h.text}`), [], "a settlement tool compares households by their maker here: ask whose the thing is now (hold-through.mjs § ownerHousesVia), or name it in HOUSE_USES with why");
+  assert.deepEqual(HOUSE_USES.filter(([f, has]) => !hits.some((h) => h.file === f && h.text.includes(has))).map(([f, has]) => `${f}: ${has}`), [], "every name still finds its line");
+  assert.equal(houseCompares("carry.mjs", "if (house(rec._cred) !== moverHouse) { stayed.push(1); continue; }").length, 1, "the line this was written for (CORE-442) is found");
+});
+
 test("2b · the census's discovery, falsified: a NEW owner reader that returns the maker is found by each path, and the same reader asking the owner is not", () => {
   const found = (src) => makerShortcuts("new-door.mjs", src).filter((h) => !allowed(h));
   // path A: one line that names the owner and takes the maker shortcut

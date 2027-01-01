@@ -9,7 +9,7 @@
 // Three questions, each asked the same way by both writers:
 //   · WHAT PINS A RIDER (`carryWaiting`): the slugs with a claim waiting in the window. In the candle a household's adoption
 //     (`_adopted`) pins nothing (POS-1941); in a ruling it pins like any other (POS-2144): see the function.
-//   · WHY A RIDER CANNOT MOVE (`riderStuck`): its owner is not on the town's roll, or, carried, a parcel would land on another
+//   · WHY A RIDER CANNOT MOVE (`riderStuck`): its maker, whom its claim is filed for, is not on the town's roll, or, carried, a parcel would land on another
 //     parcel standing or locking now. A rider with its own claim waiting is the plan's own `stuck`, from `carryWaiting`.
 //   · HOW A RIDER IS FILED (`fileRiders`): its own locked claim superseding its standing mark, under its owner's house, with
 //     `_carried_by` the mover's claim and `_place_from` the mover's act unless a set-down is waiting for it (POS-1929).
@@ -42,7 +42,7 @@ export async function riderStuck(q, plan, { windowId, except = [], moving = new 
   const stuck = [];
   for (const r of plan.riders) {
     try { await ownerHouseholdFor(q, r.owner); }
-    catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }
+    catch { stuck.push({ slug: r.slug, why: `its maker ${r.owner} is not on the town's roll` }); }
     if (r.row.kind !== "parcel" || !r.geometry.extent) continue;
     const box = boxOf(r.geometry.at, r.geometry.extent);
     const { rows: onStanding } = await q(

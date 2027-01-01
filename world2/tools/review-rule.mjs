@@ -131,7 +131,7 @@
 
 import { realpathSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, ownerKeysVia } from "./materialize.mjs";
+import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, houseOrRefusal, liveHouseOfVia, ownerKeysVia } from "./materialize.mjs";
 import { withRecordedOwner } from "./prospective-standing.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
@@ -150,7 +150,7 @@ import { OVERLAP } from "./overlap.mjs";
 import { carryPlan, carrySentence } from "./carry.mjs";
 import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
 import { isGround } from "./standing.mjs";
-import { setDownsWaiting } from "./hold-through.mjs";
+import { setDownsWaiting, ownerHousesVia } from "./hold-through.mjs";
 
 const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null : process.argv[i + 1]; };
 const has = (n) => process.argv.includes(n);
@@ -203,7 +203,7 @@ export async function planRulingCarry(q, winner, { amended, windowId }) {
     `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'`);
   const { rows: open } = await q("SELECT slug, geometry, data FROM claims WHERE window_id = $1 AND status = 'pending'", [windowId]);
   const plans = carryPlan({ rows: standingRows, movers: [{ claimId: String(winner.id), slug, next: winner.geometry }], waiting: carryWaiting(open, { adoptionsPin: true }),
-    houseOf: await liveHouseOfVia(q), classes });
+    houseOf: await liveHouseOfVia(q), classes, ownerHouse: await ownerHousesVia(q, { houseOrRefusal }) }); // whose a thing is now, as the candle asks it (CORE-442)
   const plan = plans.get(String(winner.id));
   if (!plan) return null;
   const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId })];

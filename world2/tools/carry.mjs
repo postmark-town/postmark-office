@@ -31,6 +31,11 @@
 //     your frame", LOGOS/edit-law.md § Amend); and
 //   · its household is the mover's, by the store's one household resolver
 //     (`houseOf`, materialize.mjs § liveHouseOfVia) — never a spelling compare.
+//     A THING IS ITS OWNER'S HERE, NOT ITS MAKER'S (CORE-442; LOGOS/edit-law.md §
+//     Amend): one you were given for good moves with your ground, one you made and
+//     gave away stays, and one that is only lent, or set down there by whoever still
+//     owns it, is not yours and stays. Who owns what is the settlement's own reading
+//     of the record at that moment (hold-through.mjs § ownerHousesVia), handed in.
 // A chain through another household's mark still counts (Q3): my lamp in a
 // neighbour's house on my parcel rides, and the house stays. A predicate has no
 // ground; it continues its parent wherever it goes and is never written here.
@@ -75,13 +80,14 @@ export function translated(geometry, { dx, dy }) {
  * `movers`  [{ claimId, slug, next }] — amend claims of standing marks, `next` the claim's geometry;
  * `waiting` the slugs that have their own pending claim in this window;
  * `houseOf` a stored household spelling → the house's live key (identity when absent);
- * `classes` the class layer (standing.mjs § classLayerOf), which says which rows of a class kind are positioned.
+ * `classes` the class layer (standing.mjs § classLayerOf), which says which rows of a class kind are positioned;
+ * `ownerHouse` a slug → the house of whoever owns the thing now, null where that is its maker (absent: every mark is its maker's).
  *
  * Returns Map claimId → { slug, dx, dy, riders: [{ row, slug, owner, from, to, geometry }],
  * stayed: [{ slug, household }], stuck: [{ slug, why }] }. A mover whose position
  * did not change is absent: nothing rides a words-only amend.
  */
-export function carryPlan({ rows, movers, waiting = new Set(), houseOf = null, classes = null }) {
+export function carryPlan({ rows, movers, waiting = new Set(), houseOf = null, classes = null, ownerHouse = null }) {
   const out = new Map();
   const moving = movers
     .map((m) => ({ ...m, row: rows.find((r) => r.slug === m.slug) ?? null }))
@@ -90,6 +96,7 @@ export function carryPlan({ rows, movers, waiting = new Set(), houseOf = null, c
   if (!moving.length) return out;
 
   const house = (cred) => (typeof houseOf === "function" ? houseOf(cred) ?? cred : cred);
+  const houseNow = (rec) => house(ownerHouse?.(rec.slug) ?? rec._cred);
   const records = rows.map(recordOf);
   const positioned = positionedIn(classes);
   const bySlug = new Map();
@@ -122,12 +129,12 @@ export function carryPlan({ rows, movers, waiting = new Set(), houseOf = null, c
   };
 
   for (const m of moving) {
-    const moverHouse = house(recordOf(m.row)._cred);
+    const moverHouse = houseNow(recordOf(m.row));
     const riders = [], stayed = [], stuck = [];
     for (const { rec, row } of bySlug.values()) {
       if (rec.slug === m.slug || !positioned(rec)) continue;
       if (!under(rec.slug, m.slug)) continue;
-      if (house(rec._cred) !== moverHouse) { stayed.push({ slug: rec.slug, household: house(rec._cred) }); continue; }
+      if (houseNow(rec) !== moverHouse) { stayed.push({ slug: rec.slug, household: houseNow(rec) }); continue; }
       if (waiting.has(rec.slug)) { stuck.push({ slug: rec.slug, why: "it has its own claim waiting in this window" }); continue; }
       if (!isPoint(row.geometry?.at)) { stuck.push({ slug: rec.slug, why: "it carries no position to move" }); continue; }
       const geometry = translated(row.geometry, m.move);

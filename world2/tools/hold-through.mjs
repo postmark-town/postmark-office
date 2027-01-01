@@ -235,22 +235,11 @@ export async function setDownsWaiting(q, { windowId }) {
 }
 
 /**
- * STEP 6.2 · THE HOLD WRITE-THROUGH, inside the clearing's transaction. `q` is
- * the clearing's query function, `materialize` its filer (materialize.mjs §
- * materializeClaims, bound), `houseOrRefusal` its owner-house resolver and
- * `liveHouseOf` its stored-spelling-to-live-house map. Returns the receipt the
- * window keeps: `{ hold_through, printed, returned, notes }`.
+ * WHOSE EACH THING IS, AS A SETTLEMENT READS IT: the one fold (ownership.mjs) over the hold acts and the owners' words on record at that moment, with the
+ * household map it is folded by. Step 6.2 prints from it, and a move asks it who owns what it would take along (§ ownerHousesVia), so one settlement has one answer.
  */
-export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusal, boxOf, liveHouseOf = async () => (k) => k }) {
-  const client = { query: (text, params) => q(text, params) };
-  if (!Number.isFinite(Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN)))
-    return { hold_through: null, printed: [], returned: [], notes: ["no hold act on record"] };
-  const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
-  const from = fromRow?.from == null ? null : Number(fromRow.from);
-  const { rows } = await q(STANDING_ROWS_SQL, []);
-  const bySlug = new Map(rows.map((r) => [String(r.slug), r]));
+async function ownersReader(q, { houseOrRefusal }) {
   const words = (await q(OWNER_WORDS_SQL, [null])).rows ?? [];
-
   // ONE HOUSEHOLD MAP for the fold, resolved once per handle the record names
   const houses = new Map();
   const houseKey = async (h) => {
@@ -268,6 +257,38 @@ export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusa
     }
     return foldOwners(events, { houseOf: (h) => houses.get(h) ?? `solo:${h}` });
   };
+  return { houses, houseKey, ownersFrom };
+}
+
+/**
+ * THE HOUSE OF WHOEVER OWNS A THING NOW, for a move (carry.mjs § carryPlan; CORE-442): `slug → house key`, null for a thing its maker owns, or that the record
+ * holds nothing on. An owner no house holds is a house of their own, so their thing is not the mover's. A record that can't be read throws, and the
+ * settlement or the ruling stops with nothing written: nothing moves on a guess.
+ */
+export async function ownerHousesVia(q, { houseOrRefusal }) {
+  const { houseKey, ownersFrom } = await ownersReader(q, { houseOrRefusal });
+  const out = new Map();
+  for (const [slug, st] of await ownersFrom(await pgHoldingRows({ query: (text, params) => q(text, params) }, {})))
+    if (st.owner != null && String(st.owner) !== makerOf(slug)) out.set(String(slug), await houseKey(String(st.owner)));
+  return (slug) => out.get(String(slug)) ?? null;
+}
+
+/**
+ * STEP 6.2 · THE HOLD WRITE-THROUGH, inside the clearing's transaction. `q` is
+ * the clearing's query function, `materialize` its filer (materialize.mjs §
+ * materializeClaims, bound), `houseOrRefusal` its owner-house resolver and
+ * `liveHouseOf` its stored-spelling-to-live-house map. Returns the receipt the
+ * window keeps: `{ hold_through, printed, returned, notes }`.
+ */
+export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusal, boxOf, liveHouseOf = async () => (k) => k }) {
+  const client = { query: (text, params) => q(text, params) };
+  if (!Number.isFinite(Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN)))
+    return { hold_through: null, printed: [], returned: [], notes: ["no hold act on record"] };
+  const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
+  const from = fromRow?.from == null ? null : Number(fromRow.from);
+  const { rows } = await q(STANDING_ROWS_SQL, []);
+  const bySlug = new Map(rows.map((r) => [String(r.slug), r]));
+  const { houses, houseKey, ownersFrom } = await ownersReader(q, { houseOrRefusal });
 
   // ── OPPOSED BRINGS IT BACK, before anything prints ──
   const returned = [], notes = [];
