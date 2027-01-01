@@ -1,7 +1,7 @@
 // investigate-room-budget.test.mjs — A ROOM'S READ MAY ASK FOR UP TO THE PAGE'S FORTY THINGS (POS-2191).
 //
 //   "The read for a room may say how many things it wants, up to the page's existing 40. Without that word, everything stays as
-//   it is. Who may see what does not change." (Alance, 2026-12-31, POS-2191)
+//   it is. Who may see what does not change." (POS-2191's description, 2027-01-01)
 //
 // The world is a REAL git fixture clone, built from the town's own world-state.json and tools (world-investigate-image.test.mjs's
 // way: the door reads published state out of git), with invented marks planted far from the town: an open hall holding 45 things,
