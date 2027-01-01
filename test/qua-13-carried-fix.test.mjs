@@ -314,19 +314,44 @@ test("wall 4 · a resident line changed afterwards, the change wholly undone, or
   }
 });
 
+test("wall 4 · a resident's removal the carrier puts back, one or two lines lower in its hunk, in another hunk, or indented deeper: each refused, nothing written or paid; the resident's own move of a line is accepted", async () => {
+  const HELLO = '+  const text = "hello";';
+  const oneLower = fileDiff("src/greeting.mjs", [...RESIDENT.slice(0, 4), HELLO, RESIDENT[4]], { at: 7 });
+  const twoLower = fileDiff("src/greeting.mjs", [...RESIDENT, HELLO, " }"], { at: 7 });
+  const apart = residentDiff({ at: 7 }) + ["@@ -40,2 +42,3 @@", " function later() {", HELLO, " }"].join("\n") + "\n";
+  const deeper = fileDiff("src/greeting.mjs", [...RESIDENT, " if (late) {", '+      const  text = "hello";', " }"], { at: 7 });
+  let n = 9260;
+  for (const [what, net] of [["one line lower", oneLower], ["two lines lower", twoLower], ["in another hunk", apart], ["indented deeper", deeper]]) {
+    const { original, carrier } = carry((n += 2), { carrierNet: net + HOUSE_FILE });
+    const { says } = await verdict(original.link);
+    assert.equal(says, `422 ${carrier.ref} adds back in src/greeting.mjs a line ${original.ref} removed ("const text = "hello";"), so the removal can't be shown to stand: `
+      + "the change was undone in part, or the house adds the same line, whitespace aside, elsewhere in the file", what);
+  }
+  // the resident itself removes the line and writes it again lower: kept as it made it; one more copy by the house is not
+  const MOVED = [...RESIDENT, " }", " export function wave() {", HELLO, "   return 1;"];
+  const moved = [["c1", fileDiff("src/greeting.mjs", MOVED)]];
+  assert.equal((await verdict(carry(9280, { mine: moved, carrierNet: fileDiff("src/greeting.mjs", MOVED, { at: 7 }) + HOUSE_FILE }).original.link)).says, "ok", "its own move");
+  const again = fileDiff("src/greeting.mjs", [...MOVED, HELLO], { at: 7 });
+  assert.match((await verdict(carry(9282, { mine: moved, carrierNet: again + HOUSE_FILE }).original.link)).says, /^422 postmark-office#9283 adds back in src\/greeting\.mjs a line postmark-office#9282 removed/, "one copy more");
+});
+
 // ── wall 1: every commit, the same change ────────────────────────────────────
 
-test("wall 1 · a resident commit altered on the way (\"ab\" for \"a b\", one patch-id), made again under another date, or left out: refused; two commits, both carried, accepted", async () => {
+test("wall 1 · a resident commit altered on the way (\"ab\" for \"a b\", one patch-id), made again under another date, left out, on a changed context line, or matched twice to one carried commit: refused; two commits, both carried, accepted", async () => {
   const ab = fileDiff("src/greeting.mjs", [RESIDENT[0], RESIDENT[1], '+  const text = "ab";', RESIDENT[3], RESIDENT[4]]);
   const cases = {
     altered: { theirs: [["c1'", ab]] },
     "made again": { theirs: [["c1'", residentDiff(), { ...ADA_AUTHOR, date: "2026-12-15T09:00:00Z" }]] },
     "left out": { theirs: [] },
+    // the same added and removed lines on a changed context line: the bytes agree, the patch-id doesn't (Finding 2)
+    "context changed": { theirs: [["c1'", fileDiff("src/greeting.mjs", [" export function greet(name) {", ...RESIDENT.slice(1)])]] },
+    // two identical resident commits against one carried: each must match a carrier commit of its own (Finding 2)
+    twice: { mine: [["c1", residentDiff()], ["c2", residentDiff()]], theirs: [["c1'", residentDiff()]], stuck: "c2" },
   };
   let n = 9300;
-  for (const [what, over] of Object.entries(cases)) {
+  for (const [what, { stuck = "c1", ...over }] of Object.entries(cases)) {
     const { original, carrier } = carry((n += 10), over);
-    const c1 = sha(`commit:${original.n}:c1`).slice(0, 9);
+    const c1 = sha(`commit:${original.n}:${stuck}`).slice(0, 9);
     assert.equal((await verdict(original.link)).says,
       `422 ${original.ref}'s commit ${c1} is not in ${carrier.ref} making exactly the same change (looked for under its own author, name, email and date, then by patch-id and byte for byte): altered, made again or left out`, what);
   }
