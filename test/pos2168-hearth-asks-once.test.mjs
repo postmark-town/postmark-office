@@ -8,6 +8,7 @@
 //      fewer than a quarter.
 //   3b. THE HOUSE TOO: one trip for what is asked of every member, and the answer is the one each resident's own reads gave, for a visitor and for its owner.
 //   3c. When that one trip fails, each part asks for itself and the answer is the same.
+//   3d. Nor can preparing fail an answer: the trip for all pairs and the first pair's own read fail in a row, and only that pair says so.
 //   4. A question that failed is asked again by the next part.
 //   5. IT DIES WITH ITS ANSWER: the next Hearth sees what changed in between.
 //   6. NOTHING IS SHARED: a Hearth held halfway, and one read beside it after a change, on the house's own key: each keeps its own town, and neither carries
@@ -204,6 +205,20 @@ test("3c · when the one trip for all fails, each part asks for itself, and the 
   try { bad = await hearth(); } finally { on.query = null; }
   assert.ok(failed >= 2, "the house's trip and the pairs' trip");
   assert.equal(sent(bad), sent(good));
+});
+
+test("3d · the trip for all pairs fails, and so does the first pair's own: that pair alone says so, as it did before", { skip: SKIP }, async () => {
+  const LETTERS = (text) => /FROM town_letters\s+WHERE/.test(text) && /from_h = \$1 AND|from_h = ANY\(\$1::text\[\]\) AND CASE/.test(text);
+  const twice = (all) => { let n = 0; on.query = (text) => (LETTERS(text) && n++ < all ? Promise.reject(Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" })) : null); return () => n; };
+  const refused = (h) => h.parts.pairs.filter((p) => p.data.error).map((p) => `${p.via.args.a}/${p.via.args.b}`);
+  let now, was;
+  try {
+    const met = twice(3); now = await hearth(); assert.ok(met() >= 3, "the trip for all, the preparing's own ask, and the first pair's");   // the third is the pair's own
+    twice(1); was = await hearthBundle({ slug: HOUSE, nowMs: NOW }, standalone);
+  } finally { on.query = null; }
+  assert.equal(now.error, undefined, "the Hearth answers");
+  assert.deepEqual(refused(now), ["r000/out0"]);
+  assert.equal(sent(now), sent(was), "the house, the posts, the days and the other pairs stand, as when every part asked for itself");
 });
 
 test("4 · a question that failed is asked again by the next part", { skip: SKIP }, async () => {

@@ -55,14 +55,16 @@ const newestEachWay = (rows, a) => {
   const sorted = rows.slice().sort(newestFirst);
   return [sorted.find((r) => r.from_h === a), sorted.find((r) => r.from_h !== a)].filter(Boolean).map((r) => r.id);
 };
-/** What `pairRead` will ask of `ix` for all of `pairs`, asked beforehand in two trips (ask-once.mjs § ahead). */
+/** What `pairRead` will ask of `ix` for all of `pairs`, asked beforehand in two trips (ask-once.mjs § ahead). It only prepares: whatever fails here, each pair asks for itself. */
 export async function pairsAhead(pairs, { ix }) {
   if (!ix.ahead || !pairs.length) return;
   const people = [...new Set(pairs.flat())];
   await ix.ahead([...people.map((h) => ["hasResident", h]), ...people.map((h) => ["questBoard", h]), ...pairs.map(([a, b]) => ["lettersBetween", a, b])]);
-  const quoted = [];
-  for (const [a, b] of pairs) quoted.push(["letterBodies", newestEachWay(await ix.lettersBetween(a, b), a)]);
-  await ix.ahead(quoted);
+  try {
+    const quoted = [];
+    for (const [a, b] of pairs) quoted.push(["letterBodies", newestEachWay(await ix.lettersBetween(a, b), a)]);
+    await ix.ahead(quoted);
+  } catch { /* the letters could not be read beforehand: the pair that cannot read its own says so, and the others stand */ }
 }
 
 /**
