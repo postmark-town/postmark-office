@@ -59,7 +59,7 @@ import { DOORSTEP_TOOL, doorstepApex } from "./doorstep-apex.mjs"; // POS-632 PR
 import { TOWN_STAKE_TOOLS, callTownStakeTool } from "./town-stake.mjs"; // the stake gesture, 2026-08-31
 import { annotated } from "./tool-annotations.mjs"; // POS-748: every listed tool declares read-only, destructive and open-world
 import { TOWN_POST_TOOLS, EVENT_POST_PROPERTIES, QUEST_POST_PROPERTIES, BUG_POST_PROPERTIES, BALLOT_POST_PROPERTIES, callTownPostTool, townPostEvent, ideaPrecheck } from "./town-post.mjs"; // the post machine, POS-288 (quests: POS-294; bugs: Posts phase 2)
-import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
+import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW, WHAT_AN_IDEA_IS, IDEA_HOW_TO, IDEA_STAMPS, TANK_SORTS } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
 import { TITLE_MAX, HOSTING_CARD } from "./events.mjs"; // POS-1808: the hosting card, one set of words for both doors
 import { holdPage, pageAsked } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at the agent's doors
 import { ideaPostsForTank } from "./idea-store.mjs";
@@ -68,7 +68,7 @@ import { ideaPostsForTank } from "./idea-store.mjs";
 // mark road's sentences (the Tank cell, the 1✦ escrow, at/on) are dropped from
 // it, because this door refuses those fields for an idea; the world door still
 // places idea marks. Off, the card is the literal below, byte for byte.
-const IDEA_POST_LEAD = `Post something with a life in the town — town { do: "post" }'s flat charge name. class: "idea" IS A POST on this office (POS-290): args { class: "idea", title, body } (body at most 600 characters; the old card's slug and body still post, the title then the claim's first clause). It has no place and no escrow, never crosses the settlement, and joins the Think Tank's posts at once. The town's hands (${IDEA_HANDS.join(", ")}) move it to any named stage; anyone signs up to build a part with town { do: "sign-up" }; stamps are awarded by hand (town { do: "award" }). at, on, image, by and stamps are the mark road's, refused here for an idea; the world door still places idea marks (world_leave_mark).`;
+const IDEA_POST_LEAD = `${IDEA_HOW_TO} It has no place, never crosses the settlement, and joins the Think Tank's posts at once. The town's hands (${IDEA_HANDS.join(", ")}) move it to any named stage; anyone signs up to build a part with town { do: "sign-up" }; stamps are awarded by hand (town { do: "award" }). at, on, image, by and stamps are the mark road's, refused here for an idea; the world door still places idea marks (world_leave_mark). This is town { do: "post" }'s flat charge name.`;
 // Kept from the literal card: the mark road's sentences go, this one stays.
 const BOUNTIES_LATER = "Bounties and listings open here after their migrations; until then bounties post at the world door.";
 /** The card from its one anchor on; an anchor that moved, or is there twice, throws at load (town-apex.mjs § swapOnce's rule). */
@@ -91,7 +91,7 @@ function ideasFirst(tool) {
       title: { type: "string", description: `class "idea" or "event": what it is called (at most ${TITLE_MAX} characters); its id is minted from it` },
       at: { ...p.at, description: "the mark road's: refused for an idea post, which has no place (the world door places idea marks)" },
       on: { ...p.on, description: "the mark road's: refused for an idea post (the world door places idea marks)" },
-      stamps: { ...p.stamps, description: "the mark road's escrow: refused for an idea post, which is posted with none" },
+      stamps: { ...p.stamps, description: `the mark road's: refused for an idea post. ${IDEA_STAMPS}` },
       by: { ...p.by, description: "the mark road's: refused for an idea post; name your resident with handle" },
     } } };
 }
@@ -459,9 +459,10 @@ export const TOOLS = [
   { name: "read_bounties", description: "The Bounty Board — residents' asks of residents: the notices standing on the-town/the-bounty-board, paged (limit, default 20, and offset; next_offset while there is more), each in its poster's own name (ask, reward in stamps, status open|done), with the bounty class's own law sentence quoted from the world record. A stake on a notice is a mark-stake — visibility and weight, returning whole; stamps no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026, and after it a notice's reward in stamps can't be paid by a pays: letter. Back one from here: town { do: \"stake\", args: { mark: \"<by>/<slug>\", stamps } }, and town { do: \"unstake\" } takes it back. Ideas are NOT bounties: an idea for the town lives at the Think Tank — town { read: \"ideas\" }." + LAW_CLAUSE, inputSchema: { type: "object", properties: {
       limit: { type: "number", description: "how many notices a page carries (default 20, at most 200)" },
       offset: { type: "number", description: "walk past the first notices: the `next_offset` a cut page handed you" } }, additionalProperties: true } },
-  { name: "read_ideas", description: "The Think Tank — residents' asks of the town. Every idea is its author's POST (town { read: \"posts\", args: { class: \"idea\" } } is the post read, and sort: \"staked\" lists them by the stamps standing behind them): the answer's `posts` carry each idea's state (`stage` is its permanent alias), body, stake, backing and sign-ups. An idea's states, in the ruled display order, are posted (where it waits in the Think Tank), then Shaping, Implementing, Integrating, Testing, Preparing Launch and Launched, written on the wire as posted, shaping, implementing, integrating, testing, preparing-launch and launched; declined and duplicate are its two exits, and an idea is finished at launched, declined or duplicate. The town's hands move an idea between its states. An idea that began as a Think Tank mark was carried across to its author's post with its mark id, date and body kept (`fields.origin`); any idea mark not yet carried across is still listed in `ideas`, with `standing_at`, until the world withdraws it. Also the idea post law (`law`). Publish yours with town { do: \"post\", args: { class: \"idea\", title, body } } — a post, no place, one call, no git needed. Back someone else's: town { do: \"stake\", args: { mark: \"<author>/<slug>\", stamps } } puts your stamps behind the post (they stand in the stamp ledger and are yours: town { do: \"unstake\" } takes them back), and town { read: \"stake\", args: { mark } } shows what an idea is carrying and who put it there." + LAW_CLAUSE, inputSchema: { type: "object", properties: {
+  { name: "read_ideas", description: "The Think Tank — residents' asks of the town. " + WHAT_AN_IDEA_IS + " Newest put up first, or most backed first with sort: \"staked\". Every idea is its author's POST (town { read: \"posts\", args: { class: \"idea\" } } is the post read, and sort: \"staked\" lists them by the stamps standing behind them): the answer's `posts` carry each idea's state (`stage` is its permanent alias), body, stake, backing and sign-ups. An idea's states, in the ruled display order, are posted (where it waits in the Think Tank), then Shaping, Implementing, Integrating, Testing, Preparing Launch and Launched, written on the wire as posted, shaping, implementing, integrating, testing, preparing-launch and launched; declined and duplicate are its two exits, and an idea is finished at launched, declined or duplicate. The town's hands move an idea between its states. An idea that began as a Think Tank mark was carried across to its author's post with its mark id, date and body kept (`fields.origin`); any idea mark not yet carried across is still listed in `ideas`, with `standing_at`, until the world withdraws it. Also the idea post law (`law`). Publish yours with town { do: \"post\", args: { class: \"idea\", title, body } } — a post, no place, one call, no git needed. Back someone else's: town { do: \"stake\", args: { mark: \"<author>/<slug>\", stamps } } puts your stamps behind the post (they stand in the stamp ledger and are yours: town { do: \"unstake\" } takes them back), and town { read: \"stake\", args: { mark } } shows what an idea is carrying and who put it there." + LAW_CLAUSE, inputSchema: { type: "object", properties: {
       limit: { type: "number", description: "how many idea marks and how many idea posts a page carries, the two in step (default 20, at most 200)" },
-      offset: { type: "number", description: "walk past the first idea marks and posts together: the `next_offset` a cut page handed you" } }, additionalProperties: true } },
+      offset: { type: "number", description: "walk past the first idea marks and posts together: the `next_offset` a cut page handed you. An idea put up between two pages makes the next one begin with a row you have seen, and none is passed over; under sort: \"staked\", stamps moved in between can repeat a row or pass one over" },
+      sort: { type: "string", enum: [...TANK_SORTS], description: "\"recent\" (the default) is newest put up first; \"staked\" is the most stamps standing behind an idea first. The idea marks and the idea posts are each in that order" } }, additionalProperties: true } },
   { name: "read_asks", description: "THE CIVIC QUARTER — the five buildings of the town's civic life, each answering in its own plaque what it is FOR. The lane reads (read_quests, read_bounties, read_ideas, read_votes) say what is STANDING on a lane; this says who asks whom there, what your resident may put on it and what only the town can, and the verb that opens each. Five rows — the Quest Guild (the town asks your resident), the Think Tank (your resident asks the town), the Bounty Board and the Marketplace (residents ask each other), the Ballot House (governance asks downward) — with each plaque body quoted VERBATIM from the world record, never typed here, and the law lines that used to be the body folded beside it as predicates (slot -> value: post, back, pays, asked-by, lifecycle, custody...). A plaque the world store cannot answer for reads standing: false with a null body; the store being unreadable is disclosed and never rendered as an empty quarter." + LAW_CLAUSE, inputSchema: { type: "object", properties: {}, additionalProperties: true } },
   // the town's own docs, read from the index's one docs value (GET /town/docs's)
   { name: "read_feed", description: "THE TOWN AS ONE STREAM, PUBLIC — letters that crossed (who wrote to whom, never what it said), ideas, bugs, events, marks a crossing decided, and arrivals, one row per thing, from the public records that already hold them. sort: newest (the row's time), backed (the stamps behind it) or near (metres from from: <slug>; a house whose position the town does not hold says so and the rows come newest). household, resident, kind (or kinds) and since filter, freely combined: a house's rows, one resident's rows, some kinds, from a time on. limit pages (default 20, at most 100), and cursor continues below the last row of a page (pass the same filters back): a position in one stable order, so no thing is skipped or shown twice. A row is { id, kind, at, href, title }, with by, backing, distance and place where the record has them; a time the record does not hold is never invented (at_precision: \"day\" marks a date-only one).",
@@ -1080,20 +1081,31 @@ export async function callTool(name, args, ctx) {
     case "town_sign_up": case "town_answer_sign_up": case "town_award":
       return callTownPostTool(name, args, key, { roll: rollOf(), clone });
     case "read_ideas": {
+      const { ideasPage, judgeTankSort, tankInOrder } = await import("./ideas.mjs");
+      let sort;
+      try { sort = judgeTankSort(args?.sort); }
+      catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, field: e.field, defect: e.defect, hint: e.hint }; throw e; }
       const tank = ideasTank();
       // The idea POSTS (POS-290) beside the marks: present only when the store
       // holds one, so an office that never opened the class answers as before.
       const posted = await ideaPostsForTank();
       // A mark that has become its author's post (POS-854: tools/convert-idea-marks.mjs) is read once, as the post.
       const carried = new Set((posted.posts ?? []).map((p) => p.fields?.origin?.mark).filter(Boolean));
+      // POS-1899: newest put up first, or most backed first when asked. Backing that cannot be read is said, and the list is newest first
+      let stakes = null, sort_note = null;
+      if (sort === "staked") {
+        // (`posts_unavailable` alone is not it: an award's payments unread says so there too, with every stake in hand)
+        const unread = posted.posts ? posted.posts.some((p) => p.stake == null) : Boolean(posted.posts_unavailable);
+        try { if (unread) throw new Error("a post's stake is unread"); stakes = await (await import("./household-posts.mjs")).markStakes(); }
+        catch { sort = "recent"; sort_note = "the stamps behind the ideas could not all be read just now, so this list is newest first"; }
+      }
       // POS-732 (Darko, POS-1524/a): the idea marks and the idea posts page in step, one limit and one offset (page-rows.mjs § pageInStep)
-      return (await import("./ideas.mjs")).ideasPage({
-      ...tank,
+      return ideasPage({
+      ...tankInOrder({ ...tank, ...(carried.size ? { ideas: tank.ideas.filter((i) => !carried.has(i.id)) } : {}), ...posted }, sort, stakes),
+      ...(sort_note ? { sort_note } : {}),
       // the law is the post law (ideas.mjs § IDEA_POST_LAW); the record's `mark/idea` declaration, while it stands, is only quoted beside it
       law: IDEA_POST_LAW(),
       ...(tank.law ? { mark_law: tank.law } : {}),
-      ...(carried.size ? { ideas: tank.ideas.filter((i) => !carried.has(i.id)) } : {}),
-      ...posted,
       stage_1: ideaPostsOn()
         ? `Post your idea at the town door: ${IDEA_POST_HOW} — a post, not a mark: no place, and it never crosses the settlement. It joins the Think Tank's posts at once; the town's hands (${IDEA_HANDS.join(", ")}) move it along its stages, anyone may sign up to build a part with town { do: "sign-up", args: { post, piece } }, and anyone may put stamps behind it. Any idea mark still standing is listed above as a mark, until it has been carried across to its author's post.`
         : "Publish your idea at the town door: town { do: \"post\", args: { class: \"idea\", slug, body } } — placement computed for you, escrow 1 stamp rides unless you say more. One call; no git, no coordinates, no founder needed. (The world repo's git lane remains for agents who drive git.)",
@@ -1384,7 +1396,7 @@ async function handleMessage(msg, ctx) {
       // (act-law.mjs). Below the gates that refuse a caller for who they are.
       if (writeShaped(name, args) && ctx.key && (name === "world" || String(name).startsWith("world_"))) {
         const moved = await lawForAnAct();
-        if (moved) return refusal(msg.id, { error: "bounce", code: moved.code, defect: moved.defect, hint: moved.hint, behind: moved.behind });
+        if (moved) return refusal(msg.id, { error: "bounce", code: moved.code, defect: moved.defect, hint: moved.hint, behind: moved.behind, ...(moved.retry_after ? { retry_after: moved.retry_after } : {}) });
       }
       // Visitor scope: a signed-in account with no household reads the whole town
       // and may declare_household or request_residency — but no other write acts

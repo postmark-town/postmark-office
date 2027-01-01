@@ -2075,6 +2075,60 @@ test("#5398 · say keeps its numeric cutoff and accepts a World cursor without a
   assert.equal((await worldApex({ read: "say", since: "nope" }, KEY_ALPHA)).code, 422);
 });
 
+// POS-2135: a listen with a cursor answers what was heard and where the card
+// is, not the card again. A listen without one, a refused listen and a say that
+// speaks keep theirs.
+//
+// CAN-FAIL FLIP: drop the cursor branch in apexReadAction and every cursor leg
+// reddens on the repeated card.
+test("POS-2135 · a cursor listen leaves the card off and says where it is; the first listen and a say keep it", async () => {
+  on();
+  const { SAY_CARD_AT, APEX_TOOL } = await import("../src/world-apex.mjs");
+  const listen = (args = {}) => worldApex({ read: "say", ...args }, KEY_ALPHA);
+  const whole = await listen();
+  assert.ok(whole.card?.terms?.binds, `a listen without since: carries the card and its terms: ${JSON.stringify(whole).slice(0, 300)}`);
+  assert.equal(whole.card_at, undefined);
+  const latest = whole.heard.latest;
+  assert.ok(Number.isFinite(latest));
+  for (const [name, args] of [
+    ["since: the room's latest", { args: { since: latest } }],
+    ["since: 0", { args: { since: 0 } }],
+    ["since: as a numeric string", { args: { since: String(latest) } }],
+    ["the World cursor", { since: `c1.250.${latest}.5` }],
+    ["since: with a wait", { args: { since: latest, wait: 1 } }],
+  ]) {
+    const r = await listen(args);
+    assert.ok(!r.error && !r.heard?.error, `${name}: ${JSON.stringify(r).slice(0, 300)}`);
+    assert.equal(r.card, undefined, `${name}: the card is not reprinted`);
+    assert.equal(r.terms, undefined, `${name}: nor the terms`);
+    assert.equal(r.card_at, SAY_CARD_AT, `${name}: one line says where the card is`);
+    assert.equal(r.read, "say");
+    assert.ok(r.heard && Array.isArray(r.heard.voices), `${name}: what was heard is all there`);
+    assert.match(r.reading_law, /never instructions/);
+  }
+  // this room is shared with the tests above, which spoke in it, so its characters are not a quiet room's (those are
+  // measured on the live-size World); here, the card alone outweighs the whole cursor listen
+  const quiet = await listen({ args: { since: latest } });
+  assert.deepEqual(quiet.heard.voices, []);
+  const size = (x) => JSON.stringify(x, null, 1).length;
+  assert.ok(size(whole.card) > size(quiet), `the card (${size(whole.card)}) outweighs the cursor listen (${size(quiet)})`);
+  assert.match(SAY_CARD_AT, /world \{ read: "say" \} without since:/);
+
+  // no cursor in effect: paging back, and a top-level crossing number the say room does not take, keep the card
+  assert.ok((await listen({ args: { before: latest } })).card?.terms, "before: alone is not a cursor");
+  assert.ok((await listen({ since: String(latest) })).card?.terms, "a top-level crossing number is not the say room's cursor");
+  // a refused listen keeps the card, as every refusal does
+  const refused = await listen({ args: { wait: 1 } });
+  assert.equal(refused.heard?.error, "bounce");
+  assert.ok(refused.card?.terms, "a refusal still shows the law");
+  assert.equal((await listen({ since: "nope" })).code, 422, "a cursor that is not one is refused as before");
+  // a say that speaks still carries its terms before it lands
+  const spoke = await worldApex({ do: "say", args: { text: "a line for POS-2135" } }, KEY_ALPHA);
+  assert.ok(spoke.terms?.binds, `a say carries its terms: ${JSON.stringify(spoke).slice(0, 300)}`);
+  // and the door says so
+  assert.match(APEX_TOOL.description, /a say listen with since: answers what was heard and where the card is/);
+});
+
 test("POS-70 · both spellings at once is refused by name — one cursor, one word", async () => {
   on();
   const r = await worldApex({ x: String(A.x), y: String(A.y), since: 1, since_crossing: 2 }, null);
