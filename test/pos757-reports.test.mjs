@@ -16,8 +16,8 @@
 //             `snapshot_reader` cannot read the table at all.
 //   PUBLIC    the keyless posts read (MCP, GET /posts) refuses the class, and the
 //             household posts read (and with it the doorstep) never lists one.
-//   PRIVATE   the filer's household reads it; the household it is about and a
-//             stranger read nothing, and a report they may not read answers
+//   PRIVATE   the filer's household reads it (all of it, POS-2198); another
+//             household it is about and a stranger read nothing, and a report they may not read answers
 //             exactly as one that does not exist.
 //   HANDS     only wright, keemin and the Worldkeeper move it, one legal step
 //             at a time, each with a note the filer reads.
@@ -266,9 +266,17 @@ test("FALSIFIER (POS-2198): one character over is refused by its length alone, i
 
 test("FALSIFIER (POS-2198): a self-report is read by its own household and the town's hands only; another household and a stranger read nothing", { skip }, async () => {
   await fresh();
-  const { result: { filed } } = await file({ about: "hearth", body: "Please take down what we put up by mistake." });
+  const { result: { filed, note } } = await file({ about: "hearth", body: "Please take down what we put up by mistake." });
   assert.equal((await read({}, hearth)).total, 1, "the filing household reads its own report");
-  assert.equal((await read({}, aleph)).total, 1, "and so does a housemate");
+  const housemate = await read({}, aleph);
+  assert.equal(housemate.total, 1, "and so does a housemate");
+  // ...and the words on every answer say so (F2): the household reads it whole, "not told" is about another household
+  for (const said of [note, housemate.note, REPORT_EXPLAIN.private]) {
+    assert.match(said, /every resident of your household/);
+    assert.match(said, /a housemate it names included/);
+    assert.match(said, /when it is about another household, that household is not told/);
+    assert.doesNotMatch(said, /The household it is about is not told/i, "the old promise, untrue of a self-report");
+  }
   assert.equal((await read({}, yonder)).total, 0, "another household read it");
   assert.equal((await read({}, third)).total, 0, "a stranger read it");
   const strip = (r) => ({ code: r.code, defect: String(r.defect).replace(/report\/[0-9a-f]{8}/, "<id>"), hint: r.hint });
@@ -292,5 +300,5 @@ test("a report is never amended or closed, and explain: \"report\" teaches its f
   const ex = await town({ explain: "report" }, null);
   assert.deepEqual(ex, REPORT_EXPLAIN);
   assert.deepEqual(Object.keys(ex.fields).sort(), ["about", "asks", "body", "handle"]);
-  assert.match(ex.private, /not told/);
+  assert.match(ex.private, /another household, that household is not told/);
 });

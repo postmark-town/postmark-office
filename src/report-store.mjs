@@ -32,8 +32,9 @@ const notYetLanded = (e) => e?.code === "42P01";
 const STORE_NOT_READY = () => refuse(503, "reports are not open yet",
   "the office's record does not hold reports yet; nothing was filed. Try again after the next release");
 
-/** What every report answer says about itself. */
-export const REPORT_PRIVATE_NOTE = "private: your household and the town's hands read it, and no one else. The household it is about is not told when you file it";
+/** What every report answer says about itself. POS-2198: a report about your own household is read by all of it, the
+ *  housemate it names included; "not told" is a promise about another household, and reading is not a notice. */
+export const REPORT_PRIVATE_NOTE = "private: every resident of your household and the town's hands read it, and no one else, so a report about your own household is read by all of it, a housemate it names included. Filing it notifies no one; when it is about another household, that household is not told";
 
 /** The acting resident: `handle` when given (and held), else the key's only one. */
 function filerOf(fields, key) {

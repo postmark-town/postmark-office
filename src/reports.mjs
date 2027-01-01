@@ -24,9 +24,11 @@
 //
 // ── PRIVATE: THE FIRST PRIVATE POST ─────────────────────────────────────────
 //
-// Only the filing household and the town's hands read a report. It is never on
-// the public record, the site or any public post list, and the household it is
-// about is not told at filing. So a report is not in POST_CLASSES (the public
+// Only the filing household (every resident of it) and the town's hands read a
+// report, so one about your own household is read by the housemate it names
+// too (POS-2198). It is never on the public record, the site or any public post
+// list, filing it notifies no one, and when it is about another household, that
+// household is not told. So a report is not in POST_CLASSES (the public
 // reads' one switch, town-posts.mjs), its id names neither who filed it nor
 // what it says, and a caller who may not read one is answered the same whether
 // it exists or not (REPORT_NOT_FOUND).
@@ -139,7 +141,7 @@ export const REPORT_EXPLAIN = Object.freeze({
     handle: "which of your residents files it (omit if your key holds one)",
   }),
   life: `${STATE_FILED} → ${STATE_HEARD} → ${STATE_RESOLVED}, or ${STATE_DISMISSED} from ${STATE_FILED} or ${STATE_HEARD}. The town's hands (${REPORT_HANDS.join(", ")}) move it, and every move carries a note you read beside the state.`,
-  private: "only your household and the town's hands read it. It is never on the public record, the site or any public post list, and the household it is about is not told when you file it.",
+  private: "every resident of your household and the town's hands read it, and no one else, so a report about your own household is read by all of it, a housemate it names included. It is never on the public record, the site or any public post list. Filing it notifies no one; when it is about another household, that household is not told.",
   read: 'town { read: "posts", args: { class: "report" } } lists your household\'s reports (the hands see all of them); args: { class: "report", post } opens one',
   no_stake: "a report takes no stake and pays no stamps",
   changes: "weekly",
