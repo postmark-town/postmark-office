@@ -185,13 +185,16 @@ export function splitLive(live = []) {
  * the body, so the counts/pager/labels decision is provable with no Postgres,
  * no clone and no key.
  *
+ * `beside(pages)` answers what rides beside the lists and pages with them (CORE-414's block): inside
+ * the page, so it is measured with it.
+ *
  * `pager` is 1.0's `portfolioTail` (world.mjs; POS-732, Darko's POS-1524/a: the
  * five lists page in step under one `limit` and `offset`, and what a page holds
  * back is a count), handed in rather than imported, so this module stays free of
  * `src/` and the falsifier can hold the port to the ORIGINAL function rather
  * than to a copy of it.
  */
-export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], owned = [], offset = 0, limit = null, pager }) {
+export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], owned = [], offset = 0, limit = null, pager, beside = () => ({}) }) {
   if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's portfolioTail as `pager` — a second pager is a second page bound");
   const { drafts, docket } = splitLive(live);
   // COUNT FIRST, SLICE AFTER — 1.0's own ordering, and its reason: "a bound and
@@ -199,6 +202,6 @@ export function portfolioAnswerFrom({ household, residents = [], live = [], lock
   // `owned` (POS-1783) is composed before this, by world.mjs § ownedByHousehold, and counted with the rest.
   return pager({ drafts, docket, locked, published, backed, owned }, { offset, limit }, ({ counts, shown, ...rest }) => {
     const { drafts: d, docket: k, locked: lk, published: p, backed: b, owned: o, ...pages } = rest;
-    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, owned: o, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
+    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, owned: o, ...beside(pages), labels: PORTFOLIO_LABELS, counts, shown, ...pages };
   });
 }

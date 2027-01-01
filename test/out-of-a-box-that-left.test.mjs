@@ -67,7 +67,7 @@ const LAW = [
 const KIT = { household: "sbx-kit", handles: new Set(["sbx-kit"]) }, LU = { household: "sbx-lu", handles: new Set(["sbx-lu"]) };
 const LUZ = { household: "sbx-lu", handles: new Set(["sbx-luz"]) }, MO = { household: "sbx-mo", handles: new Set(["sbx-mo"]) }; // luz is lu's housemate; mo is nobody to them
 /** The boxes, by what each is for. All are open holders of Kit's unless it says otherwise. */
-const BOXES = { carried: {}, put_down: {}, keeps: { keeps: true }, shut: { open: false }, gift: {}, outer: {}, middle: {}, inner: {}, outer_k: {}, middle_k: { keeps: true }, inner_k: {}, gone_in: {}, keeper: { keeps: true }, unmade: {}, back: { keeps: true }, anew: {}, hands: {}, empty: {} };
+const BOXES = { carried: {}, put_down: {}, keeps: { keeps: true }, shut: { open: false }, gift: {}, outer: {}, middle: {}, inner: {}, outer_k: {}, middle_k: { keeps: true }, inner_k: {}, gone_in: {}, keeper: { keeps: true }, unmade: {}, back: { keeps: true }, anew: {}, hands: {}, empty: {}, late: {}, late_in: {} };
 const box = (n) => `sbx-kit/${n.replace(/_/g, "-")}`;
 const BY = globalThis.__sbxPlaces = { "sbx-kit": { x: 1010, y: 10 }, "sbx-mo": { x: 1011, y: 11 }, "sbx-lu": { x: 4010, y: 10 }, "sbx-luz": { x: 4010, y: 11 } };
 const at = BY["sbx-kit"], extent = { w: 2, h: 2 };
@@ -324,4 +324,16 @@ test("K · a record that can't be read takes nothing out and says so; a box that
   const ask = (thing, from) => kinds.thingFromHolder({ args: { thing, from }, key: LU, actor: "sbx-lu", deps, view });
   await assert.rejects(ask("sbx-lu/a-thread", box("outer_k")), (e) => e.code === 503 && /whether .* has left the World could not be read/.test(e.defect));
   await assert.rejects(ask("sbx-lu/a-thread", box("keeper")), (e) => e.code === 403 && /keeps what it holds/.test(e.defect));
+});
+
+test("L · asked again in the turn that writes: a box that came back while the take waited, and a record that fails only then, each refused in its own words", { skip }, async () => {
+  const live = await (await import("../src/world-units.mjs")).liveUnitDeps(), view = live.classes(), [O, I] = [box("late"), box("late_in")];
+  const bolt = await hers("a-bolt", I); await act("take", { thing: I }, KIT); await act("give", { thing: I, to: O }, KIT);
+  await leave([O]); // the bolt is in a box that stands, inside one that left
+  const take = (again) => { let asked = 0; return kinds.thingFromHolder({ args: { thing: bolt, from: I }, key: LU, actor: "sbx-lu", deps: { ...live, inBoxesThatLeft: async (t) => (asked++ ? again() : live.inBoxesThatLeft(t)) }, view }); };
+  const before = await record();
+  await assert.rejects(take(async () => new Map()), (e) => e.code === 409 && e.defect === `${O} is in the World again` && /ask for sbx-lu\/a-bolt once more/.test(e.hint));
+  await assert.rejects(take(async () => { throw new Error("down (test)"); }), (e) => e.code === 503 && e.defect === `whether ${O} has left the World could not be read` && /Nothing was changed; try again shortly/.test(e.hint));
+  assert.deepEqual(await record(), before, "nothing was written"); assert.equal(await holderNow(bolt), I);
+  await taken(LU, { thing: bolt }, I);
 });

@@ -196,6 +196,11 @@ for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
     const read = (f) => householdMarks(f, KEY, ctx);
     const first = await read({});
     assert.equal(first.read, "marks", JSON.stringify(first).slice(0, 300));
+    // the same block on GET /world2/my-marks, beside 25 marks waiting: measured with its page, and its rows by that page's limit
+    const [{ portfolioAnswerFrom }, { portfolioTail }, { pageOfInside }] = await Promise.all([import("../world2/tools/portfolio-reads.mjs"), import("../src/world.mjs"), import("../src/left-the-world.mjs")]);
+    const block = await ctx.readers.inBoxesThatLeft(), twin = portfolioAnswerFrom({ household: "x", live: Array.from({ length: 25 }, (_, i) => ({ ...markRow(member(i), i, "docket"), claim_status: "pending" })), pager: portfolioTail,
+      beside: (pages) => ({ in_a_box_that_left: pageOfInside(block, pages) }) });
+    assert.ok(textBytes(twin) <= PAGE_BYTES, `${textBytes(twin)} bytes`); assert.deepEqual([twin.in_a_box_that_left.rows.length, twin.in_a_box_that_left.next_offset], [twin.limit, twin.limit]);
     // it pages in step with the lists, and walking it by its own next_offset gives every one of them, once
     const boxed = []; for (let offset = 0; offset != null;) { const b = (await read({ offset })).in_a_box_that_left; assert.equal(b.count, 40); boxed.push(...b.rows.map((r) => r.thing)); offset = b.next_offset ?? null; }
     assert.deepEqual([boxed.length, new Set(boxed).size], [40, 40]);

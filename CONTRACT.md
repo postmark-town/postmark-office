@@ -709,7 +709,7 @@ holder again, also while its maker has put it forward anew. A holder the World n
 The carry cap is asked as of any take, and the thing's owner does not change. When the record cannot say whether the holder has left, or whose the thing is,
 the take is refused (`503`). Nothing else moves: a settlement lets a holder go with its things in it, as it did.
 
-Every read of your own things says it: `in_a_box_that_left: { count, rows: [{ thing, box, inside?, box_name, left_the_world | no_longer_a_holder: true }], next_offset?, note }`, paged
+Every read of your own things says it: `in_a_box_that_left: { count, rows: [{ thing, box, inside?, box_name, left_the_world | no_longer_a_holder: true }], next_offset?, more_note?, note }`, paged
 with the read's own lists, on `GET /world/my-marks`, `GET /world2/my-marks`, `household { read: "marks" }` and `world { mark }`. It lists what the household owns now, whoever made it. `inside`
 is the holder that left, where `box` is one inside it. The field is absent when there is nothing to say, and `{ unavailable }` when the record could not be read.
 

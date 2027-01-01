@@ -123,5 +123,5 @@ export function yoursInside(found = new Map()) {
 export function pageOfInside(block, { offset = 0, limit = 20 } = {}) {
   if (!block?.rows) return block;
   const start = Math.max(0, Number(offset) || 0), end = start + limit;
-  return { count: block.count, rows: block.rows.slice(start, end), ...(end < block.count ? { next_offset: end } : {}), note: block.note };
+  return { count: block.count, rows: block.rows.slice(start, end), ...(end < block.count ? { next_offset: end, more_note: `${block.count - end} further — call again with offset: ${end}` } : {}), note: block.note };
 }

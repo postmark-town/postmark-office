@@ -528,12 +528,13 @@ async function takeOwnsNow(thing, from, actor, law, read = titleNow) {
 
 /**
  * Is this thing in a box that has left the World, or is no longer a holder (CORE-414; held.mjs § boxLeftAround)? Null, and the box's own rules
- * hold, when it isn't. A record that can't say refuses only where the box is not in the World: one that stands answers by its own rules.
+ * hold, when it isn't. A record that can't say refuses only where the box is not in the World: one that stands answers by its own rules. `left` is the first
+ * answer, when it is asked again in the turn that writes: the take rests on it, so a record that can't say then refuses whatever stands.
  */
-async function boxLeftNow(thing, from, deps) {
+async function boxLeftNow(thing, from, deps, left = null) {
   try { return (await deps.inBoxesThatLeft?.([thing]))?.get(thing) ?? null; } catch {
-    if (await deps.markById(from).catch(() => null)) return null;
-    throw bounce(503, `whether ${from} has left the World could not be read`, "until it can, nothing is taken out of it. Nothing was changed; try again shortly.");
+    if (!left && await deps.markById(from).catch(() => null)) return null;
+    throw bounce(503, `whether ${left?.left ?? from} has left the World could not be read`, "until it can, nothing is taken out of it. Nothing was changed; try again shortly.");
   }
 }
 const refuse = ({ code, defect, hint }) => { throw bounce(code, defect, hint); };
@@ -564,7 +565,7 @@ export async function thingFromHolder({ args, key, actor, deps, view }) {
     const { units, attachments } = await deps.readRows();
     const holder = liveHolder(attachments, thing);
     if (holder !== from) throw bounce(409, `${from} is not holding ${thing}`, holder ? `${holder} is. Nothing was changed.` : "it stands on the ground. Nothing was changed.");
-    if (left && !(await boxLeftNow(thing, from, deps))) refuse(backInTheWorld(thing, left.left));
+    if (left && !(await boxLeftNow(thing, from, deps, left))) refuse(backInTheWorld(thing, left.left));
     // asked again in the turn that writes: it may have been given away, and put back in, while this take waited
     if (whyOwn && !(await isOwnThing({ thing, mark, actor, deps, why: whyOwn })))
       throw bounce(409, `${thing} is not yours any more`, `it changed hands while your take waited, and ${whyOwn}, so only its owner's household may take it back out. Nothing was changed.`);
