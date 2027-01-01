@@ -6,17 +6,17 @@
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/world-pins-env.mjs --test test/frozen-return-filing.test.mjs
 //
-// THE RIG: a full checkout of the pinned World, with invented marks filed and frozen in it (WORLD/filing-freeze.json), some of which
+// THE RIG: a clone of the pinned World per test (§ world: its commits, never checked out), with invented marks filed and frozen in it (WORLD/filing-freeze.json), some of which
 // have since left. The marks put forward again are planned by the printout's own readers of that main (settlement-printout.mjs §
 // publishedPathReader, § frozenPlacesOf; world-journal.mjs § marksBeneathAt) and the write-down's own planner (store-writedown.mjs §
-// planStoreWriteDown), its files written into the checkout, and the World's own checker (tools/mark-lint.mjs) run over the printed
+// planStoreWriteDown), its files written into one checkout of that World (§ newRefusals), and the World's own checker (tools/mark-lint.mjs) run over the printed
 // tree. The same marks are asked of the seal's own hold (settlement-decides.mjs § filingHoldsBeforeSeal), which must agree.
 // Not run here: printOnce's store reads around the planner (the road is late-stamp-road.test.mjs's). Every name is invented.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { worldClone, NO_WORLD } from "./fixture-paths.mjs";
@@ -77,21 +77,32 @@ const write = (repo, path, bytes) => { mkdirSync(dirname(join(repo, path)), { re
 const fileOf = (m) => renderRecord(m);
 
 /** The World as the last printout left it: the pinned checkout, the office's pinned engine, the frozen marks of which only ON_MAIN stand. */
+// EACH TEST'S WORLD IS ITS OWN CLONE, AND NONE IS CHECKED OUT (POS-2027's CI timeout). The pinned World holds some 60,000 files.
+// This file used to check out a whole copy for every test, eleven in all, and every one of them was deleted when the process
+// exited: on 31 December both CI attempts ran the nine tests in about 80 s and were then still deleting when the 180 s cap
+// came. What a test reads of its World is its commits (the printout's and the write-down's readers, the freeze, the seal), so
+// the fixture commit is built here from git's own objects (a temporary index, hash-object, commit-tree), and only
+// `newRefusals` checks a World out, once each, because the World's checker reads files.
 function world({ freeze: manifest = "kept" } = {}) {
   const W = join(tempDir("frozen-return-world-"), "world");
   execFileSync("git", ["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", PINNED, W]);
-  git(W, "checkout", "-q", "-B", "main", git(PINNED, "rev-parse", "HEAD"));
   git(W, "config", "user.name", "the settlement sweep (box)"); git(W, "config", "user.email", "settlement@example.invalid");
+  const pinned = git(PINNED, "rev-parse", "HEAD");
+  const env = { ...process.env, GIT_INDEX_FILE: join(W, ".git", "fixture-index") };
+  const g = (args, input) => execFileSync("git", ["-C", W, ...args], { env, input, encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+  const put = (path, bytes) => g(["update-index", "--add", "--cacheinfo", `100644,${g(["hash-object", "-w", "--stdin"], bytes)},${path}`]);
+  g(["read-tree", pinned]);
   const PINS = join(ROOT, "src", "world-pins", "tools");
-  for (const f of readdirSync(PINS)) copyFileSync(join(PINS, f), join(W, "tools", f));
-  for (const m of ON_MAIN) write(W, at(m.dir), fileOf(m));
-  const freeze = JSON.parse(readFileSync(join(W, "WORLD", "filing-freeze.json"), "utf8"));
+  for (const f of readdirSync(PINS)) put(`tools/${f}`, readFileSync(join(PINS, f)));
+  for (const m of ON_MAIN) put(at(m.dir), fileOf(m));
+  const freeze = JSON.parse(git(W, "show", `${pinned}:WORLD/filing-freeze.json`));
   for (const m of FROZEN) freeze.marks[m.slug] = m.dir;
-  writeFileSync(join(W, "WORLD", "filing-freeze.json"), manifest === "torn" ? `${JSON.stringify(freeze, null, 2).slice(0, 400)}\n` : `${JSON.stringify(freeze, null, 2)}\n`);
-  if (manifest === "none") git(W, "rm", "-q", "--cached", "WORLD/filing-freeze.json");   // a World from before the freeze: it declares none
-  git(W, "add", "-u"); git(W, "add", "WORLD/marks", "tools"); git(W, "commit", "-qm", "the World as printed last");
+  if (manifest === "none") g(["update-index", "--force-remove", "WORLD/filing-freeze.json"]);   // a World from before the freeze: it declares none
+  else put("WORLD/filing-freeze.json", manifest === "torn" ? `${JSON.stringify(freeze, null, 2).slice(0, 400)}\n` : `${JSON.stringify(freeze, null, 2)}\n`);
+  const head = g(["commit-tree", g(["write-tree"]), "-p", pinned, "-m", "the World as printed last"]);
+  git(W, "update-ref", "refs/heads/main", head); git(W, "symbolic-ref", "HEAD", "refs/heads/main");
   pinFixtureWorld(W);
-  return { W, head: git(W, "rev-parse", "HEAD") };
+  return { W, head };
 }
 
 /** The write-down's plan of `rows` over `W` at `head`, as the printout asks it; `frozen: false` is the planner before POS-2027. */
@@ -110,9 +121,9 @@ const heldOf = (p) => Object.fromEntries(p.held.map((h) => [h.id, [h.crossing_ou
 function newRefusals(W, p) {
   const lint = (repo) => JSON.parse(spawnSync(process.execPath, [join(repo, "tools", "mark-lint.mjs"), "--json"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28 }).stdout)
     .findings.filter((f) => f.sev === "ERROR").map((f) => `${f.file}: ${f.msg}`);
-  const before = new Set(lint(W));
   const C = join(tempDir("frozen-return-printed-"), "world");
   execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", W, C]);
+  const before = new Set(lint(C));   // the World as printed last, in its one checkout: its own refusals, before the printout's files
   for (const u of p.households.flatMap((h) => h.upserts)) write(C, u.path, u.bytes);
   return lint(C).filter((e) => !before.has(e));
 }
