@@ -282,6 +282,7 @@ test("the World's own record, from the clone alone: a commit it holds, one it do
   assert.deepEqual([await record.marks(shas[0]), await record.marks(shas[1]), await record.marks(C(9))], [[{ id: "ada/1" }], [{ id: "ada/2" }], null]);
   git(dir, "clone", "-q", "--filter=blob:none", "--no-checkout", pathToFileURL(repo).href, part);
   assert.equal(await worldRecord(part).marks(shas[0]), null, "the file isn't in this clone, and it isn't fetched for a read");
+  for (const allowed of ["protocol.file.allow", "protocol.allow"]) { git(part, "config", allowed, "always"); assert.equal(await worldRecord(part).marks(shas[0]), null, `nor where the clone's own configuration says ${allowed}=always`); }
   assert.match(git(part, "show", `${shas[0]}:WORLD/world-state.json`), /ada\/1/, "control: git by itself does go and fetch it");
   assert.deepEqual(await worldRecord(part).marks(shas[0]), [{ id: "ada/1" }], "and then it is here");
 });

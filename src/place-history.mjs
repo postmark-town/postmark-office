@@ -25,12 +25,13 @@ export const CHANGES_KEPT = 64;
 const AT_ONCE = 4;
 
 /**
- * What the World published at a commit, read from the clone alone: `marks(commit)`, or null when git says it isn't there. `protocol.allow=never`:
- * a clone made without every file would go and fetch a missing one, and a read never waits on the network.
+ * What the World published at a commit, read from the clone alone: `marks(commit)`, or null when git says it isn't there. A clone
+ * made without every file would go and fetch a missing one, and a read never waits on the network: GIT_ALLOW_PROTOCOL names the only ways git may
+ * fetch by, whatever the clone's configuration allows, and "none" is none of them.
  */
 export const worldRecord = (repo) => ({
   marks: (commit) => new Promise((ok, fail) => {
-    execFile("git", ["-C", repo, "-c", "protocol.allow=never", "show", `${commit}:WORLD/world-state.json`], { encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, windowsHide: true }, (e, out) => {
+    execFile("git", ["-C", repo, "show", `${commit}:WORLD/world-state.json`], { env: { ...process.env, GIT_ALLOW_PROTOCOL: "none" }, encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, windowsHide: true }, (e, out) => {
       if (e) return e.code === 128 ? ok(null) : fail(e);
       try { ok(JSON.parse(out).marks); } catch (bad) { fail(bad); }
     });
