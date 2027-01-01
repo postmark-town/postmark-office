@@ -28,9 +28,9 @@ import { execFileSync } from "node:child_process";
 import { UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
 import { penTransaction } from "./write.mjs";
 import { landStampedTold } from "./stamp-lines.mjs";
-import { conformance, planDeclaration, readRegisters, LANDING_GROUND } from "./declare.mjs";
+import { admitDeclaration, finishedOn, planDeclaration, readRegisters, townDate, FINISHED_NOTE, LANDING_GROUND } from "./declare.mjs";
 import { gangwayState } from "./residency.mjs";
-import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } from "./ceremony.mjs";
+import { mintHousehold, joinHousehold, collectingDrain, drainOutcome, NO_DRAIN } from "./ceremony.mjs";
 import { planHouseKey, appendHouseKey, registryWith } from "./house-key.mjs";
 import { heardAnswer, recordHeard, heardReceipt } from "./arrival-heard.mjs";
 import { judgeInvite, recordInvite, inviteReceipt } from "./arrival-invite.mjs";
@@ -38,6 +38,7 @@ import { landSource } from "./arrival-source.mjs";
 import { meepLawAtOffice } from "./fund-holder.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -65,7 +66,9 @@ async function main() {
   // WHOLE OR NOTHING (POS-296): a declaration refused inside the lock, or one
   // whose push cannot land, leaves none of its berth, card or registry files
   // behind. The store rows `mintHousehold` / `joinHousehold` already wrote are
-  // outside the clone and stay; the next registry drain renders them.
+  // outside the clone and stay; the next registry drain renders them. The same
+  // declaration asked again by the same account FINISHES the founding from those
+  // rows (declare.mjs § FINISHING A FOUNDING, POS-2097): decided below, here.
   answer(await penTransaction(CLONE, async () => {
     // Freshen first: the registers we are about to check must be the ones the
     // town holds, not the ones this clone happened to hold last crossing.
@@ -94,12 +97,17 @@ async function main() {
     // The deciding check — inside the lock, against the freshened registers. A
     // key arriving here is already GitHub-verified by the door; we re-check the
     // whole list anyway rather than trusting the earlier pass.
+    // A FOUNDING WHOSE PUSH DID NOT LAND IS FINISHED HERE OR NOWHERE (POS-2097): the
+    // record's house and pin against this verified account, and the berth and the
+    // address absent from the clone freshened above, under this lock. `decl.finishing`
+    // is set only then; every other refusal is the one this check always gave.
     let decl;
     try {
-      decl = conformance(args, { registry, clone: CLONE, key });
+      decl = admitDeclaration(args, { registry, pins, clone: CLONE, key });
     } catch (e) {
       return refusal(e.code ?? 422, e.field ?? null, e.defect, e.hint);
     }
+    const finishing = decl.finishing ?? null;
 
     // The gangway is re-read HERE, under the lock, against the clone we just
     // freshened — not carried in from the door's earlier read. Settling at the
@@ -107,7 +115,8 @@ async function main() {
     // outside the lock is a breaker a race can walk past: the founder's commit
     // raising the gangway may have arrived in the pull above. Same reason
     // conformance runs twice — the check inside the lock is the one that decides.
-    const plan = planDeclaration(registry, pins, decl, { gangway: await gangwayState() });
+    // A finish is planned on the founding's own day, so its cards say the day the house was founded (finishedOn).
+    const plan = planDeclaration(registry, pins, decl, { gangway: await gangwayState(), ...finishedOn(decl) });
 
     // Berth + registry entry + identity pin — and, for a household settling at
     // the door, its white-pages file set — go down together and are staged
@@ -159,24 +168,39 @@ async function main() {
     // the first row and appended into the one commit below
     // (src/house-key.mjs), so a house is keyed `hh:<slug>` from its first day
     // and a later join never has to re-key it.
+    //
+    // A FINISH SIGNS ITS LINE TODAY (POS-2097). The ledger is append-only and
+    // forward-dated (HOUSE_KEY_REFUSALS.AHEAD), so the line the first try never
+    // landed is dated the day it lands, and judged as any join's is: the split,
+    // the pen and today's replay all ask exactly what they ask of a new house.
     const keyed = planHouseKey(CLONE, [{ handle: decl.handle, slug: plan.slug, residents: [decl.handle] }],
-      { date: plan.date, registry: registryWith(plan.registry, plan.slug, [decl.handle]) });
+      { date: finishing ? townDate() : plan.date, registry: registryWith(plan.registry, plan.slug, [decl.handle]) });
     if (keyed?.refusal) return refusal(keyed.refusal.code, keyed.refusal.field, keyed.refusal.defect, `${keyed.detail} — ${keyed.refusal.hint}`);
 
     // WHO INVITED THEM (POS-576), judged against the registers read under this
     // lock. A bad name records nothing and refuses nothing (arrival-invite.mjs).
     // THE LAW FAILS CLOSED: unread, it is null, and judgeInvite refuses the credit.
+    // A finish judges none: the first try recorded its credit on the row before it
+    // wrote the pin, and that row is the one being finished.
     let isMeep = null;
-    if (args?.invited_by != null) {
+    if (!finishing && args?.invited_by != null) {
       try { isMeep = await meepLawAtOffice(CLONE, { strict: true }); }
       catch (e) { console.error(`[arrival-invite] ${decl.handle}: no credit — ${String(e?.message ?? e).slice(0, 200)}`); }
     }
-    const invite = judgeInvite(args, { registry, own: { slug: plan.slug, handle: decl.handle }, isMeep });
+    const invite = finishing ? null : judgeInvite(args, { registry, own: { slug: plan.slug, handle: decl.handle }, isMeep });
     let invited = null;
 
     const { drain, paths: drainedPaths } = collectingDrain({ clone: CLONE });
     let registryOutcome = { rendered: true };
-    try {
+    // THE FINISH WRITES NO ROW (POS-2097). The house, its account, its resident and
+    // the pin are the first try's, exactly as it wrote them, so neither ceremony runs
+    // again: no second house, no second membership, no second adoption. Only the
+    // town's two printouts are rendered from the record into this one commit, as the
+    // first try's join would have rendered them (unchanged when a tick already has).
+    if (finishing) {
+      try { registryOutcome = drainOutcome(await drain()); }
+      catch (e) { return mintRefusal(e); }
+    } else try {
       await mintHousehold({
         slug: plan.slug,
         name: decl.household,
@@ -217,10 +241,16 @@ async function main() {
     // with STAMP_LINES=store the line is in stamp_lines in the same transaction as the commit; with the switch off, the pen commit.
     // Git landed and the store did not record (stamp-lines.mjs § landedNotRecorded): the household IS declared, so the answer
     // is the act's (no retry is invited), and it carries `unrecorded`, never a plain success.
-    const landing = await landStampedTold(CLONE, paths, plan.settled
+    // A finish keeps the subject a founding's commit carries, so a reader of the log finds the house's arrival where it always is, and
+    // says on its own line which founding it finishes.
+    const subject = plan.settled
       ? `harbor: ${decl.handle} arrives and settles ashore · household ${decl.slug} declared (via postmark-office, join-as-declaration)`
-      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`);
-    if (landing?.error) return landing;
+      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`;
+    const landing = await landStampedTold(CLONE, paths, finishing
+      ? `${subject}\n\nFinishes the declaration of ${finishing.date}, whose push did not land: the store has held the household and its pin since then (POS-2097).`
+      : subject);
+    // POS-2046: a card that settled ashore shows in the resident's public read, which needs no key; a berth has no read of its own
+    if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(plan.settled ? residentRead(decl.handle) : null)) };
     const unrecorded = landing?.unrecorded ?? null;
     const commit = unrecorded ? unrecorded.commit : landing;
 
@@ -258,6 +288,7 @@ async function main() {
     return { slug: plan.slug, handle: decl.handle, commit, settled: plan.settled, gangway: plan.gangway, registry: registryOutcome, files: plan.files.map((f) => f.path),
       since: plan.since, ...(plan.since_note ? { since_note: plan.since_note } : {}),
       ...(unrecorded ? { unrecorded } : {}),
+      ...(finishing ? { finished: { founded: finishing.date, note: FINISHED_NOTE } } : {}),
       ...(ashore ? { ashore: ashore.recorded } : {}),
       ...(heardLine ? { heard_about: heardLine } : {}),
       ...(inviteLine ? { invite: inviteLine } : {}) };

@@ -53,7 +53,7 @@ import { refShaFromDisk } from "./world-branches.mjs";
 import { arrivesAt, nextCrossingAt } from "./crossings.mjs"; // POS-331 part 3: a walker's arrival on the wall clock; POS-632: v2's next crossing
 import { cardsSchemaAt, describeAt, readShape, shapeRead, READ_SHAPES } from "./world-read-shape.mjs"; // POS-486: the bare read's shape, one env var; v0 untouched
 import { shapeV2, shapeV2Focus, activeOf, paceFrom, inWords, hourZ, eventsHere, markIdsShown, BLOCK_READS, blockFields, AROUND_SHOWN } from "./world-read-v2.mjs"; // POS-632: the world read v2, opt-in per call
-import { explainAnswer, explainPath, encodeCursor, decodeCursor, CURSOR_RENAMES_UNTIL, moreLine } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table; the one cursor; the more line
+import { explainAnswer, explainPath, explainRow, encodeCursor, decodeCursor, CURSOR_RENAMES_UNTIL, moreLine } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table; the one cursor; the more line
 import { entityKindOf, investigateResident, RECENT_SQL, RECENT_CAP } from "./world-investigate-entity.mjs"; // POS-632 PR-4: the entity read
 import { PUBLIC_ACTS as PUBLIC_ACTS_FOR_INVESTIGATE, ACTIVE_WINDOW_MS as ACTIVE_WINDOW_FOR_INVESTIGATE } from "./world-read-v2.mjs"; // POS-632 PR-4: the entity read's public acts and window
 import { SOURCE_ACT_READ, readSourceAct } from "./source-act.mjs"; // WLD-146: the Worldkeeper reads one source act
@@ -1192,7 +1192,7 @@ export function foldLongEnums(props) {
       touched = true;
       const { enum: values, ...rest } = spec;
       out[name] = { ...rest, enum_count: values.length,
-        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way; a ${name} the town doesn't know is refused with every name it does` };
+        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way (kinds_by_id has the call for one an act shares a name with); a ${name} the town doesn't know is refused with every name it does` };
     } else out[name] = spec;
   }
   return touched ? out : props;
@@ -1265,6 +1265,8 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // POS-745 F2: the v2 blocks answer read: too, though no act is behind them. A bounce that lists
 // what is readable here lists them with the acts, so the road sign is whole.
 const BLOCK_NAMES = Object.freeze(Object.keys(BLOCK_READS));
+// The two blocks whose read name is not their key in the bare read: explain: by the read's name says that key's row (postmark#5776).
+const BLOCK_PATHS = Object.freeze({ happened: "now.happened", happening: "happening_here" });
 // POS-811: a say receipt's `latest` is a millisecond stamp (about 1.8e12 now); a crossing number is
 // in the hundreds. Handed to a world read's since: it used to ride as a crossing nobody could read,
 // and the delta came back "could not be read" with no word why. Name the mismatch instead.
@@ -3134,9 +3136,9 @@ async function apexRead(args, key, ctx = {}) {
     // Nor does it wait on one (POS-1997): a doorstep hands in the calendar it reads once, and a bare read gives up on its own at the same bound.
     let events = [];
     try {
-      const { calendarAtOffice, CALENDAR_WAIT_MS } = await import("./events-store.mjs");
+      const { calendarAtOffice } = await import("./events-store.mjs"), { oneWait } = await import("./read-within.mjs");
       const ids = new Set([...spine.map((m) => m.id), ...(seen._fov?.rows ?? []).map((r) => r.id)]);
-      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, withinMs: CALENDAR_WAIT_MS })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
+      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, wait: oneWait() })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
     } catch { events = []; }
     // HEARD (W4): the shared ear at your standpoint, marking no one present.
     // On a read worker it hears from the earshot the main thread snapshotted at
@@ -3860,6 +3862,9 @@ async function apexDo(args, key, ctx = {}) {
       const placed = await groundLandsAfterEnter(args, result, key, hand || standingHandle(args, key));
       if (placed) return { ...done, result, joined: { placed }, ...(nonceSays ?? {}) };
     }
+    // POS-1925: a say asked for the minimal receipt answers with that receipt alone, not wrapped in the act's envelope (its terms, its
+    // actor). A refusal keeps the envelope every refusal has.
+    if (action === "say" && fields?.receipt === "minimal" && result && !result.error) return result;
     return result?.error === "bounce" ? { ...result, ...done } : { ...done, result, ...(nonceSays ?? {}) };
   } finally { store.db?.close(); }
 }
@@ -4010,7 +4015,9 @@ export const WORLD_READ_FIELDS = Object.freeze({
          circle: { type: "number", description: "read one circle whole — the say with this id (the `id` on a line, or a stub's `circle`) and every reply under it, the says above it as context; paged by `next`" },
          after: { type: "number", description: "with circle: — the `after` from that circle's previous page's `next`" },
          with: { type: "string", description: "where this resident is talking in your room: their says, each with the say it answers as context, and the circles they are in" },
-         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" } },
+         reply_to: { type: "number", description: "refused — a read speaks nothing; answer a say with do: \"say\", args: { text, reply_to }" },
+         // POS-1925: a minimal receipt is a say's, and a read speaks nothing, so it is refused here by name
+         receipt: { type: "string", description: "refused — a read speaks nothing, so it has no receipt; ask for one on do: \"say\" with your text" } },
   walk: { who: { type: "string", description: "one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle" } },
   "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>" },
                   depth: { type: "number", description: "how far down to descend into that mark" },
@@ -4119,6 +4126,7 @@ export async function readDomainFor(action, fields, key, oriented, ctx = {}) {
       if (fields?.text) return { error: "bounce", code: 422, defect: "a read never performs", hint: `to speak, use do: — world { do: "say", args: { text: … } }. read: "say" only listens.` };
       if (fields?.nonce != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so a nonce has nothing to guard", hint: `a nonce is the retry key of a say — world { do: "say", args: { text: …, nonce: … } }. read: "say" only listens.` };
       if (fields?.rules_read != null) return { error: "bounce", code: 422, defect: "a read writes nothing, so it records no acknowledgement", hint: `a visitor acknowledges the town's rules on a say — world { do: "say", args: { text: …, rules_read: true } }. read: "say" only listens.` };
+      if (fields?.receipt != null) return { error: "bounce", code: 422, defect: "a read speaks nothing, so it has no receipt", hint: `a receipt is a say's — world { do: "say", args: { text: …, receipt: "minimal" } }. read: "say" only listens.` };
       // ⚑ THE CURSOR TRAVELS (#2559). This call was `{}` — the flat tool takes
       // three fields, `handle` rides in from `call` itself, `text` is refused by
       // name above, and `since` was simply dropped. So the one field left was
@@ -4410,24 +4418,29 @@ async function apexReadAction(args, key, ctx = {}) {
 }
 
 // POS-659: explain climbs the class. A read-grammar path answers first (above);
-// a name no path carries is asked of the class layer, by its slug or its full
-// id, and a name neither knows keeps the grammar's bounce, with the classes
+// a name no path carries is an act's, if the law grants one by it (postmark#5776),
+// and else is asked of the class layer, by its slug or its full id, and a name neither knows keeps the grammar's bounce, with the classes
 // nearest it and where a class name is found (class-read.mjs).
 async function explainClassOr(path, bounced) {
   // POS-680 part 2: explain stands on the same law the very next act will (act-law.mjs)
   await (await import("./act-law.mjs")).lawForAnAnswer();
-  const { explainClass, nearestClasses } = await import("./class-read.mjs");
+  const { explainAct, explainClass, explainableActs, nearestActs, nearestClasses } = await import("./class-read.mjs");
   const store = openStore();
   // no store is an outage, not the reader's mistake: 503, never the grammar's 422
   if (!store.db) return bounce(503, `the class layer cannot be read: ${store.unavailable}`, "explain: on a path still answers; a class answers once the world store has loaded");
+  // an act by the name it is offered under, before a class that only shares the name (postmark#5776)
+  const act = explainAct(store.db, path);
+  if (act) return act;
   const answer = explainClass(store.db, path);
   // the three passage classes say who else makes them (WLD-21, G6's words); door, and what extends it, says it is the
   // town's for making and for amending (POS-1238, WLD-253), by the World's own isDoorClass over the office's class graph
   if (answer) return (await import("./door-class.mjs")).withDoorMakers(await (await import("./admin-role.mjs")).withAdminMakers(answer));
-  const near = nearestClasses(store.db, path);
+  const near = nearestClasses(store.db, path), nearActs = nearestActs(store.db, path);
   return { ...bounced,
     defect: `nothing here is called "${path}", and no class is either`,
-    hint: `${bounced.hint} A class is explained by its name: every instance read names its kind in class_pointer, like kind: thing · a mark — explain: "thing".`,
+    hint: `${bounced.hint} An act is explained by the name it is offered under, like explain: "walk". A class is explained by its name: every instance read names its kind in class_pointer, like kind: thing · a mark — explain: "thing".`,
+    explainable: [...new Set([...bounced.explainable, ...explainableActs(store.db)])],
+    ...(nearActs.length ? { nearest_acts: nearActs } : {}),
     ...(near.length ? { nearest_classes: near } : {}) };
 }
 
@@ -4559,7 +4572,8 @@ async function worldApexAnswer(args, key, ctx) {
     if (path != null) {
       if ((args.do != null && args.do !== "") || (args.read != null && args.read !== ""))
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
-      const answer = explainAnswer("world", path);
+      const answer = explainAnswer("world", path, { readSays: (read) => (Object.hasOwn(BLOCK_PATHS, read) ? explainRow("world", BLOCK_PATHS[read]).what : null),
+        offers: { acts: [], reads: Object.keys(BLOCK_PATHS) } });
       return answer.error ? explainClassOr(path, answer) : answer;
     }
   }
@@ -4725,7 +4739,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     beside: { type: "string", description: "with as: \"human\" — which of your residents the human stands beside (optional; omitted, the house chooses the housemate it is awake at). Must be one of your own key's residents." },
     telling: { type: "boolean", description: "with read_shape: \"v1\", true adds the prose telling of what you see, in the town's own words (the v2 read tells no prose): a resident's mark is named there by its author and id, never quoted (its body is `nearby[].body`, or mark: \"<id>\"); omit for the cheap structural read" },
     // POS-632: the read grammar's second move. One table for three doors (read-grammar.mjs).
-    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"who\" or \"now.happened\". explain: \"\" is the tutorial. A class name climbs the class instead (POS-659): explain: \"thing\" answers the class's body, its extends chain, its properties (what it adds: tier, default, children), open (every slot left to the maker, inherited ones too, nested ones by dotted path, like appearance.form) with open_from naming the class each inherited one comes from, its afforded actions with their conditions, and makers; every instance read names its class in class_pointer. It answers docs, never data, and rides with no do: or read:." },
+    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"who\" or \"now.happened\". explain: \"\" is the tutorial. A class name climbs the class instead (POS-659): explain: \"thing\" answers the class's body, its extends chain, its properties (what it adds: tier, default, children), open (every slot left to the maker, inherited ones too, nested ones by dotted path, like appearance.form) with open_from naming the class each inherited one comes from, its afforded actions with their conditions, and makers; every instance read names its class in class_pointer. An act's name explains the act: explain: \"walk\". It answers docs, never data, and rides with no do: or read:." },
     // POS-632 (W1): the shape, per call. It wins over the office's default.
     read_shape: { type: "string", enum: ["v1", "v2"], description: "read_shape: \"v2\" is the compact read, the default at this door: you, now (with what happened since the last crossing), view (what fills your eyes, by bearing), who (who is active near you), happening_here, can (each act in one line) and law, roughly 8k characters. read_shape: \"v1\" is the older, fuller read, roughly 16k (cards: \"full\" gives it every card whole)." },
     diagnostics: { type: "boolean", description: "with read_shape: \"v2\", also bring the engine's notes (the full law block, presence's disclosures). v1 always carries them." },

@@ -59,6 +59,7 @@ import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld } f
 import { setHomePicture } from "./home-picture.mjs";
 import { nameRefusal } from "./resident-name.mjs"; // POS-1005
 import { lineRefusal } from "./join-fields.mjs"; // POS-1237: the directory line's one rule
+import { isUnconfirmed, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046, POS-2157
 
 const MAX_BODY = 50_000;     // a face, not an archive
 const MAX_WINDOW = 150_000;  // a pane, not an app — and Ferry reads every pane
@@ -478,6 +479,10 @@ function landAddressCard(clone, handle, key, { file, src, next, set }, { defer =
 // office's household-line acts run one at a time (§ householdLinesInTurn), and
 // the put-back writes only where the record still holds this act's name
 // (§ restoreHouseholdName), against a writer outside this office.
+//
+// WHEN NOBODY CAN SAY WHETHER THE COMMIT LANDED, THE NEW NAME STAYS IN THE RECORD (POS-2157; unconfirmed.mjs). Put back, it would be the old name in the
+// record under a town that may hold the new one, and the next printout would write the old one out again. Kept, it is right if the commit landed. If it did
+// not, the household is told to look at its card and send the line again, and that edit brings the card and the printed list to the record (§ householdPrinted).
 export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
   OTHER_HOUSE: Object.freeze({
     code: 409,
@@ -520,7 +525,31 @@ function oldNameLabels(clone, residents, handle, was) {
 
 const lineRefused = (r, detail) => Object.assign(bounce(r.code, r.defect, r.hint), { refusal: r, ...(detail ? { detail } : {}) });
 
-async function householdLineAct({ handle, fields, keys, key, clone }) {
+/** The registry's printout, written and collected for an act's one commit (ceremony.mjs § collectingDrain); `unprinted` says why there is none. */
+async function printForCommit(clone, handle) {
+  const { collectingDrain } = await import("./ceremony.mjs");
+  const { drain, paths: printed } = collectingDrain({ clone, env: process.env });
+  const drained = await drain({});
+  const unprinted = drained?.ran === false ? (drained.refused ?? drained.skipped ?? "the drain did not run") : null;
+  if (unprinted) console.error(`[address-fields] ${handle}: the town's registry files were NOT re-rendered — ${unprinted}`);
+  return { printed, unprinted };
+}
+
+/** The name the town's printed list gives a house; null when it gives none, or cannot be read. */
+function householdPrinted(clone, slug) {
+  try { return JSON.parse(readFileSync(join(clone, "tools", "households.json"), "utf8")).households[slug].name ?? null; } catch { return null; }
+}
+
+/**
+ * The act below. When nobody can say whether its commit landed, the household is told where to look: the card's own line. The record says the new name either
+ * way, and so does the household block beside the card (POS-2157).
+ */
+async function householdLineAct(args) {
+  try { return await householdLine(args); }
+  catch (e) { throw isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(args.handle)}`) }) : e; }
+}
+
+async function householdLine({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
     throw bounce(422, "household must be a string", `send text, or "" to clear it back to "${CLEARED}"`);
   const value = String(fields.household ?? "").trim() || CLEARED;
@@ -564,7 +593,14 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
   const record = row == null
     ? { key: null, note: `${handle} stands in no household's record, so the line was set on the card alone` }
     : { key: own, name: renames ? value : was, ...(renames ? { was } : { unchanged: true }) };
-  if (!renames) return { ...landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys)), household_record: record };
+  if (!renames) {
+    // the record already says this name and the town's printed list says another: an act before this one renamed the house and its commit did not land (POS-2157)
+    const behind = row != null && value !== CLEARED && ![value, null].includes(householdPrinted(clone, own));
+    const { printed, unprinted } = behind ? await printForCommit(clone, handle) : { printed: [], unprinted: null };
+    const out = landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys), {
+      also: printed, note: printed.length ? `CORE-299: household ${own} is named "${value}" in the record already; the printed list follows` : null });
+    return { ...out, household_record: { ...record, ...(behind ? { printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } : {}) } };
+  }
 
   // ── the record's name: one column, the key and everything else untouched
   let moved = null;
@@ -574,12 +610,7 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
   if (moved === null) throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD, `the record holds no household ${own} to name`);
 
   try {
-    // the printout, written and collected for this act's one commit (ceremony.mjs § collectingDrain)
-    const { collectingDrain } = await import("./ceremony.mjs");
-    const { drain, paths: printed } = collectingDrain({ clone, env: process.env });
-    const drained = await drain({});
-    const unprinted = drained?.ran === false ? (drained.refused ?? drained.skipped ?? "the drain did not run") : null;
-    if (unprinted) console.error(`[address-fields] ${handle}: the town's registry files were NOT re-rendered — ${unprinted}`);
+    const { printed, unprinted } = await printForCommit(clone, handle);
     // read BEFORE the landing (Rivet's review of #1604): nothing after a landed commit may reach the
     // put-back below, and a label that cannot be read is disclosed, never thrown
     const labels = oldNameLabels(clone, row.residents, handle, was);
@@ -590,6 +621,7 @@ async function householdLineAct({ handle, fields, keys, key, clone }) {
     return { ...out, household_record: { ...record, ...labels,
       printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
   } catch (e) {
+    if (isUnconfirmed(e)) throw e; // the town may hold the new name, so the record keeps it (POS-2157)
     // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). No act of this office
     // lands inside this one (§ householdLinesInTurn); a writer outside it may have named the house
     // since, and one compare-and-set statement keeps the put-back from writing over that.

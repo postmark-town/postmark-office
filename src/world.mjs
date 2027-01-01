@@ -38,7 +38,7 @@ import {
   importBlessedWorldTool,
   importEngineAt,
   mainRef,
-  publishedSkeleton,
+  publishedSnapshot,
   publishedState,
   readAtRef,
   resolvedWorldHousehold,
@@ -53,7 +53,7 @@ import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsidePar
 import { markFilingSource } from "./mark-filing-source.mjs";
 import { amendmentBeforeRecord, amendmentBeforeVia, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
-import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
+import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, worldStakeRead, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
@@ -127,6 +127,7 @@ import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's ow
 import { trailingFlight } from "./store-pool.mjs"; // POS-1048: one enter-record scan for a whole burst of acts
 import { actSpan } from "./read-timing.mjs"; // POS-1110: that scan's wait, timed under the act's request (measurement only)
 import { residentLens, lensNow, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's records, read under the name they hold now
+import { isUnconfirmed, markStakeRead, STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 // ── engine + world cache ─────────────────────────────────────────────────────
 let _mods = null;         // { verbs, build }
@@ -137,6 +138,8 @@ let _worldAsks = 0;        // how many times world() was asked (test/one-world-p
 export const __worldAsksForTest = () => _worldAsks;
 /** Tests only: how many assembled Worlds the cache holds (POS-1831: one, the live settlement's). */
 export const __heldWorldsForTest = () => _worlds.size;
+/** Tests only: what one read of the published World was assembled from, and its receipt (POS-1833). */
+export const __worldRawForTest = async () => (await world())._raw;
 
 // THE ENGINE COMES FROM A REF, NOT THE WORKING TREE (2026-08-04).
 //
@@ -308,12 +311,13 @@ export const __setWorldForTest = (w) => { _worldSeam = w ?? null; };
 async function world() {
   if (_worldSeam) return _worldSeam;
   _worldAsks += 1;
-  const selected = publishedState(WORLD_CLONE);
+  // one selection for everything assembled from it: state, skeleton and receipt are one settlement's, whatever is blessed while mods() is awaited (POS-1833)
+  const selected = publishedSnapshot(WORLD_CLONE);
   const cached = _worlds.get(selected.ref);
   if (cached?.sha === selected.sha) return cached.world;
   const { build } = await mods();
   const worldState = selected.state;
-  const skeleton = publishedSkeleton(WORLD_CLONE).skeleton;
+  const skeleton = selected.skeleton;
   const assembled = build.assembleWorld({ worldState, skeleton });
   // THE HOUSEHOLD MAP THE PUBLISHED WORLD WAS FOLDED WITH (POS-368, 2026-10-05).
   // A resident with no parcel of their own is at home on their household's
@@ -1639,7 +1643,9 @@ async function placeWordsBoth({ x, y } = {}) {
 // Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
 // `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
 // followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
-// house, stay as they are.
+// house, stay as they are. Words of two names, "inner, outer", ask it of each: a shared inner name is followed by its own household
+// before the outer one ("the Porch, Gael (Mama / the Lighthouse), the Town Centre"; Emily and Kogane, Shard House, 29 December 2026),
+// unless the outer place is the same household's, which already says whose it is.
 //
 // CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
 // conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
@@ -1671,7 +1677,7 @@ function groundNames(marks) {
 /**
  * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
  * the ground among them, each ground mark's name and how many bear it, the names more than one bears (`shared`), and an index by
- * id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
+ * id and one by name (`byName`). PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
  * (currentPlaceFrom checks).
  */
 export function currentPlacePrep(w, verbs) {
@@ -1681,18 +1687,21 @@ export function currentPlacePrep(w, verbs) {
   const { counts, nameById } = groundNames(marks);
   const shared = new Set();
   for (const [name, n] of counts) if (n >= 2) shared.add(name);
-  return { from: w, marks, ground: marks.filter((m) => markClassOf(m) !== "thing"), counts, nameById, shared, byId };
+  const ground = marks.filter((m) => markClassOf(m) !== "thing"), byName = new Map();
+  for (const m of ground) if (nameById.has(m.id)) { const n = nameById.get(m.id); (byName.get(n) ?? byName.set(n, []).get(n)).push(m); }
+  return { from: w, marks, ground, counts, nameById, shared, byId, byName };
 }
 
 /**
- * May these held place words name a mark whose name is shared? Words END with the name of the mark they name (wordsOfPlaceMarks:
- * "inner, outer", "near X", or the one name), so words that end with no shared name can never be qualified: this only spares the
- * point derivation for them, and never turns one away that currentPlaceFrom would qualify.
+ * May these held place words name a mark whose name is shared? Words begin and end with the names of the marks they name
+ * (wordsOfPlaceMarks: "inner, outer", "near X", or the one name), so words that neither begin nor end with a shared name can never
+ * be qualified: this only spares the point derivation for them, and never turns one away that currentPlaceFrom would qualify. A name
+ * may hold a comma of its own, so each comma is tried.
  */
 export function mayNameShared(place, shared) {
   if (typeof place !== "string" || !shared?.size) return false;
   if (shared.has(place) || (place.startsWith("near ") && shared.has(place.slice(5)))) return true;
-  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(i + 2))) return true;
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(0, i)) || shared.has(place.slice(i + 2))) return true;
   return false;
 }
 
@@ -1718,23 +1727,59 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
   const nameOfMark = (m) => nameById.get(m.id) ?? markName(m, marks);
   const { spine, near } = placeMarksOnGround(ground, { x, y }, verbs);
   const words = wordsOfPlaceMarks({ spine, near }, nameOfMark);
-  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
-  // no `declared_household`, so the household is read off the published mark of that id
-  const hit = spine.length ? spine[0] : near;
-  const named = hit ? byId.get(hit.id) ?? hit : null;
-  if (!named || typeof nameOf !== "function") return { words, qualified: null };
-  if ((counts.get(nameOfMark(named)) ?? 0) < 2) return { words, qualified: null };
-  const house = nameOf(named);
-  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
-  return { words, qualified: `${words}, ${house}` };
+  // the marks the words name, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries no
+  // `declared_household`, so the household is read off the published mark of that id. The words end with `last`'s name, and begin
+  // with `first`'s where they are two.
+  const published = (m) => (m ? byId.get(m.id) ?? m : null);
+  const last = published(spine.length ? spine[0] : near);
+  if (!last || typeof nameOf !== "function") return { words, qualified: null };
+  const first = spine.length > 1 && words !== nameOfMark(last) ? published(spine[spine.length - 1]) : null;
+  const isShared = (m) => m != null && (counts.get(nameOfMark(m)) ?? 0) >= 2;
+  const parts = words.split(", ");
+  const house = (m) => { const h = nameOf(m); return h && !parts.includes(h) ? h : null; };
+  const lastHouse = isShared(last) ? house(last) : null;
+  const firstHouse = isShared(first) ? house(first) : null;
+  const says = firstHouse && firstHouse !== nameOf(last) ? firstHouse : null; // the outer place, if it is the same household's, says it
+  if (!says && !lastHouse) return { words, qualified: null };
+  const said = says ? `${nameOfMark(first)}, ${says}, ${nameOfMark(last)}` : words;
+  return { words, qualified: lastHouse ? `${said}, ${lastHouse}` : said };
 }
 
 /**
- * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, shared]`, each null when it cannot be read (neither
+ * currentPlaceFrom's answer for a held label of two names, "inner, outer", without its chain: the label with the inner household, null
+ * when nothing is added, or undefined when this can't tell and the chain must be asked. The chain turns each district's outline into
+ * cells to nest the places at a point, up to a tenth of a second for the largest, once per published world.
+ *
+ * IT REPEATS A RULE OF THE WORLD'S ENGINE: postmark-world tools/world-verbs.mjs § containmentChain, "innermost (smallest) first" by
+ * `extentArea`. Whether a mark is ground and holds the point is still the engine's own answer, asked of one mark at a time. If that rule
+ * changes there, change it here; test/place-words-cache.test.mjs holds the two together over the pinned World.
+ *
+ * It answers only where the nest is CERTAIN: one reading of the label, an outer name only one mark bears, no other mark as large as
+ * that one at the point (the sea, the river), and the whole box of every smaller one there, its outline included, "in" that one by
+ * the engine's own exact test (`geom`, tools/geometry.mjs § boxVerdict: "in" only where marksContain says yes). Then that one is the
+ * outermost and the smallest the innermost, whatever nests between. Anything else is the chain's.
+ */
+export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf, geom) {
+  const reads = [];
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (byName.has(place.slice(0, i)) && byName.has(place.slice(i + 2))) reads.push([place.slice(0, i), byName.get(place.slice(i + 2))]);
+  if (reads.length !== 1 || byName.has(place) || reads[0][1].length !== 1) return undefined;
+  const [inner, [outer]] = reads[0], area = (m) => (m.extent?.w ?? 1) * (m.extent?.h ?? 1);
+  const here = ground.filter((m) => m.id !== WORLD_FRAME && verbs.pointWithinMark(p, m) && verbs.containmentChain(p, [m]).length);
+  if (!here.includes(outer)) return undefined;
+  const box = (m) => { const b = geom.polygonBBox([...geom.rectCorners(geom.rect(m)), ...(geom.polygonOf(m) ?? [])]); return { x0: b.minx, x1: b.maxx, y0: b.miny, y1: b.maxy }; };
+  if (!here.every((m) => m === outer || (area(m) < area(outer) && geom.boxVerdict(outer, box(m)) === "in"))) return undefined;
+  const first = here.reduce((a, m) => (area(m) < area(a) ? m : a));
+  if (nameById.get(first.id) !== inner || (counts.get(inner) ?? 0) < 2) return null;   // not these words here, or a name of its own
+  const house = nameOf(first);
+  return house && house !== nameOf(outer) && !place.split(", ").includes(house) ? `${inner}, ${house}, ${nameById.get(outer.id)}` : null;
+}
+
+/**
+ * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, prepared]`, each null when it cannot be read (neither
  * rejects). A route starts it before composing the body, so the reads overlap that work; both are this read's own.
  */
 export function currentPlacesReady() {
-  return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
+  return Promise.all([placeHouseholdNames(), preparedPlaces()]);
 }
 
 // ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
@@ -1783,12 +1828,12 @@ export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
   _warm.timer.unref?.();
 }
 
-/** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
-async function sharedPlaceNames() {
+/** The published world's preparation (currentPlacePrep), its engine's verbs and its geometry (null unread: § plainPlaceFrom then can't tell), or null when the world cannot be read. */
+async function preparedPlaces() {
   try {
     const w = await world();
     const { verbs } = await mods();
-    return placePrepFor(w, w, verbs).shared;
+    return { prep: placePrepFor(w, w, verbs), verbs, geom: await geomMod().catch(() => null) };
   } catch { return null; }
 }
 
@@ -1837,11 +1882,14 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
   // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
   // qualifies nothing, as an unread registry does not.
-  const [nameOf, shared] = await (ready ?? currentPlacesReady());
-  if (!nameOf || !shared) return body;   // no household is guessed
+  const [nameOf, prepared] = await (ready ?? currentPlacesReady());
+  if (!nameOf || !prepared) return body;   // no household is guessed
   for (const t of threads) {
     const v = latest.get(t.id);
-    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that end with no shared name keep themselves
+    if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
+    let plain;   // undefined, a fault included: the lookup answers
+    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
+    if (plain !== undefined) { if (plain) t.place = plain; continue; }
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;
   }
@@ -2625,7 +2673,16 @@ export const earshotSnapshot = () => voices.earshotSnapshot();
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
 // `roll`: the door's trusted town roll, for the say's witness stamp only (POS-1549); never a field of `args`.
-export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })); }
+export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); }
+// POS-1925: a say that asked for the minimal receipt answers with that receipt, and nothing the act's watch adds after it. The creatures
+// still perceive the say and answer it (their turns, their reactions and any charge run as for every act, act-watch.mjs § perceived); their
+// lines ride a full answer, never a receipt that promised three values. Only a minimal answer's own fields stay: the three values, and on a
+// retry `duplicate` (and `unavailable` where the values are gone). A refusal, and every full answer, goes out exactly as it came.
+const RECEIPT_FIELDS = Object.freeze(["id", "stamp", "listener_count", "duplicate", "unavailable"]);
+export function receiptAnswer(args, out) {
+  if (args?.receipt !== "minimal" || !out || typeof out !== "object" || out.error || "spoke" in out) return out;
+  return Object.fromEntries(RECEIPT_FIELDS.filter((k) => Object.hasOwn(out, k)).map((k) => [k, out[k]]));
+}
 /** A call's words (POS-672 D4: public like a say, heard by the shared ear), spoken unperceived: the creature it was aimed at answers it, and no other (D7). */
 export async function sayForCall(args = {}, key = null) { return sayAct(args, key); }
 
@@ -2648,6 +2705,22 @@ function circleArgsOf(args = {}, { speaking, withAllowed = true } = {}) {
   };
 }
 
+// THE MINIMAL RECEIPT (POS-1925). `receipt: "minimal"` rides a say with words, and its answer is the say's `{ id, stamp, listener_count }`
+// and nothing of the room; "full", or no receipt at all, is the answer a say has always had. Judged here, before anything is spoken or
+// recorded (a berth's rules acknowledgement included): a value it does not know, a minimal receipt on a listen, and a minimal receipt
+// asked to carry the room (`since`, `before`) are refused by name.
+export const SAY_RECEIPTS = Object.freeze(["minimal", "full"]);
+function receiptOf(args = {}, { speaking } = {}) {
+  const has = (k) => args[k] != null && args[k] !== "";
+  const no = (defect, hint) => ({ bounce: { error: "bounce", code: 422, defect, hint } });
+  if (!has("receipt")) return { receipt: null };
+  if (!SAY_RECEIPTS.includes(args.receipt)) return no(`receipt is "minimal" or "full"`, 'pass receipt: "minimal" for only the say\'s id, stamp and listener count, or leave it out for the whole answer');
+  if (args.receipt === "full") return { receipt: null };
+  if (!speaking) return no("receipt rides a say with words", 'a listen answers the room; pass text: with receipt: "minimal" to speak and get back only the receipt');
+  if (has("since") || has("before")) return no("a minimal receipt carries no room", 'leave out since: and before: to speak with receipt: "minimal", and hear the room with a listen (since: and wait:, no text)');
+  return { receipt: "minimal" };
+}
+
 // THE DOOR'S ADDITIONS, ASKED BEFORE THE ROOM IS SIZED (POS-1035; Rivet 17:28Z): the circle budget counts the final MCP text, so the
 // voices module is told what this door will add after it answers — `log` on a flipped say, `standing_with` on a human's, and the
 // notice board where the reply stands (withNoticeBoard's own read). The same three lines below add them; this only names them first.
@@ -2664,6 +2737,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
   await residentLens();   // POS-1908: the voices' sync reads (circles, participants, hearing) take the lens as the store holds it now
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2688,8 +2764,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
       const { waitMs, bounce: badWait } = waitMsOf(args);
       if (badWait) return badWait;
       const doorExtra = sayDoorExtra();
-      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll })
+      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll, receipt })
         : waitMs ? await sayPush.wait(speaker, { since, waitMs }) : await voices.hear(speaker, { since, before, circleAsk, doorExtra });
+      if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
       withNoticeBoard(r);
       return r;
     } catch (e) {
@@ -2712,8 +2789,9 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
     // served by the push's one-room-per-voice fan-out (say-push.mjs).
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
-    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll })
+    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll, receipt })
       : waitMs ? await sayPush.wait(choice.handle, { since, waitMs }) : await voices.hear(choice.handle, { since, before, circleAsk, doorExtra: sayDoorExtra() });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Which store is the RECORD for a spoken voice — said in the answer when the
     // lane is flipped, as the stance door says it.
     if (r && !r.error && r.spoke && laneFlipped("say")) r.log = "acts";
@@ -2819,13 +2897,16 @@ async function humanStand(args = {}, key = null) {
 export const __humanStandForTest = humanStand;
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })); } // `roll` as worldSay's
+export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })).then((out) => receiptAnswer(args, out)); } // `roll` as worldSay's; the receipt as worldSay's
 async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   await residentLens();   // POS-1908: as sayAct
   // POS-1035: circles on the human's say too — but here `with` keeps its older meaning, the housemate the human stands beside
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()), withAllowed: false });
   if (circled.bounce) return circled.bounce;
+  const receipted = receiptOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });   // POS-1925: as sayAct
+  if (receipted.bounce) return receipted.bounce;
+  const { receipt } = receipted;
   if (circled.replyTo != null && !laneFlipped("say"))
     return { error: "bounce", code: 422, defect: "this office is not keeping say ids, so a reply has nothing to point at",
       hint: "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to" };
@@ -2840,8 +2921,9 @@ async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
     const doorExtra = sayDoorExtra({ standingWith: standAs });
-    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll })
+    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll, receipt })
       : waitMs ? await sayPush.wait(speaker, { standAs, since, waitMs }) : await voices.hear(speaker, { standAs, since, before, circleAsk, doorExtra });
+    if (receipt && r && !r.error) return r;   // POS-1925: the minimal receipt is the say's three values, with nothing of the room added
     // Whose body you borrowed, said out loud. A human has no place of their own
     // — they stand with a housemate — and until this line the reply named the
     // PLACE but never the person, so landing somewhere unexpected was a mystery
@@ -5048,7 +5130,8 @@ async function groundMinimumStake(clean, canon, { amending = false, actor = null
   if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null, tier: "home" };
   // `own`, for the note only (§ groundNoteOf): the household's parcels by the store's registry (POS-545), the solo grain when the
   // office cannot ask it.
-  // `householdOf`: the map the door asking has already read and judged by (POS-1977), so one act never rests on two.
+  // `householdOf`: the map the door asking has already read (POS-1977). It names the household's own parcels here and decides no stake:
+  // the walk below reads the household map for itself.
   const houses = householdOf ?? await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
@@ -5105,15 +5188,18 @@ export const __groundMinimumStakeForTest = (clean, canon, opts) => groundMinimum
  * `by` is whose ground it is judged for (the hold door passes the owner, its
  * maker until ownership moves: POS-688 D-O2). The thing is walked as ITSELF
  * (POS-625): its own id, amended to where it is set down, so a ground whose
- * consent map welcomes it by name answers as the walk answers.
+ * consent map welcomes it by name answers as the walk answers. Its owner of
+ * today is NAMED on it (POS-1297): the standing row still says whose it was at
+ * the last settlement, and the walk takes that owner where the claim names none,
+ * while the settlement prints today's owner before it judges the ground.
  */
 export async function dropStakeVerdict({ thing, by, at, extent = null, householdOf = null }) {
   const [maker, ...leaf] = String(thing).split("/");
-  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by, householdOf });
+  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 }, owned_by: by }, canonForGuards(), { amending: true, actor: by, householdOf });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });
-  // `unread` (POS-625): no walk answered, so the drop is asked the safe stake and its words claim no ground
+  // `unread` (POS-625): no walk answered, so the set-down waits (world-hold.mjs § dropStakeTerms)
   return { min, ground: ground?.ground ?? null, escrow_behind: escrowBehind, need: verdict.put_forward ? 0 : min, ...(ground?.unread ? { unread: ground.unread } : {}) };
 }
 
@@ -6966,7 +7052,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // included (postmark#3593). The stake did not land, so it leaves only
       // what was found.
       const unstaked = result.amended && result.publishing?.note ? amendmentStakeBounceNote(verdictSeen) : null;
-      if (unstaked) result.publishing = { note: unstaked };
+      if (staked.if_it_never_landed) result.if_it_never_landed = staked.if_it_never_landed; // POS-1918: a kept spark's, from the stake door
+      if (isUnconfirmed(staked)) result.publishing = { note: `The mark itself went through. ${STAKE_UNCONFIRMED}` }; // POS-2046: never "did not land"
+      else if (unstaked) result.publishing = { note: unstaked };
     } else {
       result.staked = staked;
       // ONE GRAMMAR ON EVERY DOOR (POS-83). The stake's own receipt already
@@ -6975,12 +7063,17 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // same place they would read it at the stake door, rather than one level
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
-      if (result.publishing?.heads_up) result.publishing = {
+      // POS-1918: a spark kept already lent nothing now, so no note may count the stamps this act asked for
+      if (Number(staked?.already_lent) >= 1) result.publishing = { note: `${Number(staked.already_lent) === 1 ? "One stamp of yours already stands" : `${staked.already_lent} stamps of yours already stand`} behind it, so this added none. The next settlement decides on it.` };
+      else if (result.publishing?.heads_up) result.publishing = {
         note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };
     }
-    // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by);
+    // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting). A landing nobody could
+    // confirm is no answer from the ledger (POS-2046): the stamp may be lent, so the keep stands, and its words say look before staking again
+    // (`already_lent`: the ledger found the keep's stamp there from before, so it is kept)
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1) && !(Number(result.staked?.already_lent ?? 0) >= 1)
+      && !isUnconfirmed(result.stake_bounce)) await keepOfferWaiting(result, clean, by);
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //
@@ -7075,7 +7168,8 @@ export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, {
     // a stake or unstake still landing — or about to roll back — is not counted
     // either way; the guard below reads again in the write's own transaction
     const { withMarkHeld } = await import("./mark-stake-lock.mjs");
-    const sr = await withMarkHeld(mark, () => callWorldStakeTool("world_stake_read", { mark }), { refusal: "your mark is exactly as it was", connection: "pool" });
+    // the escrow and its holders only: never the next settlement's forecast, a whole fold of the World under this lock (POS-2039)
+    const sr = await withMarkHeld(mark, () => worldStakeRead({ mark }, { forecast: false }), { refusal: "your mark is exactly as it was", connection: "pool" });
     if (Number(sr?.escrow) > 0) {
       const holders = (sr.holders ?? []).map((h) => `${h.handle} (${h.stamps}✦)`).join(", ");
       throw bounce(409, `${sr.escrow}✦ stand in escrow on "${mark}" — a staked mark cannot be withdrawn`,
@@ -7548,6 +7642,28 @@ const stakeMoneyOnly = (staked) => {
   const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
   return money;
 };
+/** That answer's hint, for a kept spark alone (Wright, 31 December 2026): the general one waits for the boat (unconfirmed.mjs § stampsHint), which is too late here. */
+export const KEEP_UNSURE = "Nobody could say just now whether your stamp was lent. What to do is under if_it_never_landed.";
+/**
+ * BESIDE A KEEP WHOSE STAMP NOBODY COULD CONFIRM (POS-1918). The keep stands put forward. If its stamp never landed, nothing backs it: on
+ * its host's own ground the settlement publishes it all the same, and on the commons the settlement refuses it, and it is then neither on
+ * the docket nor on the host's list. So the answer says how to keep it again in either state, and hands back the whole declaration.
+ *
+ * HALF AN HOUR, NOT THE NEXT BOAT (the words are Wright's, 31 December 2026). The office pulls the town every quarter of an hour
+ * (postmark-office-keep.timer) and again just before it writes a stamp, and a pull that fails writes nothing. So a keep sent again meets a
+ * landed stamp in the ledger and lends no second one (world-stake.mjs § A KEEP LENDS ONCE), and waiting longer buys nothing: the boats come
+ * at 00:00 and 12:00 UTC and the settlements at 06:00 and 18:00, so for half of every day the settlement would come first.
+ */
+export function keepIfNeverLanded(id, clean, by) {
+  const copy = draftAsItStands({ slug: id, body: clean.body, geometry: { at: clean.at, extent: clean.extent }, data: { ...clean, kind: clean.class ?? clean.kind } });
+  const { amend: _a, ...args } = copy ?? {};
+  return { if_it_never_landed: { says: "Look again in half an hour. If no stamp stands behind it, keep it again. If the town then says there is no such mark, a settlement turned it away because it had no stamp. "
+      + (copy ? "In that case send the call under re_leave exactly as it is, and the spark is kept anew with one stamp."
+        : "In that case leave it again from your offer's as_it_stands, without amend and with stamps: 1."),
+    look: markStakeRead(id), keep_again: `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`,
+    ...(copy ? { re_leave: { do: "leave-mark", handle: by, tool: "world_leave_mark", args: { ...args, by, stamps: 1 } } } : {}) } };
+}
+
 /** `action` is the act the keep made public: an `amend` from the leave door, the draft's own released act from the stake door. */
 export async function keepOfferWaiting(result, clean, by, { action = "amend" } = {}) {
   const id = result.id;
@@ -9036,6 +9152,8 @@ export const WORLD_TOOLS = [
       // no new verb: a berth's first say is refused with the town's rules for
       // visitors, and this field on a say says they were read.
       rules_read: { type: "boolean", description: "visitors (berths) only: true says you have read the town's rules for visitors (GET /berth shows them, and so does the answer to your first say). Recorded once; residents never need it." },
+      // THE MINIMAL RECEIPT (POS-1925): one opt-in on the speaking call. Who hears it is the same either way.
+      receipt: { type: "string", enum: ["minimal", "full"], description: "with text: \"minimal\" answers only { id, stamp, listener_count }: the say's id, the instant it landed (at_ms), and how many are within earshot. No lists, no echo of your line, no room. \"full\", or leaving it out, is the whole answer. Who hears you is the same either way; hear the room with a listen." },
       // CIRCLES (POS-1035; CORE-70 calls 3, 11, 21, 25). The reply edge rides a say with text; the three selectors are reads.
       reply_to: { type: ["number", "object"], description: "with text: the say you are answering — its `id` (the number on every line of the say read), or { handle, at } (who said it and exactly when — the `at` or `at_ms` the say read shows; a nearby instant is refused, not guessed). It must be in an open conversation within earshot of where you stand (even one carried across a settlement), and your reply joins that say's conversation. Without reply_to you speak to the room, even if you mention a name or @handle." },
       circle: { type: "number", description: "no text: read one circle whole — the say with this id and every reply under it, with the says above it as context. Paged: pass the `next` it returns." },
@@ -9267,6 +9385,7 @@ export function townPostVisible(result, stamps = 1) {
   if (putForward && result.staked?.applied > 0 && result.publishing?.note)
     return `the claim is on the public docket: ${DOCKET_RULING}`; // POS-1947: the three rulings, as the escrow note says them
   const bounced = result?.stake_bounce != null;
+  if (isUnconfirmed(result?.stake_bounce)) return `The post itself went through: your household's sketchbook holds it, put forward. ${STAKE_UNCONFIRMED}`; // POS-2046
   if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
   if (!bounced)
     return "your household's sketchbook holds it as your draft, and the town does NOT see it at the next settlement: this act did not put it forward (to_publish says what would)";

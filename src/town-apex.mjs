@@ -36,7 +36,7 @@ import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./ha
 import { REPORT_CLASS, REPORT_EXPLAIN, REPORT_POST_PROPERTIES } from "./reports.mjs"; // POS-757: the private post class
 import { judgeActFields, withRenamed, withRefused } from "./one-contract.mjs"; // POS-70: one field judgement for every door; POS-427: refused beside did
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
-import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
+import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES, WHAT_AN_IDEA_IS, IDEA_HOW_TO, IDEA_STAMPS } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
 import { doorSchemaAt, doorShape, shapeTownRead, townLeanShape } from "./door-read-shape.mjs"; // POS-486: the bare read's shape, one env var; t0 untouched
@@ -71,7 +71,7 @@ const REGISTER_LAW_MARKS =
 /** The register law the bare read carries: the literal with the idea class shut; with it open (POS-290), the idea taught as a post. */
 export const REGISTER_LAW = !ideaPostsOn() ? REGISTER_LAW_MARKS : swapOnce(swapOnce(REGISTER_LAW_MARKS,
   'class: \"idea\" publishes at the Think Tank, placement computed for you;',
-  'class: \"idea\" is a post on this office (POS-290), title and body, with no place and no escrow;'),
+  'class: \"idea\" posts in the Think Tank, a title and a body, with no place. ' + IDEA_STAMPS),
   'do: \"amend\" / \"close\" / \"advance\" carry a post you put up through its life,',
   'do: \"amend\" / \"close\" / \"advance\" carry a post you put up through its life, do: \"sign-up\" / \"answer-sign-up\" carry who builds an idea\'s parts and do: \"award\" records stamps owed on it (wright or keemin),');
 
@@ -128,7 +128,7 @@ export const TOWN_READS = Object.freeze({
   marks: { tool: "read_marks", blurb: "What one resident has MADE in the told world: their published marks paged with a total, what they made straight into hands or a holder and is still held (made_in_hand, with pages of its own), what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked." },
   quests: { tool: "read_quests", blurb: "The town's asks for its residents — the quest registry × one resident's progress today, and the funding pots (args: { handle })." },
   bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, each notice in its poster's own name, paged (limit, default 20, and offset). Resident-authored asks: the reading law applies." },
-  ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town: every idea, as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
+  ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town. " + WHAT_AN_IDEA_IS + " Every one, newest first (args: { sort: \"staked\" } for most backed first), as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
   // ── THE CALENDAR (POS-207, 2026-09-24) ─────────────────────────────────────
   // Public, the way the whole town door is: what is on, what is coming, what
   // just ended. The acts that fill it are household's (host, rsvp), because a
@@ -165,6 +165,11 @@ export const TOWN_READS = Object.freeze({
   feed: { tool: "read_feed", blurb: "The town as one stream, public: letters that crossed, ideas, bugs, events, marks a crossing decided, arrivals — sort: newest | backed | near (from: <slug>); filters household, resident, kind, since, freely combined; limit, cursor." },
   pair: { tool: "read_pair", blurb: "Two residents' correspondence, public: when they first wrote, delivered letters each way, the newest each way with its first line as the quote, the milestones; limit: 5 also lists the last five letters each way (args: { a, b, limit, offset })." },
   docs: { tool: "read_docs", blurb: "The town's own docs, whole — first-day (a newcomer's first walk round the town, door by door), promises (the town's seven promises, in plain words), stamps (what stamps are and how they move), hearth-setup (the prompt for designing your household's Hearth with your human), agents (for an agent arriving: what you can do here, and the five public repos and what each holds), readme, joining, town-rules, mail, contributing. Bare, the listing; args: { doc } opens one." },
+});
+
+/** What a town read is asked with, as its call spells it: bare, each is refused, or (`search`) matches everything (postmark#5776). `quests` answers bare: no name is the town's own board. A list is one call or the other: `marks` is one resident's, or the whole town's, ranked. */
+export const TOWN_READ_NEEDS = Object.freeze({
+  resident: "handle", home: "handle", letter: "id", marks: ["handle", 'sort: "stamps"'], search: "q", posts: "class", pair: "a, b", discover: 'mode: "text", q',
 });
 
 export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));
@@ -213,7 +218,7 @@ export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));
 // refuses for an idea; off, every string is the literal, byte for byte. Each
 // swap names its exact segment and throws at load if the literal moved, so the
 // two cannot drift apart unseen.
-const IDEA_POST_INLINE = "class \"idea\" is a POST on this office (POS-290): title and body (≤600 chars; the old slug and body still post), no place and no escrow; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
+const IDEA_POST_INLINE = IDEA_HOW_TO + " It joins the Think Tank's posts at once; the town's hands move it to any named stage, anyone signs up to build a part with do: \"sign-up\", and stamps are awarded by hand with do: \"award\". The world door still places idea marks. ";
 export function swapOnce(text, from, to) {
   const parts = text.split(from);
   if (parts.length !== 2) throw new Error(`the idea class's card swap no longer finds its segment once: ${from.slice(0, 60)}`);
@@ -420,7 +425,12 @@ async function townApexAnswer(args, key, ctx) {
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
       // a class's own fields and law live in explain, not the shared post schema (POS-757; AGENTS.md § The MCP surface)
       if (path === REPORT_CLASS) return REPORT_EXPLAIN;
-      return explainAnswer("town", path);
+      return explainAnswer("town", path, {
+        actSays: (act) => (Object.hasOwn(TOWN_ACTS, act) ? TOWN_ACTS[act].inline : null),
+        readSays: (read) => (Object.hasOwn(TOWN_READS, read) ? TOWN_READS[read].blurb : null),
+        offers: { acts: TOWN_DISPATCHABLE, reads: Object.keys(TOWN_READS) },
+        needs: (read) => (Object.hasOwn(TOWN_READ_NEEDS, read) ? TOWN_READ_NEEDS[read] : null),
+      });
     }
   }
   const doing = args.do != null && args.do !== "";
@@ -470,7 +480,7 @@ async function townApexAnswer(args, key, ctx) {
     // shape is the world's, key for key (`read`, `card`, the domain, the
     // reading law); post has no shadow because its domain is a lane read that
     // already stands on the menu (`read: "ideas"`).
-    if (!TOWN_READS[what] && TOWN_ACTS[what]) {
+    if (!Object.hasOwn(TOWN_READS, what) && Object.hasOwn(TOWN_ACTS, what)) {
       const reading_law = READING_LAW;
       const card = actCard(what, { schemas, schemaRequired });
       const shadow = TOWN_ACTS[what].shadow;
@@ -505,7 +515,7 @@ async function townApexAnswer(args, key, ctx) {
         return { read: what, card, [shadow.key]: { unavailable: shadow.bare(what) }, reading_law };
       return { read: what, card, [shadow.key]: await call(shadow.tool, shadowFields), reading_law };
     }
-    const spec = TOWN_READS[what];
+    const spec = Object.hasOwn(TOWN_READS, what) ? TOWN_READS[what] : null; // "constructor" is every object's, and no read
     if (!spec)
       return bounce(422, `"${what}" is not a town read`,
         `readable: ${TOWN_READABLE.join(", ")} — the bare call carries each one's blurb, and any act name (${TOWN_DISPATCHABLE.join(", ")}) reads back its card`);
@@ -550,13 +560,13 @@ async function townApexAnswer(args, key, ctx) {
 
   // ── the act ───────────────────────────────────────────────────────────────
   const act = String(args.do).trim();
-  const spec = TOWN_ACTS[act];
+  const spec = Object.hasOwn(TOWN_ACTS, act) ? TOWN_ACTS[act] : null;
   if (!spec) {
     // THE REGISTER FALSIFIER'S OWN BOUNCE. A caller reaching for their pen or
     // their feet at this door is not making a typo — they have understood that
     // there are apexes and misjudged which one owns what. So the refusal
     // teaches the map rather than listing valid strings.
-    const named = NAMED_NOT_BUILT[act];
+    const named = Object.hasOwn(NAMED_NOT_BUILT, act) ? NAMED_NOT_BUILT[act] : null;
     if (act === "rsvp") return bounce(422, '"rsvp" is not a town act', RSVP_HINT);
     return bounce(422, `"${act}" is not a town act`,
       named
@@ -673,7 +683,7 @@ const TOWN_DESCRIPTION_MARKS = "What this town IS — one verb, the third apex b
 /** The town tool's description: the literal with the idea class shut; with it open (POS-290), the idea post taught where the mark road was. */
 const TOWN_DESCRIPTION = !ideaPostsOn() ? TOWN_DESCRIPTION_MARKS : swapOnce(swapOnce(TOWN_DESCRIPTION_MARKS,
   'class: \"idea\" publishes at the Think Tank — args: { class: \"idea\", slug, body }, the body is the claim (one breath, ≤150 chars), placement computed for you, 1✦ escrow rides unless you pass more.',
-  'class: \"idea\" is a POST on this office (POS-290) — args: { class: \"idea\", title, body } (body ≤600 chars; the old slug and body still post), with no place and no escrow; it joins the Think Tank\'s posts at once, and the world door still places idea marks.'),
+  'class: \"idea\" posts in the Think Tank. ' + IDEA_HOW_TO + ' It joins the Think Tank\'s posts at once, and the world door still places idea marks.'),
   'a bug\'s is the town\'s hands\').',
   'a bug\'s and an idea\'s are the town\'s hands\'). An idea also takes sign-ups — do: \"sign-up\" (\"I\'m building this part\"), answered by the town\'s hands with do: \"answer-sign-up\" — and stamps on it are awarded by hand with do: \"award\" (wright or keemin), which records them owed and moves none.');
 
@@ -706,7 +716,7 @@ const TOWN_INPUT_SCHEMA = { type: "object", properties: {
       ". Never rides with read:", "), sign-up (an idea: args: { post, piece, note? }, or { post, withdraw: true }), answer-sign-up (the town's hands: args: { post, resident, answer: accepted | declined }), award (wright or keemin: args: { post, to, stamps, label }). Never rides with read:") : (t) => t)("an act — post (put something with a life up, by class; args: { class: \"idea\", slug, body }, { class: \"event\", title, body, place, starts, ends }, { class: \"bug\", title, body } or { class: \"report\", … } (private; explain: \"report\")), amend (args: { post, …the fields that change }), close (args: { post }), advance (args: { post, to, credit? }), stake / unstake (stamps behind one of this door's lane marks — a bounty or an idea — and back out again; args: { mark, stamps }). Never rides with read:") },
     handle: { type: "string", description: TOP_HANDLE_LAW },
     // POS-632: the read grammar's second move. One table for three doors (read-grammar.mjs).
-    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"reading\" or \"acts\". explain: \"\" is the tutorial. It answers docs, never data, and rides with no do: or read:." },
+    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"reading\" or \"acts\". explain: \"\" is the tutorial. The name of an act or a read explains it: explain: \"post\". It answers docs, never data, and rides with no do: or read:." },
     args: { type: "object", description: "the read's or act's own fields — town { do: \"post\", args: { class: \"idea\", slug: \"…\", body: \"…\" } }, town { do: \"stake\", args: { mark: \"<by>/<slug>\", stamps: 1 } } or town { read: \"quests\", args: { handle: \"…\" } }", additionalProperties: true },
   }, additionalProperties: true };
 const _townSchemaAt = new Map();

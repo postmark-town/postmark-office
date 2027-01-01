@@ -215,7 +215,7 @@ export function collectingDrain({ clone, env } = {}) {
 // refusal of the ceremony: the house IS founded, the record IS the record, and
 // the files are a rendering that is one crossing behind. Telling a resident
 // their house failed would be as untrue as saying nothing.
-const drainOutcome = (drained) => (drained?.refused
+export const drainOutcome = (drained) => (drained?.refused
   ? { rendered: false, refused: drained.refused }
   : { rendered: true });
 

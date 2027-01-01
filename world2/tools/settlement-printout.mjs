@@ -443,6 +443,14 @@ function otherHands(world, head, sRows, { pathOf, canonOf, left }) {
 /** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
 export const SAVED_PLACES_WITHIN_MS = 20_000;
 
+/** One git read of a checkout another job may be writing: by commit, no lock, no network, stopped at `until`; whatever git can't answer throws. */
+function readStrictly(repo, args, until, input = "") {
+  const left = until - Date.now();
+  if (left <= 0) throw new Error("reading it took too long");
+  return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+}
+
 /**
  * Where `ref` files each of `slugs`, by the writer's own rule (§ publishedPathReader: the folder's name, and the file's `by:`), in two git
  * calls whatever the number: `{ at: Map(slug → path), paths }`. STRICT: anything git can't answer throws, because here "not filed" and
@@ -450,12 +458,7 @@ export const SAVED_PLACES_WITHIN_MS = 20_000;
  * files or the index, takes no lock, writes nothing, never reaches for the network, and stops at `until`.
  */
 function filedAt(repo, ref, slugs, until) {
-  const read = (args, input = "") => {
-    const left = until - Date.now();
-    if (left <= 0) throw new Error("reading it took too long");
-    return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
-  };
+  const read = (args, input = "") => readStrictly(repo, args, until, input);
   const files = read(["ls-tree", "-r", "-z", `${ref}^{commit}`, "--", MARKS_REL]).toString("utf8").split("\0")
     .map((l) => /^\d+ blob ([0-9a-f]+)\t(.+\/([^/]+)\/mark\.md)$/.exec(l)).filter(Boolean).map(([, oid, path, leaf]) => ({ oid, path, leaf }));
   const nameOf = (slug) => slug.slice(slug.indexOf("/") + 1), names = new Set(slugs.map(nameOf));
@@ -489,6 +492,28 @@ export async function lastPrintedOf(q, { repos, slugs }) {
     } catch { /* the next checkout, if there is one */ }
   }
   return null;
+}
+
+/**
+ * WHAT MAIN FILES NOW, of `slugs` (POS-2003): `{ head, filed }` at the checkout's HEAD, the main the clearing is deciding against (refreshed to main's
+ * tip before every run, world2-clearing.sh) and the one the next printout will find a file on; by the writer's own rule (§ filedAt). Null when
+ * that HEAD or its tree can't be read whole: then nobody knows, which is not "not filed".
+ */
+export function filedOnMainOf(repo, slugs) {
+  if (!repo) return null;
+  try {
+    const head = git(repo, ["rev-parse", "--verify", "HEAD^{commit}"], { timeout: SAVED_PLACES_WITHIN_MS }).trim();
+    return { head, filed: new Set(filedAt(repo, head, slugs, Date.now() + SAVED_PLACES_WITHIN_MS).at.keys()) };
+  } catch { return null; }
+}
+
+/**
+ * Every mark a clearing registered by `window` because a settlement had printed it while it couldn't read the World's rules, by slug, as the
+ * clearings' receipts name them (POS-2003, settlement-decides.mjs § printedUnregistered). Its file is on main already.
+ */
+export async function everCaughtUp(q, { window }) {
+  const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'settlement'->'registry'->'caught_up') r WHERE w.id <= $1 AND jsonb_typeof(w.receipts->'settlement'->'registry'->'caught_up') = 'array' ORDER BY 1", [window]);
+  return rows.map((r) => r.slug);
 }
 
 /** Every mark a late stamp has brought back by `window`, by slug, as the clearings' receipts name them (POS-1776). */
@@ -589,6 +614,68 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
 
 /** The mark a version row continues, by slug, or null for one that stands on its own (its file is not in another's folder for that). */
 const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row?.kind) ? row.data?.parent_id ?? row.data?._parentMarkId ?? null : null);
+
+const FREEZE_REL = "WORLD/filing-freeze.json";
+/**
+ * WORLD/filing-freeze.json at `ref`, STRICTLY: `Map(id → "<dir>/mark.md")`, empty only when the commit holds no such file (a World from
+ * before the freeze, which declares none). A commit, tree or file git can't read, or a file that isn't the manifest, throws (§ readStrictly).
+ */
+function frozenManifestAt(repo, ref, until) {
+  const entry = readStrictly(repo, ["ls-tree", "-z", `${ref}^{commit}`, "--", FREEZE_REL], until).toString("utf8");
+  if (!entry) return new Map();
+  const oid = /^\d+ blob ([0-9a-f]+)\t/.exec(entry)?.[1];
+  if (!oid) throw new Error(`${FREEZE_REL} at ${String(ref).slice(0, 12)} is not a file`);
+  const marks = JSON.parse(readStrictly(repo, ["cat-file", "blob", oid], until).toString("utf8"))?.marks;
+  if (!marks || typeof marks !== "object" || Array.isArray(marks)) throw new Error(`${FREEZE_REL} at ${String(ref).slice(0, 12)} names no marks`);
+  return new Map(Object.entries(marks).filter(([id, dir]) => id && typeof dir === "string").map(([id, dir]) => [id, `${dir.replace(/\/+$/, "")}/mark.md`]));
+}
+
+/**
+ * WHERE A FROZEN MARK PUT FORWARD AGAIN GOES BACK TO (POS-2027; Bevel, 2026-12-29: "a frozen mark put forward again goes back to its saved
+ * folder. Keep its freeze entry; correct the filing"). Of `rows` (`{ slug, kind, data }`), each that WORLD/filing-freeze.json at `head` names
+ * and main doesn't file now: `Map(slug → { path, filedBeneath, parent })`, for store-writedown.mjs § filingHolds, beside § savedPlacesOf's.
+ *
+ * The manifest IS its saved place ("a mark's directory is its historical filing … it never moves again"), so no history is read. Gate A
+ * (§ publishedPathReader) asks main's tree only, and without this the mark fell to today's rule: a new folder, which the World's freeze check
+ * refuses, and for a note one without its parent, because an old row has no `parent_id` and its folder is the only thing that says whose note
+ * it is. So `parent` is the mark it continues (§ continuedBy); a sited mark's `_parentMarkId` is its ground, never a parent, and it has none.
+ * A row naming its parent two ways is `{ unread }`: neither is guessed. `filedBeneath`: main files a mark directly in that folder that the
+ * manifest doesn't (the frozen ones are still its own), so the folder is somebody's maker folder now. Main not read is `{ unread }` too.
+ *
+ * A MANIFEST NOT READ IS NOT AN EMPTY ONE (Rivet's review of 20df8d84): read strictly here (§ frozenManifestAt), never through
+ * world-journal.mjs § frozenFilingAt, which answers a failed read with an empty map and keeps it. Without it nobody can tell which
+ * of `rows` are frozen, so each that main doesn't file now is `{ unread }` and waits, rather than going to the rule's new folder;
+ * one main files is Gate A's, as ever. A commit that has no manifest at all declares no freeze: then there is nothing to go back to.
+ */
+export function frozenPlacesOf(world, head, rows, { within = SAVED_PLACES_WITHIN_MS } = {}) {
+  const out = new Map(), until = Date.now() + within;
+  const said = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0].slice(0, 200);
+  if (!rows.length) return out;
+  let frozen;
+  try { frozen = frozenManifestAt(world, head, until); }
+  catch (e) {
+    let filed = null;
+    try { filed = filedAt(world, head, rows.map((r) => r.slug), until).at; } catch { filed = null; }
+    for (const r of rows) if (!filed?.has(r.slug)) out.set(r.slug, { unread: "the World's frozen filing (WORLD/filing-freeze.json) could not be read", detail: said(e) });
+    return out;
+  }
+  const asked = rows.filter((r) => frozen.has(r.slug));
+  if (!asked.length) return out;
+  let now;
+  try { now = filedAt(world, head, asked.map((r) => r.slug), until); }
+  catch (e) { for (const r of asked) out.set(r.slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
+  const kept = new Set(frozen.values());
+  for (const r of asked) {
+    if (now.at.has(r.slug)) continue;
+    const path = frozen.get(r.slug), dir = dirname(path), d = r.data ?? {};
+    if (continuedBy(r) && d.parent_id && d._parentMarkId && d.parent_id !== d._parentMarkId) {
+      out.set(r.slug, { unread: `it names its parent two ways (${d.parent_id}, ${d._parentMarkId})`, detail: "parent_id and _parentMarkId disagree" });
+      continue;
+    }
+    out.set(r.slug, { path, parent: continuedBy(r), filedBeneath: now.paths.some((p) => dirname(dirname(p)) === dir && !kept.has(p)) });
+  }
+  return out;
+}
 
 /**
  * THE RETURNING MARKS IN PLAY AT THIS PRINTOUT (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
@@ -975,6 +1062,9 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
 
   // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
   const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
+  // POS-2027: and a frozen mark put forward again goes back to its frozen folder (a late stamp's own place, where there is one, first)
+  for (const [slug, place] of frozenPlacesOf(world, head, marks.map((m) => ({ slug: m.slug, kind: m.kind, data: m.fileRec ?? {} }))))
+    if (!savedPlaces.has(slug)) savedPlaces.set(slug, place);
 
   const marksDir = join(world, MARKS_REL);
   const worldBefore = keep.snapshotWorld(marksDir);
@@ -1057,13 +1147,18 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   }
   const stillOut = new Set([...waiting].filter((slug) => !printedPath.has(slug)));
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
+  // POS-2003: any other mark a settlement printed and couldn't register, which a later clearing registered (its receipt names it)
+  const caughtUp = missing.length ? new Set(await everCaughtUp(q, { window })) : new Set();
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
     // a return that a settlement printed and couldn't register (it couldn't read the World's rules, POS-1875) is registered here, its file already
-    // on main and nothing of it changed, so its house is read from the seal as any entry's is
-    const key = householdOf.get(slug) ?? (path && back.has(slug) ? houseOrNull(houseOf, sRows, slug) : null);
+    // on main and nothing of it changed, so its house is read from the seal as any entry's is. So is any mark caught up that way (POS-2003), while
+    // main still files it: one whose file was taken off main after its clearing is no late entry, and goes the road any admitted mark does with
+    // no file (POS-2025 files it again; else the named refusal below), never skipped unlisted
+    const late = back.has(slug) || (caughtUp.has(slug) && !!path);
+    const key = householdOf.get(slug) ?? (path && late ? houseOrNull(houseOf, sRows, slug) : null);
     const household = key ? sketchbookNameFor(key, wall) : null;
-    if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
+    if (!household && late) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
     if (!path && (hangsOn(slug, stillOut) || waited.has(slug) || sameBatch.has(slug))) continue;

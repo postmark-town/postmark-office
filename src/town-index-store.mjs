@@ -63,9 +63,8 @@ import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed 
  */
 export const SAY_REPLY_SQL = "CASE WHEN action = 'say' THEN payload->>'reply_to' END AS reply_to";
 
-const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", LOWER = "abcdefghijklmnopqrstuvwxyz";
-/** sqlite's LIKE: ASCII case folded on both sides, nothing else. */
-const likeAscii = (col, param, escape = "\\") => `translate(${col}, '${UPPER}', '${LOWER}') LIKE translate(${param}, '${UPPER}', '${LOWER}') ESCAPE '${escape}'`;
+/** sqlite's LIKE: ASCII case folded on both sides, nothing else. The fold is search's, and for its reason (`like` below, POS-1072): `translate` made a read of one file's log take seconds (POS-2114). */
+const likeAscii = (col, param, escape = "\\") => `lower(${col} COLLATE "C") LIKE lower(${param}::text COLLATE "C") ESCAPE '${escape}'`;
 
 /**
  * The town's mail ledger, every event in ledger order (POS-351: the site's
@@ -584,8 +583,8 @@ export async function roster(q) {
 }
 
 /** The SQL half of roster: the kept entries when the store's head has not moved, else the cards' rows (POS-1064: parsed after the connection is back). */
-async function rosterRows(q) {
-  const asOf = await townIndexAsOf(q);
+async function rosterRows(q, known) {   // `known`: the head the caller has already read (a doorstep on kept rows, which checks that it still stands); omitted, it is read here
+  const asOf = known !== undefined ? known : await townIndexAsOf(q);
   if (_roster.entries && _roster.asOf === asOf) return { asOf, entries: _roster.entries };
   return { asOf, rows: (await q.query(`SELECT handle, json FROM town_residents ORDER BY handle COLLATE "C"`)).rows };
 }
@@ -903,6 +902,13 @@ export async function actsIdSince(q, sinceIso) {
 }
 
 /**
+ * A DELIVERED LETTER, as these reads count one (POS-1880). An outbox row's `delivered_at` is its writer's publication, not a ferry's delivery (queries.mjs §
+ * WRITTEN IS NOT DELIVERED), so a letter still in its writer's outbox has not sailed and is no letter that crossed. An inbox row and an older row with no box
+ * count by their stamp, as they always have. Said in the SQL, so a row that has not sailed is never selected, counted or opened.
+ */
+const SAILED = "delivered_at IS NOT NULL AND box IS DISTINCT FROM 'outbox'";
+
+/**
  * The letters between `handles` and anyone, DELIVERED (a letter that never
  * arrived is no correspondence), written since `sinceDay`. The indexes
  * (to_h, date) and (from_h, date) serve it: one range per side.
@@ -916,13 +922,13 @@ export async function actsIdSince(q, sinceIso) {
 export async function lettersAround(q, handles, sinceDay, { multi = false, multiSinceDay = sinceDay } = {}) {
   const cols = `id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi`;
   const list = [...handles];
-  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL
-    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL`, [list, sinceDay])).rows;
+  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}
+    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}`, [list, sinceDay])).rows;
   if (!multi) return byIndex;
   const seen = new Set(byIndex.map((r) => r.id));
   // the scan's window is its own (review of #678, item 3): read: "closer" caps it at MULTI_DAYS whatever `days` asks
   const many = (await q.query(`SELECT ${cols} FROM town_letters
-     WHERE date >= $1 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
+     WHERE date >= $1 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
   return [...byIndex, ...many.filter((r) => !seen.has(r.id))];
 }
 
@@ -970,7 +976,7 @@ export const writtenTo = (names, trim) =>
  */
 export async function lettersBetween(q, a, b) {
   return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
-    WHERE delivered_at IS NOT NULL AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
+    WHERE ${SAILED} AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */
@@ -990,7 +996,7 @@ export async function letterBodies(q, ids) {
 export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = null, resume = null, limit = 200 } = {}) {
   const n = Math.min(Math.max(Number(limit) || 200, 1), 1000);
   const params = [];
-  let where = "delivered_at IS NOT NULL";
+  let where = SAILED;
   if (sinceIso) { params.push(sinceIso); where += ` AND delivered_at COLLATE "C" >= $${params.length}`; }
   if (resume?.at) {
     // the feed's cursor, as a POSITION in its order (time newest first, then id ascending): older letters, and at that very instant only those after the cursor's id
@@ -1015,8 +1021,8 @@ export async function lettersOfDay(q, handle, day) {
   const before = new Date(Date.parse(`${day}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10);
   // the column holds the letter's FIRST recipient (town-index.mjs § letterRows: `l.to`); the rest of a letter to several ride only in its json toList, which no index
   // reaches, so that half is a scan of the same 15-day window (as lettersAround's multi scan), kept to the letters that really name this resident
-  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND delivered_at IS NOT NULL`, [handle, before, day])).rows;
-  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [before, day])).rows
+  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND ${SAILED}`, [handle, before, day])).rows;
+  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows
     .filter((r) => recipientsOf(r).includes(handle));
   const seen = new Set(first.map((r) => r.id));
   const got = [...first, ...several.filter((r) => !seen.has(r.id))].filter((r) => String(r.delivered_at).startsWith(day));
@@ -1079,7 +1085,7 @@ export async function stampLinesSince(q, sinceIso, { limit = 5000, beforeSeq = n
  */
 export async function mailWindow(q, handles, house, sinceDay) {
   const cols = "id, from_h, to_h, thread, date, delivered_at";
-  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND delivered_at IS NOT NULL
+  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND ${SAILED}
     UNION SELECT ${cols} FROM town_letters WHERE from_h = ANY($2::text[]) AND date >= $3`, [[...handles], [...house], sinceDay])).rows;
 }
 
@@ -1148,6 +1154,57 @@ export async function doorstep(q, handle, _asOf, opts = {}) {
   return rows ? doorstepFromRows(rows, handle, opts) : null;
 }
 
+// ── THE TOWN-WIDE ROWS OF A DOORSTEP, READ ONCE PER INDEX WRITE (POS-2088) ───────────────────────────────────────────────
+//
+// Four of a doorstep's reads name no resident: the bulletin's rows, the mail pulse's, the PSA posting and three town counts (13 statements).
+// They are the same for every resident until the index is written, so they are kept, and a doorstep takes the kept ones. (POS-1086 below keeps
+// what is FOLDED from two of them; it still needs the rows in hand every time.) Darko, 27 September 2026 (POS-277): "let's aim to have
+// essentially everything snapshotted per settlement/clearing, and only live compute the delta between settlement snapshots."
+//
+// THE STAMP they are kept under is the ingest's head row, `projection_heads['town-index']`: its sha, its instant and its xmin (the transaction
+// that wrote that version of the row). Why that is enough:
+//   · the rows come from five tables (town_bulletin, town_ledger, town_letters, town_threads, town_residents). By grant only `law_ingester`
+//     may INSERT or DELETE there and no role may UPDATE (world2/schema/033_town_index.sql); the office's own role only reads;
+//   · one code path writes them, world2/tools/town-index-ingest.mjs § ingest, in ONE transaction that either wrote no row or ends by writing
+//     the head row (§ setHead). So a commit that changed a row also changed the stamp.
+// `town_meta.as_of` alone is not enough: a seal's audit run again, and a reseed, at the sha the index already holds write rows and leave it
+// where it was. The instant alone is not either: it is the ingest's BEGIN, taken before its lock, so two ingests could share one.
+//
+// A NEW WRITER of those five tables must write the head row in the same transaction, or a doorstep will go on showing what it changed. The same
+// holds for SQL run by hand and for a migration that edits their rows: restart the office after it, or let the next ingest move the stamp.
+//
+// ONE TRANSACTION IS NOT ONE SNAPSHOT. The pen's `BEGIN READ ONLY` is READ COMMITTED, so an ingest can commit between two statements of one
+// doorstep. Hence the stamp is read twice:
+//   · KEEPING: rows are kept only when the stamp read after them equals the one read before them, so a kept set is one index's, whole;
+//   · TAKING: kept rows are taken only when the stamp is theirs, the `as_of` this doorstep labels its page with is the one beside that stamp, and
+//     the stamp read again after the resident's own rows has not moved. Otherwise the page is read whole, as it always was. (Without the last,
+//     a page could show the resident's new delivery beside the town's old count, which reading everything in order never does.)
+//
+// One entry per module instance (each read worker keeps its own), frozen, replaced when another stamp's rows are kept. An older doorstep that
+// finishes late may replace a newer entry with its own; that costs the next doorstep one full read and is never served to it, since taking needs
+// the doorstep's own stamp to equal the entry's. A store with no head row has no stamp, and nothing is kept.
+/** projection_heads.repo for the town index: world2/tools/town-index-ingest.mjs § HEAD_KEY (the test holds the two equal). */
+export const TOWN_INDEX_HEAD = "town-index";
+// one statement, so one snapshot; always one row (with no head row its three parts are null)
+const TOWN_INDEX_STAMP_SQL = `SELECT (SELECT value FROM town_meta WHERE key = 'as_of') AS as_of, h.sha, h.xmin::text AS xmin,
+       to_char(h.ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at
+  FROM (SELECT 1) AS one LEFT JOIN projection_heads h ON h.repo = $1`;
+/** `{ stamp, asOf }`: the index's write stamp (null when the store has no head row) and the `as_of` that stands beside it. */
+async function townIndexStamp(q) {
+  const r = (await q.query(TOWN_INDEX_STAMP_SQL, [TOWN_INDEX_HEAD])).rows[0];
+  return { stamp: r?.sha == null ? null : `${r.sha} ${r.xmin} ${r.at}`, asOf: r?.as_of ?? null };
+}
+const NO_STAMP = Object.freeze({ stamp: null, asOf: null });
+let townWideKeep = true;   // false only through the test seam: every doorstep reads everything
+let townWideKept = null;   // { stamp, rows: { bulletin, pulse, psa, town } }
+const townWideCounts = { read: 0, kept: 0 };
+/** Tests only: switch the kept rows off (every doorstep reads the town-wide rows) or back on. What is kept stays. */
+export function __setDoorstepTownWideKeepForTest(on) { townWideKeep = on !== false; }
+/** Tests only: forget the kept town-wide rows, and the counts. */
+export function __forgetDoorstepTownWideForTest() { townWideKept = null; townWideCounts.read = 0; townWideCounts.kept = 0; }
+/** Tests only: how many doorsteps read the town-wide rows and how many took the kept ones (counted while keeping is on), and the stamp kept. */
+export const __doorstepTownWideForTest = () => ({ ...townWideCounts, stamp: townWideKept?.stamp ?? null });
+
 /**
  * THE DOORSTEP, LOADED (POS-1064). The SQL half of `doorstep`: every row the page needs, read in the one READ ONLY snapshot the caller holds, in the order
  * the page was always read, and NOTHING composed: no card parsed, no law folded, no page built. `storeIndexPooled` hands the connection back after this
@@ -1161,28 +1218,43 @@ export async function doorstepRows(q, handle, opts = {}) {
   const asOf = await townIndexAsOf(q);
   const offset = Math.max(wholeNumber(conversationsOffset) || 0, 0);
   const one = (sql, params = []) => count(q, sql, params);
-  return {
+  // `held`: the town-wide rows already in hand (§ THE TOWN-WIDE ROWS OF A DOORSTEP above); null reads them here, in their old place in the order
+  const read = async (held) => ({
     asOf,
-    arrivals: await rosterRows(q),
+    arrivals: await rosterRows(q, held ? asOf : undefined),
     awaiting: await mailAwaitingRows(q, handle, { offset, standing }),
     mail: await mailPageRows(q, handle, "inbox", { limit: slim ? DOORSTEP_SIZES.inboxSlim : DOORSTEP_SIZES.inbox }),
     stamps: await stampsDetailRows(q, handle),
-    bulletin: await bulletinRows(q),
-    pulse: await metricsMailRows(q),
+    bulletin: held ? held.bulletin : await bulletinRows(q),
+    pulse: held ? held.pulse : await metricsMailRows(q),
     window: await cardRow(q, handle),
-    psa: await psaRow(q),
+    psa: held ? held.psa : await psaRow(q),
     pendingOutbox: await outboxSettled(q, handle),
     counts: {
       received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
       sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
     },
-    town: {
+    town: held ? held.town : {
       // POS-1240: the town's resident count on a doorstep is the PUBLIC roll's: the Pen is not one (its row, record and history are untouched)
       residents: await one("SELECT COUNT(*) AS n FROM town_residents WHERE handle <> $1", [PEN_HANDLE]),
       deliveries: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery'"),
       lastDelivery: (await q.query(`SELECT MAX(date COLLATE "C") AS d FROM town_ledger WHERE kind = 'delivery'`)).rows[0]?.d ?? null,
     },
-  };
+  });
+  let at = townWideKeep ? await townIndexStamp(q) : NO_STAMP;
+  if (at.stamp !== null && townWideKept?.stamp === at.stamp && at.asOf === asOf) {   // TAKING
+    const rows = await read(townWideKept.rows);
+    const after = await townIndexStamp(q);
+    if (after.stamp === at.stamp) { townWideCounts.kept += 1; return rows; }
+    at = after;   // an ingest landed meanwhile: nothing read above is used, and the page is read whole under the new stamp
+  }
+  const rows = await read(null);
+  if (at.stamp !== null && (await townIndexStamp(q)).stamp === at.stamp) {   // KEEPING
+    const { bulletin, pulse, psa, town } = rows;
+    townWideKept = { stamp: at.stamp, rows: deepFreeze({ bulletin, pulse, psa, town }) };
+  }
+  if (townWideKeep) townWideCounts.read += 1;
+  return rows;
 }
 
 // ── THE WHOLE PAGE'S TOWN-INDEX ROWS, ONE LEASE (POS-1129) ───────────────────────────────────────────────────────────────
@@ -1311,7 +1383,7 @@ let bulletinKept = null; // { rows: [[slug, json]…], listings }
 let pulseKept = null;    // { newest, totals, days: [[date, kind, n]…], threads: [json…], span, value }
 const builds = { bulletin: 0, pulse: 0 };
 /** Tests only: forget what the doorstep kept, and the build counts. */
-export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; }
+export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; townWideKept = null; } // and the kept rows (POS-2088): a cold office holds neither
 /** Tests only: how many times each half was folded (not served from the kept one). */
 export const __doorstepHoistBuildsForTest = () => ({ ...builds });
 
