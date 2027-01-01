@@ -43,6 +43,7 @@
 
 import { penFor, insertAct } from "./world2-pen.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+import { readWithin } from "./read-within.mjs"; // one page's wait for the record (POS-2055)
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.ballots); // POS-1697: this module's pen borrows say they are the ballots'
 import { householdKeyFor } from "./world2-claims.mjs";
 import { currentCrossing } from "./crossings.mjs";
@@ -72,8 +73,8 @@ const UNREACHABLE = () => refuse(503, "the ballots live in the office's record, 
 // A read's failure as the read answers it: a refusal is itself, anything else the record's 503 with the cause beside it (never sent). One spelling for
 // the read and for the shaping a read now does after its lease (§ ballotsWithVotes, POS-1129).
 const readRefusal = (e) => (isRefusal(e) ? e : Object.assign(UNREACHABLE(), { cause: String(e?.message ?? e).slice(0, 160) }));
-async function read(fn, env) {
-  try { return await officeRead(fn, { env }); }
+async function read(fn, env, wait = null) {
+  try { return await readWithin(wait, (f) => officeRead(f, { env }), fn); }
   catch (e) { throw readRefusal(e); }
 }
 async function write(fn, env) {
@@ -640,8 +641,8 @@ export async function landPlannedStake({ clone, plan, message, env = process.env
 
 // ── the reads votes.mjs answers ─────────────────────────────────────────────
 
-/** Every ballot post with its votes: `[{ post, votes }]`, by id. */
-export async function ballotsWithVotes({ env = process.env, open = false } = {}) {
+/** Every ballot post with its votes: `[{ post, votes }]`, by id. `wait`: a page's one wait for the record (read-within.mjs); past it, the 503 an unreadable record gets. */
+export async function ballotsWithVotes({ env = process.env, open = false, wait = null } = {}) {
   // THE ROWS UNDER THE LEASE, THE SHAPES AFTER IT (POS-1129): the posts and votes are read raw in the one READ ONLY transaction, and
   // parsed (rowOf, responseOf) once the connection is back, so the pen is not held while their JSON is parsed. `open` filters on the
   // stored state, which rowOf passes through unchanged. A row that does not shape is the same refusal it was when it was shaped inside.
@@ -652,7 +653,7 @@ export async function ballotsWithVotes({ env = process.env, open = false } = {})
       "SELECT post, handle, household, kind, state, fields, act FROM responses WHERE post = ANY($1) AND kind = $2 ORDER BY post, handle",
       [ids, RESPONSE_VOTE])).rows : [];
     return { posts, votes };
-  }, env);
+  }, env, wait);
   try {
     // every post is shaped, as ballotRows shaped them all before the filter: a bent closed ballot refuses an open read as it did
     const posts = raw.posts.map(rowOf).filter((p) => !open || p.state !== STATE_CLOSED);
