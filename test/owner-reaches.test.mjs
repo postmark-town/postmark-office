@@ -23,6 +23,7 @@ world src/map.mjs
 both src/door.mjs
 world world2/
 shared src/gone-long-ago.mjs
+both odd/
 both tools/owner-reach-exceptions.json
 `;
 const ID = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@invalid" };
@@ -107,6 +108,52 @@ test("a relative import lands like Node's; a package, a node: module or a path o
   assert.equal(resolveSpec("src/x.mjs", "../../../etc/passwd", has), null);
   assert.ok(isCode("src/a.mjs") && isCode("world2/tools/x.js") && isCode("deploy/y.cjs"));
   assert.ok(!isCode("test/a.test.mjs") && !isCode("vendor/lib.js") && !isCode("src/node_modules/p/index.js") && !isCode("docs/a.md"));
+});
+
+// ── what the lead review found (CORE-439 FIX): framing, escapes, templates ──
+
+test("A LINE END IN A FILE'S NAME · it can't shift the next file's text away: a reach beside such a file is still seen", () => {
+  const r = office();
+  r.branch("pr-odd-name", r.base);
+  const odd = "odd/a\nb.mjs"; // a legal name; `odd/` is named both, so the name itself refuses nothing
+  const head = r.commit({
+    [odd]: 'import { stamp } from "../src/stamp.mjs";\nexport const odd = stamp;\n',
+    "src/mail.mjs": 'import { open } from "./door.mjs";\nimport { walk } from "./walk.mjs";\nexport const mail = () => [open(), walk()];\n',
+  });
+  const t = treeAt(r.dir, head);
+  assert.ok(t.paths.has(odd), "the name is kept whole, line end and all");
+  assert.match(t.read(odd), /export const odd/, "its own text, not its neighbour's");
+  assert.match(t.read("src/mail.mjs"), /import \{ walk \}/, "the neighbour's text is its own");
+  const v = measure({ repo: r.dir, base: r.base, head });
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.grown.map((e) => [e.from, e.to, e.line]), [["src/mail.mjs", "src/walk.mjs", 2]]);
+  assert.deepEqual(v.unnamed, []);
+});
+
+test("A FILE THAT CAN'T BE READ · nothing is counted from a partial tree: it stops, it never reads as an empty file", () => {
+  const list = parseList(OWNERS);
+  const paths = new Set(["src/mail.mjs", "src/walk.mjs"]);
+  assert.throws(() => reachesOf({ paths, read: (p) => (p === "src/mail.mjs" ? null : "export const walk = 1;\n"), list }), /src\/mail\.mjs could not be read/);
+});
+
+test("AN ESCAPE IN A WRITTEN PATH · read as Node reads it: `./\\u0077alk.mjs` is walk.mjs, and its reach is refused", () => {
+  const r = office();
+  r.branch("pr-escaped", r.base);
+  const bs = String.fromCharCode(92);
+  const head = r.commit({ "src/mail.mjs": `import "./${bs}u0077alk.mjs";\nimport "./${bs}x6dap.mjs";\nimport "./${bs}u{64}oor.mjs";\nexport const mail = 1;\n` });
+  assert.deepEqual(specifiersOf(readFileSync(join(r.dir, "src/mail.mjs"), "utf8")).map((s) => s.spec), ["./walk.mjs", "./map.mjs", "./door.mjs"]);
+  const v = measure({ repo: r.dir, base: r.base, head });
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.grown.map((e) => [e.from, e.to, e.line]), [["src/mail.mjs", "src/walk.mjs", 1], ["src/mail.mjs", "src/map.mjs", 2]]);
+});
+
+test("AN IMPORT INSIDE A TEMPLATE'S ${} · a written import there is kept, on its line, and its reach refused; a computed one still isn't one", () => {
+  const r = office();
+  r.branch("pr-template", r.base);
+  const head = r.commit({ "src/mail.mjs": 'export const mail = async () => `sent\n${(await import("./walk.mjs")).walk} ${`and ${(await import("./map.mjs")).map}`}`;\nexport const guess = async (name) => `${await import(`./${name}.mjs`)}`;\n' });
+  const v = measure({ repo: r.dir, base: r.base, head });
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.grown.map((e) => [e.from, e.to, e.line]), [["src/mail.mjs", "src/map.mjs", 2], ["src/mail.mjs", "src/walk.mjs", 2]]);
 });
 
 // ── the required pair ───────────────────────────────────────────────────────
@@ -368,19 +415,25 @@ test("THE COMMAND · on a pull request it takes who opened it and any approval f
   });
   const R = "postmark-town/postmark-office";
   const reads = [];
-  const gh = (reviews, sha = head) => (path) => {
+  // realistic facts: GitHub lets nobody approve their own pull request, so the approver is never the author
+  const gh = (reviews, { sha = head, author = "bevel-starforge[bot]" } = {}) => (path) => {
     reads.push(path);
     if (path.endsWith("/reviews?per_page=100")) return reviews;
-    return { head: { sha, ref: "fix", repo: { full_name: R } }, user: { login: "rivet-starforge[bot]", type: "Bot" }, author_association: "CONTRIBUTOR" };
+    return { head: { sha, ref: "fix", repo: { full_name: R } }, user: { login: author, type: "Bot" }, author_association: "CONTRIBUTOR" };
   };
+  const approval = (login) => [{ user: { login }, state: "APPROVED", commit_id: head, submitted_at: "2027-01-01T03:00:00Z" }];
   const env = { REPO: R, PR: "7", HEAD_SHA: head, BASE_SHA: r.base, OWNER_REACHES_BLOCK: "1" };
   const said = [];
   const log = (s) => said.push(s);
   assert.equal(await run(["--repo", r.dir], env, { gh: gh([]), log }), 1, "no approval: refused");
-  assert.equal(await run(["--repo", r.dir], env, { gh: gh([{ user: { login: "rivet-starforge[bot]" }, state: "APPROVED", commit_id: head, submitted_at: "2027-01-01T03:00:00Z" }]), log }), 0, "Rivet approved this commit: excepted");
+  assert.equal(await run(["--repo", r.dir], env, { gh: gh(approval("rivet-starforge[bot]")), log }), 0, "another seat's pull request, Rivet approved this commit: excepted");
   assert.ok(said.some((s) => /excepted: src\/walk\.mjs imports src\/mail\.mjs, approved by rivet-starforge\[bot\]/.test(s)));
   said.length = 0;
-  assert.equal(await run(["--repo", r.dir], env, { gh: gh([], "c".repeat(40)), log }), 1);
+  // a pull request Rivet opened: Rivet can't approve it on GitHub, so the approval that can exist is Jetto's
+  assert.equal(await run(["--repo", r.dir], env, { gh: gh(approval("jetto-starforge[bot]"), { author: "rivet-starforge[bot]" }), log }), 0, "Rivet's own pull request, Jetto approved: excepted");
+  assert.ok(said.some((s) => /approved by jetto-starforge\[bot\]/.test(s)));
+  said.length = 0;
+  assert.equal(await run(["--repo", r.dir], env, { gh: gh([], { sha: "c".repeat(40) }), log }), 1);
   assert.match(said[0], /moved on while it was read/);
   assert.ok(reads.every((p) => p.startsWith(`repos/${R}/pulls/7`)), "it reads only the pull request and its reviews");
 });
@@ -389,7 +442,7 @@ test("THE COMMAND · on a pull request it takes who opened it and any approval f
 
 test("THIS OFFICE · its list reads, the check's own new files are named, and the tree has a count each way", () => {
   const list = parseList(readFileSync(join(ROOT, "tools", "owners.txt"), "utf8"));
-  for (const p of ["tools/owner-reaches.mjs", "docs/owner-reaches.md", EXCEPTIONS]) assert.ok(list.files.has(p), `${p} has its line`);
+  for (const p of ["tools/owner-reaches.mjs", "docs/owner-reaches.md", EXCEPTIONS, ".github/workflows/owner-reaches.yml"]) assert.ok(list.files.has(p), `${p} has its line`);
   const text = readFileSync(join(ROOT, EXCEPTIONS), "utf8");
   assert.deepEqual(readExceptions(text).entries, [], "no exception stands today");
   const e = reachesOf({ ...treeAt(ROOT, "HEAD"), list });

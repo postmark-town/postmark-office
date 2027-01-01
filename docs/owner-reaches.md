@@ -28,8 +28,12 @@ One reach is one distinct pair: the importing file and the imported file. Two im
 ### What counts as an import
 
 - The written forms: `import … from "x"`, `export … from "x"`, `import "x"`, and `import("x")` with a string written in the source.
-- **Not imports:** comments, and the insides of other strings, templates and regular expressions.
+- **Also an import:** a written `import("x")` inside a template's `${…}`. That is code, so it counts, on its own line.
+- **Escapes are decoded** as the language decodes them (`w`, `\u{77}`, `\x77`, the one-letter escapes, a line continuation). So `import "./walk.mjs"` is `./walk.mjs`, as Node reads it. Only the text is decoded; nothing is evaluated.
+- **Not imports:** comments, and the insides of other strings, of templates' own text, and of regular expressions.
 - **How a relative path resolves:** like Node, at the same commit. First the path as written, then `.mjs`, `.js`, `/index.mjs`, `/index.js`.
+- **How files are read:** paths travel only NUL-framed, because a file's name may hold any byte but NUL, a line end included. The contents are asked for by object id, and every answer must name the id that was asked.
+- **A file that can't be read:** a missing or misframed file stops the count ("could not tell"). It is never read as an empty file.
 
 ### What it cannot see
 
@@ -39,8 +43,9 @@ One reach is one distinct pair: the importing file and the imported file. Two im
   - At `09bc0ce2` there are about eighty such calls outside `test/` and `vendor/`, counted by a line search that leaves out comment lines.
   - A reach made that way isn't counted.
 - **Helpers like `engineImport(…)`:** they load the World engine's own files, not the Office's.
+- **`require(…)`:** CommonJS loading isn't read at all, whether the path is written or not. A reach made with `require` isn't counted.
 
-On 1 January 2027 the reader was checked against a plain line search for relative imports over all 630 code files on this branch. They agree exactly: nothing missed, nothing extra.
+On 1 January 2027, after the fixes above, the reader was checked against a plain line search for relative imports over all 631 code files on this branch. They agree exactly: nothing missed, nothing extra.
 
 ## The count today, and the 26 and 45 on the issue
 
@@ -51,9 +56,14 @@ Counted at the CORE-436 reading's pin `b5a7fd06`, with the judged list (`tools/o
 | `src/` importing `src/` | 25 | 46 |
 | all counted code | 28 | 59 |
 
-At this branch's base, `main` `09bc0ce2`, with the same list: `src/` 25 and 43; all code 28 and 54.
+**Measured again on `main` after both provider merges**: #1852, then #1869, which names `world2/tools/escrow-presence.mjs` both and adds Rivet to `@shared`. On `main` at `c9a98dca`, with its own list:
 
-**One approved correction lands first.** Jetto's small pull request after #1852 names `world2/tools/escrow-presence.mjs` both, not the World's (1 January 2027). Counted that way, every number above is the same: that file has no reach across either way.
+| where | shared→world | world→shared |
+|---|---|---|
+| `src/` importing `src/` | 25 | 43 |
+| all counted code | 28 | 54 |
+
+The same list at `b5a7fd06` gives 25 and 46, and 28 and 59, as in the first table. `escrow-presence.mjs` has no reach across either way, so #1869 changes no number. The escape and template fixes found no reach that the earlier reading had missed in this tree.
 
 **Why not exactly 26 and 45:** those were the reading lane's numbers, counted over `src/` with the names as they stood during the reading. The list has changed since:
 - Rivet's corrections, for example the note store's schema and importer as the record's, and the admin refresh as the World's;
@@ -143,15 +153,17 @@ An urgent repair is never held, because an exception can let the reach stand. It
 
 **Running it again:** a review doesn't start the check. After an approval, run it again, as with `owners`.
 
+**Not yet confirmed: the route on Rivet's own pull requests.** GitHub lets nobody approve their own pull request. So on a pull request the Rivet app opened, this pod's own included, Rivet's approval can't exist, and Jetto's is the one that can. The tests use only facts GitHub allows: the approver is never the author. Whether that is the intended route has been asked of Jetto. Until he answers, the approvers, the permissions and the carrier (a formal approval of the head commit) stay as they are.
+
 ## Before it refuses anything: the open pull requests
 
-On 1 January 2027, after 09:33 UTC, it was measured over every open Office pull request into `main`, `train/y1-w31` and `train/y1-w32`, at their own pins:
-- targets: `main` `09bc0ce2`, `train/y1-w31` `ee50700e`, `train/y1-w32` `02e1d563`;
-- 20 pull requests, each read at its head.
+On 1 January 2027, after 15:20 UTC, after both provider merges and with the fixed reader, it was measured over every open Office pull request into `main`, `train/y1-w31` and `train/y1-w32`, at their own pins:
+- targets: `main` `c9a98dca`, `train/y1-w31` `7af08d62`, `train/y1-w32` `665d7e29`;
+- 21 pull requests, each read at its head.
 
 **None adds a reach across.** No join and no resident's pull request was open at that moment.
 
-**Twelve would be refused, each only for new files without a name** (`by: "none"`). All twelve are the house's:
+**Eleven would be refused at their pushed heads, each only for new files without a name** (`by: "none"`). All eleven are the house's:
 
 | PR | into | the file(s) to name |
 |---|---|---|
@@ -160,17 +172,16 @@ On 1 January 2027, after 09:33 UTC, it was measured over every open Office pull 
 | #1172 | train/y1-w31 | `src/flares.mjs`, `test/flare-advance.test.mjs`, `test/flare-post.test.mjs` |
 | #1175 | train/y1-w31 | `src/profile-runtime.mjs`, `test/profile-runtime.test.mjs` |
 | #1738 | train/y1-w31 | `test/pos-1544-awaiting-per-person.test.mjs` |
-| #1843 | train/y1-w32 | `src/place-history.mjs`, `test/quiet-place.test.mjs` |
 | #1846 | train/y1-w32 | `test/town-words-in-store-reads.test.mjs` |
-| #1849 | train/y1-w32 | `test/holding-history-kept.test.mjs`, `test/holdings-in-one-pass.test.mjs` |
 | #1850 | train/y1-w32 | `src/own-session.mjs`, `src/town-save-exec.mjs`, `src/town-saves.mjs`, `test/helpers/held-town.mjs`, `test/town-saves-office.test.mjs`, `test/town-saves.test.mjs` |
-| #1852 | main | `test/owners.test.mjs` |
-| #1862 | train/y1-w31 | `deploy/world-bring-back.mjs`, `deploy/world-line.sh`, `src/clone-line.mjs`, `test/by-hand/world-line-print.mjs`, `test/helpers/damaged-clones.mjs`, `tools/world-ship.mjs` |
 | #1864 | train/y1-w32 | `test/investigate-room-budget.test.mjs` |
+| #1870 | main | `.github/workflows/owner-reaches.yml` |
+| #1884 | train/y1-w32 | `test/passages-only-what-is-new.test.mjs` |
+| #1885 | train/y1-w32 | `src/refused-503.mjs`, `test/refused-503.test.mjs` |
 
-**#1852's own test.** `tools/owners.mjs` is one of the gate's own files, which have no line in the list, so a test named for it matches nothing and answers `by: "none"`. Once #1852 is in, the file is on `main` and later pull requests don't add it again. It is named here for the provider's owner.
+**#1870 is this change.** At its pushed head `1753af04`, the workflow file had no line in the list. This change adds the line, and the branch measured against `main` now passes: 28 and 54 at both ends, nothing new, nothing unnamed.
 
-**The other 8 pass:** #1357, #1417, #1469, #1805, #1829, #1830, #1853, #1860.
+**The other 10 pass:** #1357, #1417, #1469, #1805, #1871, #1879, #1881, #1882, #1883, #1886.
 
 Alance tells their authors before the check refuses anything.
 
@@ -260,6 +271,8 @@ Letting it refuse is its own ask. Darko's yes at the top of CORE-439 is for the 
 4. **Only then, Jetto edits the workflow file:** set `OWNER_REACHES_BLOCK: "1"` and remove the `continue-on-error` lines. It is reviewed like any other change, and a workflow file is his to write.
 
 Whether it becomes a required check is a ruleset question, and is not part of this change.
+
+**It leans on the owners check.** Every count is only as right as `tools/owners.txt`. A pull request could move a file to `both` and hide a reach that way. What stops that is the owners check (`tools/owners.mjs`, #1852): a change to the list needs both sides' yes. That check also only watches today, and letting it hold pull requests is its own separate decision. Asking for this check to refuse doesn't switch the owners check on, and this change switches neither.
 
 **A train that gets the file** by a join runs the same main rule. The branch list names the two open trains. A later train is added by name, as `owners.yml` adds its own.
 

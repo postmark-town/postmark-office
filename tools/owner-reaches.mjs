@@ -8,8 +8,10 @@
 // WHAT IS COUNTED. Every .mjs, .js and .cjs file outside test/, vendor/ and node_modules/, at a commit, read as text and never
 // run. An import is `import … from "x"`, `export … from "x"`, `import "x"` and `import("x")` with a written string; a
 // relative one is resolved like Node (the path as written, then .mjs, .js, /index.mjs, /index.js) to a file at that same
-// commit. A bare package, a `node:` module and an import whose path is computed (`import(pathToFileURL(…))`) are not reaches
-// this tool can see: they are said in docs/owner-reaches.md. Comments and the insides of strings are not imports.
+// commit. A written string's escapes are decoded as Node decodes them, and a written `import("x")` inside a template's `${}` is
+// code and counts. A bare package, a `node:` module, an import whose path is computed (`import(pathToFileURL(…))`) and any
+// `require(…)` are not reaches this tool can see: they are said in docs/owner-reaches.md. Comments and the insides of strings
+// are not imports. A code file that can't be read stops the count; it is never read as empty.
 //
 // A PULL REQUEST is judged against where it started: the commit it branched from (the merge base of its base and head) and
 // its head, both counted with the SAME list, the head's (a branch that has no list yet goes by this tool's own). A reach at the
@@ -51,6 +53,23 @@ const SIDE_WORD = { shared: "the shared side", world: "the World's side" };
 const REGEX_AFTER_WORD = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const REGEX_AFTER_CHAR = "(,=:[!&|?{};+-*%<>~^";
 
+const SIMPLE_ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", 0: "\0" };
+
+/** The value of one escape in a string or template, starting at the backslash `s[j]`: `{ v, next, lines }`. Decodes what the
+ *  language decodes (\x, \u, \u{}, the one-letter escapes, a line continuation) so that a written path reads as Node reads it.
+ *  Only text is decoded; nothing is evaluated. Pure. */
+function escapeAt(s, j) {
+  const c = s[j + 1] ?? "";
+  if (c === "\r" || c === "\n") { const next = c === "\r" && s[j + 2] === "\n" ? j + 3 : j + 2; return { v: "", next, lines: "\n" }; }
+  if (c === "x" && /^[0-9a-f]{2}$/i.test(s.slice(j + 2, j + 4))) return { v: String.fromCharCode(parseInt(s.slice(j + 2, j + 4), 16)), next: j + 4, lines: "" };
+  if (c === "u" && s[j + 2] === "{") {
+    const end = s.indexOf("}", j + 3), hex = s.slice(j + 3, end);
+    if (end > 0 && /^[0-9a-f]{1,6}$/i.test(hex) && parseInt(hex, 16) <= 0x10ffff) return { v: String.fromCodePoint(parseInt(hex, 16)), next: end + 1, lines: "" };
+  }
+  if (c === "u" && /^[0-9a-f]{4}$/i.test(s.slice(j + 2, j + 6))) return { v: String.fromCharCode(parseInt(s.slice(j + 2, j + 6), 16)), next: j + 6, lines: "" };
+  return { v: SIMPLE_ESCAPES[c] ?? c, next: j + 2, lines: "" };
+}
+
 /** Blank a JavaScript source's comments and lift out its strings: `code` keeps the shape (same lines), each string or plain
  *  template is `\u0001<n>\u0002`, and `lits[n]` is its text (null for a template with `${}`). Pure. */
 function lex(src, start = 0, inExpr = false) {
@@ -64,19 +83,33 @@ function lex(src, start = 0, inExpr = false) {
     if (c === "/" && d === "/") { const j = s.indexOf("\n", i); i = j < 0 ? s.length : j; continue; }
     if (c === "/" && d === "*") { const j = s.indexOf("*/", i + 2); const k = j < 0 ? s.length : j + 2; code += nl(s.slice(i, k)) || " "; i = k; continue; }
     if (c === '"' || c === "'") {
-      let j = i + 1, v = "";
-      while (j < s.length && s[j] !== c && s[j] !== "\n") { if (s[j] === "\\") { v += s[j + 1] ?? ""; j += 2; } else v += s[j++]; }
-      lits.push(v); put(`\u0001${lits.length - 1}\u0002`); lastWord = ""; i = j + 1; continue;
+      let j = i + 1, v = "", lines = "";
+      while (j < s.length && s[j] !== c && s[j] !== "\n") {
+        if (s[j] === "\\") { const e = escapeAt(s, j); v += e.v; lines += e.lines; j = e.next; } else v += s[j++];
+      }
+      lits.push(v); put(`\u0001${lits.length - 1}\u0002${lines}`); lastWord = ""; i = j + 1; continue;
     }
     if (c === "`") {
-      let j = i + 1, v = "", plain = true, lines = "";
+      // the template's own text is one literal (null when it has a `${}`); each `${}` is code, and its imports are kept, in
+      // order and on their lines, after the template's mark
+      const slot = lits.length;
+      lits.push(null);
+      let j = i + 1, v = "", plain = true, tail = "";
       while (j < s.length && s[j] !== "`") {
-        if (s[j] === "\\") { v += s[j + 1] ?? ""; j += 2; continue; }
-        if (s[j] === "$" && s[j + 1] === "{") { plain = false; const inner = lex(s, j + 2, true); lines += nl(inner.code); j = inner.end + 1; continue; }
-        if (s[j] === "\n") lines += "\n";
+        if (s[j] === "\\") { const e = escapeAt(s, j); v += e.v; tail += e.lines; j = e.next; continue; }
+        if (s[j] === "$" && s[j + 1] === "{") {
+          plain = false;
+          const inner = lex(s, j + 2, true), off = lits.length;
+          lits.push(...inner.lits);
+          tail += ` ${inner.code.replace(/\u0001(\d+)\u0002/g, (_, k) => `\u0001${Number(k) + off}\u0002`)} `;
+          j = inner.end + 1;
+          continue;
+        }
+        if (s[j] === "\n") tail += "\n";
         v += s[j++];
       }
-      lits.push(plain ? v : null); put(`\u0001${lits.length - 1}\u0002${lines}`); lastWord = ""; i = j + 1; continue;
+      lits[slot] = plain ? v : null;
+      put(`\u0001${slot}\u0002${tail}`); lastChar = "a"; lastWord = ""; i = j + 1; continue;
     }
     if (c === "/" && (lastChar === "" || REGEX_AFTER_CHAR.includes(lastChar) || REGEX_AFTER_WORD.has(lastWord))) {
       let j = i + 1, cls = false;
@@ -137,7 +170,9 @@ export function reachesOf({ paths, read, list }) {
   for (const from of [...paths].filter(isCode).sort()) {
     const a = side(from);
     if (a !== "shared" && a !== "world") continue;
-    for (const { spec, line } of specifiersOf(read(from) ?? "")) {
+    const text = read(from);
+    if (typeof text !== "string") throw new Error(`${from} could not be read, so its reaches can't be counted: nothing is counted from a partial tree`);
+    for (const { spec, line } of specifiersOf(text)) {
       const to = resolveSpec(from, spec, has);
       if (!to || to === from) continue;
       const b = side(to);
@@ -248,23 +283,32 @@ function gitOut(repo, args, input) {
 }
 
 /** One commit's tree as the readers above take it: every path, and a reader for code files (read in one batch). */
+//  A path may hold any byte but NUL, a line end included, so paths travel only NUL-framed (`ls-tree -z`) and the contents are
+//  asked for by object id, one id to a line: no path is ever put on a newline-framed request. Every answer must name the id
+//  that was asked, or nothing is counted: a shifted or missing blob throws, it never reads as an empty file.
 export function treeAt(repo, sha) {
-  const paths = new Set(gitOut(repo, ["ls-tree", "-r", "-z", "--name-only", sha]).toString("utf8").split("\0").filter(Boolean));
-  const code = [...paths].filter(isCode);
-  const text = new Map();
-  if (code.length) {
-    const buf = gitOut(repo, ["cat-file", "--batch"], code.map((p) => `${sha}:${p}\n`).join(""));
+  const entries = gitOut(repo, ["ls-tree", "-r", "-z", sha]).toString("utf8").split("\0").filter(Boolean).map((e) => {
+    const tab = e.indexOf("\t");
+    const [, type, oid] = e.slice(0, tab).split(" ");
+    return { path: e.slice(tab + 1), type, oid };
+  });
+  const paths = new Set(entries.map((e) => e.path));
+  const oidOf = new Map(entries.filter((e) => e.type === "blob" && isCode(e.path)).map((e) => [e.path, e.oid]));
+  const wanted = [...new Set(oidOf.values())];
+  const blob = new Map();
+  if (wanted.length) {
+    const buf = gitOut(repo, ["cat-file", "--batch"], wanted.map((o) => `${o}\n`).join(""));
     let at = 0;
-    for (const p of code) {
+    for (const oid of wanted) {
       const nl = buf.indexOf(10, at);
-      const [, type, size] = buf.subarray(at, nl).toString("utf8").split(" ");
-      if (type !== "blob") { at = nl + 1; continue; }
+      const [got, type, size] = (nl < 0 ? "" : buf.subarray(at, nl).toString("utf8")).split(" ");
+      if (got !== oid || type !== "blob" || !/^\d+$/.test(size ?? "")) throw new Error(`git answered "${got} ${type}" where blob ${oid} was asked at ${sha.slice(0, 8)}: nothing is counted from a misread tree`);
       const n = Number(size);
-      text.set(p, buf.subarray(nl + 1, nl + 1 + n).toString("utf8"));
+      blob.set(oid, buf.subarray(nl + 1, nl + 1 + n).toString("utf8"));
       at = nl + 1 + n + 1;
     }
   }
-  return { paths, read: (p) => text.get(p) ?? null };
+  return { paths, read: (p) => (oidOf.has(p) ? blob.get(oidOf.get(p)) ?? null : null) };
 }
 
 const isAncestor = (repo, a, b) => { try { gitOut(repo, ["merge-base", "--is-ancestor", a, b]); return true; } catch { return false; } };

@@ -28,6 +28,7 @@ both? .github/suite/
 both .github/workflows/dev-follow.yml
 world .github/workflows/guard-falsifier.yml
 both? .github/workflows/linear-handler.yml
+both .github/workflows/owner-reaches.yml
 both .github/workflows/release-train.yml
 shared .github/workflows/sandbox.yml
 both .github/workflows/ship-guard.yml
