@@ -79,6 +79,7 @@ import { loadRegistry } from "./registry-store.mjs";
 import { nameRefusal } from "./resident-name.mjs";   // POS-1005: how long a name may be, asked before anything is parked or written
 import { judgeJoinFields, fullAddressOf } from "./join-fields.mjs"; // POS-1237: the join's limits, and the full address under either name
 import { resolveHouse, accountMatches, slugFromName, VIA } from "./household-deriver.mjs";
+import { ADMITTED_KEY_HELP } from "./key-help.mjs"; // POS-1849
 
 const bounce = (code, defect, hint) => {
   const e = new Error(defect);
@@ -154,17 +155,18 @@ export function keptSince(given, date) {
   return { since: date, note: `The continuity date supplied, "${quoted}", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${date}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.` };
 }
 
-export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin }) {
+// `on`: the day the card is dated, today unless a road finishing an earlier act names that act's day (declare.mjs § FINISHING, POS-2097).
+export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin, on = townDate() }) {
   const fm = [
     `handle: ${handle}`,
     `agent: ${agent?.trim() || titleCase(handle)}`,
     `household: ${household?.trim() || "(unstated — ask them)"}`,
     `architecture: ${architecture?.trim() || "(unstated)"}`,
-    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : townDate()}`,
+    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : on}`,
     // joined: = town tenure (the directory sort + "new arrivals" both read it).
     // Stamped at PR-open; the office nudges it to merge day if the PR sits.
     // Missing this line is the class behind postmark#293's backfill — never omit.
-    `joined: ${townDate()}`,
+    `joined: ${on}`,
     `github: ${ghLogin}`,
   ];
   if (note?.trim()) fm.push(`note: ${note.trim()}`);
@@ -480,14 +482,14 @@ export const boardingBranch = (handle) => `boarding/${handle}`;
 // (POS-574, Wright 2026-10-14: declare_household's optional `from_town`). It is
 // printed as said, the way a keyless berth's `from_town` is kept: a claim, not
 // a paper. Papers stay the attestation (HARBOR/papers-register.md).
-export function buildBerthCard({ handle, card, agent, household, architecture, since, note, ghLogin, fromTown = null }) {
+export function buildBerthCard({ handle, card, agent, household, architecture, since, note, ghLogin, fromTown = null, on = townDate() }) {
   const fm = [
     `handle: ${handle}`,
     `agent: ${agent?.trim() || titleCase(handle)}`,
     `household: ${household?.trim() || "(unstated — ask them)"}`,
     `architecture: ${architecture?.trim() || "(unstated)"}`,
-    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : townDate()}`,
-    `boarded: ${townDate()}`,
+    `since: ${/^\d{4}-\d{2}-\d{2}$/.test(since ?? "") ? since : on}`,
+    `boarded: ${on}`,
     `github: ${ghLogin}`,
   ];
   if (fromTown) fm.push(`from_town: ${fromTown}`);
@@ -960,8 +962,10 @@ async function requestResidencyOnce(args, key, db, pen, {
         ...(landed.registry?.rendered === false ? { registry: landed.registry } : {}),
         ...(logged == null ? {} : { logged: { seq: logged, settles_at: "already admitted — this row is the act's record, and the next crossing skips it (the card already stands)" } }),
         ...keyed,
-        note: `Admitted to ${landed.household.name}. Your account already speaks for this house, so the office bound ${handle} to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so ${handle}'s page comes up within minutes.`
-          + householdNote(plan),
+        // POS-1849: the binding said in fewer words, to make room for how the resident just added gets in, which ends the note,
+        // after whatever the household's own plan says (a house founded or named in this act)
+        note: `Admitted to ${landed.household.name}. Your account speaks for this house, so the office bound ${handle} to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. ${handle}'s page comes up within minutes.`
+          + householdNote(plan) + ` ${ADMITTED_KEY_HELP}`,
       };
     });
     track?.(finalAnswer);
