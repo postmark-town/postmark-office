@@ -64,7 +64,8 @@
 //      A line the resident removed stands only if the carrier doesn't add it back: a carrier that adds that line,
 //      compared without whitespace, anywhere in the same file more often than the resident's own change does,
 //      refuses, as "keep both" in a conflict does (POS-2169 FIX). The office can't tell a restored line from a house
-//      line of the same text (a blank line, a lone `}`), so that carry too goes to a founder.
+//      line of the same text (a blank line, a lone `}`), so that carry too goes to a founder. One kept change proves
+//      one: a line the resident adds or removes more than once must be in the carrier's net change as often.
 //
 // THE CARRIER IS FOUND, BOUNDED: GitHub's search for a merged pull request on the original's repository whose body says
 // "carries: <repo>#<n>", one page of at most CARRIER_CANDIDATES, each candidate read and its leading block judged
@@ -266,13 +267,18 @@ export async function carriedFixOf(original, pr, ctx) {
     const gone = !g ? null : f.hunks.findIndex((h) => !g.hunks.some((k) => isSubsequence(h, k)));
     if (!g || gone !== -1)
       throw why(`${via} does not keep what ${name} changed in ${f.path}${g ? ` (its change at hunk ${gone + 1})` : ""}: a line of the resident's was changed afterwards, or the change was undone in whole or in part`);
+    // ONE CHANGE PROVES ONE CHANGE: each hunk is found on its own, so a line the resident adds or removes more than once
+    // must be in the carrier's net change as often (byte for byte, with its mark), or one undone hides behind one kept.
+    const short = [...new Set(f.hunks.flat())].find((l) => timesOf(g.hunks, l) < timesOf(f.hunks, l));
+    if (short !== undefined)
+      throw why(`${via} keeps ${timesOf(g.hunks, short)} of the ${timesOf(f.hunks, short)} times ${name} ${short[0] === "+" ? "adds" : "removes"} a line in ${f.path} ("${quoted(short)}"): one of those changes was undone, and one that stands can't prove two`);
     // A removal still stands only if the carrier doesn't add that line back: anywhere in the file, whitespace aside,
     // more often than the resident's own change adds it. A house line of the same text can't be told from it.
     const back = [...new Set(f.hunks.flat().filter((l) => l[0] === "-").map(bareLine))]
       .find((k) => addsOf(g.hunks, k) > addsOf(f.hunks, k));
     if (back !== undefined) {
-      const line = f.hunks.flat().find((l) => l[0] === "-" && bareLine(l) === back).slice(1).trim();
-      throw why(`${via} adds back in ${f.path} a line ${name} removed ("${line.length > 60 ? `${line.slice(0, 60)}…` : line}"), so the removal can't be shown to stand: the change was undone in part, or the house adds the same line, whitespace aside, elsewhere in the file`);
+      const line = f.hunks.flat().find((l) => l[0] === "-" && bareLine(l) === back);
+      throw why(`${via} adds back in ${f.path} a line ${name} removed ("${quoted(line)}"), so the removal can't be shown to stand: the change was undone in part, or the house adds the same line, whitespace aside, elsewhere in the file`);
     }
   }
   return { ref: via, link: `https://github.com/postmark-town/${original.repo}/pull/${carrier.number}`, sha: carrier.merge_commit_sha, commits: mine.length };
@@ -288,6 +294,10 @@ const sameAuthor = (a, b) => {
 const bareLine = (l) => l.slice(1).replace(/\s+/g, "");
 /** How many lines the hunks add whose bare text is `k`. */
 const addsOf = (hunks, k) => hunks.reduce((n, h) => n + h.filter((l) => l[0] === "+" && bareLine(l) === k).length, 0);
+/** How many times the hunks hold exactly `line` (its mark and bytes). */
+const timesOf = (hunks, line) => hunks.reduce((n, h) => n + h.filter((l) => l === line).length, 0);
+/** A diff line for a refusal: its text, trimmed and cut at 60 characters. */
+const quoted = (l) => { const t = l.slice(1).trim(); return t.length > 60 ? `${t.slice(0, 60)}…` : t; };
 
 /** Is `small` (lines) in `big` (lines), in order? One hunk of the resident's within one of the carrier's. */
 const isSubsequence = (small, big) => {

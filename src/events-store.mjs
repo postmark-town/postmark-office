@@ -1063,7 +1063,7 @@ const carriedReceipt = (j, carried, gh) =>
   + `holds ${carried.commits === 1 ? "its commit" : `each of its ${carried.commits} commits`} making exactly the same change (patch-id and byte for byte), and keeps every line it changed; `
   + `${j.credit}'s credit was judged against its own author${gh ? `, GitHub account ${gh.login} (id ${gh.id})` : ""}, and ${carried.ref} is kept on the post as its carrier, so shipped proves that merge. `
   + `Limits: everything was read live from GitHub at this advance, and a body can be edited afterwards, the office keeps no copy; the carrier was found by GitHub's search, its commits by their author's name, email and date; `
-  + `the resident's lines are compared in order within one of the carrier's hunks, not where they stand in the file, `
+  + `the resident's lines are compared in order within one of the carrier's hunks, not where they stand in the file, each as often as the resident changes it, `
   + `and a line the resident removed counts as standing only when the carrier adds no more of that line, whitespace aside, anywhere in the file than the resident's own change does`;
 
 /** Advance a bug: one `advance` act by a town hand, naming the stage and whom it credits. It mints nothing. */

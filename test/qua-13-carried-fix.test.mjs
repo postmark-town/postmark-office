@@ -335,6 +335,39 @@ test("wall 4 · a resident's removal the carrier puts back, one or two lines low
   assert.match((await verdict(carry(9282, { mine: moved, carrierNet: again + HOUSE_FILE }).original.link)).says, /^422 postmark-office#9283 adds back in src\/greeting\.mjs a line postmark-office#9282 removed/, "one copy more");
 });
 
+/** One file's diff of several hunks, each `[line, lines]`, its headers counted as git writes them. */
+function hunksDiff(path, hunks, index = "1111111..2222222") {
+  let shift = 0;
+  const body = hunks.flatMap(([at, lines]) => {
+    const old = lines.filter((l) => l[0] !== "+").length, neu = lines.filter((l) => l[0] !== "-").length;
+    const head = `@@ -${at},${old} +${at + shift},${neu} @@`;
+    shift += neu - old;
+    return [head, ...lines];
+  });
+  return [`diff --git a/${path} b/${path}`, `index ${index} 100644`, `--- a/${path}`, `+++ b/${path}`, ...body].join("\n") + "\n";
+}
+
+test("wall 4 · one kept change proves one: the resident removes, or adds, the same line in two hunks, and the carrier undoes one of them in place: refused, nothing written or paid; both kept, with a house line beside, accepted", async () => {
+  const NOTE = "+  // the house's note, beside the resident's line";
+  const cases = {
+    removes: { mark: "-", line: "  unsafe();", first: [[3, ["   check();", "-  unsafe();", "   open();"]], [20, ["   check();", "-  unsafe();", "   close();"]]] },
+    adds: { mark: "+", line: "  audit();", first: [[3, ["   check();", "+  audit();", "   open();"]], [20, ["   check();", "+  audit();", "   close();"]]] },
+  };
+  let n = 9288;
+  for (const [what, { line, first }] of Object.entries(cases)) {
+    const mine = [["c1", hunksDiff("src/guard.mjs", first)]];
+    // both kept, the house's note written right beside the first: accepted
+    const [[at1, h1], [at2, h2]] = first;
+    const kept = hunksDiff("src/guard.mjs", [[at1 + 4, [...h1.slice(0, 2), NOTE, h1[2]]], [at2 + 4, h2]], "6666666..2222222");
+    assert.equal((await verdict(carry((n += 2), { mine, carrierNet: kept + HOUSE_FILE }).original.link)).says, "ok", `${what}: both kept`);
+    // the second undone in place: the carrier's net change holds the line once, and both resident hunks would find it
+    const once = hunksDiff("src/guard.mjs", [[at1 + 4, h1]], "6666666..2222222");
+    const { original, carrier } = carry((n += 2), { mine, carrierNet: once + HOUSE_FILE });
+    const { says } = await verdict(original.link);
+    assert.equal(says, `422 ${carrier.ref} keeps 1 of the 2 times ${original.ref} ${what} a line in src/guard.mjs ("${line.trim()}"): one of those changes was undone, and one that stands can't prove two`, `${what}: one undone`);
+  }
+});
+
 // ── wall 1: every commit, the same change ────────────────────────────────────
 
 test("wall 1 · a resident commit altered on the way (\"ab\" for \"a b\", one patch-id), made again under another date, left out, on a changed context line, or matched twice to one carried commit: refused; two commits, both carried, accepted", async () => {
