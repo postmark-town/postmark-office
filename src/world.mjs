@@ -3995,7 +3995,7 @@ export async function worldInvestigate(args = {}, key = null) {
   // `{ kind: "terrain" }` and no error; the receipt derives from `claims` and
   // canon marks, so without this it answered `never-was` about the town's own
   // river — see mark-receipt.mjs § 0.
-  const receipt = await markReceipt(String(args.mark), key, w, { terrain: r?.kind === "terrain" });
+  let receipt = await markReceipt(String(args.mark), key, w, { terrain: r?.kind === "terrain" });
 
   // ⚑ THE MISS IS `r.error`, NOT `!r`, AND THE OFFICE'S OWN BOUNCE WAS DEAD
   // CODE (found by this lane's door falsifier, 2026-09-07). The engine answers
@@ -4011,11 +4011,17 @@ export async function worldInvestigate(args = {}, key = null) {
     // keeps is its name and, for its holder's household, its last published words. A receipt that says the record never saw it is left off.
     const [{ goneThing }, words] = await Promise.all([import("./held-view.mjs"), import("./left-the-world.mjs")]);
     const gone = await goneThing(String(args.mark), key);
+    // ITS MAKER MAY STILL READ WHAT THEY TOOK OUT THEMSELVES, AND NOBODY ELSE (POS-1927; makers-own-words.mjs): `left.words` are theirs, and
+    // for everybody else the receipt below is the one a mark that never was gets
+    const own = await import("./makers-own-words.mjs");
+    const left = await own.departed(String(args.mark), key, receipt, { query: async (sql, params) => (await import("./world2-acts.mjs")).actsQuery(sql, params) }).catch(() => null);
     if (gone) {
-      const { holder, ...kept } = gone;
+      const { holder, ...kept } = { ...gone, ...(left?.words ?? {}) };
       return { mark: String(args.mark), standing: false, held_by: holder, ...kept, ...(receipt && receipt.status !== "never-was" ? { receipt } : {}),
         note: words.goneLook(kept, holder) + (key?.handles?.has(holder) ? ` ${words.keepOrLetGo(args.mark, kept)}` : "") };
     }
+    if (left?.words) return { mark: String(args.mark), standing: false, ...left.words, ...(receipt?.status === "refused" ? { receipt } : {}), note: own.MAKERS_NOTE };
+    if (left) receipt = await markReceipt(String(args.mark), key, w, { forgotten: true });
     // The record HAS seen it — a docket claim, or the caller's own compose
     // space. That is not a bounce, it is a tense: answer with the receipt and
     // the sentence that names it.
@@ -4217,7 +4223,7 @@ export async function thingStandsBlock(id, w, r) {
  * absent rather than empty, so a caller that never learns about this field
  * reads exactly what it read before.
  */
-async function markReceipt(id, key, w, { terrain = false } = {}) {
+async function markReceipt(id, key, w, { terrain = false, forgotten = false } = {}) {
   try {
     const { readMarkReceipt } = await import("./mark-receipt.mjs");
     // The world in hand IS the canon this answer was folded from — reading it
@@ -4228,7 +4234,7 @@ async function markReceipt(id, key, w, { terrain = false } = {}) {
     const read_at = raw?.ref && raw?.sha ? { ref: raw.ref, sha: raw.sha } : null;
     let receipt = await readMarkReceipt(id, {
       repo: WORLD_CLONE, key, canon: canonRow,
-      publishedSha: read_at?.sha ?? null, terrain,
+      publishedSha: read_at?.sha ?? null, terrain, forgotten,
     });
     if (!receipt) return null;
     // A THING MADE IN HAND (POS-766) is on no docket and in no settlement, and it is

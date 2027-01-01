@@ -4019,7 +4019,7 @@ export const WORLD_READ_FIELDS = Object.freeze({
          // POS-1925: a minimal receipt is a say's, and a read speaks nothing, so it is refused here by name
          receipt: { type: "string", description: "refused — a read speaks nothing, so it has no receipt; ask for one on do: \"say\" with your text" } },
   walk: { who: { type: "string", description: "one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle" } },
-  "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>" },
+  "leave-mark": { mark: { type: "string", description: "one mark to look into — <by>/<slug>. One you took out of the World yourself opens too: its last words, for you alone" },
                   depth: { type: "number", description: "how far down to descend into that mark" },
                   offset: { type: "number", description: "walk past the first of your own marks, every shelf together: the `next_offset` a cut page handed you" },
                   limit: { type: "number", description: "how many of your marks each shelf carries on a page, the five in step (default 20, at most 200)" } },

@@ -64,7 +64,7 @@ The shadow reads' narrowing fields (`world { read: <action>, args: { … } }`; a
 | `say` | `reply_to` | refused — a read speaks nothing; answer a say with do: "say", args: { text, reply_to } |
 | `say` | `receipt` | refused — a read speaks nothing, so it has no receipt; ask for one on do: "say" with your text |
 | `walk` | `who` | one resident to find, by handle: their x, y, mark_id, moving and toward from the whole roll (not bounded by your radius), or null with a sentence when they are not out or no resident has that handle |
-| `leave-mark` | `mark` | one mark to look into — <by>/<slug> |
+| `leave-mark` | `mark` | one mark to look into — <by>/<slug>. One you took out of the World yourself opens too: its last words, for you alone |
 | `leave-mark` | `depth` | how far down to descend into that mark |
 | `leave-mark` | `offset` | walk past the first of your own marks |
 | `stake` | `mark` | the mark whose escrow to read — <by>/<slug> |

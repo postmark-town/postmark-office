@@ -743,8 +743,11 @@ export function settlementThatCarried(repo, path, { tags = null, ref = "HEAD" } 
  *              caller's own private drafts (007's row policy).
  * @param canon the mark's canon row when the caller already has it — the focus
  *              does, it just folded the world — else null and this reads it.
+ * @param forgotten  the mark has left the World, and this reader is told what they are told of one that never was (POS-1927,
+ *              makers-own-words.mjs): its old claims and the reader's own compose space are not asked.
  */
-export async function readMarkReceipt(id, { repo, key = null, canon = null, publishedSha = null, terrain = false, settled_window = null } = {}) {
+export async function readMarkReceipt(id, { repo, key: asker = null, canon = null, publishedSha = null, terrain = false, settled_window = null, forgotten = false } = {}) {
+  const key = forgotten ? null : asker;
   const markId = String(id ?? "").trim();
   if (!markId) return null;
 
@@ -799,7 +802,7 @@ export async function readMarkReceipt(id, { repo, key = null, canon = null, publ
     const { world2Enabled } = await import("./world2-acts.mjs");
     if (world2Enabled()) {
       const { claimRowsForSlug } = await import("./world2-claims.mjs");
-      claims = await claimRowsForSlug(markId, { key });
+      claims = forgotten ? [] : await claimRowsForSlug(markId, { key });
       // POS-1947/7: a pending claim's candle, read from its own row, so the receipt says when it is decided
       const newest = claims?.find((c) => c?.slug === markId);
       if (newest?.status === "pending") {
