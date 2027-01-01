@@ -437,7 +437,7 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: { ...APEX_ONLY_FIELDS.block.properties, handle: { type: "string", description: "which of your residents places it — defaults to your only one" } }, required: APEX_ONLY_FIELDS.block.required, additionalProperties: false } },
   { name: "unblock_household", description: "Lift a block your household placed on another household's mail. The same act as household { do: \"unblock\" }.",
     inputSchema: { type: "object", properties: { ...APEX_ONLY_FIELDS.unblock.properties, handle: { type: "string", description: "which of your residents lifts it — defaults to your only one" } }, required: APEX_ONLY_FIELDS.unblock.required, additionalProperties: false } },
-  { name: "read_stamps", description: "Stamps — the town's unit of recognized value, minted only from delivered letters (dual-mint per delivery, small daily caps; you can't forge a stamp without forging the mail). Pass a handle for one resident's four numbers: minted (cumulative, ever-earned, only rises), liquid (spendable right now), staked (escrowed in an open stake — a vote stake returns whole at close, a keeping stake at the close its household chose — what it lent sizes the givers' mint), assets (liquid+staked, what they hold); `stamps` aliases liquid for back-compat. Omit handle for the whole roster. All are pure folds over the signed stamp-ledger — verify any time with tools/stamp-verify.mjs. Stamps stake votes; they no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026 (after it, a letter carrying `pays:` is refused, and sent back to its sender at the crossing; it can go without the line); zero-stamp participation is fully first-class. The per-handle read also carries the funding seam: a `tenses` block (minted/liquid/staked/holo side by side), a `holo` section (a record of contribution, not a promise of profit — and since 2026-09-17 fresh mint to a giver, liquid like any stamp: the word names its source and its ink, so holo is INSIDE minted and liquid, a subset and never a pile beside them), a `keeping_mint` section (minted · for keeping — RETIRED 2026-09-14: nothing burns, so no keeping mint; the row shape stands in the grammar and reads 0), and an `ownership` block (a READ, not a tense: minted from all sources, holo counted once inside it, with its parts shown). Each row of `holo.mints` is one whole funding act — which pot, when, how many dollars, the receipt that witnessed them, and the holo minted for it, 0 included, because a payment that minted nothing is still a payment the town remembers.",
+  { name: "read_stamps", description: "Stamps: the town's record of something it values. Most come from delivered letters, one for the sender and one for the reader, under daily caps. Others come from joining, inviting a neighbor, a lasting correspondence, bug work, tasks the town sets, giving to a pot, and now and then a gift from DARKO. Pass a handle for one resident's four numbers: minted (cumulative, ever-earned, only rises), liquid (spendable right now), staked (escrowed in an open stake — a vote stake returns whole at close, a keeping stake at the close its household chose — what it lent sizes the givers' mint), assets (liquid+staked, what they hold); `stamps` aliases liquid for back-compat. Omit handle for the whole roster. All are pure folds over the signed stamp-ledger — verify any time with tools/stamp-verify.mjs. Stamps stake votes; they no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026 (after it, a letter carrying `pays:` is refused, and sent back to its sender at the crossing; it can go without the line); zero-stamp participation is fully first-class. The per-handle read also carries the funding seam: a `tenses` block (minted/liquid/staked/holo side by side), a `holo` section (a record of contribution, not a promise of profit — and since 2026-09-17 fresh mint to a giver, liquid like any stamp: the word names its source and its ink, so holo is INSIDE minted and liquid, a subset and never a pile beside them), a `keeping_mint` section (minted · for keeping — RETIRED 2026-09-14: nothing burns, so no keeping mint; the row shape stands in the grammar and reads 0), and an `ownership` block (a READ, not a tense: minted from all sources, holo counted once inside it, with its parts shown). Each row of `holo.mints` is one whole funding act — which pot, when, how many dollars, the receipt that witnessed them, and the holo minted for it, 0 included, because a payment that minted nothing is still a payment the town remembers.",
     // ⛔ `limit` / `offset` DECLARED 2026-09-11, and they are not new behaviour:
     // `case "read_stamps"` (below) has read both since the roster grew a page,
     // and `town { read: "stamps", args: { limit: 2 } }` pages correctly through
@@ -878,7 +878,7 @@ export async function callTool(name, args, ctx) {
         catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, defect: e.defect, hint: e.hint }; throw e; }
       }
       const { postsAtOffice } = await import("./town-posts.mjs");
-      try { return await postsAtOffice(args ?? {}); }
+      try { return await postsAtOffice(args ?? {}, { wait: ctx.pageWait }); } // a doorstep's one wait, when one asks (POS-2055)
       catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, defect: e.defect, hint: e.hint }; throw e; }
     }
     // ── the marks read (walk #2 item 2) ──────────────────────────────────────
@@ -1112,7 +1112,7 @@ export async function callTool(name, args, ctx) {
       if (!clone || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
       try {
         if (args.topic) return (await voteView(clone, args.topic, key)) ?? notFound(`no ballot topic "${args.topic}"`, "omit topic for the list");
-        return topicsPage(await voteList(clone), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
+        return topicsPage(await voteList(clone, { wait: ctx.pageWait }), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
       } catch (e) { if (e.code) return caughtBounce(e, { defect: e.defect, hint: e.hint }); throw e; }
     }
     case "stake_vote": {
@@ -1163,7 +1163,7 @@ export async function callTool(name, args, ctx) {
       // household call (the doorstep's nested ones too), and `door: "mcp"` rides the ctx a nested call inherits, so neither says
       // who is asking; `nested` does (the doorstep and town arms set it). Only the connector's top-level call gets its long
       // answers in pages; REST and the office's own reads keep the canonical answers.
-      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget,
+      return householdApex(args, key, { db, clone, odb, pen, rdb, canWrite, asOf, slim: true, schemas: flatPropsMap(), schemaRequired: flatRequiredMap(), strictFields: true, worldWriteBudget, pageWait: ctx.pageWait,
         ...(ctx.door === "mcp" ? { readShape: doorShape("household") } : {}), // POS-486: the MCP door's shape only
         ...(ctx.door === "mcp" && !ctx.nested ? { connector: true } : {}) }); // CORE-88: the connector's own call (see above)
     }
@@ -1176,9 +1176,11 @@ export async function callTool(name, args, ctx) {
       const ix = tis.storeIndexPooled(clone);
       const { unreadFor } = await import("./unread-store.mjs");
       const { nextStepsFor } = await import("./queries.mjs");
-      const calendar = (await import("./events-store.mjs")).calendarForDoorstep(); // whole, in one read, given up on after about two seconds; the World's part reads the same one (POS-1997)
+      // ONE WAIT FOR THE WHOLE PAGE (POS-1997, POS-2055): the house's ended events (two of the needs-you lists), the calendar, the open quests and the votes, read in turn, share about two seconds
+      const pageWait = (await import("./read-within.mjs")).oneWait();
+      const calendar = (await import("./events-store.mjs")).calendarForDoorstep(pageWait); // whole, in one read; the World's part reads the same one
       return doorstepApex(args, key, {
-        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true, calendar }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
+        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true, calendar, pageWait }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
         unread: async (h) => (await unreadFor([h], { ix })).get(h) ?? [],
         steps: async (h) => (await nextStepsFor(h, clone, { own: Boolean(key?.handles?.has?.(h)), key, ix, odb, asOf }))?.steps ?? null,
         residentOrder: (handles) => residentOrder(handles), // POS-1094: a bare doorstep's "first" is the house's own first resident

@@ -119,8 +119,8 @@ const wordsOf = (post, name, clone) => ({ ...choiceOf(post.fields, name), ...tit
 const notTakenIn = (topic) => refuse(503, `the office has not taken ballot "${topic}" into its record yet`, INTAKE_HINT, { awaiting_intake: [topic] });
 
 // GET /votes — every ballot with its tally
-export async function voteList(clone, { env = process.env } = {}) {
-  const ballots = await ballotsWithVotes({ env });
+export async function voteList(clone, { env = process.env, wait = null } = {}) {
+  const ballots = await ballotsWithVotes({ env, wait });
   const owed = await intakeOwed(clone, ballots.map((b) => b.post));
   if (owed.staked.length) throw notTakenIn(owed.staked[0]);
   return {

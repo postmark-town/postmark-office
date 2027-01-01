@@ -2398,10 +2398,11 @@ that carries it is not an instruction to install or start any unit below.
 **What changes on the box.**
 - **The ferry unit.** `postmark-ferry.service`'s `ExecStart` becomes
   `/bin/sh /srv/postmark-office/deploy/ferry-crossing.sh`. That script runs the
-  same steps, but it takes `town.lock` only in short holds:
-  - delivery;
+  same steps, but it takes `town.lock` only in short holds (the first and the
+  last were two in one until POS-2128):
+  - the drain, then the delivery;
   - the landing onto an unmoved record;
-  - quests and the seal.
+  - the quests, then the seal.
 
   The mint, the ballot plan and every whole-ledger verify run off the lock, on
   a snapshot it cuts under the lock. Each hold logs
