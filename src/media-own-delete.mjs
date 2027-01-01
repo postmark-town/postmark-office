@@ -140,7 +140,7 @@ export async function deleteOwnUpload({
     let session = null;
     if (draftsOf) {
       try { session = await draftSession(pool, draftsOf); }
-      catch (e) { return unread([{ name: "store:drafts", error: String(e?.message ?? e).slice(0, 300) }]); }
+      catch { return unread([{ name: "store:drafts", error: "the household's own drafts could not be opened" }]); }
     }
     const d = await claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams });
     if (d.claimedBy) return finishClaimed(paper, d.claimedBy, { now, del, log }); // another hand freed it meanwhile

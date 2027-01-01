@@ -324,13 +324,13 @@ class FakeClient {
       return { rows: hit ? [{ class: hit.class, body: hit.body ?? null, geometry: read(hit.geometry), data: read(hit.data) }] : [], rowCount: hit ? 1 : 0 };
     }
 
-    // the promotion read in promoteDraftOnStake
-    if (/SELECT id, data->'_deferred_act' AS held FROM claims/i.test(t)) {
+    // the promotion read in promoteDraftOnStake (with the stored record its picture is asked for again, POS-737)
+    if (/SELECT id, data->'_deferred_act' AS held, data::text AS record FROM claims/i.test(t)) {
       const [claimant, slug, household] = params;
       const c = store.claims.find((x) => x.status === "draft" && x.claimant === claimant && x.slug === slug && oneOf(household, x.household));
       if (!c) return { rows: [], rowCount: 0 };
       const data = typeof c.data === "string" ? JSON.parse(c.data) : (c.data ?? {});
-      return { rows: [{ id: c.id, held: data._deferred_act ?? null }], rowCount: 1 };
+      return { rows: [{ id: c.id, held: data._deferred_act ?? null, record: JSON.stringify(data) }], rowCount: 1 };
     }
     if (/UPDATE claims SET status = 'pending', window_id/i.test(t)) {
       const [windowId, stamps, id, actId] = params;
