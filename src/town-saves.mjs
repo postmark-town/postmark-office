@@ -25,6 +25,8 @@
 //     five minutes' grace. It is read afresh at every question, and taken away by the undo itself, under the town lock (town-save-exec.mjs).
 // It opens by itself at the first writer after the cause is gone. A person tends the copy; or the next mail crossing does, which puts changed files
 // back to the copy's own HEAD and pushes the commits GitHub lacks (deploy/ferry-crossing.sh), so that none of them is unlanded any more.
+// WHAT ITS HOUSEHOLD IS TOLD depends on how far it came (§ runSave). Before its commit, nothing of it can be in the town, and it is the failure it always was.
+// From its commit on, GitHub may have taken it: that is the answer for a push whose landing could not be learned (unconfirmed.mjs, POS-2046), never "try again".
 // WHOEVER TENDS IT BY HAND commits what they changed, or takes it away again: the gate opens over an edit of theirs and leaves it alone, and the next save is then
 // refused for it, as over any changed copy.
 
@@ -36,6 +38,7 @@ import { needsTendingError, SAVE_OWED } from "./clone-fresh.mjs";
 import { endSession, runApart } from "./own-session.mjs";
 import { pokeRefresh } from "./refresh-poke.mjs";
 import { lockArgv } from "./town-lock.mjs";
+import { unconfirmedError } from "./unconfirmed.mjs";
 import { penTransaction } from "./write.mjs";
 
 const EXEC = join(dirname(fileURLToPath(import.meta.url)), "town-save-exec.mjs");
@@ -111,13 +114,15 @@ async function runSave(clone, save, { asked, limitMs, stop, end, shutting }) {
   if (said?.threw) throw Object.assign(new Error(said.threw.message), said.threw.fields);
   if (said && "answer" in said) return said.answer;
   const was = told.find((x) => x.began)?.began;
+  const committed = told.flatMap((x) => ("committing" in x ? [x.committing] : []));
   if (!was) await end(r.session); // there was no copy to change
   else {
     ending = end;
-    shut(clone, { ...was, committed: told.flatMap((x) => ("committing" in x ? [x.committing] : [])), sessions: [r.session] });
+    shut(clone, { ...was, committed, sessions: [r.session] });
     shutting();
   }
-  throw new Error("a save's own process ended without an answer");
+  const why = "a save's own process ended without an answer";
+  throw committed.length && process.env.TOWN_PUSH === "1" ? unconfirmedError(why) : new Error(why);
 }
 
 /** Shut the gate: mark the copy. */

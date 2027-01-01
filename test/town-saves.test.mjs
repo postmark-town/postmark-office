@@ -17,6 +17,7 @@ import { endSession } from "../src/own-session.mjs";
 import { execUnderTownLock, WORLD_COPY_EXECS } from "../src/town-lock.mjs";
 import { __resetPokeWindowForTest } from "../src/refresh-poke.mjs";
 import { NOT_LANDED } from "../src/write.mjs";
+import { UNCONFIRMED, UNCONFIRMED_DEFECT, UNCONFIRMED_HINT } from "../src/unconfirmed.mjs";
 import { NEEDS_TENDING, TENDING_DEFECT, tendingBefore } from "../src/clone-fresh.mjs";
 import { readCloneState } from "../tools/clone-state.mjs";
 import { classifyClone } from "../tools/site-sentinel.mjs";
@@ -167,7 +168,10 @@ for (const [step, deaf] of [["pull"], ["commit"], ["commit", true], ["push"], ["
     await t.reached();
     const next = townSave(t.clone, { door: "home", args: { handle: "limen", title: "The Sill", body: "After it." }, key: key("limen") });
     stop.abort();
-    await assert.rejects(stopped, /ended without an answer/);
+    const told = await stopped.then(() => assert.fail("it was to be stopped"), (e) => e);
+    assert.match(told.message, /ended without an answer/);
+    // before its commit it is a plain failure; from its commit on, nobody can say that GitHub has not taken it
+    assert.deepEqual([told.code, told.pen, told.defect, told.hint], step === "pull" ? [undefined, undefined, undefined, undefined] : [503, UNCONFIRMED, UNCONFIRMED_DEFECT, UNCONFIRMED_HINT]);
     assert.ok((await next).commit);
     assert.deepEqual(left, [], "nothing it started was left");
     assert.equal(sh(t.clone, "status", "--porcelain"), "");
@@ -180,6 +184,31 @@ for (const [step, deaf] of [["pull"], ["commit"], ["commit", true], ["push"], ["
     t.odb.close();
   });
 }
+
+test("a household's line, in a save whose process is killed at its commit: the household is told to look at its card, and no row is written", async () => {
+  const t = town();
+  // the record, in the save's own process: this clone's own registry, in memory
+  const record = join(t.dir, "record.mjs"), url = (p) => pathToFileURL(resolve(SRC, p)).href;
+  writeFileSync(record, `if (process.env.TOWN_CLONE === ${JSON.stringify(t.clone)}) {
+  const [{ __setPoolForTest }, { poolFromClone }] = await Promise.all([import(${JSON.stringify(url("world2-acts.mjs"))}), import(${JSON.stringify(url("../test/registry-pool-stub.mjs"))})]);
+  __setPoolForTest(poolFromClone(process.env.TOWN_CLONE));
+}`);
+  // the commit's hook kills the process that runs the save: git's own parent
+  writeFileSync(join(t.clone, ".git", "hooks", "pre-commit"), `#!/bin/sh\n: > "${join(t.dir, "killed")}"\nkill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"\nsleep 30\n`, { mode: 0o755 });
+  const was = Object.fromEntries(["NODE_OPTIONS", "WORLD2_PG", "WORLD2_PG_URL"].map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { NODE_OPTIONS: `${was.NODE_OPTIONS ?? ""} --import ${pathToFileURL(record).href}`.trim(), WORLD2_PG: "1", WORLD2_PG_URL: "postgres://stub/none" });
+  let told;
+  try { told = await updateAddressFields({ handle: "wright", fields: { household: "The Mill" } }, key("wright"), null, t.clone, t.odb).then(() => assert.fail("it was to be killed"), (e) => e); }
+  finally { for (const [k, v] of Object.entries(was)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  assert.ok(existsSync(join(t.dir, "killed")), told.message);
+  assert.deepEqual([told.code, told.pen, told.defect], [503, UNCONFIRMED, UNCONFIRMED_DEFECT]);
+  assert.match(told.hint, /address\.data\.household, in town \{ read: "resident", args: \{ handle: "wright" \} \}/);
+  assert.equal(await copyFree(t.clone), null, "the copy was tended");
+  assert.equal(sh(t.clone, "status", "--porcelain"), "");
+  assert.deepEqual(t.landed(), []);
+  assert.deepEqual(await readTownJournal(t.odb), [], "no row says it was saved");
+  t.odb.close();
+});
 
 /** Everything a shut gate must hold, looked at while nobody has tended the copy: \`stands\` is the commit that must not be touched. */
 async function heldShut(t, stands) {

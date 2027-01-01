@@ -545,9 +545,9 @@ function householdPrinted(clone, slug) {
  * way, and so does the household block beside the card (POS-2157).
  */
 async function householdLineAct(args) {
-  try { return await householdLine(args); }
-  catch (e) { throw isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(args.handle)}`) }) : e; }
+  try { return await householdLine(args); } catch (e) { throw lookAtTheCard(e, args.handle); }
 }
+const lookAtTheCard = (e, handle) => (isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(handle)}`) }) : e);
 
 async function householdLine({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
@@ -1739,9 +1739,11 @@ const householdLinesInTurn = (impl) => (args, key, ...rest) => {
   return turn;
 };
 
-// The save's process drops its own copy of the household record when it renames one; this drops the office's (POS-2091).
+// The save's process drops its own copy of the household record when it renames one; this drops the office's (POS-2091). And a process that was
+// stopped cannot say where its line shows, so this does (§ householdLineAct).
 const addressFieldsOwnProcess = async (args, key, db, clone) => {
   try { return await ownProcess("address-fields")(args, key, db, clone); }
+  catch (e) { throw sendsHouseholdLine(args, key) ? lookAtTheCard(e, args.handle) : e; }
   finally { if (sendsHouseholdLine(args, key)) (await import("./household-deriver.mjs")).__clearHouseCache(); }
 };
 export const updateAddressFields = paperDoor("address-fields", householdLinesInTurn(SAVE_DOORS["address-fields"]), addressFieldsOwnProcess);
