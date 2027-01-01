@@ -26,8 +26,10 @@
 // resident's pull request is told, not refused: the house adds the line when it carries the work. Who opened it is GitHub's
 // answer, never the description's.
 //
-// AN EXCEPTION: the reach, its reason written beside it in tools/owner-reach-exceptions.json, and an approval of the head
-// commit by Backend's agent lead (rivet-starforge[bot]), or by Jetto when Rivet is away. The file alone grants nothing.
+// AN EXCEPTION: the reach, its reason written beside it in tools/owner-reach-exceptions.json, and a formal approval, at the exact
+// head, by one of the leads who may grant it, and never by whoever opened the pull request (Jetto, 1 January 2027). Rivet for
+// the shared side; where Rivet opened it, Jetto; one Jetto opened needs Rivet. The file alone grants nothing, and a pull request
+// whose author GitHub doesn't name can be granted none.
 //
 // IT WATCHES FIRST. Until OWNER_REACHES_BLOCK is 1 it exits 0 whatever it finds, and says "would refuse" where it would.
 //
@@ -44,7 +46,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { LIST, parseList, ownerOf } from "./owners.mjs";
 
 export const EXCEPTIONS = "tools/owner-reach-exceptions.json";
-/** Who may say yes to an exception: Backend's agent lead, and Jetto when Rivet is away. */
+/** Who may say yes to an exception: Backend's agent lead, and Jetto when Rivet is away; never on a pull request they opened. */
 export const EXCEPTION_APPROVERS = Object.freeze(["rivet-starforge[bot]", "jetto-starforge[bot]"]);
 const SIDE_WORD = { shared: "the shared side", world: "the World's side" };
 
@@ -222,21 +224,41 @@ export function readExceptions(text) {
   } catch (e) { return { entries: [], error: `${EXCEPTIONS} is not JSON (${String(e.message).slice(0, 60)}), so it grants nothing` }; }
 }
 
-/** Which approver said yes to this head commit: each approver's newest review counts, and only an approval of exactly this
- *  commit. null when none did. Pure. */
-export function approvedBy(reviews, headSha, approvers = EXCEPTION_APPROVERS) {
+/** Who may grant an exception on a pull request `author` opened: the approvers, never the author. None when GitHub named no
+ *  author, since then nobody can be shown not to be approving their own. Pure. */
+export function eligibleFor(author, approvers = EXCEPTION_APPROVERS) {
+  const a = String(author ?? "").trim().toLowerCase();
+  return a ? approvers.filter((x) => x !== a) : [];
+}
+
+/** Which eligible lead said yes to this head commit: each one's newest review counts, and only a formal approval of exactly this
+ *  commit. The pull request's author is never eligible, so an apparent self-approval grants nothing. null when none did. Pure. */
+export function approvedBy(reviews, headSha, { author } = {}) {
+  const eligible = eligibleFor(author);
   const latest = new Map();
   for (const r of [...(reviews ?? [])].sort((a, b) => String(a.submitted_at).localeCompare(String(b.submitted_at)))) {
     const who = String(r?.user?.login ?? "").toLowerCase();
-    if (approvers.includes(who) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) latest.set(who, r);
+    if (eligible.includes(who) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) latest.set(who, r);
   }
   const yes = [...latest.values()].find((r) => r.state === "APPROVED" && r.commit_id === headSha);
   return yes ? yes.user.login : null;
 }
 
+const LEAD_NAME = { "rivet-starforge[bot]": "Rivet", "jetto-starforge[bot]": "Jetto" };
+
+/** Whose approval an exception still waits for, in words. `eligible` is eligibleFor's answer, or null in a run that reads no
+ *  GitHub. Pure. */
+export function whoseYes(eligible, author) {
+  if (eligible === null) return "an eligible lead's approval of this commit, which only a run on the pull request can read";
+  if (!eligible.length) return "nobody's: GitHub didn't say who opened this pull request, so no exception can be granted";
+  const names = eligible.map((x) => `${LEAD_NAME[x] ?? x} (${x})`);
+  if (eligible.length === EXCEPTION_APPROVERS.length) return `${names[0]}'s approval of this commit, or ${names[1]}'s when Rivet is away`;
+  return `${names.join(" or ")}'s approval of this commit: ${author} opened it, and nobody approves their own`;
+}
+
 /** The verdict. `cmp` from compare, `unnamed` the new files with no name, `kind` from kindOf, `exceptions` the head's entries,
- *  `approver` from approvedBy (null in a run that read no reviews). Pure. */
-export function decide({ cmp, unnamed = [], kind = "house", carried = null, exceptions = [], approver = null }) {
+ *  `approver` from approvedBy (null in a run that read no reviews), `waitFor` whoseYes' words for a reason still waiting. Pure. */
+export function decide({ cmp, unnamed = [], kind = "house", carried = null, exceptions = [], approver = null, waitFor = whoseYes(null) }) {
   const join = kind === "join";
   const excused = [], grown = [], brought = [];
   for (const e of cmp.added) {
@@ -247,7 +269,7 @@ export function decide({ cmp, unnamed = [], kind = "house", carried = null, exce
     else grown.push({ ...e, ...(x ? { waiting: true } : {}) });
   }
   const refuseNames = !join && kind !== "resident" && unnamed.length > 0;
-  return { ok: !grown.length && !refuseNames, kind, grown, brought, excused, removed: cmp.removed, unnamed, refuseNames, counts: cmp.counts };
+  return { ok: !grown.length && !refuseNames, kind, grown, brought, excused, removed: cmp.removed, unnamed, refuseNames, waitFor, counts: cmp.counts };
 }
 
 const way = (w) => w === "shared→world" ? "the shared side reaches into the World's" : "the World's side reaches into the shared side";
@@ -261,11 +283,11 @@ export function words(v) {
   for (const e of v.brought ?? []) out.push(`carried in: ${e.from}:${e.line} imports ${e.to} (${way(e.way)})`);
   for (const e of v.grown) {
     out.push(`NEW REACH: ${e.from}:${e.line} imports ${e.to} (${way(e.way)})`);
-    if (e.waiting) out.push(`  ${EXCEPTIONS} gives a reason for it; it stands once Rivet (or Jetto when Rivet is away) approves this commit.`);
+    if (e.waiting) out.push(`  ${EXCEPTIONS} gives a reason for it; it waits for ${v.waitFor}.`);
   }
   if (v.grown.length) {
     out.push("Instead: leave the import out and go through a file that is both, or move what is needed to the importing side.");
-    out.push(`If a name is wrong, correct its line in ${LIST} (that needs both sides' yes). If this reach must stay, write it in ${EXCEPTIONS} with its reason and ask Rivet's yes (Jetto's when Rivet is away).`);
+    out.push(`If a name is wrong, correct its line in ${LIST} (that needs both sides' yes). If this reach must stay, write it in ${EXCEPTIONS} with its reason; it then needs ${v.waitFor}.`);
   }
   for (const e of v.excused) out.push(`excepted: ${e.from} imports ${e.to}, approved by ${e.approver}: ${e.reason.slice(0, 160)}`);
   for (const e of v.removed) out.push(`gone: ${e.from} no longer imports ${e.to}; it can't come back without this check seeing it`);
@@ -353,7 +375,7 @@ function changesOf(repo, base, head) {
 }
 
 /** The whole reading of one pull request's two commits, with no GitHub at all. */
-export function measure({ repo = ".", base, head, kind = "house", others = [], exceptionsText, approver = null }) {
+export function measure({ repo = ".", base, head, kind = "house", others = [], exceptionsText, approver = null, waitFor }) {
   const from = gitOut(repo, ["merge-base", base, head]).toString("utf8").trim();
   const { list, from: listFrom } = listAt(repo, head);
   // a resident's pull request is never a join; a join only reports the reaches the branch it brings in already had
@@ -366,7 +388,7 @@ export function measure({ repo = ".", base, head, kind = "house", others = [], e
   const { renames, added } = changesOf(repo, from, head);
   const none = added.filter((p) => ownerOf(p, list).by === "none");
   const ex = readExceptions(exceptionsText === undefined ? showAt(repo, head, EXCEPTIONS) : exceptionsText);
-  const v = decide({ cmp: compare({ base: before, head: after, renames }), unnamed: none, kind, carried, exceptions: ex.entries, approver });
+  const v = decide({ cmp: compare({ base: before, head: after, renames }), unnamed: none, kind, carried, exceptions: ex.entries, approver, ...(waitFor ? { waitFor } : {}) });
   return { ...v, mergeBase: from, listFrom, exceptionsError: ex.error ?? null };
 }
 
@@ -402,7 +424,7 @@ export async function run(argv = process.argv.slice(2), env = process.env, { gh 
       for (const e of edges) log(`  ${e.way} ${e.from}:${e.line} → ${e.to}`);
       return 0;
     }
-    let base = flag(argv, "base"), head = flag(argv, "head"), kind, approver = null, label, others = [];
+    let base = flag(argv, "base"), head = flag(argv, "head"), kind, approver = null, waitFor, label, others = [];
     if (base || head) {
       if (!base || !head) { console.error("owner-reaches: --base and --head go together"); return 2; }
       kind = argv.includes("--join") ? "join" : argv.includes("--resident") ? "resident" : "house";
@@ -415,11 +437,13 @@ export async function run(argv = process.argv.slice(2), env = process.env, { gh 
       if (pr?.head?.sha !== HEAD_SHA) { log(`owner-reaches: ${watching}#${PR} moved on while it was read; its newer commit gets a check of its own.`); return blocks ? 1 : 0; }
       kind = kindOf(pr, REPO);
       others = otherTips(repo, pr.base?.ref);
-      approver = approvedBy(gh(`repos/${REPO}/pulls/${PR}/reviews?per_page=100`), HEAD_SHA);
+      const author = pr.user?.login ?? null; // GitHub's own fact about who opened it
+      approver = approvedBy(gh(`repos/${REPO}/pulls/${PR}/reviews?per_page=100`), HEAD_SHA, { author });
+      waitFor = whoseYes(eligibleFor(author), author);
       base = BASE_SHA; head = HEAD_SHA;
       label = `#${PR} at ${HEAD_SHA.slice(0, 8)}`;
     }
-    const v = measure({ repo, base, head, kind, others, approver });
+    const v = measure({ repo, base, head, kind, others, approver, waitFor });
     log(`owner-reaches: ${watching}${v.ok ? (v.kind === "join" ? "reported" : "no new reach") : blocks ? "refused" : "would refuse"} · ${label} · from ${v.mergeBase.slice(0, 8)}, with ${v.listFrom}`);
     for (const line of words(v)) log(`  ${line}`);
     if (v.exceptionsError) log(`  ${v.exceptionsError}`);

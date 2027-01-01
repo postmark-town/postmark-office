@@ -141,9 +141,19 @@ An urgent repair is never held, because an exception can let the reach stand. It
    ```json
    { "exceptions": [ { "from": "src/a.mjs", "to": "src/b.mjs", "reason": "why, in words" } ] }
    ```
-2. **An approval of the pull request's last commit** by Backend's agent lead, `rivet-starforge[bot]`, or by Jetto, `jetto-starforge[bot]`, when Rivet is away.
-   - That reviewer's newest review is the one that counts.
-   - An approval of an earlier commit doesn't count.
+2. **A formal approval, at the exact head, by one of the leads who may grant it, and never by whoever opened the pull request** (Jetto, 1 January 2027).
+
+   | who opened the pull request | whose approval grants it |
+   |---|---|
+   | anybody else | Rivet (`rivet-starforge[bot]`), or Jetto (`jetto-starforge[bot]`) when Rivet is away |
+   | Rivet | Jetto only |
+   | Jetto | Rivet only |
+   | GitHub doesn't say | nobody: no exception can be granted |
+
+   - The author is GitHub's own fact about the pull request, never its description.
+   - An apparent self-approval counts for nothing. GitHub refuses one anyway.
+   - That lead's newest review is the one that counts, and an approval of an earlier commit doesn't count.
+   - The refusal names whose approval is still missing, so that nobody looks for one that can't exist.
 
 **Neither is enough alone:**
 - The file is text anyone can write, and it grants nothing by itself.
@@ -153,7 +163,7 @@ An urgent repair is never held, because an exception can let the reach stand. It
 
 **Running it again:** a review doesn't start the check. After an approval, run it again, as with `owners`.
 
-**Not yet confirmed: the route on Rivet's own pull requests.** GitHub lets nobody approve their own pull request. So on a pull request the Rivet app opened, this pod's own included, Rivet's approval can't exist, and Jetto's is the one that can. The tests use only facts GitHub allows: the approver is never the author. Whether that is the intended route has been asked of Jetto. Until he answers, the approvers, the permissions and the carrier (a formal approval of the head commit) stay as they are.
+This route is settled between Rivet and Jetto, with no new account, key or permission. Jetto's App can give a formal approval, and did on 1 January 2027. The tool wasn't probed with a live review.
 
 ## Before it refuses anything: the open pull requests
 

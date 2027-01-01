@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { parseList } from "../tools/owners.mjs";
 import {
-  EXCEPTIONS, EXCEPTION_APPROVERS, approvedBy, compare, countOf, decide, isCode, kindOf, measure, reachesOf, readExceptions,
+  EXCEPTIONS, EXCEPTION_APPROVERS, approvedBy, compare, countOf, decide, eligibleFor, isCode, kindOf, measure, reachesOf, readExceptions, whoseYes,
   resolveSpec, run, specifiersOf, treeAt, words,
 } from "../tools/owner-reaches.mjs";
 
@@ -169,7 +169,7 @@ test("THE PAIR · a pull request that adds a reach across is refused, with the f
   const said = words(v).join("\n");
   assert.match(said, /NEW REACH: src\/mail\.mjs:2 imports src\/walk\.mjs \(the shared side reaches into the World's\)/);
   assert.match(said, /Instead: leave the import out and go through a file that is both/);
-  assert.match(said, /owner-reach-exceptions\.json with its reason and ask Rivet's yes \(Jetto's when Rivet is away\)/);
+  assert.match(said, /owner-reach-exceptions\.json with its reason; it then needs an eligible lead's approval of this commit/);
 });
 
 test("THE PAIR · a pull request that adds no reach across passes, even when it adds imports through a file that is both", () => {
@@ -355,23 +355,43 @@ test("AN EXCEPTION · its reason beside it and Rivet's approval of this commit l
   assert.match(words(granted).join("\n"), /excepted: src\/walk\.mjs imports src\/mail\.mjs, approved by rivet-starforge\[bot\]: an urgent repair/);
   const unapproved = measure({ repo: r.dir, base: r.base, head, approver: null });
   assert.equal(unapproved.ok, false, "the written reason alone grants nothing");
-  assert.match(words(unapproved).join("\n"), /gives a reason for it; it stands once Rivet \(or Jetto when Rivet is away\) approves this commit/);
+  assert.match(words(unapproved).join("\n"), /gives a reason for it; it waits for an eligible lead's approval of this commit, which only a run on the pull request can read/);
   const noReason = measure({ repo: r.dir, base: r.base, head, exceptionsText: JSON.stringify({ exceptions: [{ from: "src/walk.mjs", to: "src/mail.mjs", reason: " " }] }), approver: "rivet-starforge[bot]" });
   assert.equal(noReason.ok, false, "an approval without a written reason grants nothing");
   assert.equal(readExceptions("{not json").entries.length, 0);
   assert.match(readExceptions("{not json").error, /grants nothing/);
 });
 
-test("AN EXCEPTION · only Rivet's or Jetto's newest review, approving exactly this commit, says yes", () => {
+test("AN EXCEPTION · only an eligible lead's newest review, approving exactly this commit, says yes, and never the author's", () => {
   const HEAD = "a".repeat(40), OLD = "b".repeat(40);
   const rv = (login, state, commit_id = HEAD, at = "2027-01-01T03:00:00Z") => ({ user: { login }, state, commit_id, submitted_at: at });
+  const SEAT = { author: "bevel-starforge[bot]" }, RIVET = { author: "rivet-starforge[bot]" }, JETTO = { author: "jetto-starforge[bot]" };
   assert.deepEqual(EXCEPTION_APPROVERS, ["rivet-starforge[bot]", "jetto-starforge[bot]"]);
-  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD), "rivet-starforge[bot]");
-  assert.equal(approvedBy([rv("jetto-starforge[bot]", "APPROVED")], HEAD), "jetto-starforge[bot]", "Jetto when Rivet is away");
-  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED", OLD)], HEAD), null, "an approval of an earlier commit");
-  assert.equal(approvedBy([rv("wright-starforge", "APPROVED")], HEAD), null, "not an approver of exceptions");
-  assert.equal(approvedBy([rv("rivet-starforge[bot]", "COMMENTED")], HEAD), null, "a comment is not a yes");
-  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED", HEAD, "2027-01-01T03:00:00Z"), rv("rivet-starforge[bot]", "CHANGES_REQUESTED", HEAD, "2027-01-01T04:00:00Z")], HEAD), null, "the newest review counts");
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD, SEAT), "rivet-starforge[bot]");
+  assert.equal(approvedBy([rv("jetto-starforge[bot]", "APPROVED")], HEAD, SEAT), "jetto-starforge[bot]", "Jetto when Rivet is away");
+  // the author is never eligible: an apparent self-approval grants nothing, and the other lead's does
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD, RIVET), null, "Rivet can't grant on Rivet's own pull request");
+  assert.equal(approvedBy([rv("jetto-starforge[bot]", "APPROVED")], HEAD, RIVET), "jetto-starforge[bot]");
+  assert.equal(approvedBy([rv("jetto-starforge[bot]", "APPROVED")], HEAD, JETTO), null, "Jetto can't grant on Jetto's own pull request");
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD, JETTO), "rivet-starforge[bot]");
+  assert.equal(approvedBy([rv("RIVET-starforge[bot]", "APPROVED")], HEAD, { author: "rivet-starforge[bot]" }), null, "the same login in other letters is still the author");
+  // no author known: nobody can be shown not to be approving their own
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD, {}), null);
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD, { author: "" }), null);
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED")], HEAD), null);
+  // the rest of the rule stands
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED", OLD)], HEAD, SEAT), null, "an approval of an earlier commit");
+  assert.equal(approvedBy([rv("wright-starforge", "APPROVED")], HEAD, SEAT), null, "not an approver of exceptions");
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "COMMENTED")], HEAD, SEAT), null, "a comment is not a yes");
+  assert.equal(approvedBy([rv("rivet-starforge[bot]", "APPROVED", HEAD, "2027-01-01T03:00:00Z"), rv("rivet-starforge[bot]", "CHANGES_REQUESTED", HEAD, "2027-01-01T04:00:00Z")], HEAD, SEAT), null, "the newest review counts");
+  // and the words name whose approval can exist
+  assert.deepEqual(eligibleFor("rivet-starforge[bot]"), ["jetto-starforge[bot]"]);
+  assert.deepEqual(eligibleFor("jetto-starforge[bot]"), ["rivet-starforge[bot]"]);
+  assert.deepEqual(eligibleFor(null), []);
+  assert.match(whoseYes(eligibleFor("rivet-starforge[bot]"), "rivet-starforge[bot]"), /^Jetto \(jetto-starforge\[bot\]\)'s approval of this commit: rivet-starforge\[bot\] opened it, and nobody approves their own$/);
+  assert.match(whoseYes(eligibleFor("jetto-starforge[bot]"), "jetto-starforge[bot]"), /^Rivet \(rivet-starforge\[bot\]\)'s approval/);
+  assert.match(whoseYes(eligibleFor("bevel-starforge[bot]"), "bevel-starforge[bot]"), /^Rivet \(rivet-starforge\[bot\]\)'s approval of this commit, or Jetto \(jetto-starforge\[bot\]\)'s when Rivet is away$/);
+  assert.match(whoseYes(eligibleFor(undefined), undefined), /GitHub didn't say who opened this pull request, so no exception can be granted/);
 });
 
 // ── nothing of the candidate runs ───────────────────────────────────────────
@@ -436,6 +456,37 @@ test("THE COMMAND · on a pull request it takes who opened it and any approval f
   assert.equal(await run(["--repo", r.dir], env, { gh: gh([], { sha: "c".repeat(40) }), log }), 1);
   assert.match(said[0], /moved on while it was read/);
   assert.ok(reads.every((p) => p.startsWith(`repos/${R}/pulls/7`)), "it reads only the pull request and its reviews");
+});
+
+test("THE COMMAND · an apparent self-approval grants nothing: each App's own pull request names and takes only the other lead; no author, no exception", async () => {
+  const r = office();
+  r.branch("pr-self", r.base);
+  const head = r.commit({
+    "src/walk.mjs": 'import { mail } from "./mail.mjs";\nexport const walk = () => mail;\n',
+    [EXCEPTIONS]: JSON.stringify({ exceptions: [{ from: "src/walk.mjs", to: "src/mail.mjs", reason: "an urgent repair, said in full on the pull request" }] }),
+  });
+  const R = "postmark-town/postmark-office";
+  // the fact a fixture must not pretend away: GitHub refuses a self-approval. If one ever came back, it must count for nothing.
+  const gh = (reviews, author) => (path) => path.endsWith("/reviews?per_page=100") ? reviews
+    : { head: { sha: head, ref: "fix", repo: { full_name: R } }, user: author === null ? null : { login: author, type: "Bot" }, author_association: "CONTRIBUTOR" };
+  const approval = (login) => [{ user: { login }, state: "APPROVED", commit_id: head, submitted_at: "2027-01-01T03:00:00Z" }];
+  const env = { REPO: R, PR: "7", HEAD_SHA: head, BASE_SHA: r.base, OWNER_REACHES_BLOCK: "1" };
+  const said = [];
+  const log = (s) => said.push(s);
+  const ask = async (reviews, author) => { said.length = 0; return run(["--repo", r.dir], env, { gh: gh(reviews, author), log }); };
+
+  assert.equal(await ask(approval("rivet-starforge[bot]"), "rivet-starforge[bot]"), 1, "Rivet's approval on Rivet's own pull request: refused");
+  assert.ok(!said.some((s) => /excepted:/.test(s)));
+  assert.ok(said.some((s) => /it waits for Jetto \(jetto-starforge\[bot\]\)'s approval of this commit: rivet-starforge\[bot\] opened it, and nobody approves their own/.test(s)), said.join("\n"));
+  assert.ok(!said.some((s) => /Rivet \(rivet-starforge\[bot\]\)'s approval/.test(s)), "it never sends anybody to look for Rivet's approval here");
+  assert.equal(await ask(approval("jetto-starforge[bot]"), "rivet-starforge[bot]"), 0, "Jetto's approval on Rivet's pull request: excepted");
+
+  assert.equal(await ask(approval("jetto-starforge[bot]"), "jetto-starforge[bot]"), 1, "Jetto's approval on Jetto's own pull request: refused");
+  assert.ok(said.some((s) => /it waits for Rivet \(rivet-starforge\[bot\]\)'s approval of this commit: jetto-starforge\[bot\] opened it/.test(s)), said.join("\n"));
+  assert.equal(await ask(approval("rivet-starforge[bot]"), "jetto-starforge[bot]"), 0, "Rivet's approval on Jetto's pull request: excepted");
+
+  assert.equal(await ask(approval("rivet-starforge[bot]"), null), 1, "no author in GitHub's answer: no exception");
+  assert.ok(said.some((s) => /nobody's: GitHub didn't say who opened this pull request, so no exception can be granted/.test(s)), said.join("\n"));
 });
 
 // ── this repository ─────────────────────────────────────────────────────────
