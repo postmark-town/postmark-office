@@ -260,6 +260,7 @@ test("2b · THE NEW-READER CENSUS: every owner-meaning maker shortcut in src/ is
 const HOUSE_COMPARE = /(?:_cred|\.household|[hH]ouse(?:Now|Of)?\([^()]*(?:\([^()]*\)[^()]*)*\))\)*\s*[!=]==|[!=]==\s*(?:\w+\()?(?:\w+\.)*(?:_cred|household|moverHouse)\b/;
 const HOUSE_USES = [
   ["carry.mjs", "if (houseNow(rec) !== moverHouse)", "asks the owner now (CORE-442)"],
+  ["carry.mjs", "const given = house(rec._cred) !== moverHouse", "means the maker: did another household make this thing of theirs?"],
   ["earpiece-deliver.mjs", "w.household === key", "a stored address of a house, no mark"],
   ["hold-through.mjs", 'r.kind === "parcel" && live(String(r.household))', "a parcel: it is never given away"],
   ["live-reads.mjs", "p.household === handle", "a parcel: it is never given away"],

@@ -148,7 +148,7 @@ import { computeStanding, classLayerVia } from "./standing.mjs";
 import { OVERLAP } from "./overlap.mjs";
 // THE CARRY (POS-441), for a ruling that grants a move: the candle's own plan, and its own rider filing.
 import { carryPlan, carrySentence } from "./carry.mjs";
-import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
+import { carryWaiting, riderStuck, fileRiders, changesAlong, changesFollow } from "./carry-file.mjs";
 import { isGround } from "./standing.mjs";
 import { setDownsWaiting, ownerHousesVia } from "./hold-through.mjs";
 
@@ -201,13 +201,14 @@ export async function planRulingCarry(q, winner, { amended, windowId }) {
   const slug = slugOf(winner);
   const { rows: standingRows } = await q(
     `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'`);
-  const { rows: open } = await q("SELECT slug, geometry, data FROM claims WHERE window_id = $1 AND status = 'pending'", [windowId]);
+  const { rows: open } = await q("SELECT id::text, slug, geometry, data FROM claims WHERE window_id = $1 AND status = 'pending'", [windowId]);
   const plans = carryPlan({ rows: standingRows, movers: [{ claimId: String(winner.id), slug, next: winner.geometry }], waiting: carryWaiting(open, { adoptionsPin: true }),
     houseOf: await liveHouseOfVia(q), classes, ownerHouse: await ownerHousesVia(q, { houseOrRefusal }) }); // whose a thing is now, as the candle asks it (CORE-442)
   const plan = plans.get(String(winner.id));
   if (!plan) return null;
   const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId })];
-  return { ...plan, stuck };
+  const along = changesAlong(plan, open);   // a maker's waiting change of a thing it takes along (CORE-442)
+  return { ...plan, stuck, along };
 }
 
 /**
@@ -421,7 +422,8 @@ async function main() {
         const leftBefore = await setDownsWaiting(q, { windowId: open.id });
         const filed = await fileRiders(q, { mover: claim, plan: carry, windowId: open.id, leftBefore, label: `the review ruling's carry of ${carry.slug}` });
         materialized += filed.count;
-        carried = { slug: carry.slug, dx: carry.dx, dy: carry.dy, carried: carry.riders.map((r) => ({ slug: r.slug, from: r.from, to: r.to })), stayed: carry.stayed, sentence: carrySentence(carry) };
+        await changesFollow(q, carry, carry.along, { mover: claim });
+        carried = { slug: carry.slug, dx: carry.dx, dy: carry.dy, carried: carry.riders.map((r) => ({ slug: r.slug, from: r.from, to: r.to })), stayed: carry.stayed, ...(carry.left ? { left: carry.left } : {}), ...(carry.asked ? { asked_elsewhere: carry.asked } : {}), sentence: carrySentence(carry) };
         console.log(`  ⚑ carry: ${carried.sentence}`);
       }
       standingMoved = await recomputeStanding(q);

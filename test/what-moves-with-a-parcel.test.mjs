@@ -224,3 +224,16 @@ run("M8 given away and back again within the same window, before the move or aft
   settled(clear());
   assert.deepEqual(await whatMoved(), { came: said.came, stayed: said.stayed }); assert.deepEqual(said.came, names([M.kept, M.bench, M.house]));
 });
+run("M9 a ruling grants the move while the maker of a gift has a change of it waiting: the gift goes along, and the change waits for it at its new place", async () => {
+  await gifts(); await moves();
+  await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug) VALUES ($1,'parcel','sbx-dee','hh:sbx-dee','pending','rival.',$2,$3::box,0,'{}','sbx-dee/rival')`,
+    [WIN, JSON.stringify({ slug: "sbx-dee/rival", at: { x: 1112, y: 12 }, extent: P }), box({ x: 1112, y: 12 }, P)]));
+  settled(clear());
+  const [h] = await read("SELECT id::text FROM claims WHERE slug=$1 AND status='held_review'", [M.home.id]); assert.ok(h);
+  await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes) VALUES ($1,'sited','sbx-bravo',$2,'pending','NEW WORDS stool.',$3,$4::box,0,$5,$6,(SELECT id FROM marks WHERE slug=$6))`,
+    [WIN + 1, B, JSON.stringify({ slug: M.stool.id, at: { x: 1001, y: 1 }, extent: T }), box({ x: 1001, y: 1 }, T), JSON.stringify({ by: "sbx-bravo", kind: "sited", class: "thing" }), M.stool.id]));
+  const r = rule(h.id); assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1500)); assert.match(r.stdout, /its maker had asked another place for sbx-bravo\/a-stool, which falls away/);
+  assert.deepEqual(await whatMoved(), { came: COMES, stayed: STAYS }); assert.equal((await markOf(M.stool)).body, M.stool.body, "the change still waits");
+  settled(clear(WIN + 1));
+  assert.deepEqual(await whatMoved(), { came: COMES, stayed: STAYS }, "and the settlement leaves it at its new place"); assert.equal((await markOf(M.stool)).body, "NEW WORDS stool.");
+});

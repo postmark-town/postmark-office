@@ -40,12 +40,24 @@
 // neighbour's house on my parcel rides, and the house stays. A predicate has no
 // ground; it continues its parent wherever it goes and is never written here.
 //
-// A rider that cannot move makes the whole move refuse (atomic; Q4): one with its
-// own claim waiting in this window, one with no position to translate.
+// A rider that cannot move makes the whole move refuse (atomic; Q4): one of the
+// household's own making with its own claim waiting in this window, one with no
+// position to translate.
+//
+// ANOTHER HOUSEHOLD NEVER HOLDS THE MOVE UP (CORE-442; LOGOS/edit-law.md § Amend: "Its
+// maker's waiting change to its words never holds your move up: the thing goes
+// along, and the change is settled on it at its new place"). So a thing you were
+// given rides whatever its maker has waiting (`waits`), and the move decides where
+// it stands: a place that change asked for falls away, its words and its size
+// count (§ settledAt). One whose maker is on no household's list cannot be filed
+// anew, so it is left where it stands and named (carry-file.mjs § riderStuck). And
+// a thing in somebody's hands stands on no ground: it neither rides nor holds.
 //
 // PURE. Rows in, a plan out — no store, no clock — so the decision is falsifiable
 // without a database. The clearing job does the reading and the writing.
 
+import { heldBy } from "../../src/held.mjs"; // the printed `held_by` (pure)
+import { ringMovedTo } from "../../src/ring-box.mjs";
 import { recordOf, containmentParentOf, worldRootOf, rankCandidates, standsAs } from "./standing.mjs";
 
 // POSITIONED stands as sited or parcel, in either form: `kind: sited`/`parcel`,
@@ -74,6 +86,16 @@ export function translated(geometry, { dx, dy }) {
 }
 
 /**
+ * WHERE A CHANGE IS SETTLED ON A THING THAT MOVED (CORE-442): the change's own size and outline, at the place the move gave. PURE.
+ * Nothing is asked about whether it fits: a thing may reach beyond the ground it stands on.
+ */
+export function settledAt(geometry, to) {
+  const points = Array.isArray(geometry?.points) ? ringMovedTo(geometry.points, to) : null;
+  const { points: _old, ...rest } = geometry ?? {};
+  return { ...rest, at: { x: Number(to.x), y: Number(to.y) }, ...(points ? { points } : {}) };
+}
+
+/**
  * THE PLAN.
  *
  * `rows`    the STANDING `marks` rows (id, slug, kind, owner, household, geometry, parent, data);
@@ -83,7 +105,8 @@ export function translated(geometry, { dx, dy }) {
  * `classes` the class layer (standing.mjs § classLayerOf), which says which rows of a class kind are positioned;
  * `ownerHouse` a slug → the house of whoever owns the thing now, null where that is its maker (absent: every mark is its maker's).
  *
- * Returns Map claimId → { slug, dx, dy, riders: [{ row, slug, owner, from, to, geometry }],
+ * Returns Map claimId → { slug, dx, dy, riders: [{ row, slug, owner, from, to, geometry, given?, waits? }],
+ * (`given`: another household made it; `waits`: and its maker has a change of it in this window)
  * stayed: [{ slug, household }], stuck: [{ slug, why }] }. A mover whose position
  * did not change is absent: nothing rides a words-only amend.
  */
@@ -135,10 +158,12 @@ export function carryPlan({ rows, movers, waiting = new Set(), houseOf = null, c
       if (rec.slug === m.slug || !positioned(rec)) continue;
       if (!under(rec.slug, m.slug)) continue;
       if (houseNow(rec) !== moverHouse) { stayed.push({ slug: rec.slug, household: houseNow(rec) }); continue; }
-      if (waiting.has(rec.slug)) { stuck.push({ slug: rec.slug, why: "it has its own claim waiting in this window" }); continue; }
+      if (heldBy(row.data)) continue;
+      const given = house(rec._cred) !== moverHouse, waits = waiting.has(rec.slug);
+      if (waits && !given) { stuck.push({ slug: rec.slug, why: "it has its own claim waiting in this window" }); continue; }
       if (!isPoint(row.geometry?.at)) { stuck.push({ slug: rec.slug, why: "it carries no position to move" }); continue; }
       const geometry = translated(row.geometry, m.move);
-      riders.push({ row, slug: rec.slug, owner: row.owner, from: { x: Number(row.geometry.at.x), y: Number(row.geometry.at.y) }, to: geometry.at, geometry });
+      riders.push({ row, slug: rec.slug, owner: row.owner, from: { x: Number(row.geometry.at.x), y: Number(row.geometry.at.y) }, to: geometry.at, geometry, ...(given ? { given } : {}), ...(waits ? { waits } : {}) });
     }
     const bySlugName = (a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
     out.set(String(m.claimId), { slug: m.slug, dx: m.move.dx, dy: m.move.dy, riders: riders.sort(bySlugName), stayed: stayed.sort(bySlugName), stuck: stuck.sort(bySlugName) });
@@ -162,5 +187,7 @@ export function carrySentence(plan, { tense = "past" } = {}) {
   for (const x of plan.stayed) tally.set(x.household, (tally.get(x.household) ?? 0) + 1);
   const who = [...tally].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([h, c]) => `${h} ×${c}`).join(", ");
   return `${moved} ${plan.slug}${n ? ` and ${of(n, "mark")} of your household's` : ""}`
-    + (s ? `; ${of(s, "mark")} of other households ${stay} (${who})` : "");
+    + (s ? `; ${of(s, "mark")} of other households ${stay} (${who})` : "")
+    + (plan.left ?? []).map((x) => `; ${x.slug} stayed behind (${x.why})`).join("")
+    + (plan.asked ?? []).map((x) => `; its maker had asked another place for ${x}, which falls away: it went along, and the rest of that change counts`).join("");
 }

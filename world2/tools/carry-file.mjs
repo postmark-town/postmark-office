@@ -20,6 +20,7 @@
 import { materializeClaims, ownerHouseholdFor, houseOrRefusal, unfileableCheckOf, slugOf } from "./materialize.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
+import { settledAt } from "./carry.mjs";
 
 /**
  * The slugs a carry may not move, because a claim of their own waits in the window. PURE.
@@ -40,9 +41,13 @@ export const carryWaiting = (pending, { adoptionsPin = false } = {}) =>
  */
 export async function riderStuck(q, plan, { windowId, except = [], moving = new Set([plan.slug, ...plan.riders.map((r) => r.slug)]) }) {
   const stuck = [];
-  for (const r of plan.riders) {
+  for (const r of [...plan.riders]) {
     try { await ownerHouseholdFor(q, r.owner); }
-    catch { stuck.push({ slug: r.slug, why: `its maker ${r.owner} is not on the town's roll` }); }
+    catch {
+      // a thing you were given does not hold your move up: it is left where it stands, and said to be (CORE-442)
+      if (r.given) { plan.riders.splice(plan.riders.indexOf(r), 1); (plan.left ??= []).push({ slug: r.slug, why: `its maker ${r.owner} is on no household's list, so it could not be filed at a new place` }); continue; }
+      stuck.push({ slug: r.slug, why: `its maker ${r.owner} is not on the town's roll` });
+    }
     if (r.row.kind !== "parcel" || !r.geometry.extent) continue;
     const box = boxOf(r.geometry.at, r.geometry.extent);
     const { rows: onStanding } = await q(
@@ -56,6 +61,39 @@ export async function riderStuck(q, plan, { windowId, except = [], moving = new 
     if (hit) stuck.push({ slug: r.slug, why: `carried, it would overlap the parcel "${hit}"` });
   }
   return stuck;
+}
+
+/**
+ * THE CHANGES THAT GO ALONG (CORE-442): `claims` are the window's waiting ones. Names on the plan the riders whose maker asked another place
+ * (`asked`), and answers the claims themselves, by slug: in the candle none of them moves anything of its own (clearing-job.mjs § 5.7).
+ */
+export function changesAlong(plan, claims) {
+  const along = new Map();
+  for (const r of plan.riders.filter((x) => x.waits)) {
+    const c = claims.find((x) => slugOf(x) === r.slug);
+    if (!c) continue;
+    along.set(r.slug, c);
+    if (c.geometry?.at && (Number(c.geometry.at.x) !== r.from.x || Number(c.geometry.at.y) !== r.from.y)) (plan.asked ??= []).push(r.slug);
+  }
+  return along;
+}
+
+/** In the candle the change itself has just been filed (or refused), so the thing rides as it stands now: with the change's words and size, at the move's place. */
+export async function asItStandsNow(q, plan) {
+  for (const r of plan.riders.filter((x) => x.waits)) {
+    const { rows: [row] } = await q("SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE slug = $1 AND status = 'standing'", [r.slug]);
+    if (row) { r.row = row; r.geometry = settledAt(row.geometry, r.to); }
+  }
+}
+
+/** A ruling runs between settlements, so the change is still waiting when the thing has moved: it waits for the new place from here on, its words and its size as they were. */
+export async function changesFollow(q, plan, along, { mover }) {
+  const act = placeActOf(mover.data);
+  for (const r of plan.riders.filter((x) => along.has(x.slug))) {
+    const c = along.get(r.slug), g = settledAt(c.geometry, r.to);
+    await q(`UPDATE claims SET geometry = $2, bbox = $3::box, data = coalesce(data, '{}'::jsonb) || $4::jsonb WHERE id = $1 AND status = 'pending'`,
+      [c.id, JSON.stringify(g), g.extent ? boxOf(g.at, g.extent) : null, JSON.stringify(act == null ? {} : { [PLACE_FROM]: { act: String(act) } })]);
+  }
 }
 
 /**

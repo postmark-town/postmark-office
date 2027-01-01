@@ -875,8 +875,7 @@ export async function fileFramer(repo) {
     batchFiles.clear();
     for (const r of records) {
       if (!r?.id) continue;
-      // `household`: the batch's own spelling, the one the write-down asks with (POS-2044 § movedAwayUnder), never the last fold's, which
-      // can spell the same house differently; null when the caller gives none, so the fold's is never read in its place
+      // `household`: the batch's own spelling, never the last fold's, which can spell the same house differently; null when the caller gives none
       moved.set(String(r.id), { at: r.at ?? null, ...(r.at ? {} : { points: null }), ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}),
         household: r.household ?? null });
       if (r.path) batchFiles.set(r.path, String(r.id));

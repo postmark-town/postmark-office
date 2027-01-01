@@ -932,7 +932,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       // Nobody declared it inside, so there is nothing to disagree with: it is filed where it is, at the place it was set down.
       const outside = declared && !m.set_down && declaredParentRefusal({
         id: m.id, prior: standing, next: rec,
-        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null, household: m.household ?? null,
+        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
       });
       if (outside && isReturning(m)) return without(m);
