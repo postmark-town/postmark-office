@@ -417,8 +417,8 @@ test("world_say's description carries the window, the linger, the disclosure, an
   for (const text of [tool.description, tool.inputSchema.properties.reply_to.description]) {
     assert.match(text, /Without reply_to you speak to the room, even if you mention a name or @handle/);
   }
-  // POS-1035 adds the circle fields: reply_to on a say; circle (paged by after) and with on a listen
-  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["after", "before", "circle", "handle", "nonce", "reply_to", "rules_read", "since", "text", "wait", "with"]);
+  // POS-1035 adds the circle fields: reply_to on a say; circle (paged by after) and with on a listen. POS-1925 adds receipt, on a say.
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["after", "before", "circle", "handle", "nonce", "receipt", "reply_to", "rules_read", "since", "text", "wait", "with"]);
 });
 
 test("the presence sentence rides the flag — the door never describes a listeners it isn't deriving", async () => {
