@@ -2262,12 +2262,14 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         //
         // limit and offset were accepted and ignored: four standing letters at limit: 3 came back four, and offset: 500 the same
         // four. The listed half pages now as the other mail views do (default 20, max 200, held under the cap, the walk-on pair
-        // while rows follow). `total` stays both halves, `freshness` still counts every standing row, and `complete` is true only
-        // when the last standing row has been shown AND nothing waits in the outbox, which is never listed here.
+        // while rows follow). `total` stays both halves and `freshness` still counts every standing row. `complete` ends the walk of
+        // the LISTED rows: true once the last standing row has been shown, whatever waits in the outbox. Those letters are counted,
+        // never listed, on no page of this view, so an unfinished `complete` beside them sent a paging reader after rows no call
+        // could fetch (a live call, POS-1769). They are told apart in `in_outbox`, in words of their own, and never as a page.
         const page = pageRows(standing, f, { key: "standing", noun: "standing letter", moreNote: MORE_NOTES.pending });
         return {
           handle, box: "pending", total: inOutbox + standing.length, shown: page.shown, limit: page.limit, offset: page.offset,
-          complete: page.complete && inOutbox === 0,
+          complete: page.complete,
           ...(page.next_offset != null ? { next_offset: page.next_offset, more_note: page.more_note } : {}),
           ...(page.limit_note ? { limit_note: page.limit_note } : {}),
           expected_crossing: nextCrossing(),
@@ -2283,7 +2285,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
           ...(inOutbox ? {
             in_outbox: {
               count: inOutbox,
-              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here.`,
+              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here, on this page or any other: no call fetches them as rows, and complete speaks of the listed letters only.`,
             },
           } : {}),
           ...(block ? { note: block.note } : {
