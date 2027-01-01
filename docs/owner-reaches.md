@@ -53,6 +53,8 @@ Counted at the CORE-436 reading's pin `b5a7fd06`, with the judged list (`tools/o
 
 At this branch's base, `main` `09bc0ce2`, with the same list: `src/` 25 and 43; all code 28 and 54.
 
+**One approved correction lands first.** Jetto's small pull request after #1852 names `world2/tools/escrow-presence.mjs` both, not the World's (1 January 2027). Counted that way, every number above is the same: that file has no reach across either way.
+
 **Why not exactly 26 and 45:** those were the reading lane's numbers, counted over `src/` with the names as they stood during the reading. The list has changed since:
 - Rivet's corrections, for example the note store's schema and importer as the record's, and the admin refresh as the World's;
 - every unsure or unread file as `both?`.
