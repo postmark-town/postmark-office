@@ -361,7 +361,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const owned = ownedByHousehold({ marks: ownedCanon, made: madeMarks, owners: title, belongs, exclude: draftIds })
     .map((o) => ownedRowOf(o, { stampsOf, madeIds: new Set(madeMarks.map((m) => String(m.id))) }));
 
-  const inside = await (await import("./held-view.mjs")).yoursInBoxesThatLeft(key);
+  const [inside, { pageOfInside }] = [await (await import("./held-view.mjs")).yoursInBoxesThatLeft(key), await import("./left-the-world.mjs")];
   const body = portfolio.portfolioAnswerFrom({
     household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, owned, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the lists in step
   });
@@ -381,7 +381,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
     ...(lockedBlock.unavailable || !windowKnown ? { locked_unavailable: [lockedBlock.unavailable, windowKnown ? null : CARRIAGE_UNKNOWN].filter(Boolean).join(" ") } : {}),
     // 1.0's own disclosure (world.mjs § OWNED_UNREAD), on the failing path only: an unread hold record is not an empty shelf
     ...(title ? {} : { owned_unavailable: OWNED_UNREAD }),
-    ...(inside ? { in_a_box_that_left: inside } : {}), // CORE-414, 1.0's own block from the same one derivation
+    ...(inside ? { in_a_box_that_left: pageOfInside(inside, body) } : {}), // CORE-414, 1.0's own block from the same one derivation
     // NAMED, NOT SILENT — and `backed` says which absence it is, because a
     // refusal and an empty ledger are different facts.
     ...(stakeRows == null ? { backed_unavailable:

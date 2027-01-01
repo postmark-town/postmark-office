@@ -111,12 +111,17 @@ export const noDraw = (box) => ({ code: 409, defect: `${box} has left the World`
 /** It came back to the World while the take waited. */
 export const backInTheWorld = (thing, box) => ({ code: 409, defect: `${box} is in the World again`, hint: `its ordinary rules hold again: ask for ${thing} once more, and they answer. Nothing was changed.` });
 
-const SHOWN = 20;
 export const YOURS_INSIDE_UNREAD = "whether anything of yours is in a box that has left the World could not be read just now: this is not an answer that nothing is";
 /** The block: each thing of the household's, the box it is in, the box that left where that is another, and the one line that says what can be done. `found` is held-view.mjs § inBoxesThatLeft's. Null for none. */
 export function yoursInside(found = new Map()) {
   if (!found.size) return null;
   const rows = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([thing, l]) => ({ thing, box: l.box, ...(l.box === l.left ? {} : { inside: l.left }), box_name: l.name, [l.stands ? "no_longer_a_holder" : "left_the_world"]: true }));
-  return { count: rows.length, rows: rows.slice(0, SHOWN),
-    note: `${rows.length === 1 ? "This is yours, and it is" : "These are yours, and each is"} in a box that ${rows.every((r) => r.left_the_world) ? "has left the World" : rows.some((r) => r.left_the_world) ? "has left the World or is no longer a holder" : "is no longer a holder"}. You can take ${rows.length === 1 ? "it" : "each"} back from wherever you stand, also while somebody carries the box: ${takeCall(rows[0].thing)}${rows.length > SHOWN ? `. The first ${SHOWN} are listed; the others show as you take these` : ""}` };
+  return { count: rows.length, rows,
+    note: `${rows.length === 1 ? "This is yours, and it is" : "These are yours, and each is"} in a box that ${rows.every((r) => r.left_the_world) ? "has left the World" : rows.some((r) => r.left_the_world) ? "has left the World or is no longer a holder" : "is no longer a holder"}. You can take ${rows.length === 1 ? "it" : "each"} back from wherever you stand, also while somebody carries the box: ${takeCall(rows[0].thing)}` };
+}
+/** The block on a read that pages its lists: the same window as theirs, `count` whole, and where the next ones start. */
+export function pageOfInside(block, { offset = 0, limit = 20 } = {}) {
+  if (!block?.rows) return block;
+  const start = Math.max(0, Number(offset) || 0), end = start + limit;
+  return { count: block.count, rows: block.rows.slice(start, end), ...(end < block.count ? { next_offset: end } : {}), note: block.note };
 }
