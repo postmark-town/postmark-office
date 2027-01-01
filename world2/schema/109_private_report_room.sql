@@ -42,6 +42,7 @@
 -- and only at 0:
 --
 --   BEGIN;
+--   SET LOCAL lock_timeout = '5s';   -- busy: it gives up, changes nothing, and can be tried again
 --   ALTER TABLE reports DROP CONSTRAINT reports_body_check;   -- its name on this store: \d reports
 --   ALTER TABLE reports ADD CONSTRAINT reports_body_check CHECK (length(body) BETWEEN 1 AND 600);
 --   ALTER TABLE reports ADD CONSTRAINT reports_check CHECK (household <> about_household);

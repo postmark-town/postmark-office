@@ -90,7 +90,7 @@ test("a check it doesn't know, or no check on the length at all, stops it and ch
 });
 
 test("the way back: the old checks return to a table they fit, and refuse whole where a longer report or one's own is filed", { skip }, async () => {
-  const back = SQL.split("\n").filter((l) => /^-- {3}(BEGIN|COMMIT|ALTER TABLE)/.test(l)).map((l) => l.slice(5)).join("\n"); assert.equal(back.split("\n").length, 5, back);
+  const back = SQL.split("\n").filter((l) => /^-- {3}(BEGIN|COMMIT|SET LOCAL|ALTER TABLE)/.test(l)).map((l) => l.slice(5)).join("\n"); assert.equal(back.split("\n").length, 6, back); assert.match(back, /^BEGIN;\nSET LOCAL lock_timeout/, "it never waits without end on a report somebody is reading");
   for (const row of [{ body: "x".repeat(601) }, { about: "hh:hearth" }]) {
     await owner("TRUNCATE reports"); const id = await file(row), before = await checks();
     await refused(as("world2_owner", (c) => c.query(back))); assert.deepEqual(await checks(), before); assert.deepEqual(await seen({ household: "hh:hearth" }), [id]);
