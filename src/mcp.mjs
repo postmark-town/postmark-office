@@ -1552,7 +1552,7 @@ export function handleMcp(req, res, ctx) {
     // (refusal-log.mjs § WHERE IT IS TAKEN). Taken in the background; the answer is already built and goes out unchanged.
     const replies = (await Promise.all(messages.map(async (m) => {
       const reply = await handleMessage(m, ctx);
-      noteMcpRefusal(m, ctx, reply, { writeShaped });
+      noteMcpRefusal(m, ctx, reply, { writeShaped, shapeOf: (n, a) => callShape(callableList().some((t) => t.name === n) ? n : "other", a, { door: "mcp" }) });
       return reply;
     }))).filter((r) => r !== null);
 
