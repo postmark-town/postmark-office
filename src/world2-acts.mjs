@@ -288,6 +288,28 @@ export async function actsQuery(text, params = [], env = process.env) {
   return rows;
 }
 
+/**
+ * ONE TRANSACTION on the same pool, for a register write that must commit with
+ * another statement or not at all (POS-737: a picture's held check under its
+ * ledger row, and the write that hangs it; media.mjs § hangHeld). `fn(client)`;
+ * `null`, as actsQuery answers, when the register is not configured.
+ */
+export async function actsTransaction(fn, env = process.env) {
+  if (!world2Enabled(env)) return null;
+  const p = await pool(env);
+  const client = await p.connect();
+  let broken = false;
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch { broken = true; }
+    throw e;
+  } finally { client.release(broken); }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // THE STANCE READ'S OWN CREDENTIAL (POS-195, RULING 2, 2026-09-22)
 // ═════════════════════════════════════════════════════════════════════════════

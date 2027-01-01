@@ -308,6 +308,16 @@ function heldRefusalOf(u, row) {
   return null;
 }
 
+/** Every file a text names by its media URL (escaped slashes too), once each: { p, u } with `u` the original's URL. */
+function heldUrlsIn(text) {
+  const urls = new Map();
+  for (const m of String(text ?? "").replace(/\\+\//g, "/").matchAll(new RegExp(`${MEDIA_BASE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/media/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{64}(-[0-9]+)?\\.[a-z0-9]+`, "g"))) {
+    const p = mediaUrlParts(m[0]);
+    if (p) urls.set(`${p.household}/${p.sha}`, { p, u: mediaUrlFor(p.household, p.sha, p.ext) });
+  }
+  return [...urls.values()];
+}
+
 /**
  * THE HELD CHECK AT THE PUT-FORWARD (POS-737): every picture a claim going
  * public names (`text`, the claim's stored record), asked of the ledger INSIDE
@@ -324,12 +334,7 @@ function heldRefusalOf(u, row) {
  * asks the file, as every hanging door does: one process writes that file.
  */
 export async function assertMediaHeldIn(client, text, { env = process.env } = {}) {
-  const urls = new Map();
-  for (const m of String(text ?? "").replace(/\\+\//g, "/").matchAll(new RegExp(`${MEDIA_BASE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/media/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{64}(-[0-9]+)?\\.[a-z0-9]+`, "g"))) {
-    const p = mediaUrlParts(m[0]);
-    if (p) urls.set(`${p.household}/${p.sha}`, { p, u: mediaUrlFor(p.household, p.sha, p.ext) });
-  }
-  for (const { p, u } of urls.values()) {
+  for (const { p, u } of heldUrlsIn(text)) {
     let refused;
     if (paperworkStoreOn(env)) {
       const held = await client.query(
@@ -346,6 +351,79 @@ export async function assertMediaHeld(url, opts) {
   const r = await mediaHeldRefusal(url, opts);
   if (r) throw bounce(r.code, r.defect, r.hint);
 }
+
+/**
+ * A DOOR THAT HANGS A PICTURE HOLDS IT THROUGH ITS WRITE (POS-737). The held
+ * check above, asked alone, answers for its own moment: a household's delete
+ * (media-own-delete.mjs § claimUnderLock) that claims between it and the door's
+ * write frees a picture the write then shows. So the check is asked again as
+ * `assertMediaHeldIn`, which takes each picture's ledger row and clears its
+ * clock, inside one transaction that stays open until the door's write has
+ * landed: a store write made with `query` (actsQuery's shape: text, params ->
+ * rows) on that same transaction, which commits with the check or not at all;
+ * or a write outside the store (the town file's commit), made before the
+ * transaction ends. The delete takes the same row, so it comes wholly before
+ * (and the write is refused in the held check's words, with nothing written)
+ * or wholly after (and finds the write, and the clock cleared). Nothing is
+ * published and then taken back.
+ *
+ * `transaction(fn)` runs `fn(client)` in one transaction, or answers null when
+ * there is no store to run it on (then the write runs as it is, as it does on an
+ * office with no paperwork store, after the door's own check). The register's
+ * pool is the default; a write that takes seconds (the town file's commit and
+ * push) passes one on a connection of its own (§ ownTransaction).
+ *
+ * ONE GAP, NAMED: if the store ends the transaction (its session lost) after a
+ * write outside the store has landed, the write's answer stands (it landed),
+ * the clocks are cleared again at once, and a picture freed in that gap is
+ * logged. A store write never has the gap: it rolls back with its check.
+ */
+export async function hangHeld(text, write, { env = process.env, transaction = null } = {}) {
+  if (!paperworkStoreOn(env)) return write(undefined);
+  const tx = transaction ?? (async (fn) => (await import("./world2-acts.mjs")).actsTransaction(fn, env));
+  let landed = null, onStore = false;
+  try {
+    const out = await tx(async (client) => {
+      await assertMediaHeldIn(client, text, { env });
+      landed = { value: await write(async (sql, params = []) => { onStore = true; return (await client.query(sql, params)).rows; }) };
+      return landed;
+    });
+    return out === null ? write(undefined) : out.value;
+  } catch (e) {
+    if (e?.mediaHeld) throw bounce(e.code, e.defect, e.hint);
+    if (!landed || onStore) throw e; // refused before the write, or a store write rolled back with its check
+    for (const { u } of heldUrlsIn(text)) {
+      const refused = await mediaHeldRefusal(u).catch(() => null);
+      if (refused) console.error(`[media] a write that hangs ${u.slice(0, 140)} landed while its transaction was ended by the store, and the file is no longer held: ${refused.defect}`);
+    }
+    return landed.value;
+  }
+}
+
+/**
+ * `hangHeld`'s transaction on a connection of its own, for a write outside the
+ * store that takes seconds (the town file's commit, and its push). It is held
+ * from no pool: that write makes store asks of its own (its paper row, the
+ * register), and a call holding a pool's connection while it waits on a second
+ * from the same pool is how the office stalls (store-pool.mjs, POS-370). Null
+ * when no store is configured.
+ */
+export const ownTransaction = (env = process.env) => async (fn) => {
+  if (!env.WORLD2_PG_URL) return null;
+  const { default: pg } = await import("pg");
+  const client = new pg.Client({ connectionString: env.WORLD2_PG_URL, connectionTimeoutMillis: 10_000 });
+  client.on("error", () => {}); // a session the server ends mid-write fails its next statement, which is handled there
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally { await client.end().catch(() => {}); }
+};
 
 // sharp is loaded on first use, not at module load: it is a native dependency
 // (libvips), and the office's front door must open even on a box whose binary

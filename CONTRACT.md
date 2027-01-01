@@ -423,7 +423,11 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   same call finishes it. A door that would hang it afterwards is refused "the town no longer
   holds that file" ("its household deleted it"), and so is **a claim going public with it**: a
   stake that puts a draft forward (an explicit ✦0 on your own ground included), a mark left with
-  a stake, an amend of a pending claim (422, nothing staked, nothing filed). It is not a takedown:
+  a stake, an amend of a pending claim (422, nothing staked, nothing filed). Every door that hangs a
+  picture (a house's picture, a resident's sheet, a profile picture, a bug reveal's candidates, a
+  claim going public) asks again as it writes, under the file's own ledger row: a delete at the
+  same moment either finds the picture hung, or comes first and the door is refused with nothing
+  written. It is not a takedown:
   the same bytes uploaded again live again, in any household. The act is offered, not listed, as
   `invited-by` is: `read: "media"` names it in a `delete` line, `read: "delete-media"` answers its
   card, and the bare answer (REST and connector) is unchanged. Not in the glance's `can` list.

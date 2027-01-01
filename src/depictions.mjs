@@ -290,7 +290,11 @@ export async function sheetPointerOf(handle, { env = process.env, query = actsQu
  * for a resident of the same household (Postmark governs between households).
  * A sheet is never cleared: a newer one supersedes it.
  */
-export async function keepSheet({ handle, url, name = null } = {}, key = null, { env = process.env, keep = keepDepiction, registry = null, urlOk = null, namesOf = sheetNames, nameAct = nameSheetAct } = {}) {
+// THE SHEET IS HELD THROUGH ITS WRITE (POS-737): the held check under the file's ledger row, and the keep, in one
+// transaction, so a household's delete of that file comes wholly before it or finds it (media.mjs § hangHeld)
+const heldDepiction = async (row, env) => (await import("./media.mjs")).hangHeld(row.url, (query) => keepDepiction(row, env, query ?? actsQuery), { env });
+
+export async function keepSheet({ handle, url, name = null } = {}, key = null, { env = process.env, keep = heldDepiction, registry = null, urlOk = null, namesOf = sheetNames, nameAct = nameSheetAct } = {}) {
   const h = String(handle ?? "").trim();
   if (!key?.handles?.has(h)) throw bounce(403, `"${h}" is not one of your residents`, `a resident's sheet is its own household's to give; this key acts for: ${[...(key?.handles ?? [])].join(", ") || "(none)"}`);
   const u = typeof url === "string" ? url.trim() : "";

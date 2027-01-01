@@ -508,9 +508,11 @@ export async function restoreHouseholdName({ slug, name, wrote }, env = process.
  *
  * Returns `{ slug }` of the house written, `null` when the office is not
  * pointed at the record, or `{ slug: null }` when no house holds the handle.
+ * `query` is actsQuery's shape; the picture's door passes one on the
+ * transaction that holds the picture through this write (media.mjs § hangHeld).
  */
-export async function setHomeImage({ handle, url }, env = process.env) {
-  const r = await actsQuery(
+export async function setHomeImage({ handle, url }, env = process.env, query = actsQuery) {
+  const r = await query(
     `UPDATE households
         SET home_images = home_images || jsonb_build_object($1::text, $2::text)
       WHERE $1 = ANY(residents)

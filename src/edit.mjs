@@ -54,7 +54,7 @@ import { paperDoor } from "./town-updates.mjs";
 // time both modules are evaluated. test/profile-act.test.mjs imports the two in
 // that dangerous order on purpose, so this condition has a falsifier and not
 // just a comment.
-import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld } from "./media.mjs";
+import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld, hangHeld, ownTransaction } from "./media.mjs";
 import { setHomePicture } from "./home-picture.mjs";
 import { nameRefusal } from "./resident-name.mjs"; // POS-1005
 import { lineRefusal } from "./join-fields.mjs"; // POS-1237: the directory line's one rule
@@ -1726,10 +1726,19 @@ export const updateProfile = paperDoor("profile", whole(updateProfileUnlogged));
 // admitted acts through it (town-bridge.mjs § TOWN_DOORS) and a replay must
 // never refuse what its door admitted. The three live skins (the household
 // apex, MCP and PATCH /profile) call this one.
-export async function updateProfileAtDoor(args, key, db, clone, odb = null) {
+//
+// AND IT HOLDS THE PICTURE THROUGH THE WRITE (POS-737): the check is asked again
+// under the file's ledger row, and that row stays taken until the town file's
+// commit has landed in the clone every reader of the town reads (media.mjs §
+// hangHeld, on a connection of its own, since the commit and its push take
+// seconds and make store asks of their own). So a household's delete of that
+// file comes wholly before the write (which is then refused, nothing written)
+// or finds the file in the town. `transaction` is the tests' seam.
+export async function updateProfileAtDoor(args, key, db, clone, odb = null, { transaction = ownTransaction() } = {}) {
   const picture = typeof args?.image === "string" ? args.image.trim() : "";
-  if (picture && mediaUrlOk(picture)) await assertMediaHeld(picture);
-  return updateProfile(args, key, db, clone, odb);
+  if (!picture || !mediaUrlOk(picture)) return updateProfile(args, key, db, clone, odb);
+  await assertMediaHeld(picture);
+  return hangHeld(picture, () => updateProfile(args, key, db, clone, odb), { transaction });
 }
 export const updateWindow = paperDoor("window", whole(updateWindowUnlogged));
 // The image doors keep their own names (paper-seam P8b tells them from the
