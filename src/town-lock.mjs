@@ -28,6 +28,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trippedError } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { inLaneWithin, townLaneKey } from "./media-lanes.mjs"; // POS-737: the office's turn on its town clone
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -66,7 +67,20 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 // `lease=<ms> slot=wt-<n>` through `note`, so the fourth term — how long this
 // write waited for a worktree — is readable on the same line. These lines ARE
 // the write-path instrumentation.
+//
+// AND THE OFFICE'S TURN ON ITS TOWN CLONE (POS-737, media.mjs § inTownLane). An exclusive child may print public text
+// into the town clone (a founding's full address, a join's card), and a household's delete makes its last town read and
+// its claim in that clone's turn, in this process. So an exclusive child takes the turn here, before it spawns, and
+// keeps it until it exits: its text lands before the delete's last look (and keeps the file) or after its claim. The
+// turn's wait is bounded like flock's, with flock's busy shape (lockTimedOut). The exclusive flock already kept every
+// such child one at a time, so no order among them changes. The pooled draft lane (shared) writes the world clone's
+// draft branches only and keeps its concurrency.
 export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
+  if (lock.shared) return execLocked(exec, payload, env, { note, ...lock });
+  const clone = env?.TOWN_CLONE ?? process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
+  return inLaneWithin(townLaneKey(clone), 30_000, () => execLocked(exec, payload, env, { note, ...lock }));
+}
+function execLocked(exec, payload, env, { note = "", ...lock } = {}) {
   const [file, args] = lockArgv(exec, payload, lock);
   const t0 = performance.now();
   return new Promise((res, rej) => {

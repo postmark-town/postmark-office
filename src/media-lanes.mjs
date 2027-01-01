@@ -44,6 +44,25 @@ export function inLaneNow(k, fn) {
   return out;
 }
 
+/**
+ * `inLane`, giving up after `ms` of waiting with the shape a busy `flock -w` has (exit status 1, silent stderr:
+ * town-lock.mjs § lockTimedOut), so a caller's busy answer stays the one it always gave. A caller that gave up keeps
+ * its place until it is reached, and lets go at once, so the order of everyone behind it is unchanged.
+ */
+export function inLaneWithin(k, ms, fn) {
+  const { before, leave } = enter(k);
+  if (!before) return Promise.resolve().then(fn).finally(leave);
+  return new Promise((res, rej) => {
+    let gaveUp = false;
+    const timer = setTimeout(() => { gaveUp = true; rej(Object.assign(new Error(`the town's lane stayed busy for ${ms} ms`), { status: 1, stderr: "" })); }, ms);
+    before.then(() => {
+      clearTimeout(timer);
+      if (gaveUp) { leave(); return; }
+      Promise.resolve().then(fn).then(res, rej).finally(leave);
+    });
+  });
+}
+
 /** How many callers hold or wait on key `k`. */
 export const laneDepth = (k) => DEPTH.get(k) ?? 0;
 
