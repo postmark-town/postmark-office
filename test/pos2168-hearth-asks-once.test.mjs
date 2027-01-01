@@ -8,7 +8,8 @@
 //      fewer than a quarter.
 //   3b. THE HOUSE TOO: one trip for what is asked of every member, and the answer is the one each resident's own reads gave, for a visitor and for its owner.
 //   3c. When that one trip fails, each part asks for itself and the answer is the same.
-//   3d. Nor can preparing fail an answer: the trip for all pairs and the first pair's own read fail in a row, and only that pair says so.
+//   3d. Nor can preparing fail an answer: the trip for all pairs fails and the store refuses the next one, and only the pair that met it says so.
+//   3e. The idea dates read for everybody's household at once reach the household they are of.
 //   4. A question that failed is asked again by the next part.
 //   5. IT DIES WITH ITS ANSWER: the next Hearth sees what changed in between.
 //   6. NOTHING IS SHARED: a Hearth held halfway, and one read beside it after a change, on the house's own key: each keeps its own town, and neither carries
@@ -207,18 +208,49 @@ test("3c · when the one trip for all fails, each part asks for itself, and the 
   assert.equal(sent(bad), sent(good));
 });
 
-test("3d · the trip for all pairs fails, and so does the first pair's own: that pair alone says so, as it did before", { skip: SKIP }, async () => {
-  const LETTERS = (text) => /FROM town_letters\s+WHERE/.test(text) && /from_h = \$1 AND|from_h = ANY\(\$1::text\[\]\) AND CASE/.test(text);
-  const twice = (all) => { let n = 0; on.query = (text) => (LETTERS(text) && n++ < all ? Promise.reject(Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" })) : null); return () => n; };
+test("3d · the trip for all pairs fails, and the store refuses the very next one: the first pair alone says so, as it did before", { skip: SKIP }, async () => {
+  let refuse = 0;   // how many of the next trips the store takes no call for
+  const gone = () => Promise.reject(Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" }));
   const refused = (h) => h.parts.pairs.filter((p) => p.data.error).map((p) => `${p.via.args.a}/${p.via.args.b}`);
-  let now, was;
+  let now, was, failed = 0;
   try {
-    const met = twice(3); now = await hearth(); assert.ok(met() >= 3, "the trip for all, the preparing's own ask, and the first pair's");   // the third is the pair's own
-    twice(1); was = await hearthBundle({ slug: HOUSE, nowMs: NOW }, standalone);
+    on.query = (text) => {
+      if (/FROM town_letters\s+WHERE .*from_h = ANY\(\$2::text/s.test(text) && failed++ === 0) { refuse = 1; return gone(); }
+      return text === "BEGIN READ ONLY" && refuse > 0 ? (refuse--, gone()) : null;
+    };
+    now = await hearth();
+    assert.deepEqual([failed, refuse], [1, 0], "the trip for all pairs failed once, and the next was refused");
+    let first = true;
+    was = await hearthBundle({ slug: HOUSE, nowMs: NOW }, (via) => { if (via.read === "pair" && first) { first = false; refuse = 1; } return standalone(via); });
   } finally { on.query = null; }
   assert.equal(now.error, undefined, "the Hearth answers");
   assert.deepEqual(refused(now), ["r000/out0"]);
   assert.equal(sent(now), sent(was), "the house, the posts, the days and the other pairs stand, as when every part asked for itself");
+});
+
+test("3e · the idea dates read beforehand for everybody's household reach the household they are of", { skip: SKIP }, async () => {
+  const POSTS = [["an-idea", "r001", "2026-09-01"], ["another", "out0", "2026-09-02"]].map(([id, author, date]) => ({ id, author, fields: { origin: { date } } }));
+  let asks = 0;
+  const had = process.env.IDEA_POSTS;
+  process.env.IDEA_POSTS = "1";
+  const pen = await import("../src/world2-pen.mjs");
+  pen.__setPoolForTest({ options: { max: 1 }, on() {}, connect: async () => ({ on() {}, removeListener() {}, release() {}, query: async (text, params) => {
+    if (!/FROM posts WHERE class/.test(String(text))) return { rows: [] };
+    asks++;
+    return { rows: POSTS.filter((p) => params[1].includes(p.author)) };
+  } }) });
+  // a board that answers only its household's idea dates, as questBoardWith asks for them
+  const board = { rows: null, compose: async (_rows, handle, { asks: a }) => a.ideaDates((await a.householdOf(handle))?.residents ?? [handle]) };
+  const ix = indexAskedOnce({ questBoard: Object.assign(async (h, o) => board.compose(null, h, o), { rows: () => ({}), compose: board.compose }), hasResident: async () => true, asOf: async () => null,
+    stampLinesSince: async () => null, questRegistry: async () => null, recordStanding: async () => null, standing: async () => null, home: async () => null, deliveredTo: async () => null,
+    together: async (calls) => calls.map(() => ({})) });
+  try {
+    await ix.ahead(["r000", "r003", "out0", "out1"].map((h) => ["questBoard", h]));
+    const dates = {};
+    for (const h of ["r000", "r003", "out0", "out1"]) dates[h] = await ix.questBoard(h);
+    assert.deepEqual(dates, { r000: [{ by: "r001", date: "2026-09-01" }], r003: [{ by: "r001", date: "2026-09-01" }], out0: [{ by: "out0", date: "2026-09-02" }], out1: [] });
+    assert.equal(asks, 1, "asked once, for all of them");
+  } finally { pen.__setPoolForTest(null); if (had === undefined) delete process.env.IDEA_POSTS; else process.env.IDEA_POSTS = had; }
 });
 
 test("4 · a question that failed is asked again by the next part", { skip: SKIP }, async () => {

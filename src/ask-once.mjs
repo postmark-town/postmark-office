@@ -37,7 +37,7 @@ const REPEATED = ["hasResident", "questBoard", "asOf", "stampLinesSince", "quest
 
 // WHAT IS KNOWN TO BE NEEDED IS ASKED BEFOREHAND, IN ONE TRIP (POS-2168). `ahead(calls)` reads the rows of several calls in one transaction
 // (town-index-store.mjs § together) and keeps them here; the call itself, when a part makes it, then composes its answer from its own rows, by its own
-// code, with no trip. So what a part answers is decided where it always was. When the trip fails nothing is kept, and each part asks for itself.
+// code, with no trip. So what a part answers is decided where it always was. When the trip fails nothing is kept, `ahead` answers false, and each part asks for itself.
 
 /** The arguments a read's ROWS turn on, where its answer turns on more. */
 const ROWS_OF = { questBoard: ([handle]) => [handle], residentSegments: ([handle, , standing]) => [handle, standing ?? null] };
@@ -62,12 +62,13 @@ export function indexAskedOnce(ix) {
   for (const name of REPEATED) out[name] = askOnce(out[name]);
   out.ahead = async (calls) => {
     const asked = [...new Map(calls.map((c) => [rowsKey(c[0], c.slice(1)), c])).entries()].filter(([key]) => !told.has(key));
-    if (!asked.length) return;
+    if (!asked.length) return true;
     try {
       const rows = await ix.together(asked.map(([, call]) => call));
       asked.forEach(([key], i) => told.set(key, rows[i]));
       await asks.ahead(asked.flatMap(([, [name, handle]]) => (name === "questBoard" ? [handle] : [])));
-    } catch { /* nothing is kept: each part asks for itself, and says itself what it could not read */ }
+      return true;
+    } catch { return false; /* nothing is kept: each part asks for itself, and says itself what it could not read */ }
   };
   return out;
 }
