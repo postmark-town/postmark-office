@@ -12,7 +12,7 @@
 // moves, whichever comes first.
 
 import { world2Enabled } from "./world2-acts.mjs";
-import { viewOf, PLACED, latestRows, leftTheWorld, keptHolds, LAST_WORLD_SQL } from "./held.mjs";
+import { viewOf, PLACED, latestRows, leftTheWorld, keptHolds, boxLeftAround, LAST_WORLD_SQL } from "./held.mjs";
 
 /** The printout cutoffs: the first clearing's and the newest's (the last hold act each wrote through; world2/tools/hold-through.mjs). */
 export const HOLD_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint) AS "from", max((receipts->>'hold_through')::bigint) AS through
@@ -158,6 +158,66 @@ export async function goneInHands(ids = [], holder = null, key = null) {
     return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName);
       return [id, !theirs ? goneToOthers(r) : ours.has(id) ? { ...r, yours_to_bring_back: true, [RETURNS]: returns.get(id) } : r]; }));
   } catch { return new Map(); }
+}
+
+/**
+ * WHICH OF THESE THINGS ARE IN A BOX THAT HAS LEFT (CORE-414; held.mjs § boxLeftAround): `Map(thing → { box, left, stands?, name })`, `name` the
+ * left box's. A box has left when the World had it (§ LAST_WORLD_SQL) and canon has it no more, also while its maker has put it forward again; it is no longer a
+ * holder when it stands and its own law says it holds nothing. Empty in an office with no store. IT THROWS when canon, the record, the law or
+ * the store can't be read: a door refuses on that, and a read says so. `decides` is holdRecordNow's: a door takes no older record.
+ */
+export async function inBoxesThatLeft(things = [], { decides = false } = {}) {
+  const out = new Map();
+  if (!things.length || !world2Enabled()) return out;
+  const [world, { holdRecordNow }, { classViewOf }, { lawSnapshot }, { holderLawOf, isHolderMark }, { prettyName }] = await Promise.all([
+    import("./world.mjs"), import("./world-kinds.mjs"), import("./world-units.mjs"), import("./law-snapshot.mjs"), import("./kind-holding.mjs"), import("./world-find.mjs")]);
+  const [marks, record] = await Promise.all([world.worldMarksAll(), holdRecordNow({ decides })]), view = classViewOf(lawSnapshot());
+  if (!marks?.length || !record?.made || !view.readable) throw new Error("the record of the boxes could not be read");
+  const last = latestRows(record.attachments), canon = new Map(marks.map((m) => [String(m.id), m])), asked = new Set();
+  const note = (stateOf) => new Map(things.map((t) => [String(t), boxLeftAround(t, last, stateOf)]).filter(([, l]) => l));
+  const markOf = (b) => canon.get(b) ?? record.made.get(b) ?? null;
+  const standing = (b) => { const mark = markOf(b), law = holderLawOf({ holder: b, mark, view });
+    return !law.holder && !isHolderMark(mark, (k, p) => view.property(k, p)) ? "no holder" : law.keeps === true ? "keeps" : "stands"; };
+  // every box on the way that is not in the World, so the store is asked once for all of them, and never when there is none
+  note((b) => { if (markOf(b)) return standing(b); asked.add(b); return "stands"; });
+  const rows = asked.size ? await lastWorldRows([...asked], record) : [];
+  if (!rows) throw new Error("the last World could not be read");
+  const had = new Map(rows.map((r) => [String(r.slug), r]));
+  for (const [t, l] of note((b) => (markOf(b) ? standing(b) : had.has(b) ? "left" : null))) {
+    const names = (had.get(l.left)?.names ?? []).filter(Boolean);
+    out.set(t, { ...l, name: names.length === 1 ? names[0] : prettyName(l.left) });
+  }
+  return out;
+}
+
+/** Has this box itself left the World? For a take that names nothing in it. An unread record says no, and the door's own answer stands. */
+export async function boxHasLeft(id) {
+  if (!world2Enabled()) return false;
+  try {
+    const [marks, record] = await Promise.all([import("./world.mjs").then((w) => w.worldMarksAll()), import("./world-kinds.mjs").then((k) => k.holdRecordNow())]);
+    if (!marks?.length || marks.some((m) => String(m.id) === String(id)) || record?.made?.has(String(id))) return false;
+    return (await lastWorldRows([String(id)], record))?.length > 0;
+  } catch { return false; }
+}
+
+/**
+ * YOURS, AND IN A BOX THAT HAS LEFT (CORE-414): what this key's household owns now, whoever made it, as the one block every read of your own things
+ * carries (left-the-world.mjs § yoursInside). Null when there is none. `only` asks it of one thing. Unread, it says so, and never that there is none.
+ */
+export async function yoursInBoxesThatLeft(key, { only = null } = {}) {
+  const handles = [...(key?.handles ?? [])].map(String);
+  if (!handles.length || !world2Enabled()) return null;
+  const { yoursInside, YOURS_INSIDE_UNREAD } = await import("./left-the-world.mjs");
+  try {
+    const [{ holdRecordNow }, { ownerIn }, { sameHousehold }, { householdLookup }] = await Promise.all([
+      import("./world-kinds.mjs"), import("./ownership.mjs"), import("./world-hold.mjs"), import("./households.mjs")]);
+    const [record, look] = await Promise.all([holdRecordNow(), householdLookup()]);
+    if (!record?.owners) return { unavailable: YOURS_INSIDE_UNREAD };
+    const ours = new Map(), belongs = (h) => { if (!ours.has(h)) ours.set(h, handles.some((mine) => sameHousehold(h, mine, look).same)); return ours.get(h); };
+    const boxed = [...latestRows(record.attachments)].filter(([id, r]) => (only == null || id === String(only)) && id.includes("/")
+      && r.policy === "cascade" && String(r.entity).includes("/") && belongs(String(ownerIn(record.owners, id).owner))).map(([id]) => id);
+    return yoursInside(await inBoxesThatLeft(boxed));
+  } catch { return { unavailable: YOURS_INSIDE_UNREAD }; }
 }
 
 /**

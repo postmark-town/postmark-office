@@ -2815,6 +2815,8 @@ async function closeLooks(args, key, oriented, usable) {
       if (close.distance) focus.distance = close.distance;
       if (close.can) focus.can = close.can;
       if (close.holds) Object.assign(focus, { holder: close.holder, holds: close.holds });
+      const inside = await (await import("./held-view.mjs")).yoursInBoxesThatLeft(key, { only: focusArgs(args).mark }); // CORE-414
+      if (inside) focus.in_a_box_that_left = inside;
     } catch { /* the close look stands without its column; the doors still answer */ }
   }
   return { focus, found, investigated };

@@ -700,6 +700,19 @@ A holder with `keeps: true` still gives nothing back, to anyone (`403`). When th
 refused (`503`). A take that names no thing (a draw, or a count of a kind) is refused as before. Every refusal here writes nothing. A
 holder inside another holder is still reached only by taking it out first, and the refusal says so only where the outer one allows it.
 
+**And out of a box that has left the World (CORE-414; Darko, 2026-12-29, "recs are good").** When the holder a thing is in has left the World, or
+still stands and is no longer a holder, a take that names the thing is its owner's household's alone: from wherever they stand, while somebody carries
+what is left of the holder or after they let it go, and whatever its `open` and `keeps` said. Anybody else's is refused (`403`), the one
+who carries it included, and a take that names nothing (`409`). A thing in a holder inside that one counts as in it, however deep, and `from` may name
+either, unless a holder on the way still stands and has `keeps: true`; then that one answers as above. It holds until the World has the
+holder again, also while its maker has put it forward anew. A holder the World never had (a draft set down full) has not left it, and answers `404` as before.
+The carry cap is asked as of any take, and the thing's owner does not change. When the record cannot say whether the holder has left, or whose the thing is,
+the take is refused (`503`). Nothing else moves: a settlement lets a holder go with its things in it, as it did.
+
+Every read of your own things says it: `in_a_box_that_left: { count, rows: [{ thing, box, inside?, box_name, left_the_world | no_longer_a_holder: true }], note }`, at most 20
+rows, on `GET /world/my-marks`, `GET /world2/my-marks`, `household { read: "marks" }` and `world { mark }`. It lists what the household owns now, whoever made it. `inside`
+is the holder that left, where `box` is one inside it. The field is absent when there is nothing to say, and `{ unavailable }` when the record could not be read.
+
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`
 (`an outline holds at most 256 points; this one has N`), and `preview: true` answers the same refusal and writes nothing

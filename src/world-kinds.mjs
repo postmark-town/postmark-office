@@ -28,6 +28,7 @@ import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
 import { inOneRoom, inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
 import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
+import { boxLeft, notYours, noDraw, backInTheWorld } from "./left-the-world.mjs"; // CORE-414: the words about a box that has left (pure)
 import { ownerIn, printedOwnerOf } from "./ownership.mjs"; // whose a thing is in a snapshot; the printed `owned_by`, else the maker (pure, no I/O; POS-1783)
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
@@ -525,28 +526,52 @@ async function takeOwnsNow(thing, from, actor, law, read = titleNow) {
   return takeOwns({ ...ownershipOf(now.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => now.look(h)?.key ?? `solo:${h}` });
 }
 
-/** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open (or your own: POS-1804), the carry. */
+/**
+ * Is this thing in a box that has left the World, or is no longer a holder (CORE-414; held.mjs § boxLeftAround)? Null, and the box's own rules
+ * hold, when it isn't. A record that can't say refuses only where the box is not in the World: one that stands answers by its own rules.
+ */
+async function boxLeftNow(thing, from, deps) {
+  try { return (await deps.inBoxesThatLeft?.([thing]))?.get(thing) ?? null; } catch {
+    if (await deps.markById(from).catch(() => null)) return null;
+    throw bounce(503, `whether ${from} has left the World could not be read`, "until it can, nothing is taken out of it. Nothing was changed; try again shortly.");
+  }
+}
+const refuse = ({ code, defect, hint }) => { throw bounce(code, defect, hint); };
+
+/**
+ * A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open (or your own: POS-1804), the carry.
+ * OUT OF ONE THAT HAS LEFT (CORE-414; Darko, 2026-12-29, "recs are good"): the thing's owner's household alone, from wherever they stand, whoever
+ * carries what is left of it, whatever its old law said (`open`, `keeps`). The carry is asked as of any take, and whose the thing is does not move.
+ */
 export async function thingFromHolder({ args, key, actor, deps, view }) {
-  const thing = String(args.thing), from = String(args.from);
-  const { mark: holderMark, law } = await holderOrThrow(deps, from, view);
+  const thing = String(args.thing), left = await boxLeftNow(thing, String(args.from), deps);
+  // in a box inside the one that left: either names it
+  if (left && ![left.box, left.left].includes(String(args.from))) throw bounce(409, `${args.from} is not holding ${thing}`, `${left.box} is. Nothing was changed.`);
+  const from = left ? left.box : String(args.from);
+  const { mark: holderMark, law } = left ? { mark: null, law: null } : await holderOrThrow(deps, from, view);
   const mark = await deps.markById(thing);
   let whyOwn = null; // why the box said no, once this take rests on the thing being the taker's own
   const own = (why) => isOwnThing({ thing, mark, actor, deps, why: whyOwn = why });
-  await refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from", own });
-  refuseIfKept({ id: from, law });
-  await reachHolder(from, holderMark, actor, deps, { verb: "take", thing, own });
+  if (left) {
+    if (!(await own(boxLeft(left)))) refuse(notYours(thing, left));
+  } else {
+    await refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from", own });
+    refuseIfKept({ id: from, law });
+    await reachHolder(from, holderMark, actor, deps, { verb: "take", thing, own });
+  }
   return holdTurn(async () => {
     const inFlight = await inFlightFor(actor, deps); // BEFORE the rows
     const { units, attachments } = await deps.readRows();
     const holder = liveHolder(attachments, thing);
     if (holder !== from) throw bounce(409, `${from} is not holding ${thing}`, holder ? `${holder} is. Nothing was changed.` : "it stands on the ground. Nothing was changed.");
+    if (left && !(await boxLeftNow(thing, from, deps))) refuse(backInTheWorld(thing, left.left));
     // asked again in the turn that writes: it may have been given away, and put back in, while this take waited
     if (whyOwn && !(await isOwnThing({ thing, mark, actor, deps, why: whyOwn })))
       throw bounce(409, `${thing} is not yours any more`, `it changed hands while your take waited, and ${whyOwn}, so only its owner's household may take it back out. Nothing was changed.`);
     refuseIfAnyStolenNow(deps, await carriedClasses({ thing, mark, fold: foldUnits(units), attachments, markById: deps.markById }));
     refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: slotsOf(attachments, actor, await deps.leftTheWorld?.()), adding: 1, cap: carryOf(view) });
     await refuseSecondHolder({ who: actor, actor, adding: [thing], held: holdingsOf(attachments, actor), markById: deps.markById, view });
-    const owns = await takeOwnsNow(thing, from, actor, law);
+    const owns = left ? false : await takeOwnsNow(thing, from, actor, law);
     const w = await writeThingHolding(deps, key, actor, attachments, { did: "take", thing, holder: String(actor), previous: from, madeBy: makerOf(mark, thing), owns });
     return { did: "take", thing, from, holder: String(actor), ...w, edge: { giver: from, receiver: String(actor) } };
   });
@@ -587,6 +612,7 @@ export async function callKinds(route, args, key, actor, deps) {
       if (from != null && !isHolderId(from))
         throw bounce(422, `${from}'s hands are their own`, "a take is from a holder, <by>/<slug>; a resident hands things over with a give. Nothing was changed.");
       if (from != null) {
+        if (await deps.boxHasLeft?.(from)) refuse(noDraw(from)); // CORE-414
         const { mark, law } = await holderOrThrow(deps, from, view);
         await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
         refuseIfKept({ id: from, law });
@@ -839,10 +865,12 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   // YOUR OWN THING, LOOKED AT WHILE IT IS IN A BOX (POS-1804): the matrix judges it through its box, and a box someone carries stands
   // nowhere, so it is never among the marks in view. The box joins them; one on the ground only where this reader can reach it at
   // all, as its door asks (WLD-74). The matrix still decides whether the take is shown.
-  const boxes = [];
+  const boxes = [], own = [];
   for (const id of new Set(markIds.map(String))) {
     const box = owners ? liveHolder(attachments, id) : null;
-    if (box == null || !isHolderId(box) || markIds.includes(box) || !sameHousehold(ownerIn(owners, id).owner, actor, householdOf).same) continue;
+    if (box == null || !isHolderId(box) || !sameHousehold(ownerIn(owners, id).owner, actor, householdOf).same) continue;
+    own.push(id);
+    if (markIds.includes(box)) continue;
     const reachable = liveHolder(attachments, box) == null ? await world.reachableBy(String(actor)).catch(() => () => false) : null;
     if (!reachable || reachable(box)) boxes.push(box);
   }
@@ -853,8 +881,10 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   const apart = new Set();
   for (const by of new Set(ids.map((id) => liveHolder(attachments, id)).filter((h) => h != null && !isHolderId(h) && h !== String(actor))))
     if (!(await inOneRoom(actor, by).catch(() => false))) apart.add(by);
-  const leftTheWorld = await (await import("./held-view.mjs")).leftTheWorldNow();
-  return usablePairs({ actor, here, marks, residents, fold, attachments, places, apart, leftTheWorld,
+  const { leftTheWorldNow, inBoxesThatLeft } = await import("./held-view.mjs");
+  const leftTheWorld = await leftTheWorldNow();
+  const outOfLeft = own.length ? [...(await inBoxesThatLeft(own).catch(() => new Map())).keys()] : []; // CORE-414: theirs to take from anywhere
+  return usablePairs({ actor, here, marks, residents, fold, attachments, places, apart, leftTheWorld, outOfLeft,
     view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });
 }
 
