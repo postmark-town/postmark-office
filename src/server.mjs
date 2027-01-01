@@ -1995,18 +1995,18 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // engaged (so it reaches what memory no longer holds), else from memory, which says it is only memory (`earlier.source`).
         try {
           const fromRecord = Boolean(url.searchParams.get("before") || url.searchParams.get("circle") || url.searchParams.get("room")) && world2ServeEnabled();
-          // POS-1839: on the memory route (the live page), the registry and the world's shared names are started now, so they are read
-          // while the body is composed (neither rejects); a record page starts them only if it holds a live thread to label
-          const places = fromRecord ? null : currentPlacesReady();
+          // POS-1839: the registry and the world's shared names are started now, so they are read while the body is composed (neither
+          // rejects): every page of either road labels its threads, the quiet ones too (POS-2146)
+          const places = currentPlacesReady();
           await speakerBook(); // POS-1132: the book the sync line shapers read, so a human's line says what their profile says now
           // POS-1035: a named circle or room (?circle= / ?room=) is looked for in the record too, where the store is engaged — memory
           // only holds the last voices, and history past the first page must answer complete, folded or unavailable honestly
-          // POS-1839: each read hands back its threads' latest voices (`latest`), so a live thread's place says whose it is where its name is shared
+          // POS-1839: each read hands back its threads' latest voices (`latest`), so a thread's place says whose it is where its name is shared
           const latest = new Map();
           if (fromRecord) {
             const r = await world2Serve("/world2/conversations", url.searchParams, { latestOut: latest });
             if (r.code !== 200) return bounce(res, r.code, r.body.defect, r.body.hint);
-            return j(res, 200, await withCurrentPlaces(worldConversations(null, r.body), latest));
+            return j(res, 200, await withCurrentPlaces(worldConversations(null, r.body), latest, places));
           }
           const body = worldConversations(url.searchParams, null, latest);
           if (body.find?.refused) return bounce(res, 422, body.find.refused.defect, body.find.refused.hint);

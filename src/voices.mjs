@@ -58,6 +58,7 @@ import { NONCE_MAX } from "./town-journal.mjs";
 import { hearable, roomOpen } from "./hearing-window.mjs";
 import { coveredVoice, coveredWordsRev } from "./covered-words.mjs"; // a word in a spoken line that a household asks us to hide (§ hydrate)
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
+import { worldCommit } from "./place-history.mjs"; // POS-2146: which World a say's place words were read from
 import { lensNow } from "./resident-rename.mjs"; // POS-1908: one resident behind a renamed handle's two names (the doors refresh it first)
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
@@ -601,7 +602,7 @@ export function createVoices({
         const at = Date.parse(v.at);
         if (!v.handle || !Number.isFinite(at) || !Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
         const id = sayIdOf(v.id), replyTo = sayIdOf(v.reply_to); // POS-1035: the act number and the stored parent, when the line carries them
-        voices.push({ handle: v.handle, text: String(v.text ?? ""), at, x: v.x, y: v.y, place: v.place ?? null, aboard: Boolean(v.aboard), ...(v.room ? { room: String(v.room) } : {}),
+        voices.push({ handle: v.handle, text: String(v.text ?? ""), at, x: v.x, y: v.y, place: v.place ?? null, ...(worldCommit(v.place_world) ? { place_world: v.place_world } : {}), aboard: Boolean(v.aboard), ...(v.room ? { room: String(v.room) } : {}),
           ...(isRoomId(v.root) ? { root: v.root } : {}), // the room this say named when it was spoken (a `merged` beside it is history: POS-1185)
           ...(id != null ? { id } : {}), ...(replyTo != null ? { reply_to: replyTo } : {}),
           // POS-1152: the recorded start-place marks, as the log line held them (a root say's own; a joiner's copy of its room's). Old lines have neither.
@@ -636,6 +637,7 @@ export function createVoices({
       x: voice.x,
       y: voice.y,
       place: voice.place,
+      ...(voice.place_world ? { place_world: voice.place_world } : {}), // POS-2146: the World those words were read from; old lines have none
       aboard: voice.aboard,
       ...(voice.room ? { room: voice.room } : {}),
       ...(voice.root ? { root: voice.root } : {}),
@@ -986,13 +988,14 @@ export function createVoices({
   async function standing(handle, { strict = false } = {}) {
     const here = await standpoint(handle);
     if (!here?.placed) return { bounce: unplaced(handle) };
-    const words = await place({ x: here.x, y: here.y, aboard: Boolean(here.aboard), moving: Boolean(here.moving) });
+    // the words alone, or with the World they were read from: `{ words, world }` (POS-2146)
+    const said = await place({ x: here.x, y: here.y, aboard: Boolean(here.aboard), moving: Boolean(here.moving) }), words = said && typeof said === "object" ? said.words : said, placeWorld = words ? worldCommit(said.world) : null;
     let inRoom = null; // WLD-74: the dungeon room they are entered in, if any
     if (strict) {
       const ask = roomOfStrict ?? roomOf;
       if (ask) { try { inRoom = await ask(handle); } catch { return { bounce: roomUnavailable(), unavailable: true }; } }
     } else inRoom = roomOf ? await Promise.resolve(roomOf(handle)).catch(() => null) : null;
-    return { at: { x: here.x, y: here.y }, aboard: Boolean(here.aboard), place: words ?? null, ...(inRoom ? { room: inRoom } : {}) };
+    return { at: { x: here.x, y: here.y }, aboard: Boolean(here.aboard), place: words ?? null, ...(placeWorld ? { place_world: placeWorld } : {}), ...(inRoom ? { room: inRoom } : {}) };
   }
 
   // The OPEN conversation at a point — the room's record, as the page derives
@@ -1486,7 +1489,7 @@ export function createVoices({
     }
     const here = await standing(standAs);
     if (here.bounce) return here.bounce;
-    const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
+    const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, ...(here.place_world ? { place_world: here.place_world } : {}), aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with
     // THE PARENT, RESOLVED BEFORE THE PEN WRITES (POS-1035, calls 3, 21, 25). An explicit `reply_to` (an id, or a handle plus a
     // time) resolves only against open conversations within earshot. Words alone never choose a parent. A
@@ -1594,15 +1597,15 @@ export function createVoices({
   // (ms) asks for the page of closed threads whose newest line is strictly earlier, with no live threads. A page keeps every thread
   // tied on its last line's instant, so a cursor never skips one. This is the office's MEMORY (the last memoryMax voices, a RAM fact
   // about a running process): `earlier.source` says so, and the store's read (world2/tools/conversations.mjs) is the record.
-  // `latestOut` (POS-1839): a Map the caller hands in, filled with each live thread's (and a found room's) LATEST voice as memory
-  // holds it, `id → { x, y, aboard }` at its own unrounded point, so world.mjs § withCurrentPlaces can say whose place it is now. It is
+  // `latestOut` (POS-1839, POS-2146): a Map the caller hands in, filled with each served thread's (and a found room's) LATEST voice as memory
+  // holds it, `id → { x, y, aboard, world }` at its own unrounded point, so world.mjs § withCurrentPlaces can say whose place it is now. It is
   // never part of the answer: the public `at` stays the rounded one.
   function conversations({ closedMax = 40, voiceCap = 80, before = null, voicesBefore = null, find = null, latestOut = null } = {}) {
     const t = now();
     const noteLatest = (c) => {
       if (!latestOut || !c?.voices?.length) return;
       const last = c.voices[c.voices.length - 1];
-      latestOut.set(c.root ?? `t${c.voices[0].at}-${c.voices[0].handle}`, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+      latestOut.set(c.root ?? `t${c.voices[0].at}-${c.voices[0].handle}`, { x: last.x, y: last.y, aboard: Boolean(last.aboard), world: last.place_world ?? null });
     };
     // `fade_minutes` is the DISPLAY fade (POS-226, Keemin 2026-09-26): how long a
     // page draws a voice. `hearable_since` beside it is where an ear's hearing reaches (the window's edge, or earlier for a room carried across it).
@@ -1643,10 +1646,10 @@ export function createVoices({
       // POS-1836: says filed by distance alone because the parcel under them could not be read (§ THE GROUND), counted since this office started
       ...(filing.groundUnread ? { ground_unread: filing.groundUnread, ground_unread_disclosed: `${filing.groundUnread} say${filing.groundUnread === 1 ? " was" : "s were"} filed by distance alone since this office started, because the parcel under ${filing.groundUnread === 1 ? "it" : "them"} could not be read; ${filing.groundUnread === 1 ? "it" : "each"} landed and was heard as usual, and a conversation one of them began takes no later unaddressed say` } : {}),
       // POS-951 (little-pica and spark-the-builder, 2026-11-07, after the Harbour Stew): the two things a listener on this feed needs that nothing here said
-      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. On the office's `/world/conversations` page, where another place in the town bears the same name, a live thread's label also says whose place it is, by its household's public name (\"The Hall, Castle Solange\"), unless the wider place named after it is the same household's; a closed thread keeps the words it was spoken with. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
+      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. On the office's `/world/conversations` page, where another place in the town bears the same name, a thread's label also says whose place it is, by its household's public name (\"The Hall, Castle Solange\"), unless the wider place named after it is the same household's; a closed thread says so only while that place is still there, unchanged and in the same hands, and otherwise keeps the words it was spoken with. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
       voices_note: `a thread shows its newest ${voiceCap} voices (\`voice_count\` says how many it holds); \`voices_earlier\` on a thread gives the \`voices_before\` stamp to pass back (?voices_before=<ms or ISO>) for the voices before them, live threads included; this feed is the office's memory, and a ?before= page of closed threads is read from the record and takes the same ?voices_before=. A page keeps every voice tied on its oldest instant, so paging back neither skips a line nor repeats one.`,
       live: paged ? [] : live.sort((a, b) => b.latest - a.latest).map((c) => { noteLatest(c); return pagedThread(c, { live: true, voiceCap, voicesBefore, memoryMax }); }),
-      closed: page.map((c) => pagedThread(c, { live: false, voiceCap, voicesBefore, memoryMax })),
+      closed: page.map((c) => { noteLatest(c); return pagedThread(c, { live: false, voiceCap, voicesBefore, memoryMax }); }),
       earlier: { source: "memory", remaining: older.length - page.length, before: page.length ? new Date(page[page.length - 1].latest).toISOString() : null,
         note: "this is the office's short in-memory record, so speech older than it holds is not here" },
     };
