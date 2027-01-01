@@ -120,6 +120,10 @@ const STUB_DECLARE = `
 export const LANDING_GROUND = "the-landing";
 export const readRegisters = async () => ({ registry: { households: {} }, pins: {} });
 export const conformance = (args) => ({ handle: args.handle, household: "Newcomers", slug: "newcomers", ghId: 7, ghLogin: "newcomer-gh", card: args.card, note: args.note });
+export const admitDeclaration = conformance; // POS-2097: no stranded founding here, so admission is conformance
+export const finishedOn = () => ({});
+export const townDate = () => "2026-09-28";
+export const FINISHED_NOTE = "";
 export const planDeclaration = (registry, pins, decl) => ({
   slug: decl.slug, date: "2026-09-28", settled: true, gangway: "open",
   registry: { households: { [decl.slug]: { declared_by: decl.handle } } },
@@ -132,6 +136,7 @@ export const planDeclaration = (registry, pins, decl) => ({
 const STUB_RESIDENCY = `export const gangwayState = () => "open";\n`;
 const STUB_CEREMONY = `
 export const NO_DRAIN = async () => ({ ran: false });
+export const drainOutcome = (drained) => (drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: true });
 export const collectingDrain = () => ({ drain: async () => ({ ran: true }), paths: [] });
 export const mintHousehold = async () => ({});
 export const joinHousehold = async () => ({ registry: { rendered: true } });
