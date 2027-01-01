@@ -19,8 +19,10 @@ import { execFile } from "node:child_process";
 import { SETTLEMENT_TAG } from "./settlements.mjs";
 
 /**
- * How long after a settlement is tagged this office may still have been serving the one before: the tag comes in with the clone's own
- * fetch, every fifteen minutes. A say inside this time may hold either World's words.
+ * WHICH WORLD A SAY'S WORDS CAME FROM isn't on record, only when it was spoken. A tag comes in with the clone's own fetch, every fifteen
+ * minutes, and a fetch that fails or a tick that stands still leaves this office on the World before, for hours if need be (25 August 2026:
+ * nearly four). So a say may hold the words of the settlement before as well, however long after the tag it was spoken, and both must agree.
+ * Settlements closer together than this may have come in with one fetch: they count as one, and the World before them all is asked too.
  */
 export const SERVED_LAG_MS = 30 * 60_000;
 /** Settlements compared and kept per published World, the oldest asked for dropped first: a page is a few days, and a crawl through years keeps no more. */
@@ -64,26 +66,26 @@ export function groundChange(then, now) {
  * It counts on two things the published World has always kept: its marks stay in one order, and a mark keeps its kind.
  */
 export async function samePlaceSince(history, { p, at, now, verbs, within, frame, ends }) {
-  const [then, before] = await history.at(at);
-  if (!then || before === null) return false;   // no World on record from then
+  const [then, ...before] = await history.at(at);
+  if (!then) return false;   // no World on record from then
   const holds = (m) => verbs.pointWithinMark(p, m), isNear = (m) => Math.hypot(m.at.x - p.x, m.at.y - p.y) <= within;
   const marks = now.ground.filter((m) => m.at && m.id !== frame), held = marks.filter(holds);
   const here = held.length ? held : marks.filter(isNear);   // what can name this spot: the marks that hold it, or on open ground those near it
   const named = (m) => m.id !== frame && (holds(m) || (!held.length && isNear(m)));
-  if (then.gone.some(named) || before?.gone.some(named)) return false;
+  if ([then, ...before].some((change) => change.gone.some(named))) return false;
   // nothing that stood here is gone, so what stood here then is what stands here now, less what came
   const today = ends(here, p), stood = (change) => { const s = here.filter((m) => !change.came.has(m.id)); return s.length === here.length ? today : ends(s, p); };
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), names = (ids) => ids.map((id) => now.nameById.get(id));
-  // and in the World served just before, other marks must not have given the spot these same words
-  if (before && !same(stood(before), today) && same(names(stood(before)), names(today))) return false;
+  // and in a World that may still have been served, other marks must not have given the spot these same words
+  if (before.some((change) => !same(stood(change), today) && same(names(stood(change)), names(today)))) return false;
   return same(stood(then), today);
 }
 
 /**
  * The history of one published World, made once and kept as long as that World is (world.mjs keys it on the preparation). `at(ms)` gives
- * `[change, before]`: what differs between the World served at that instant and `now`; `before` is the settlement before it where the
- * instant falls inside SERVED_LAG_MS of the tag, and undefined otherwise. Null is "no World on record from then"; a record that can't be read
- * just now is thrown and not kept, so the next read asks again.
+ * `[change, ...before]`: what differs between the World settled by that instant and `now`, then the same for each older World this office
+ * may still have been serving (§ SERVED_LAG_MS). `[null]` is "no World on record from then"; a record that can't be read just now is thrown
+ * and not kept, so the next read asks again.
  */
 export function placeHistory({ record, now, prepare }) {
   let list = null, running = 0;
@@ -108,8 +110,11 @@ export function placeHistory({ record, now, prepare }) {
       let i = list.length - 1;
       while (i >= 0 && list[i].at > ms) i -= 1;
       if (i < 0) return [null];   // before the first settlement on record, or no time to go by
-      const lagging = ms - list[i].at < SERVED_LAG_MS;
-      return Promise.all([changeOf(list[i].n), ...(lagging ? [i > 0 ? changeOf(list[i - 1].n) : null] : [])]);
+      const since = (k) => list[i].at - list[k].at;
+      let j = Math.max(0, i - 1);
+      while (j > 0 && since(j) < SERVED_LAG_MS) j -= 1;
+      if (since(j) < SERVED_LAG_MS && ms - list[i].at < SERVED_LAG_MS) return [null];   // what was served before the first is on no record
+      return Promise.all(list.slice(j, i + 1).reverse().map(({ n }) => changeOf(n)));
     },
   };
 }
