@@ -24,6 +24,7 @@ import { currentTiming, nowMs } from "./read-timing.mjs";
 /** The reasons, in the order they are asked: the first whose pattern is in the refusal's own sentence. These are the office's sentences, never an error's. */
 export const WHY = Object.freeze([
   ["town-lock", /town lock/],                                               // town-lock.mjs § LOCK_BUSY
+  ["unconfirmed", /town may have taken this/],                              // unconfirmed.mjs: the one 503 whose act may have happened
   ["lost-push", /did not take this write|did not reach the ledger/],        // write.mjs § notLandedError; the stake execs
   ["town-copy", /town copy needs tending/],                                 // clone-fresh.mjs
   ["settlement-behind", /cannot be told yet/],                              // world.mjs § canonBehind: printed, and not in this copy or record
@@ -42,7 +43,8 @@ export const WHY = Object.freeze([
 
 /** The word for a refusal's sentence. `noConnection`: this request asked a pool for a connection and got none in time. */
 export function whyOf(defect, { noConnection = false } = {}) {
-  const word = WHY.find(([, re]) => re.test(String(defect ?? "")))?.[0] ?? "unclassified";
+  const said = String(defect ?? "").slice(0, 400); // some sentences repeat what the caller sent, and a long one would hold the office up (refused_acts cuts here too)
+  const word = WHY.find(([, re]) => re.test(said))?.[0] ?? "unclassified";
   return noConnection && ["store-unreachable", "unread", "unclassified"].includes(word) ? "no-connection" : word;
 }
 

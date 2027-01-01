@@ -14,6 +14,7 @@ import { TENDING_DEFECT } from "../src/clone-fresh.mjs";
 import { UNREACHABLE_DEFECT } from "../src/index-probe.mjs";
 import { WORLD_PIN_DEFECT } from "../src/world-tool.mjs";
 import { PenUnreachableError } from "../src/world2-pen.mjs";
+import { UNCONFIRMED_DEFECT } from "../src/unconfirmed.mjs";
 import { notLandedError } from "../src/write.mjs";
 
 /** What the office's log hears while `fn` runs. */
@@ -27,7 +28,7 @@ const bounce = (defect, code = 503) => ({ error: "bounce", code, defect, hint: `
 const ago = (ms) => { const tm = newTiming(); tm.t0 -= ms; return tm; };
 
 test("each reason has its word, read from the office's own sentence where it is made: a reworded one turns this red, not silent", () => {
-  for (const [defect, why] of [[LOCK_BUSY.defect, "town-lock"], [notLandedError("x").defect, "lost-push"], [LAW_MOVED.defect, "law-moved"], [OFFICE_STARTING.defect, "starting"], [TENDING_DEFECT, "town-copy"],
+  for (const [defect, why] of [[LOCK_BUSY.defect, "town-lock"], [UNCONFIRMED_DEFECT, "unconfirmed"], [notLandedError("x").defect, "lost-push"], [LAW_MOVED.defect, "law-moved"], [OFFICE_STARTING.defect, "starting"], [TENDING_DEFECT, "town-copy"],
     [UNREACHABLE_DEFECT, "store-unreachable"], [STORE_LOST, "store-unreachable"], [new PenUnreachableError(null).message, "store-unreachable"], [WORLD_PIN_DEFECT, "pins"], ["town-pin-mismatch", "pins"],
     ["the law that binds this act cannot be read", "law-unread"], ["the class layer could not be read, so the office cannot tell one kind from another", "law-unread"], ["whose ground this is could not be read", "unread"],
     ["the world is frozen for the engine cutover", "frozen"], ["not-yet-open", "not-open"], [`an error nobody has read: ${SECRET}`, "unclassified"], [null, "unclassified"], [undefined, "unclassified"]]) assert.equal(whyOf(defect), why, String(defect));
@@ -68,6 +69,11 @@ test("the MCP door, through its own handler: an act refused with a 503 says so o
   } finally { if (was === undefined) delete process.env.WORLD_FREEZE; else process.env.WORLD_FREEZE = was; }
   const said = await heard(() => noteMcpRefusal({ method: "tools/call", params: { name: SECRET, arguments: { do: SECRET } } }, { key }, { result: { isError: true, content: [{ text: JSON.stringify(bounce("odd")) }] } }, { writeShaped: () => true }));
   assert.match(said[0], /act=other door=mcp why=unclassified waited_ms=unknown$/, "with nobody to name it, no name is copied");
+});
+
+test("only the first 400 characters are searched: a sentence that repeats a long text of the caller's can't hold the office up", () => {
+  assert.equal(whyOf(`${"x".repeat(390)} GitHub`), "unclassified"); assert.equal(whyOf(`${"x ".repeat(190)}GitHub ${"x".repeat(5000)}`), "github");
+  const t0 = performance.now(); assert.equal(whyOf("law ".repeat(60_000)), "unclassified"); assert.ok(performance.now() - t0 < 500, "240,000 characters took seconds before");
 });
 
 test("it never throws: an odd call, a log that can't be written", () => {
