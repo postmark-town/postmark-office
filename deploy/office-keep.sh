@@ -644,14 +644,14 @@ keep_sparks_prepare
     # was not about this view. Nothing is written; every row in the candidate re-derives on the next tick, which decides from the
     # new head (a signed line is never moved onto another tail). ONE EXCEPTION (POS-2185, the turned list; Darko, 2027-01-01):
     # with STAMP_LINES=store, later clean commits whose every changed file is one the pass never reads (src/keep-unread-changes.mjs
-    # names them, exactly) do not make it stale. The candidate is CARRIED over them: the same signed lines, on the same stamp
-    # chain's head, through the store's landing, which asks the list again at every try and the store's own inputs once more.
+    # names them, exactly) do not make it stale. The store's landing judges that, given the arrival (stamp-mint-run.mjs §
+    # landPlannedMint): at every try it asks the list and the store's own inputs once more, and answers 4 (moved, nothing landed)
+    # when anything else changed. The candidate is then CARRIED over them: the same signed lines, on the same stamp chain's head.
     carry=""
     if [ -n "$base_head" ] && [ -n "$now_head" ] && [ "$now_head" != "$base_head" ] && [ "$now_view" = "$now_head clean none" ] \
-        && [ "${STAMP_LINES:-}" = store ] \
-        && timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" node /srv/postmark-office/src/keep-unread-changes.mjs --clone "$TOWN_CLONE" --from "$base_head" --to "$now_head"; then
+        && [ "${STAMP_LINES:-}" = store ]; then
       carry=1
-      echo "[office-keep] the town clone moved since this tick's arrival, by commits that change only files the pass never reads (the line above counts them): the candidate is CARRIED over them (POS-2185)" >&2
+      echo "[office-keep] the town clone moved since this tick's arrival: the store's landing lands the candidate only if every change since is a file the pass never reads (POS-2185); else nothing lands" >&2
     fi
     if [ -z "$base_head" ] || { [ "$now_view" != "$base_head clean none" ] && [ -z "$carry" ]; }; then
       echo "[office-keep] mint catch-up NOT LANDED — the town clone moved since this tick's arrival (another writer's commit, or a change nobody committed), so the plan verified against it is stale; nothing was written and the next tick decides from the new head" >&2

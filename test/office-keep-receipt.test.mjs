@@ -315,6 +315,17 @@ if (a.includes("--land")) {
   // POS-2185: whether the shell handed the landing the arrival it may carry the candidate from
   appendFileSync(process.env.STUB_CALLS + ".land", (a.includes("--arrival") ? "arrival " + a[a.indexOf("--arrival") + 1] : "no arrival") + "\\n");
   await outcome("land");
+  // the real landing's judgment, kept: on a head past the arrival it lands only what the turned list admits (the real module)
+  if (a.includes("--arrival")) {
+    const arrival = a[a.indexOf("--arrival") + 1];
+    const head = execFileSync("git", ["-C", clone, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    if (head !== arrival) {
+      const { unreadChangesBetween } = await import(new URL("../../src/keep-unread-changes.mjs", import.meta.url).href);
+      const judged = unreadChangesBetween(clone, arrival, head);
+      if (!judged.ok) { console.error("FATAL: the town moved since this plan's arrival with a change the pass may read (" + judged.why + ")"); process.exit(4); }
+      console.error("stub land: carried over " + judged.admitted.length + " changed file(s)");
+    }
+  }
   if (process.env.STUB_STORE_MOVED) { console.error("FATAL: the stamp chain's head moved since the plan was decided"); process.exit(4); }
   execFileSync("git", ["-C", clone, "commit", "-qam", "mint: store pass"]);
   // a push that loses its race is the pen's: the commit is unmade, the store rolls back, and the plan is overtaken (exit 4)
@@ -1303,9 +1314,11 @@ test("POS-1166 · STAMP_LINES=store: another writer lands during the plan: the l
   const r = await whileVerifying(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3" }, RESIDENT_WRITE);
   assert.equal(r.competitor.status, 0, r.competitor.stderr);
   assert.equal(r.code, 0, r.stderr);
-  // the store's plan ran the full verify over its own signed lines (--prepare), so the strict verify had no new bytes to read
-  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun" });
-  assert.equal(calls(fx).includes("land"), false, "the store's landing never ran against a moved clone");
+  // the store's plan ran the full verify over its own signed lines (--prepare), so the strict verify had no new bytes to read.
+  // POS-2185: a clean moved head is the store landing's to judge (the turned list): a letter in a new room is not on it, so the
+  // landing answers moved, nothing lands, and the candidate's bytes go back off that head
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun", rollback: "ok:rolled-back" });
+  assert.match(r.stderr, /WHITE_PAGES\/a-room\/letter\.md changed, and it is not on the list/, "the landing refused the letter by name");
   assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
   assert.equal(status(fx), "");
 });
@@ -1335,8 +1348,8 @@ test("POS-2185 · STAMP_LINES=store: a resident's window changed during the plan
   assert.equal(r.competitor.status, 0, r.competitor.stderr);
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", sync: "ok" }, r.stderr);
-  assert.match(r.stderr, /1 changed file\(s\) since the arrival, each on the list of files the pass never reads/);
-  assert.match(r.stderr, /the candidate is CARRIED over them \(POS-2185\)/);
+  assert.match(r.stderr, /the store's landing lands the candidate only if every change since is a file the pass never reads \(POS-2185\)/);
+  assert.match(r.stderr, /stub land: carried over 1 changed file\(s\)/, "the landing judged the window admitted");
   assert.deepEqual(landArgs(fx), [`arrival ${arrival}`], "the landing is handed the arrival it carries the candidate from");
   assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2", "store row 3"], "the checked line landed once");
   assert.match(fx.g("-C", fx.origin, "show", `main:${ROOM_WINDOW}`), /changed during the plan/, "and the resident's window stands");
@@ -1347,16 +1360,16 @@ test("POS-2185 · STAMP_LINES=store: a resident's window changed during the plan
   assert.equal(status(fx), "");
 });
 
-test("POS-2185 · STAMP_LINES=store: a letter written in that room during the plan is not on the list: the landing refuses moved, nothing lands", { skip: flockSkip }, async () => {
+test("POS-2185 · STAMP_LINES=store: a letter written in that room during the plan is not on the list: the landing refuses moved, nothing lands, the ledger goes back", { skip: flockSkip }, async () => {
   const fx = withRoom(fixture(["row 1", "row 2"], { realFlock: true }));
   const r = await whileVerifying(fx, { STAMP_LINES: "store", STUB_APPEND: "store row 3" }, LETTER_WRITE);
   assert.equal(r.competitor.status, 0, r.competitor.stderr);
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun" }, r.stderr);
-  assert.match(r.stderr, /not carried: WHITE_PAGES\/a-room\/outbox\/a-letter\.md changed, and it is not on the list/);
-  assert.equal(calls(fx).includes("land"), false, "the store's landing never ran");
+  assert.deepEqual(steps(receipt(fx)), { ...GREEN, verify: "ok:no-change", commit: "refused:moved", push: "notrun", sync: "notrun", rollback: "ok:rolled-back" }, r.stderr);
+  assert.match(r.stderr, /WHITE_PAGES\/a-room\/outbox\/a-letter\.md changed, and it is not on the list/);
+  assert.deepEqual(landArgs(fx), [`arrival ${fx.g("-C", fx.town, "rev-parse", "HEAD~1").trim()}`], "the landing was asked, with the arrival, and refused");
   assert.deepEqual(ORIGIN_LEDGER(fx), ["row 1", "row 2"]);
-  assert.equal(status(fx), "");
+  assert.equal(status(fx), "", "the candidate's bytes went back off the letter's head");
 });
 
 test("POS-2185 · the switch-off road (no STAMP_LINES) keeps the blanket guard: a window during the plan still refuses moved", { skip: flockSkip }, async () => {

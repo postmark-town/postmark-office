@@ -111,7 +111,7 @@ test("the list · over a real history: renames are a delete and an add, a head t
   const side = git(r, "rev-parse", "HEAD");
   assert.match(unreadChangesBetween(r, git(r, "rev-parse", "main"), side).why, /does not descend from the arrival/);
   assert.throws(() => parseRaw(":100644 abc M\0x\0"), /does not read/);
-  assert.throws(() => unreadChangesBetween(join(tmp, "nowhere"), arrival, side), "a read that fails is never an empty list");
+  assert.equal(unreadChangesBetween(join(tmp, "nowhere"), arrival, side).ok, false, "a read that fails is never an admitted list");
 });
 
 // ── the real preparation and landing, on an invented town and a real store ───

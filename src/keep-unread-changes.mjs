@@ -20,7 +20,7 @@
 // Step 2 of the ruling (re-sealing over other stamp lines) is NOT built: a stamp line, a letter, a new room, a register or an
 // address change is never an entry, so each makes the pass decide again, as it always did.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 
 // A room or a meep as the town names them: lowercase, digits and dashes. TEMPLATE, SKILLS and `_` shelves never match.
@@ -111,11 +111,9 @@ export function parseRaw(text) {
 export function unreadChangesBetween(clone, from, to) {
   const sha = /^[0-9a-f]{40}$/;
   if (!sha.test(String(from)) || !sha.test(String(to))) return { ok: false, why: "the arrival or the head is not a commit name" };
-  try { git(clone, ["merge-base", "--is-ancestor", from, to]); }
-  catch (e) {
-    if (e?.status === 1 && !String(e.stderr ?? "").trim()) return { ok: false, why: `${to.slice(0, 9)} does not descend from the arrival ${from.slice(0, 9)}` };
-    throw e;
-  }
+  // exit 0 is yes; anything else (no, or a read that failed) is never carried, so no error's words need reading
+  const descends = spawnSync("git", ["-C", clone, "merge-base", "--is-ancestor", from, to], { stdio: "ignore" }).status === 0;
+  if (!descends) return { ok: false, why: `${to.slice(0, 9)} does not descend from the arrival ${from.slice(0, 9)}, or git could not say` };
   const changes = parseRaw(git(clone, ["diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", from, to, "--"]));
   const rooms = new Set(parseRaw(git(clone, ["ls-tree", "-z", from, "WHITE_PAGES/"]).split("\0").filter(Boolean)
     .map((l) => { const t = /^(\d{6}) (\w+) [0-9a-f]+\t(.+)$/.exec(l); return t && t[2] === "tree" ? t[3].slice("WHITE_PAGES/".length) : null; })
