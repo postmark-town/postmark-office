@@ -277,7 +277,8 @@ export function refuseBareOrigin(shape) {
  * A mark row as a place. The row is the store's `marks` row for the slug, of
  * ANY status, or null. A draft is not in `marks` at all (it is a claim), so it
  * is refused in the same words as a mark that does not exist — which is also
- * what keeps a private draft from being confirmed to exist by this door.
+ * what keeps a private draft from being confirmed to exist by this door. A mark
+ * that has left the World is refused in those words too (POS-1927).
  *
  * MEASURED: a mark carries no `name` (its `data` keys are date, tier, image,
  * source, ... on every row of test/fixtures/world2-mark-render.json). The fold
@@ -285,8 +286,7 @@ export function refuseBareOrigin(shape) {
  * it, so the place's `name` is that leaf.
  */
 export function placeFromMarkRow(row, id) {
-  if (!row) throw refuse(422, `no standing mark "${id}"`, 'a place is a mark standing in the world — a draft stands nowhere yet — or a point: place: { at: { x, y } }', { field: "place" });
-  if (row.status !== "standing") throw refuse(422, `"${id}" is retired`, "a retired mark is not a place any more — name a standing one, or a point", { field: "place" });
+  if (row?.status !== "standing") throw refuse(422, `no standing mark "${id}"`, 'a place is a mark standing in the world — a draft stands nowhere yet — or a point: place: { at: { x, y } }', { field: "place" });
   const g = typeof row.geometry === "string" ? JSON.parse(row.geometry) : row.geometry;
   const w = Number(g?.extent?.w), h = Number(g?.extent?.h);
   const x = Number(g?.at?.x), y = Number(g?.at?.y);

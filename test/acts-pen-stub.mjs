@@ -285,8 +285,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
         return { rows: hit.map((m) => ({ id: String(m.id) })), rowCount: hit.length };
       }
       // THE CALENDAR'S PLACE READ (POS-207, events-store.mjs § placeFor): one
-      // slug, ANY status, with its geometry — a retired mark must come back as
-      // retired for the door to refuse it by name, so this does not filter.
+      // slug, ANY status, with its geometry, as the query asks; the door refuses a
+      // retired one as it refuses a name nobody left (POS-1927).
       if (/slug = \$1/i.test(q) && /geometry/i.test(q) && !/status = 'standing'/i.test(q)) {
         const hit = marks.filter((m) => m.slug === params[0]).slice(0, 1);
         return { rows: hit.map((m) => ({ slug: m.slug, status: m.status ?? "standing", kind: m.kind ?? "sited", geometry: m.geometry ?? null })), rowCount: hit.length };
@@ -294,9 +294,9 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
       // THE IDEA POST'S ID (POS-290, idea-store.mjs § mintIdeaId): an id a Think
       // Tank mark holds is never an idea post's, so the mint asks which of the
       // author's ids the marks hold, and a duplicate asks whether one mark stands.
-      if (/^SELECT slug FROM marks WHERE slug (LIKE|=) \$1$/i.test(q)) {
-        const like = /LIKE/i.test(q);
-        const hit = marks.filter((m) => (like ? m.slug.startsWith(String(params[0]).replace(/%$/, "")) : m.slug === params[0]));
+      if (/^SELECT slug FROM marks WHERE slug (LIKE|=) \$1( AND status = 'standing')?$/i.test(q)) {
+        const like = /LIKE/i.test(q), standing = /standing/.test(q);
+        const hit = marks.filter((m) => !(standing && (m.status ?? "standing") !== "standing")).filter((m) => (like ? m.slug.startsWith(String(params[0]).replace(/%$/, "")) : m.slug === params[0]));
         return { rows: hit.map((m) => ({ slug: m.slug })), rowCount: hit.length };
       }
       return { rows: [], rowCount: 0 };
