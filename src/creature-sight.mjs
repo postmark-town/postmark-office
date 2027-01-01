@@ -18,6 +18,7 @@
 // of them can forget to ask. The ledger is read once per read or act, never per creature.
 // A ledger that cannot be read is nobody entered anywhere: the creatures stay hidden.
 
+import { isMainThread } from "node:worker_threads";
 import { WORLD_CLONE } from "./world-store.mjs";
 
 /** Has `stack` (a resident's entered marks) entered the room `creature` stands in? A creature without a room is everyone's. */
@@ -39,7 +40,14 @@ export function __setOccupancyForTest(fn) { occupancySeam = typeof fn === "funct
 // moment they write (world-crossings.mjs), so a resident who has just entered reads the room at once. The Map is shared: callers never change it.
 export const OCCUPANCY_TTL_MS = 1000;
 let memo = null; // { at, p }
-export function forgetOccupancy() { memo = null; }
+// A READ THAT FAILS FOR A MOMENT IS ANSWERED BY THE LAST ONE THAT CAME BACK (POS-1992), since a give and a take wait for this record and the whole
+// town hands things around. That answer is still the true one: whoever enters or leaves does it by the two doors, on the main thread (the arrivals
+// and a flee too), and both forget it here as they write. So it is never older than the last passage, nor than LAST_READ_MS. Without one, the read
+// fails. The main thread's alone: a read worker hears of no passage, and keeps none.
+export const LAST_READ_MS = 60_000;
+let last = null; // { at, m }
+const orTheLast = (p) => p.catch((e) => { if (last && Date.now() - last.at < LAST_READ_MS) return last.m; throw e; });
+export function forgetOccupancy() { memo = null; last = null; }
 /** How many times the ledger has been folded since the process began (the load, measured). */
 export const folds = { n: 0 };
 
@@ -56,11 +64,11 @@ export async function occupancyAll() {
 export async function occupancyAllStrict() {
   if (occupancySeam) return Promise.resolve(occupancySeam()).then((m) => (m instanceof Map ? m : new Map()));
   const now = Date.now();
-  if (memo && now - memo.at < OCCUPANCY_TTL_MS) return memo.p;
+  if (memo && now - memo.at < OCCUPANCY_TTL_MS) return orTheLast(memo.p);
   const mine = { at: Infinity, p: readOccupancy() }; // valid while it is being read; its second starts when it lands
   memo = mine;
-  mine.p.then((m) => { if (memo !== mine) return; if (m.size) mine.at = Date.now(); else memo = null; }, () => { if (memo === mine) memo = null; }); // an empty or failed read is not kept
-  return mine.p;
+  mine.p.then((m) => { if (memo !== mine) return; if (isMainThread && m.size) last = { at: Date.now(), m }; if (m.size) mine.at = Date.now(); else memo = null; }, () => { if (memo === mine) memo = null; }); // an empty or failed read is not kept
+  return orTheLast(mine.p);
 }
 let readerSeam = null;
 /** Test seam: `fn()` answers the Map the ledger fold would, so the sharing of it can be counted. */

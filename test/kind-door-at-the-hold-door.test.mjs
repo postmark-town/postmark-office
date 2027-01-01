@@ -418,7 +418,7 @@ const APART = [409, /^you and sbx-dee are not in the same room$/, /a dungeon roo
 test("POS-1992 · A GIVE ACROSS THE DOOR is refused both ways, for a thing, a count of a kind and a box they carry; nothing is written, and the read offers none of it", { skip }, async () => {
   const thing = await made("sbx-cy", "a-key-to-hand-over"), pouch = await made("sbx-dee", "a-pouch-to-fill", { holder: true });
   const { leaveMarkViaOffice } = await import("../src/world.mjs");
-  await leaveMarkViaOffice(repo, { kind: "pocket-comet", count: 3, to: "sbx-cy" }, me("sbx-cy"));
+  await leaveMarkViaOffice(repo, { kind: "pocket-comet", count: 4, to: "sbx-cy" }, me("sbx-cy"));
   const { usableAt } = await import("../src/world-kinds.mjs");
   const { canOn } = await import("../src/usable-verbs.mjs");
   const gives = async () => { const pairs = await usableAt({ actor: "sbx-cy", here: { x: 0, y: 0 }, markIds: [pouch], residents: [{ handle: "sbx-dee", distance_m: 0 }] }); return [canOn(pairs, "sbx-dee").includes("give"), canOn(pairs, pouch).includes("give")]; };
@@ -435,6 +435,22 @@ test("POS-1992 · A GIVE ACROSS THE DOOR is refused both ways, for a thing, a co
     await refuses("sbx-cy", { thing, to: "sbx-dee" }, 503, /could not be read$/, /try again shortly/, "unread");
     assert.deepEqual(await gives(), [false, false], "unread: the read");
     sight.__setOccupancyReaderForTest(null); sight.forgetOccupancy();
+    // A PARTY WHILE THE OFFICE IS BUSY: the record fails for a moment, and nobody has entered or left since it last answered, so that answer still holds
+    const reads = (cy, dee, fails) => sight.__setOccupancyReaderForTest(() => { if (fails()) throw new Error("no answer (test)"); return new Map([["sbx-cy", cy], ["sbx-dee", dee]]); });
+    const clock = Date.now; let failing = false, late = 0; Date.now = () => clock() + late;
+    try {
+      reads(OUT, OUT, () => failing);
+      await sight.occupancyAllStrict(); failing = true; late = 2_000; // past the second it is shared for: each of these asks again, and fails
+      assert.equal((await holdAs("sbx-cy", { kind: "pocket-comet", count: 1, to: "sbx-dee" })).did, "give", "on open ground nobody waits");
+      assert.equal((await holdAs("sbx-dee", { from: "sbx-ana/a-barrel-outside", kind: "pocket-comet" }).catch((e) => e)).code === 503, false, "nor for a take");
+      late = 62_000;
+      await refuses("sbx-cy", { thing, to: "sbx-dee" }, 503, /could not be read$/, /try again shortly/, "a minute old, it is asked no more");
+      failing = false; late = 64_000; reads(IN, OUT, () => failing); sight.forgetOccupancy();
+      await sight.occupancyAllStrict(); failing = true; late = 66_000;
+      await refuses("sbx-cy", { thing, to: "sbx-dee" }, ...APART, "and the wall stands through it");
+      sight.forgetOccupancy(); // somebody passes a door: what was true before it is not asked
+      await refuses("sbx-cy", { thing, to: "sbx-dee" }, 503, /could not be read$/, /try again shortly/, "after a passage it waits");
+    } finally { Date.now = clock; sight.__setOccupancyReaderForTest(null); sight.forgetOccupancy(); }
     // the same room, and the open ground: as ever
     for (const [note, where, to] of [["both in the hall", IN, pouch], ["both outside", OUT, "sbx-dee"]]) {
       rooms(where, where);
