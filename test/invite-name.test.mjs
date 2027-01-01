@@ -339,7 +339,7 @@ test("N5 · WHOLE OR NOTHING: a drain that refuses, or a commit that cannot land
 // ── N6 the door ─────────────────────────────────────────────────────────────
 
 test("N6 · A ONE-OFF (POS-947/c): off the permanent menu; callable by do:, its full card readable, its schema its own", async () => {
-  assert.deepEqual(HOUSEHOLD_OFFERED, ["begin", "declare", "buy-parcel-room", "invited-by"]); // CORE-114 moved three beside it
+  assert.deepEqual(HOUSEHOLD_OFFERED, ["begin", "declare", "buy-parcel-room", "invited-by", "delete-media"]); // CORE-114 moved three beside it; POS-737/c offers delete-media where the uploads are listed
   assert.equal(HOUSEHOLD_DISPATCHABLE.includes("invited-by"), false, "not on the permanent menu");
   assert.equal(capabilityIndex().some((c) => c.act === "invited-by"), false, "nor on the connector's index");
   assert.ok(HOUSEHOLD_TOOL.inputSchema.properties.do.enum.includes("invited-by"), "a strict client can still call it");

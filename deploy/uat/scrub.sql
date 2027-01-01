@@ -63,6 +63,7 @@
 -- | oauth_pending | DELETE | reviewed | item 1 |
 -- | oauth_tokens | DELETE | reviewed | item 1: every sign-in and household key |
 -- | office_media | KEEP | - | the media quota ledger: byte accounting (household, sha, bytes), no content |
+-- | office_media_in_use | KEEP | - | a file the town has marked as in use counts as used (110): keys (household, sha) and a time, no content; kept with the ledger it fences |
 -- | office_meta | KEEP | - | the town log's drain cursor |
 -- | office_role_audit | SCRUB | reviewed | who granted which role stays (GitHub logins the town already shows); the operator's free-text `note` goes |
 -- | office_roles | SCRUB | reviewed | the roles stay, by GitHub id and login; the operator's free-text `note` about a person goes |

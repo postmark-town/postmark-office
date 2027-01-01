@@ -70,6 +70,7 @@ test("PARITY: ring-box's arithmetic is the lint's, over every ringed mark in can
 });
 
 // ── the docket pen, on a client that records what it was asked ──────────────
+const STORE_ON = { ...process.env, OFFICE_PAPERWORK_STORE: "1" }; // the media ledger on the store, as on the box (POS-737)
 function recordingClient() {
   const asked = [];
   return {
@@ -79,6 +80,8 @@ function recordingClient() {
       asked.push({ q, params });
       if (/^SELECT id FROM windows/i.test(q)) return { rows: [{ id: 226 }], rowCount: 1 };
       if (/^INSERT INTO claims/i.test(q)) return { rows: [], rowCount: 1 };
+      // POS-737: a claim filed pending asks for its picture again under the ledger row; kinofire's is held
+      if (/^UPDATE office_media SET unreferenced_since = NULL/i.test(q)) return { rows: [{ household: params[0] }], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
     inserted() {
@@ -92,7 +95,7 @@ const rowOf = (payload, action = "amend") => ({ class: "mark", action, actor: pa
 // ── LEG 3 · the store ────────────────────────────────────────────────────────
 test("THE STORE: kinofire's row is filed centred, and the bbox column is the ring's box", async () => {
   const c = recordingClient();
-  await claimTxFromJournal(c, rowOf(KINOFIRE_12129), 12129, { household: "commander-and-chief" });
+  await claimTxFromJournal(c, rowOf(KINOFIRE_12129), 12129, { household: "commander-and-chief", env: STORE_ON });
   const got = c.inserted();
   assert.ok(got, "a claim was inserted");
   console.log(`    RECEIPT · stored geometry at=${JSON.stringify(got.geometry.at)} extent=${JSON.stringify(got.geometry.extent)} bbox=${got.bbox}`);
@@ -111,7 +114,7 @@ test("THE STORE: kinofire's row is filed centred, and the bbox column is the rin
 test("A RING-LESS ROW is filed exactly as sent", async () => {
   const { points: _p, ...plain } = KINOFIRE_12129;
   const c = recordingClient();
-  await claimTxFromJournal(c, rowOf(plain), 12130, { household: "commander-and-chief" });
+  await claimTxFromJournal(c, rowOf(plain), 12130, { household: "commander-and-chief", env: STORE_ON });
   const got = c.inserted();
   assert.equal(JSON.stringify(got.geometry), JSON.stringify({ slug: "kinofire/the-gloaming", at: plain.at, extent: plain.extent }));
   assert.equal(got.bbox, boxOf(plain.at, plain.extent));
