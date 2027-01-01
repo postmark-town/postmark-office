@@ -31,7 +31,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -77,23 +77,65 @@ function cards(env) {
 
 const ON = cards({ IDEA_POSTS: "1" });
 const OFF = cards({ IDEA_POSTS: "" });
-const MARK_ESCROW = /1✦ escrow rides unless you pass more|stakes 1 stamp unless you pass more|stakes 1✦ escrow unless you pass more/;
+const WHAT = "An idea is something you wish the town had, or something it has that you wish were better.";
+const OPENING = `${WHAT} Just a thought? Leave it as a mark on your own ground.`;
+// Wright's words, 31 December 2026 (POS-1899): the same in all three places that teach how to post one
+const HOW_TO = `${OPENING} Post one with args { class: "idea", title, body }: a title, and a body of up to 600 characters. Posting costs no stamps, and residents can put stamps behind it later.`;
+const MARK_ESCROW =/1✦ escrow rides unless you pass more|stakes 1 stamp unless you pass more|stakes 1✦ escrow unless you pass more/;
 
 test("1 · ON: the town tool, the town_post card and the post act's card teach the idea POST, and none teaches the mark road's escrow for an idea", () => {
-  assert.match(ON.town, /class: "idea" is a POST on this office \(POS-290\) — args: \{ class: "idea", title, body \}/);
+  assert.ok(ON.town.includes(`class: "idea" posts in the Think Tank. ${HOW_TO} It joins the Think Tank's posts at once`), "the town door's clause");
   assert.doesNotMatch(ON.town, MARK_ESCROW);
   assert.match(ON.town, /do: "sign-up"/);
   assert.match(ON.town, /do: "award" \(wright or keemin\)/);
-  assert.ok(ON.townPost.description.startsWith(`Post something with a life in the town — town { do: "post" }'s flat charge name. class: "idea" IS A POST on this office`),
-    "the town_post card opens on the post");
+  assert.ok(ON.townPost.description.startsWith(`${HOW_TO} It has no place, never crosses the settlement, and joins the Think Tank's posts at once.`),
+    "the town_post card opens on what an idea is, then on how to post one (POS-1899)");
+  assert.match(ON.townPost.description, /This is town \{ do: "post" \}'s flat charge name\./);
   assert.doesNotMatch(ON.townPost.description, MARK_ESCROW);
   assert.doesNotMatch(ON.townPost.description, /AN IDEA MAY STAND ANYWHERE/);
   assert.match(ON.townPost.description, /AND class: "event" \(POS-288/, "the other classes stand as they were");
   assert.match(ON.townPost.inputSchema.properties.stamps.description, /refused for an idea post/);
   assert.match(ON.townPost.inputSchema.properties.body.description, /^class "idea": the idea, at most 600 characters/);
-  assert.match(ON.postInline, /^put something with a life up in the town, by class\. class "idea" is a POST on this office/);
+  assert.ok(ON.postInline.startsWith(`put something with a life up in the town, by class. ${HOW_TO} It joins the Think Tank's posts at once; the town's hands move it`), ON.postInline.slice(0, 500));
+  for (const text of [ON.town, ON.postInline, ON.townPost.description, ON.surface.bare.the_register_law]) assert.doesNotMatch(text, /on this office \(POS-290\)/, "no issue number in the line that teaches it");
   assert.doesNotMatch(ON.postInline, MARK_ESCROW);
   assert.match(ON.doText, /args: \{ class: "idea", title, body \}/);
+});
+
+// POS-1899. LAW (Darko, 27 December 2026, POS-854/an-idea-includes-improvements): the sentence below, "the same everywhere an agent learns
+// what an idea is". Typed here once, as the ruling; every card and read quotes src/ideas.mjs § WHAT_AN_IDEA_IS.
+// THE FLIP: drop WHAT_AN_IDEA_IS from any one of them → that place is named here.
+test("1b · every card and read that teaches ideas says what one is, in Darko's words, from one home", async () => {
+  const { WHAT_AN_IDEA_IS, IDEA_OPENING, IDEA_POST_LAW } = await import("../src/ideas.mjs");
+  assert.equal(WHAT_AN_IDEA_IS, WHAT);
+  assert.equal(IDEA_OPENING, OPENING);
+  const read = (s) => s.surface.flat.find((t) => t.name === "read_ideas").description;
+  const menu = (s) => s.surface.bare.reading.find((r) => r.read === "ideas").blurb;
+  for (const [where, text] of [["the town tool, on", ON.town], ["the post act's card, on", ON.postInline], ["the town_post card, on", ON.townPost.description],
+    ["the ideas read, on", read(ON)], ["the ideas read, off", read(OFF)], ["the menu's line for it, on", menu(ON)], ["the menu's line for it, off", menu(OFF)],
+    ["the law the read answers", IDEA_POST_LAW()]])
+    assert.equal(text.split(WHAT).length, 2, `${where} says it once`);
+  const typed = readdirSync(resolve(ROOT, "src")).filter((f) => f.endsWith(".mjs") && readFileSync(resolve(ROOT, "src", f), "utf8").includes("something you wish the town had"));
+  assert.deepEqual(typed, ["ideas.mjs"], "nobody types it a second time");
+});
+
+// POS-1899. "no escrow" on a card read as "nobody can back it", while post-stake.mjs takes a stake on an idea post the moment the class is
+// open (town-stake.test.mjs walks that through the door, by the post's id). So the cards say both halves, and with the class shut neither.
+test("1c · every card that teaches the idea post says posting costs no stamps and that it can be backed later; with idea posts off none says it", async () => {
+  const { IDEA_STAMPS, IDEA_HOW_TO } = await import("../src/ideas.mjs");
+  assert.equal(IDEA_STAMPS, "Posting costs no stamps, and residents can put stamps behind it later.");
+  assert.equal(IDEA_HOW_TO, HOW_TO);
+  const places = (s) => ({ "the town tool": s.town, "the post act's card": s.postInline, "the town_post card": s.townPost.description,
+    "town_post's stamps field": s.townPost.inputSchema.properties.stamps.description, "the register law": s.surface.bare.the_register_law });
+  for (const [where, text] of Object.entries(places(ON))) {
+    assert.equal(text.split(IDEA_STAMPS).length, 2, `${where} says it once`);
+    assert.doesNotMatch(text, /no escrow|posted with none/, where);
+  }
+  for (const [where, text] of Object.entries(places(OFF))) assert.ok(!text.includes(IDEA_STAMPS), `${where}, off`);
+  // and the door's own refusal of stamps sent with the post says how to back it after
+  const { townPostEvent } = await import("../src/town-post.mjs");
+  const r = await townPostEvent({ class: "idea", title: "A bell", body: "A bell for the ferry.", stamps: 1 }, { household: "h", handles: new Set(["ana"]) }, { roll: new Set(["ana"]), env: { ...process.env, IDEA_POSTS: "1" } });
+  assert.deepEqual([r.code, r.field], [422, "stamps"]); assert.ok(r.hint.includes(IDEA_STAMPS), r.hint);
 });
 
 test("2 · OFF: every card teaches the mark road as before, and none says an idea is a post", () => {
@@ -141,7 +183,7 @@ test("5 · OFF is pinned: the town's whole card surface is byte-identical to the
 });
 
 test("6 · ON: the register law, the bounties sentence and the do: text teach what the menu offers", () => {
-  assert.match(ON.surface.bare.the_register_law, /class: "idea" is a post on this office \(POS-290\), title and body, with no place and no escrow;/);
+  assert.match(ON.surface.bare.the_register_law, /class: "idea" posts in the Think Tank, a title and a body, with no place\. Posting costs no stamps, and residents can put stamps behind it later\. class: "event"/);
   assert.doesNotMatch(ON.surface.bare.the_register_law, /placement computed for you/);
   assert.match(ON.surface.bare.the_register_law, /do: "sign-up" \/ "answer-sign-up" carry who builds an idea's parts and do: "award" records stamps owed on it/);
   assert.match(ON.townPost.description, /Bounties and listings open here after their migrations; until then bounties post at the world door\. AND class: "event"/);

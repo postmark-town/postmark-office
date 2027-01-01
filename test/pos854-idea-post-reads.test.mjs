@@ -363,6 +363,24 @@ test("read_ideas lists a mark once: a mark that has become its author's post is 
   } finally { done(); }
 });
 
+// POS-1899: "`town { read: "ideas" }` comes newest first, or most backed first when asked" (it was oldest first, by the marks' own order).
+test("read_ideas comes newest put up first: marks by their date, posts by the day they were put up, a carried post by its mark's own date", async () => {
+  setup();
+  const acts = { "bo/bell": "2026-11-10T09:00:00Z", "cy/quiet": "2026-11-12T09:00:00Z", "ana/lantern-2": "2026-11-16T09:00:00Z" };
+  seedIdea("bo/bell", "bo", "hh:the-harbor"); seedIdea("cy/quiet", "cy", "solo:cy");
+  seedIdea("ana/lantern-2", "ana", "hh:the-harbor", { fields: { origin: { mark: "ana/lantern", date: "2026-09-05T00:00:00.000Z" } } });
+  for (const [object, at] of Object.entries(acts)) await pen.query("INSERT INTO acts (at, actor, action, object, class, payload) VALUES ($1, $2, $3, $4, $5, $6)", [at, "x", "post", object, "idea", "{}"]);
+  const done = await publishTank([["ana/lantern", "ana", "2026-09-05"], ["ana/first", "ana", "2026-09-06"], ["bo/last", "bo", "2026-10-30"], ["ana/twin", "ana", "2026-10-30"]]);
+  try {
+    const r = await readIdeas();
+    assert.equal(r.sort, "recent"); assert.equal(r.sort_note, undefined);
+    assert.deepEqual(r.ideas.map((i) => i.id), ["ana/twin", "bo/last", "ana/first"], "newest first, one day's in the order of their names");
+    assert.deepEqual(r.posts.map((p) => p.id), ["cy/quiet", "bo/bell", "ana/lantern-2"], "a mark carried across last week is not the newest idea");
+    const { ideasTank } = await import("../src/world-classes.mjs");
+    assert.deepEqual(ideasTank().ideas.map((i) => i.id), ["ana/lantern", "ana/first", "ana/twin", "bo/last"], "the tank itself keeps its own order: the first-idea quest reads the earliest off it");
+  } finally { done(); }
+});
+
 test("a converted post carries its place (`at` or `on`) and takes an id from the mark's own slug when its title mints none", async () => {
   setup();
   const cjk = { mark: "ana/a-mark-of-ana", by: "ana", title: "镇上该有一份路程册", body: "镇上该有一份路程册：每一户门朝哪边。", id_base: "a-mark-of-ana", place: { x: 293, y: -183 },
