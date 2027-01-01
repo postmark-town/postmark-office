@@ -30,7 +30,7 @@
 
 import { asPaper } from "./paperwork.mjs";
 import { faultLogged } from "./fault-words.mjs"; // a storage refusal's own words go to the log; the resident reads the office's (POS-578)
-import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, inMediaLane, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
+import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, inMediaLane, inTownLane, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
 import { KEY_WHERE, deleteObjects, gitKeys, keyArgs, referenceSet, rowKey, storeReferences, townRefs, townTips } from "./media-sweep.mjs";
 
 // ── the household's own delete ──────────────────────────────────────────────
@@ -152,12 +152,14 @@ export async function deleteOwnUpload({
     // IN THE FILE'S LANE (media.mjs § inMediaLane), which a write outside the store (the profile's town file) holds from
     // its fence until its commit has landed or failed: a commit that landed since the slow read is read here, and one
     // still to come waits for this decision, then finds the file claimed. No session's loss opens this.
-    const d = await inMediaLane(mediaUrlFor(row.household, row.sha, row.ext), async () => {
+    // AND IN THE TOWN CLONE'S LANE (media.mjs § inTownLane), which every live paper write (a bio, a body, a pane) holds
+    // from before its file write until its commit: so no text can land between this last town read and the claim.
+    const d = await inMediaLane(mediaUrlFor(row.household, row.sha, row.ext), () => inTownLane(townClone, async () => {
       if (seams.inLane) await seams.inLane();
       const moved = await townMovedHolds(townClone, townBefore, key);
       if (moved) return moved;
       return claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
-    });
+    }));
     if (d.townHolds) {
       await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE ${KEY_WHERE} AND deleted_at IS NULL`, ...keyArgs(row));
       return inUse(["town"]);

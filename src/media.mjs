@@ -70,6 +70,7 @@ import { decodeWhole, imageFormat, loadSharp, MAX_IMAGE, MAX_PIXELS, MEDIA_FORMA
 import { asPaper, paperworkStoreOn } from "./paperwork.mjs";
 import { readBodyBytes } from "./body.mjs";
 import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849
+import { inLane, inLaneNow, laneDepth, townLaneKey } from "./media-lanes.mjs"; // POS-737: the turns on a file and a town clone
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 
@@ -430,26 +431,69 @@ export async function hangHeld(text, write, { env = process.env, transaction = n
  * two lanes never wait on each other. The daily sweep is another process and
  * needs no lane: a hang restarts its grace.
  */
-const LANES = new Map(), DEPTH = new Map();
-const laneKeys = (text) => [...new Set(heldUrlsIn(text).map(({ p }) => `${p.household}/${p.sha}`))].sort();
+const laneKeys = (text) => [...new Set(heldUrlsIn(text).map(({ p }) => `file:${p.household}/${p.sha}`))].sort();
 export function inMediaLane(text, fn) {
-  return laneKeys(text).reduceRight((inner, k) => () => oneLane(k, inner), fn)();
-}
-function oneLane(k, fn) {
-  const before = LANES.get(k) ?? Promise.resolve();
-  let release;
-  const mine = new Promise((ok) => { release = ok; });
-  const tail = before.then(() => mine);
-  LANES.set(k, tail);
-  DEPTH.set(k, (DEPTH.get(k) ?? 0) + 1);
-  return before.then(fn).finally(() => {
-    release();
-    if (DEPTH.get(k) > 1) DEPTH.set(k, DEPTH.get(k) - 1); else DEPTH.delete(k);
-    if (LANES.get(k) === tail) LANES.delete(k);
-  });
+  return laneKeys(text).reduceRight((inner, k) => () => inLane(k, inner), fn)();
 }
 /** Test seam: how many calls hold or wait in a file's lane. */
-export const __laneDepthForTest = (text) => Math.max(0, ...laneKeys(text).map((k) => DEPTH.get(k) ?? 0));
+export const __laneDepthForTest = (text) => Math.max(0, ...laneKeys(text).map(laneDepth));
+
+/**
+ * THE TOWN CLONE'S LANE (POS-737). The town source counts a media address
+ * anywhere in the town's tree (a profile's bio, an address card's body, a
+ * window's pane), and the doors that write those texts cannot know which
+ * addresses a text will carry until they write it. So every live paper write
+ * into a town clone takes that clone's lane from before its file write's
+ * rollback snapshot until it has committed or rolled back
+ * (town-updates.mjs § paperDoor), and a household's delete makes its last town
+ * read and its claim in the same lane (media-own-delete.mjs). A paper text
+ * committed before that read is read; one that comes after waits for the
+ * claim, and may still quote the address then, as any text may. Keyed by the
+ * clone's real path.
+ */
+export function inTownLane(clone, fn) {
+  return clone ? inLane(townLaneKey(clone), fn) : fn();
+}
+/** `inTownLane` for a synchronous door: at once, in the caller's own turn, when nothing holds the clone's lane. */
+export function inTownLaneNow(clone, fn) {
+  return clone ? inLaneNow(townLaneKey(clone), fn) : fn();
+}
+/** Test seam: how many calls hold or wait in a town clone's lane. */
+export const __townLaneDepthForTest = (clone) => laneDepth(townLaneKey(clone));
+
+/**
+ * A TEXT THAT NAMES A FILE CLEARS ITS CLOCK, REFUSING NOTHING (POS-737): what a
+ * hang does, for a text the town source reads (a paper write's bio, body or
+ * pane). Asked before the text is written, through the ledger the office
+ * registers, so the sweep (another process, with no lane) cannot claim the
+ * file on a clock older than the text, and a household's delete that stamped
+ * before it misses its claim. A file already freed simply finds no live row.
+ */
+export async function touchHeld(text, { odb = LEDGER } = {}) {
+  if (!odb || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return;
+  const paper = asPaper(odb);
+  if (paper.readOnly || !(await mediaLedgerHasStates(paper))) return;
+  for (const { p } of heldUrlsIn(text))
+    await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE household = ? AND sha = ? AND unreferenced_since IS NOT NULL${LIVE}`, p.household, p.sha);
+}
+
+/**
+ * A STORE TEXT WRITTEN WITH ITS FILES' ROWS (POS-737): `write(query)` makes a
+ * store write of free text on one transaction that first takes, and clears the
+ * clock of, each file the text names (§ touchHeldIn), refusing nothing. The
+ * store sources read that row, so a household's delete holding a file's row
+ * comes wholly before the write or finds it. A text naming no file is the
+ * write it always was.
+ */
+export async function touchThrough(text, write, { env = process.env } = {}) {
+  if (!paperworkStoreOn(env) || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return write(undefined);
+  const { actsTransaction } = await import("./world2-acts.mjs");
+  const out = await actsTransaction(async (client) => {
+    await touchHeldIn(client, text, { env });
+    return { value: await write(async (sql, params = []) => (await client.query(sql, params)).rows) };
+  }, env);
+  return out === null ? write(undefined) : out.value;
+}
 
 /**
  * `hangHeld`'s transaction on a connection of its own, for a write outside the

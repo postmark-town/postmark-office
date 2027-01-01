@@ -700,10 +700,10 @@ export async function appendHouseholdAccount({ slug, before, account }, env = pr
  * `{ missingColumn: true }` on a store that has not taken 101 (the Hearth's
  * answer, `setHouseholdHearth`).
  */
-export async function setHouseholdHumanProfile({ slug, set = {}, clear = [], ghId }, env = process.env) {
+export async function setHouseholdHumanProfile({ slug, set = {}, clear = [], ghId }, env = process.env, query = actsQuery) {
   let r;
   try {
-    r = await actsQuery(
+    r = await query(
       `UPDATE households
           SET human_profile = NULLIF((COALESCE(human_profile, '{}'::jsonb) || $2::jsonb) - $3::text[], '{}'::jsonb)
         WHERE slug = $1

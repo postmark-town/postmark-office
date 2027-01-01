@@ -1440,15 +1440,21 @@ export async function decodeWhole(bytes, ext, what = "image") {
 // THE ROUTE AND ITS BYTES ARE UNCHANGED for a month and beyond: PATCH
 // /profile/{handle}/avatar still takes the same image. What changed is where
 // the picture is kept, and the answer says so (AVATAR_KEY_NOTE).
-async function profileAvatarWrite(args, key, db, clone, odb = null, { upload = uploadMedia } = {}) {
+// The bytes judged and uploaded: no clone is touched here, so this runs before the file's lane and the file write's
+// snapshot (POS-737, § updateProfileAvatar).
+async function profileAvatarMint(args, key, clone, odb = null, { upload = uploadMedia } = {}) {
   const { handle } = args;
   scope(handle, key);
   const bytes = decodeImage(args.image, MAX_IMAGE, "avatar"); // size first
   const { ext, mediaType } = imageFormat(bytes); // then magic bytes + enclosure
   await decodeWhole(bytes, ext, "avatar"); // then the middle — POS-150
   void args.type; // caller-declared MIME is deliberately never authoritative
+  return { minted: await upload({ by: handle }, key, odb, { bytes, clone }), mediaType };
+}
 
-  const minted = await upload({ by: handle }, key, odb, { bytes, clone });
+// The town file, naming the address minted (or found again: `already`).
+function profileAvatarWrite(args, key, clone, { minted, mediaType }) {
+  const { handle } = args;
   pullIfPush(clone);
   const profileRel = ["WHITE_PAGES", handle, "PROFILE.md"];
   const profileFile = join(clone, ...profileRel);
@@ -1747,8 +1753,15 @@ export async function updateProfileAtDoor(args, key, db, clone, odb = null, { tr
 export const updateWindow = paperDoor("window", whole(updateWindowUnlogged));
 // The image doors keep their own names (paper-seam P8b tells them from the
 // paper doors by name), and are whole the same way.
-export function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
-  return penTransaction(clone, () => profileAvatarWrite(args, key, db, clone, odb, deps));
+// THE AVATAR IS HELD THROUGH ITS WRITE (POS-737), as the profile picture is (§ updateProfileAtDoor): fresh or found
+// again, the address is asked under its ledger row, in the file's lane, and the row and lane stay taken until the
+// town file's commit has landed or rolled back. The lane comes first, then the write's own snapshot inside it, so no
+// old HEAD is held across a wait. `lane` and `transaction` are the tests' seams.
+export async function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
+  const { lane = inMediaLane, transaction = ownTransaction(), ...rest } = deps;
+  const made = await profileAvatarMint(args, key, clone, odb, rest);
+  return lane(made.minted.url, () => hangHeld(made.minted.url,
+    () => penTransaction(clone, () => profileAvatarWrite(args, key, clone, made)), { transaction }));
 }
 export function updateHomeImage(args, key, db, clone, odb = null, deps = {}) {
   return penTransaction(clone, () => homeImageWrite(args, key, db, clone, odb, deps));

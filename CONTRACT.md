@@ -430,7 +430,9 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   picture (a house's picture, a resident's sheet, a profile picture, a bug reveal's candidates, a
   claim going public) asks again as it writes, under the file's own ledger row: a delete at the
   same moment either finds the picture hung, or comes first and the door is refused with nothing
-  written. It is not a takedown:
+  written. A town text that names the address (a profile's bio, an address card, a window) and is
+  written at that moment lands either before the delete's last look, and keeps the file, or after
+  its claim, still quoting the address as any text may. It is not a takedown:
   the same bytes uploaded again live again, in any household. The act is offered, not listed, as
   `invited-by` is: `read: "media"` names it in a `delete` line, `read: "delete-media"` answers its
   card, and the bare answer (REST and connector) is unchanged. Not in the glance's `can` list.
