@@ -179,7 +179,7 @@ export async function liveUnitDeps() {
       return { holder: null, at: mark?.at ?? null, moved: false };
     },
     reachable: async (id, actor) => { const r = await world.reachableBy(String(actor)); return !r || r(id); }, // WLD-74: a room inside a dungeon is out of reach of one who has not entered it
-    pastTheWall: async (id, actor) => (await world.reachableBy(String(actor)))?.pastTheWall(id) === true, // ...and what is outside the room one is in, until one steps out (POS-1992)
+    pastTheWall: async (id, actor) => (await world.reachableBy(String(actor), null, { strict: true }).catch((e) => { throw e?.room_unread ? hold.roomUnread() : e; }))?.pastTheWall(id) === true, // ...and what is outside the room one is in, until one steps out (POS-1992)
     standpoint: async (actor) => { const s = await world.residentStandpoint(String(actor)).catch(() => null); return s?.placed ? { x: s.x, y: s.y } : null; },
     householdOf: await (await import("./world-kinds.mjs")).housesNow().catch(() => null),
     // `also`: further acts that commit in the SAME transaction as this one, or none of them do (O2; review-610 S4)

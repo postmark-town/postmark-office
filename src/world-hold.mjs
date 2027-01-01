@@ -434,7 +434,8 @@ export async function reachContext(thing, actor, { key = null } = {}) {
     ]);
     const { mark: found, canon_marks } = await worldMarkById(thing);
     // WLD-74: a thing in a room inside a dungeon is no mark to one whose stack does not hold the room (the one sight function, world.mjs § reachableBy)
-    const reachable = found ? await reachableBy(actor, key) : null;
+    let roomUnread = false; // which room the actor is in can't be told: a take waits (§ roomUnread), as a give does (POS-1992)
+    const reachable = found ? await reachableBy(actor, key, { strict: true }).catch((e) => { if (!e?.room_unread) throw e; roomUnread = true; return null; }) : null;
     const wall = found && reachable?.pastTheWall(found.id) === true; // it stands outside the room this one is in (POS-1992): no secret, and out of reach
     const mark = found && reachable && !reachable(found.id) && !wall ? null : found;
     const within = await pointWithinMarkFn();
@@ -489,7 +490,7 @@ export async function reachContext(thing, actor, { key = null } = {}) {
         if (!ownDraftExists) ownDraftNear = nearestIds(thing, live.map((m) => m.id));
       } catch { ownDraftExists = undefined; ownDraftNear = []; }
     }
-    return { mark, past_the_wall: wall, canon_readable: canon_marks > 0, within, standing, standsWithin, householdOf,
+    return { mark, past_the_wall: wall, room_unread: roomUnread, canon_readable: canon_marks > 0, within, standing, standsWithin, householdOf,
              own_draft_exists: ownDraftExists, own_draft_near: ownDraftNear };
   } catch { return null; }
 }
@@ -600,6 +601,7 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
 
   // ── CLAUSE 1 · A TAKE IS A THRESHOLD ACT ──────────────────────────────────
   if (act === "take") {
+    if (ctx.room_unread) throw roomUnread();
     if (ctx.past_the_wall) throw pastTheWall(thing);
     const reach = standsWithin(here, mark, { pointWithinMark: within });
     if (!reach.stands)
@@ -613,6 +615,9 @@ export async function refuseOutOfReach({ thing, to, actor, act, holder, ctx: giv
 
   return null;
 }
+
+/** A take whose actor's room can't be told: it waits, in the give's own words, since somebody inside might be taking through the wall. */
+export const roomUnread = () => Object.assign(bounce(503, "which room you are in could not be read", "the record of who has entered which room did not answer. Nothing was changed; try again shortly."), { room_unread: true });
 
 /** The refusal of what stands outside the dungeon room its taker is in (POS-1992): one sentence for a thing and for a box, and the way to it. */
 export const pastTheWall = (id) => bounce(409, `${id} stands outside the room you are in`,

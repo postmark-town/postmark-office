@@ -263,7 +263,7 @@ async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = 
     const near = d == null || d <= EARSHOT_M + span;
     const place = deps.holderPlace ? await deps.holderPlace(holder, mark) : null;
     if (!near && !(place?.holder === String(actor)) && !place?.moved) continue;
-    try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch { continue; }
+    try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch (e) { if (e?.room_unread) throw e; continue; } // unread isn't "none in reach" (POS-1992)
     out.push({ id: holder, owner: ownedBy(mark) ?? makerOf(mark, holder), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
   }
   return out;

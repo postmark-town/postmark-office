@@ -448,11 +448,19 @@ test("POS-1992 · A GIVE ACROSS THE DOOR is refused both ways, for a thing, a co
 });
 
 test("POS-1992 · FROM INSIDE, WHAT STANDS OUTSIDE is out of reach until you step out: a thing, and a box on the ground, made there or set down there; from outside the room's own box stays refused", { skip }, async () => {
-  const thing = await made("sbx-cy", "a-coin-for-the-barrel");
+  const thing = await made("sbx-cy", "a-coin-for-the-barrel"), crust = await made("sbx-cy", "a-crust");
   const BEYOND = (id) => [409, new RegExp(`^${id} stands outside the room you are in$`), /step out first — world \{ do: "exit" \} — and then it is in reach.*Nothing was changed\.$/];
-  await inTheCastle(async ({ rooms, world }) => {
+  await inTheCastle(async ({ rooms, world, sight }) => {
     rooms(OUT, OUT);
     await holdAs("sbx-cy", { thing, to: BARREL });
+    // who has entered which room can't be read: a take waits as a give does, since somebody inside might be taking through the wall
+    const unread = async (note) => {
+      sight.__setOccupancyForTest(null); sight.__setOccupancyReaderForTest(() => { throw new Error("no answer (test)"); }); sight.forgetOccupancy();
+      for (const [what, args] of [["out of the barrel", { thing, from: BARREL }], ["out of the barrel, by its name alone", { thing }], ["the barrel itself", { thing: BARREL }], ["the lantern", { thing: LANTERN }], ["whatever is in reach", { kind: "thing" }]])
+        await refuses("sbx-cy", args, 503, /^which room you are in could not be read$/, /try again shortly/, `${note} · unread: ${what}`);
+      await refuses("sbx-cy", { thing: crust, to: BARREL }, 503, /could not be read$/, /try again shortly/, `${note} · unread: into the barrel`);
+      sight.__setOccupancyReaderForTest(null); sight.forgetOccupancy();
+    };
     for (const where of ["made there", "set down there"]) {
       for (const [note, stack] of [["in the hall", IN], ["in the next room", NEXT], ["in the keep and no room", [KEEP]]]) {
         rooms(stack, OUT);
@@ -461,6 +469,7 @@ test("POS-1992 · FROM INSIDE, WHAT STANDS OUTSIDE is out of reach until you ste
         const reach = await world.reachableBy("sbx-cy");
         assert.deepEqual([reach(BARREL), reach(LANTERN), reach.pastTheWall(LANTERN)], [false, false, true], `${where} · ${note}: what the ground read asks`);
       }
+      await unread(where);
       // stepped out: as ever
       rooms(OUT, OUT);
       assert.equal((await holdAs("sbx-cy", { thing, from: BARREL })).did, "take", `${where}: stepped out`);

@@ -409,14 +409,18 @@ async function sightFor(w, handle, key = null, { lens = null } = {}) {
  * AND THE OTHER WAY (POS-1992; Darko, 2027-01-01: "it shouldn't be allowed"; LOGOS/classes.md § Law reach follows sight): inside a room of a
  * dungeon, or the dungeon itself, what stands outside it is out of reach until you step out. Told by where the mark stands NOW, so a thing set
  * down in the room is in it. `pastTheWall(id)` says that this is why: the mark is no secret, so its refusal can name it and the way to it.
+ *
+ * `strict`: for a door that writes. An enter record that can't be read is nobody entered anywhere to every read, which hides a room's things and
+ * would let somebody inside take what is outside; with `strict` it rejects (`room_unread`), and the act waits as a give does.
  */
-export async function reachableBy(handle, key = null) {
+export async function reachableBy(handle, key = null, { strict = false } = {}) {
   const w = await heldPlaced(await world()); // a held thing is in hands, not in the room it was picked up in (POS-688)
   const { verbs } = await mods();
   if (typeof verbs?.standpointSight !== "function" || verbs.standpointSight(w, {}) === w) return null;
-  const { occupancyAll } = await import("./creature-sight.mjs"); // the shared enter-ledger fold (an unreadable ledger is nobody entered anywhere)
+  const { occupancyAll, occupancyAllStrict } = await import("./creature-sight.mjs"); // the shared enter-ledger fold (an unreadable ledger is nobody entered anywhere)
   const who = String(handle ?? "").trim();
-  const stack = who ? [...((await occupancyAll()).get(who) ?? [])] : [];
+  const entered = strict ? () => occupancyAllStrict().catch((cause) => { throw Object.assign(new Error("the enter record could not be read", { cause }), { room_unread: true }); }) : occupancyAll;
+  const stack = who ? [...((await entered()).get(who) ?? [])] : [];
   const held = new Set(stack);
   const sighted = sightedWorld(w, { verbs, handle: who, stack, key }).marks ?? [];
   // THE ENGINE'S SIGHT WALKS ONE LEVEL FROM THE INNERMOST MARK A STACK HOLDS (portals.mjs § hiddenFrom), so a stack holding only the dungeon is shown

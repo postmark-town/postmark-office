@@ -116,7 +116,7 @@ test("the take read's ground lists the hall's lamp only to one who entered the h
 test("[pin] the take door, the ground read and a set-down holder's reach each ask reachableBy", async () => {
   const { readFileSync } = await import("node:fs");
   const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
-  assert.match(read("world-hold.mjs"), /reachableBy\(actor, key\)/, "world-hold § reachContext");
+  assert.match(read("world-hold.mjs"), /reachableBy\(actor, key, \{ strict: true \}\)/, "world-hold § reachContext");
   assert.match(read("world-apex.mjs"), /reachableBy\(who, key\)/, "world-apex § groundWithinReach");
   assert.match(read("world-units.mjs"), /reachable: async \(id, actor\) => \{ const r = await world\.reachableBy\(String\(actor\)\)/, "world-units § liveUnitDeps");
   assert.match(read("world-kinds.mjs"), /deps\.reachable && !\(await deps\.reachable\(String\(id\), actor\)\)/, "world-kinds § reachHolder");
