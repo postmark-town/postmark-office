@@ -94,8 +94,11 @@ test("POS-737/c on the store: the fence, every store source, the in-use list, an
     assert.equal((await ledgerOf("rue")).deleted_at, null);
   });
 
-  await t.test("THE FENCE, a writer committed between the slow read and the lock: a mark, or a claim going public with the picture, and the delete refuses; nothing is claimed", async () => {
+  await t.test("THE FENCE, a writer committed between the slow read and the lock: a mark, a claim going public with the picture, or a plain store row that leaves the clock alone, and the delete refuses; nothing is claimed", async () => {
     for (const [h, hang] of [
+      // a door whose held check ran before the stamp, writing after the slow read: the clock still stands, so only the
+      // store read taken fresh under the row lock can see it (flip that read off, and this one is freed)
+      ["oli", async (sha, url) => { await owner.query("UPDATE households SET home_images = home_images || jsonb_build_object('sam', $1::text) WHERE slug = 'sam'", [url]); }],
       ["ivo", async (sha) => { await owner.query(`INSERT INTO ${IN_USE_TABLE} (household, sha) VALUES ('ivo', $1)`, [sha]); }],
       ["jay", async (sha, url) => { // the put-forward's own shape: the ledger row's clock cleared and the pending claim, one transaction
         const w = await writer();
@@ -113,6 +116,7 @@ test("POS-737/c on the store: the fence, every store source, the in-use list, an
       assert.equal((await ledgerOf(h)).deleted_at, null, `${h}: never claimed`);
       assert.equal((await mediaQuota(paperOnPool(fresh()), h)).used, PNG.length, `${h}: no quota released`);
     }
+    await owner.query("UPDATE households SET home_images = home_images - 'sam' WHERE slug = 'sam'");
   });
 
   await t.test("THE FENCE, a writer that comes while the row is held: it waits; the delete claims and commits; then the put-forward finds the file freed and the mark is refused, never standing for a file that is going", async () => {
