@@ -30,7 +30,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -568,7 +568,7 @@ function trustFile(afterSeal) {
 const lastSealOf = (dir) => engine.sealChain(engine.parseStampLedger(LEDGER_AT(dir)).map((e) => e.canonical)).at(-1);
 const noTrustHere = () => assert.equal(process.env[UAT_TRUST_ENV], undefined, "this process's own env carries no trust: only the caller's does");
 // The handoff rule (POS-1213's stampKeyPlan) is in the town code the office ships (src/town-pins), which the town-clone this
-// fixture is built from predates. So the UAT cases run on a copy of the fixture town carrying the office's pinned stamp tools.
+// fixture is built from predated until CORE-311's pin (town 3cf7469f holds it). So the UAT cases run on a copy of the fixture town carrying the office's pinned stamp tools.
 const SHIPPED = await import(pathToFileURL(join(PIN_ROOT, "tools", "stamp-verify.mjs")).href);
 const noHandoff = typeof SHIPPED.stampKeyPlan === "function" ? false
   : "the office's own pins (src/town-pins) carry no stampKeyPlan: they predate POS-1213's handoff";
@@ -583,7 +583,10 @@ async function withUatTown(fn) {
     const U = join(tmp, "uat-town");
     execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", A, U]);
     copyTownModule(PIN_ROOT, U, "stamp-verify.mjs"); // the closure brings the shipped stamp-mint.mjs with it; the fixture's own key stands
-    git(U, "add", "tools"); git(U, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the office's pinned stamp tools");
+    // --allow-empty (CORE-311): the suite's town clone at 3cf7469f already holds the office's pinned stamp tools byte for byte, so
+    // the copy changes nothing there; the commit is still made, so U's history reads the same on either town. Until 2026-12-23
+    // the clone predated POS-1213's handoff and the copy always differed.
+    git(U, "add", "tools"); git(U, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "the office's pinned stamp tools");
     assert.equal(git(U, "status", "--porcelain").trim(), "", "the UAT town is clean: its ledger is A's committed one");
     uatTownAt = U;
   }
@@ -899,4 +902,75 @@ test("POS-1543 · stampedCommit loads the Testing site's key rule ONCE, before i
       assert.deepEqual(v.problems, [], "the store equals the file, its last line verified under the Testing site's key");
     } finally { await fx.stop(); }
   });
+});
+
+// POS-1784: THE COMMAND EXITS ON ITS OWN ONCE ITS WORK IS DONE. Every store-touching run of the command used to linger after its
+// answer until pg's idle connections timed out (pg-pool's default, 10 s), because nothing ended the pen's pool: three to ten such
+// runs in this file were most of its time. The command now ends the pool when main has answered (world2-pen.mjs § endPen). The
+// bound is on the gap between the command's answer and its exit, not on its work, so a slow runner can't fail it and a pool left
+// open (that ten-second wait) always does.
+const EXIT_GAP_MS = 4000;
+/** Runs the real command; resolves `{ status, stdout, stderr, gapMs }`, `gapMs` from its last output to its exit. */
+const runTimed = (args, env, command = MINT_RUN) => new Promise((done) => {
+  const child = spawn(process.execPath, [command, ...args], { env });
+  let stdout = "", stderr = "", lastOut = null;
+  child.stdout.on("data", (b) => { stdout += b; lastOut = Date.now(); });
+  child.stderr.on("data", (b) => { stderr += b; });
+  child.on("exit", (status) => done({ status, stdout, stderr, gapMs: lastOut == null ? null : Date.now() - lastOut }));
+});
+
+test("POS-1784 · the ferry's --append, run as a command, exits on its own right after its answer: its pool is ended, not waited out", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("stamp_mint_exit");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const first = await runTimed(["--append", "--key", keyFile, "--clone", fx.S], fx.env);
+    assert.equal(first.status, 0, `the command landed the mint: exit ${first.status} ${first.stdout.trim()} ${first.stderr.trim()}`);
+    assert.ok((await stampLinesVia(fx.off)).length > held, "and the store recorded it: the pool was used before it was ended");
+    assert.ok(first.gapMs != null && first.gapMs < EXIT_GAP_MS, `the process exited ${first.gapMs} ms after its answer (bound ${EXIT_GAP_MS} ms; a pool left open waits ~10 s)`);
+    const again = await runTimed(["--append", "--key", keyFile, "--clone", fx.S], fx.env);
+    assert.equal(again.status, 0, "a second run owes nothing and exits 0");
+    assert.ok(again.gapMs != null && again.gapMs < EXIT_GAP_MS, `and exits on its own too, ${again.gapMs} ms after its answer`);
+  } finally { await fx.stop(); }
+});
+
+// POS-2046: THE SAME FOR THE TWO OTHER COMMANDS THE KEEP TICK AND THE FERRY WAIT FOR UNDER THE TOWN LOCK. Each run that touches the
+// store held the lock ten seconds past its answer. The exit codes stay main's: 0 done, 1 refused.
+test("POS-2046 · stamp-lines --sync, run as a command, exits on its own right after its answer, with its own exit code", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("stamp_lines_exit");
+  const SYNC = join(ROOT, "world2", "tools", "stamp-lines.mjs");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    engine.appendSigned(fx.S, ["- 2026-12-18 · rules: pos-2046-sync-exits"], PRIV);
+    // refused: the store fails at COMMIT, so nothing is recorded and the exit is 1 (its answer goes to stderr, so the whole run is bounded)
+    const undo = await storeFailsAtCommit();
+    let refused;
+    try { refused = await runTimed(["--sync", "--clone", fx.S], fx.env, SYNC); } finally { await undo(); }
+    assert.equal(refused.status, 1, `refused, exit 1: ${refused.stdout} ${refused.stderr}`);
+    assert.match(refused.stderr, /stamp_lines: nothing recorded/);
+    assert.equal((await stampLinesVia(fx.off)).length, held);
+    // recorded, and then nothing left to record: 0 both times, and gone right after the answer
+    for (const [n, says] of [[1, "it records the line"], [0, "a second run has nothing to record"]]) {
+      const run = await runTimed(["--sync", "--clone", fx.S], fx.env, SYNC);
+      assert.equal(run.status, 0, `${says}: ${run.stderr}`);
+      assert.match(run.stdout, new RegExp(`^stamp_lines: ${n} line\\(s\\) recorded past`, "m"));
+      assert.equal((await stampLinesVia(fx.off)).length, held + 1, says);
+      assert.ok(run.gapMs != null && run.gapMs < EXIT_GAP_MS, `${says}, and exits ${run.gapMs} ms after its answer (bound ${EXIT_GAP_MS} ms; a pool left open waits ~10 s)`);
+    }
+  } finally { await fx.stop(); }
+});
+
+test("POS-2046 · the ferry's quest snapshot, run as a command, exits on its own right after its answer", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("quest_snapshot_exit");
+  try {
+    mkdirSync(join(fx.S, "TOWN_BULLETIN"), { recursive: true });
+    cpSync(join(CLONE, "quest-registry.json"), join(fx.S, "quest-registry.json"));
+    const run = await runTimed(["--clone", fx.S], fx.env, join(ROOT, "world2", "tools", "quest-snapshot-run.mjs"));
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^quests\.md: written \(\d+ bytes, the store's key base\)/m);
+    assert.ok(existsSync(join(fx.S, "TOWN_BULLETIN", "quests.md")), "the page was written from the store's base");
+    assert.ok(run.gapMs != null && run.gapMs < EXIT_GAP_MS, `the process exited ${run.gapMs} ms after its answer (bound ${EXIT_GAP_MS} ms; a pool left open waits ~10 s)`);
+  } finally { await fx.stop(); }
 });
