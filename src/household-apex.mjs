@@ -2258,8 +2258,18 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // counts both halves, `shown` stays the rows listed here (the standing
         // half), and `complete` says whether those are all of them.
         const inOutbox = Number(settled.inOutbox) || 0;
+        // ── THE STANDING ROWS PAGE (POS-1769) ─────────────────────────────────
+        //
+        // limit and offset were accepted and ignored: four standing letters at limit: 3 came back four, and offset: 500 the same
+        // four. The listed half pages now as the other mail views do (default 20, max 200, held under the cap, the walk-on pair
+        // while rows follow). `total` stays both halves, `freshness` still counts every standing row, and `complete` is true only
+        // when the last standing row has been shown AND nothing waits in the outbox, which is never listed here.
+        const page = pageRows(standing, f, { key: "standing", noun: "standing letter", moreNote: MORE_NOTES.pending });
         return {
-          handle, box: "pending", total: inOutbox + standing.length, shown: standing.length, complete: inOutbox === 0,
+          handle, box: "pending", total: inOutbox + standing.length, shown: page.shown, limit: page.limit, offset: page.offset,
+          complete: page.complete && inOutbox === 0,
+          ...(page.next_offset != null ? { next_offset: page.next_offset, more_note: page.more_note } : {}),
+          ...(page.limit_note ? { limit_note: page.limit_note } : {}),
           expected_crossing: nextCrossing(),
           // The ladder, from the doorstep's own computer. `in_outbox` is the
           // settled count this view is the other half of, so the two tenses are
@@ -2269,7 +2279,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
             ...settled,
             standing: standing.length,
           }),
-          standing,
+          standing: page.standing,
           ...(inOutbox ? {
             in_outbox: {
               count: inOutbox,
