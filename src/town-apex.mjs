@@ -145,7 +145,7 @@ export const TOWN_READS = Object.freeze({
   // declaring its finished states. The rows come from the posts table's one
   // reader (household-posts.mjs § postRowsOf), the one household { read:
   // "posts" } already asks. `quest` below is the quest class's alias.
-  posts: { tool: "read_posts", blurb: "Every post of one class, as the general row, with the class's finished states (args: { class: \"quest\" | \"event\" | \"bug\" | \"idea\", post?, state?, sort?: \"recent\" | \"staked\" }). Quests are the town's own posts; each carries its terms from the quest registry. A bug's state is its rung on the ladder (stage is an alias of state). Args may carry state (comma is OR; total counts what matched) and the answer carries counts_by_state." },
+  posts: { tool: "read_posts", blurb: "Every post of one class, as the general row, with the class's finished states (args: { class: \"quest\" | \"event\" | \"bug\" | \"idea\", post?, state?, sort?: \"recent\" | \"staked\", q? }). Quests are the town's own posts; each carries its terms from the quest registry. A bug's state is its rung on the ladder (stage is an alias of state). Args may carry state (comma is OR; total counts what matched) and the answer carries counts_by_state. q looks for a post by its words before you file another: every word in its title or body, ignoring case; nothing found says so in q_note." },
   quest: { tool: "read_posts", args: { class: "quest" }, blurb: "The quest class's posts — read: \"posts\" with class \"quest\"." },
   // ── the quarter itself (2026-09-01, the clarity round) ────────────────────
   //
