@@ -178,7 +178,7 @@ run("M2 given away in the same window as the move: both already count it, though
   await gifts(); const said = await moves(); settled(clear()); await agree(said);
 });
 run("M3 given away after the door answered: the door said what was true then, and the settlement goes by who owns it when it runs", async () => {
-  const said = await moves(); assert.ok(said.came.includes(M.bench.id)); assert.match(said.carries.decided, /as it stands when the candle closes/);
+  const said = await moves(); assert.ok(said.came.includes(M.bench.id)); assert.match(said.carries.decided, /as it stands when the candle closes; .*a thing given away before then goes by its new owner/, "and it says that this can change");
   await gifts(); settled(clear());
   assert.deepEqual(await whatMoved(), { came: COMES, stayed: STAYS });
 });
@@ -216,4 +216,11 @@ run("M7 given away in the same window and still in somebody's hands: neither thi
     const [row] = await read("SELECT geometry->'at' AS at, data->>'held_by' AS h, data->>'owned_by' AS o FROM marks WHERE slug = $1", [thing.id]);
     assert.deepEqual([row.at ?? null, row.h, row.o], [null, to, to], thing.id);
   }
+});
+run("M8 given away and back again within the same window, before the move or after the door answered: it is alfa's, and comes", async () => {
+  await given(M.bench, "sbx-bravo"); await held("sbx-bravo", "take", M.bench, { to: "sbx-bravo" }); await held("sbx-bravo", "give", M.bench, { to: "sbx-alfa", from: "sbx-bravo" }); await held("sbx-alfa", "drop", M.bench, { from: "sbx-alfa", at: M.bench.at });
+  const said = await moves(); assert.ok(said.came.includes(M.bench.id));
+  await given(M.kept, "sbx-bravo"); await held("sbx-bravo", "take", M.kept, { to: "sbx-bravo" }); await held("sbx-bravo", "give", M.kept, { to: "sbx-alfa", from: "sbx-bravo" }); await held("sbx-alfa", "drop", M.kept, { from: "sbx-alfa", at: M.kept.at });
+  settled(clear());
+  assert.deepEqual(await whatMoved(), { came: said.came, stayed: said.stayed }); assert.deepEqual(said.came, names([M.kept, M.bench, M.house]));
 });

@@ -78,6 +78,6 @@ export function carryForecast({ id, prior, next, marks, filedParentOf = () => nu
     riders: riders.slice(0, LIST_CAP).map((r) => r.slug),
     stayed: stayed.slice(0, LIST_CAP),
     ...(unread.length ? { unread: unread.slice(0, LIST_CAP) } : {}),
-    decided: "the clearing decides the carry against the town as it stands when the candle closes; a mark of your household placed inside before then rides too, and the crossing's receipt names every one",
+    decided: "the clearing decides the carry against the town as it stands when the candle closes; a mark of your household placed inside before then rides too, a thing given away before then goes by its new owner, and the crossing's receipt names every one",
   };
 }
