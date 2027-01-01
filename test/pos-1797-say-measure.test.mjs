@@ -86,14 +86,26 @@ test("POS-1797 · what speaking returns, beside a targeted listen and the bare W
       return delivered(res.status, performance.now() - t1, await res.text());
     };
     const measured = [], bodies = {};
+    // each top-level field's share of the answer (and, for an act's envelope, each field of its `result`), in the same UTF-8 bytes
+    const partsOf = (j) => {
+      if (!j || typeof j !== "object") return null;
+      const size = (v) => Buffer.byteLength(JSON.stringify(v, null, 1) ?? "", "utf8");
+      const parts = Object.fromEntries(Object.entries(j).map(([k, v]) => [k, size(v)]));
+      const inner = j.result && typeof j.result === "object" ? j.result : j.heard && typeof j.heard === "object" ? j.heard : null;
+      return inner ? { ...parts, inner: Object.fromEntries(Object.entries(inner).map(([k, v]) => [k, size(v)])) } : parts;
+    };
     const take = (name, r) => {
-      const j = r.json;
+      const j = r.json, inner = j?.result ?? j?.heard ?? j;
       measured.push({ name, status: r.status, bytes: Buffer.byteLength(r.text, "utf8"), utf16: r.text.length, ms: Math.round(r.ms * 10) / 10,
-        keys: j ? Object.keys(j) : null, error: j?.error ?? j?.heard?.error ?? null,
-        voices: j?.voices?.length ?? j?.heard?.voices?.length ?? null, record: j?.conversation?.record?.length ?? j?.heard?.conversation?.record?.length ?? null });
+        keys: j ? Object.keys(j) : null, error: j?.error ?? j?.heard?.error ?? null, defect: j?.defect ?? null,
+        voices: inner?.voices?.length ?? null, record: inner?.conversation?.record?.length ?? null, parts: partsOf(j) });
       if (!bodies[name]) bodies[name] = r.text;
       return r;
     };
+    // the say door takes one voice per handle per 15 s (voices.mjs § speak_every_s): every say here waits it out, so none is refused for speed
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    let spokeAt = 0;
+    const speak = async (args) => { const wait = spokeAt + 16_000 - Date.now(); if (wait > 0) await sleep(wait); const r = await mcp(args); spokeAt = Date.now(); return r; };
     // warm: the first call loads the engine
     const warm = await mcp({ read: "say", handle: HANDLE });
     const cursor = () => warm.json?.heard?.latest ?? null;
@@ -103,10 +115,10 @@ test("POS-1797 · what speaking returns, beside a targeted listen and the bare W
       latest = listen.json?.heard?.latest ?? latest;
       const targeted = take(`mcp read say, since + wait 1 · ${round}`, await mcp({ read: "say", handle: HANDLE, args: { since: latest, wait: 1 } }));
       latest = targeted.json?.heard?.latest ?? latest;
-      take(`mcp do say, full, no since · ${round}`, await mcp({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}a` } }));
-      const withSince = take(`mcp do say, full, since · ${round}`, await mcp({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}b`, since: latest } }));
-      latest = withSince.json?.latest ?? withSince.json?.result?.latest ?? latest;
-      take(`mcp do say, receipt minimal · ${round}`, await mcp({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}c`, receipt: "minimal" } }));
+      take(`mcp do say, full, no since · ${round}`, await speak({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}a` } }));
+      const withSince = take(`mcp do say, full, since · ${round}`, await speak({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}b`, since: latest } }));
+      latest = withSince.json?.result?.latest ?? withSince.json?.latest ?? latest;
+      take(`mcp do say, receipt minimal · ${round}`, await speak({ do: "say", handle: HANDLE, args: { text: `POS-1797 measured say ${round}c`, receipt: "minimal" } }));
       take(`mcp bare World read · ${round}`, await mcp({ handle: HANDLE }));
       take(`rest read say, since · ${round}`, await rest(`read=say&handle=${HANDLE}&since=c1.250.${latest}.5`));
       take(`rest bare World read · ${round}`, await rest(`handle=${HANDLE}`));
@@ -114,10 +126,14 @@ test("POS-1797 · what speaking returns, beside a targeted listen and the bare W
     const floor = errs.split("\n").filter((l) => /floor|snapshot has not loaded|graph/i.test(l)).slice(0, 6);
     const out = { issue: "POS-1797", pins, handle: HANDLE, spot: SPOT, room: { speakers: SPEAKERS, lines: LINES, minutes: MINUTES, started: new Date(started).toISOString() },
       hydrate: { ms: hydrateMs, summary: hydrated.split("\n").filter((l) => /as_of|nodes|edges/.test(l)).map((l) => l.trim()) }, floor, rows: measured, bodies };
-    // the measurement is the output: one line of rows, then the whole record, in this file's TAP (the suite uploads it)
+    // the measurement is the output, in this file's TAP (the suite uploads it): one line of rows, then the whole record as base64 in
+    // numbered chunks, so the reporter's escaping and line splitting cannot change a byte of it (join the chunks, decode, parse)
     console.log("POS1797-ROWS " + JSON.stringify(measured));
-    console.log("POS1797-RECORD " + JSON.stringify(out));
+    const b64 = Buffer.from(JSON.stringify(out), "utf8").toString("base64");
+    const CHUNK = 20_000, n = Math.ceil(b64.length / CHUNK);
+    for (let i = 0; i < n; i++) console.log(`POS1797-B64 ${i + 1}/${n} ${b64.slice(i * CHUNK, (i + 1) * CHUNK)}`);
     assert.ok(measured.length === REPEATS * 8 && measured.every((r) => r.status === 200), JSON.stringify(measured.filter((r) => r.status !== 200)));
+    assert.ok(measured.every((r) => r.defect !== "you just spoke"), "no say here is refused for speed");
   } finally {
     if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
