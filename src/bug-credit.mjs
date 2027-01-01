@@ -65,7 +65,9 @@
 //      compared without whitespace, anywhere in the same file more often than the resident's own change does,
 //      refuses, as "keep both" in a conflict does (POS-2169 FIX). The office can't tell a restored line from a house
 //      line of the same text (a blank line, a lone `}`), so that carry too goes to a founder. One kept change proves
-//      one: a line the resident adds or removes more than once must be in the carrier's net change as often.
+//      one: a line the resident adds or removes more than once must be in the carrier's net change as often, and each of
+//      the resident's hunks, in order, takes carrier lines no earlier hunk took (first fit, within one carrier hunk), so a
+//      second ordered change undone or reversed while the first stands refuses; a shape first fit can't untangle goes to a founder.
 //
 // THE CARRIER IS FOUND, BOUNDED: GitHub's search for a merged pull request on the original's repository whose body says
 // "carries: <repo>#<n>", one page of at most CARRIER_CANDIDATES, each candidate read and its leading block judged
@@ -280,6 +282,13 @@ export async function carriedFixOf(original, pr, ctx) {
       const line = f.hunks.flat().find((l) => l[0] === "-" && bareLine(l) === back);
       throw why(`${via} adds back in ${f.path} a line ${name} removed ("${quoted(line)}"), so the removal can't be shown to stand: the change was undone in part, or the house adds the same line, whitespace aside, elsewhere in the file`);
     }
+    // EACH CHANGE ITS OWN LINES: the resident's hunks, in order, each take carrier line occurrences no earlier hunk took, in
+    // order within one carrier hunk, so one ordered occurrence can't stand for two changes while the other is reversed. The
+    // match is greedy (first fit): a shape it can't untangle refuses, and a founder records it.
+    const taken = g.hunks.map((k) => k.map(() => false));
+    const alone = f.hunks.findIndex((h) => !g.hunks.some((k, i) => takeInOrder(h, k, taken[i])));
+    if (alone !== -1)
+      throw why(`${via} keeps ${name}'s change in ${f.path} at hunk ${alone + 1} only in lines another of its changes there already accounts for: one of those changes was undone or reordered, and one that stands can't prove two`);
   }
   return { ref: via, link: `https://github.com/postmark-town/${original.repo}/pull/${carrier.number}`, sha: carrier.merge_commit_sha, commits: mine.length };
 }
@@ -304,6 +313,15 @@ const isSubsequence = (small, big) => {
   let i = 0;
   for (const line of big) if (i < small.length && line === small[i]) i++;
   return i === small.length;
+};
+
+/** Is `small` in `big`, in order, over lines `used` doesn't hold yet? If so they are marked used and it answers true; else nothing is marked. */
+const takeInOrder = (small, big, used) => {
+  const at = [];
+  for (let j = 0; j < big.length && at.length < small.length; j++) if (!used[j] && big[j] === small[at.length]) at.push(j);
+  if (at.length < small.length) return false;
+  for (const j of at) used[j] = true;
+  return true;
 };
 
 /** One pull request's commits, as GitHub lists them, bounded to one page and held to the count its JSON states; or the refusal. */

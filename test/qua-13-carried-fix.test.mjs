@@ -368,6 +368,21 @@ test("wall 4 · one kept change proves one: the resident removes, or adds, the s
   }
 });
 
+test("wall 4 · each change its own lines: the resident adds one(); two(); in two separated hunks, the carrier reverses only the second pair: refused, nothing written or paid; both pairs in order, a house line between the first, accepted", async () => {
+  const PAIR = ["+  one();", "+  two();"];
+  const first = [[3, ["   start();", ...PAIR, "   mid();"]], [20, ["   later();", ...PAIR, "   end();"]]];
+  const mine = [["c1", hunksDiff("src/order.mjs", first)]];
+  // both pairs kept in order, the house's line between the first pair's two: accepted
+  const kept = hunksDiff("src/order.mjs", [[7, ["   start();", PAIR[0], "+  // the house's note, between them", PAIR[1], "   mid();"]], [25, first[1][1]]], "6666666..2222222");
+  assert.equal((await verdict(carry(9296, { mine, carrierNet: kept + HOUSE_FILE }).original.link)).says, "ok", "both pairs in order");
+  // the second pair reversed: every line is there as often as the resident wrote it, and both resident hunks would find the
+  // first pair in order; but the first pair can stand for only one of them
+  const reversed = hunksDiff("src/order.mjs", [[7, first[0][1]], [24, ["   later();", PAIR[1], PAIR[0], "   end();"]]], "6666666..2222222");
+  const { original, carrier } = carry(9298, { mine, carrierNet: reversed + HOUSE_FILE });
+  const { says } = await verdict(original.link);
+  assert.equal(says, `422 ${carrier.ref} keeps ${original.ref}'s change in src/order.mjs at hunk 2 only in lines another of its changes there already accounts for: one of those changes was undone or reordered, and one that stands can't prove two`);
+});
+
 // ── wall 1: every commit, the same change ────────────────────────────────────
 
 test("wall 1 · a resident commit altered on the way (\"ab\" for \"a b\", one patch-id), made again under another date, left out, on a changed context line, or matched twice to one carried commit: refused; two commits, both carried, accepted", async () => {
