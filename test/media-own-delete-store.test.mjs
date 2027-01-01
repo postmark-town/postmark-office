@@ -41,7 +41,7 @@ test("POS-737/c on the store: the fence, every store source, the in-use list, an
 
   // the houses: each invented household its own resident, as the registry places them
   await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (1, now(), now() + interval '12 hours', 'open') ON CONFLICT DO NOTHING");
-  const HOUSES = ["gail", "hale", "ivo", "jay", "kai", "lin", "mae", "ned", "oli", "pia", "quin", "rue", "sam"];
+  const HOUSES = ["gail", "hale", "ivo", "jay", "kai", "lin", "mae", "ned", "oli", "pia", "quin", "rue", "sam", "tao", "uma"];
   for (const [i, h] of HOUSES.entries()) {
     await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1, '[]')", [h, i]);
     await owner.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, $2, '2026-08-01')", [h, 5000 + i]);
@@ -80,18 +80,42 @@ test("POS-737/c on the store: the fence, every store source, the in-use list, an
     assert.deepEqual([c.deleted, c.purged], [true, true], `another household's unsubmitted draft does not reserve the picture: ${JSON.stringify(c)}`);
   });
 
-  await t.test("a file the town has marked as in use counts as used: refused in the ordinary words, with no sign of the list anywhere in the answer", async () => {
-    const up = await upload("rue");
-    await owner.query(`INSERT INTO ${IN_USE_TABLE} (household, sha) VALUES ('rue', $1)`, [up.sha]);
+  await t.test("a file the town has marked as in use counts as used: held by that alone, the household reads only \"this one can't be removed right now\"; held by anything else too, the ordinary words; a place unread is never taken for that alone", async () => {
+    const SENTENCE = "this one can't be removed right now";
+    const mark = (h, sha) => owner.query(`INSERT INTO ${IN_USE_TABLE} (household, sha) VALUES ($1, $2)`, [h, sha]);
+    const door = (h, url, sources = {}) => deleteMediaAtOffice({ url }, keyOf(h), { odb: paperOnPool(fresh()),
+      sources: { worldClone: world(), townClone: town(), replayDir: replays(), pool: fresh(), draftsOf: keyOf(h), ...sources }, del: del().del });
     const lines = [];
-    const core = await ask("rue", up.url, { del: del().del, log: (l) => lines.push(l) });
-    assert.deepEqual([core.refused?.code, core.refused?.defect, core.refused?.in_use], [409, "that file is still in use", []], JSON.stringify(core));
-    const door = await deleteMediaAtOffice({ url: up.url }, keyOf("rue"), { odb: paperOnPool(fresh()),
-      sources: { worldClone: world(), townClone: town(), replayDir: replays(), pool: fresh(), draftsOf: keyOf("rue") }, del: del().del });
-    assert.deepEqual([door.code, door.in_use], [409, [IN_USE_WORDS.now]], "the resident reads the one ordinary kind, as for any live hang");
-    for (const said of [JSON.stringify(core), JSON.stringify(door), lines.join("\n")])
-      assert.equal(/in_use_list|office_media_in_use|marked|ledger/i.test(said.replace(/"in_use"/g, "")), false, `no marker-identifying words: ${said.slice(0, 300)}`);
+    const quiet = (said) => assert.equal(/in_use_list|office_media_in_use|marked|ledger|take it down|hangs/i.test(said.replace(/"in_use"/g, "")), false, `no marker-identifying words, no advice: ${said.slice(0, 300)}`);
+
+    // THE LIST ALONE: the one sentence and nothing more, in the core and at the household's door
+    const rue = await upload("rue");
+    await mark("rue", rue.sha);
+    const core = await ask("rue", rue.url, { del: del().del, log: (l) => lines.push(l) });
+    assert.deepEqual(core, { refused: { code: 409, defect: SENTENCE, hint: undefined } }, JSON.stringify(core));
+    const asked = await door("rue", rue.url);
+    assert.deepEqual(JSON.parse(JSON.stringify(asked)), { error: "bounce", code: 409, defect: SENTENCE }, "no reason, no in_use, no advice");
+    for (const said of [JSON.stringify(core), JSON.stringify(asked), lines.join("\n")]) quiet(said);
     assert.equal((await ledgerOf("rue")).deleted_at, null);
+
+    // THE LIST AND ANOTHER USE (another household's public claim hangs it): the ordinary words, that other use's kind only
+    const tao = await upload("tao");
+    await mark("tao", tao.sha);
+    await claim("sam", "pending", tao.url, "borrowed-too");
+    const both = await ask("tao", tao.url, { del: del().del });
+    assert.deepEqual([both.refused?.code, both.refused?.defect, both.refused?.in_use], [409, "that file is still in use", ["store:claims"]], JSON.stringify(both));
+    assert.deepEqual([(await door("tao", tao.url)).defect, (await door("tao", tao.url)).in_use], ["that file is still in use", [IN_USE_WORDS.now]]);
+
+    // THE LIST, AND A PLACE THAT COULD NOT BE READ: unread refuses first, in its own words; it is never taken for the list alone
+    const uma = await upload("uma");
+    await mark("uma", uma.sha);
+    const unread = await ask("uma", uma.url, { del: del().del, replayDir: null });
+    assert.deepEqual([unread.refused?.code, unread.refused?.unread], [503, ["replays"]], JSON.stringify(unread));
+    assert.notEqual(unread.refused?.defect, SENTENCE);
+    const unreadDoor = await door("uma", uma.url, { replayDir: null });
+    assert.deepEqual([unreadDoor.code, unreadDoor.unread], [503, [IN_USE_WORDS.past]]);
+    assert.deepEqual((await ask("uma", uma.url, { del: del().del })).refused?.defect, SENTENCE, "read whole, the list alone holds it");
+    for (const h of ["tao", "uma"]) assert.equal((await ledgerOf(h)).deleted_at, null, `${h}: never claimed`);
   });
 
   await t.test("THE FENCE, a writer committed between the slow read and the lock: a mark, a claim going public with the picture, or a plain store row that leaves the clock alone, and the delete refuses; nothing is claimed", async () => {
@@ -111,7 +135,8 @@ test("POS-737/c on the store: the fence, every store source, the in-use list, an
     ]) {
       const up = await upload(h), { keys, del: d } = del();
       const r = await ask(h, up.url, { del: d, seams: { afterSlow: () => hang(up.sha, up.url) } });
-      assert.deepEqual([r.refused?.code, r.refused?.defect], [409, "that file is still in use"], `${h}: ${JSON.stringify(r)}`);
+      assert.deepEqual([r.refused?.code, r.refused?.defect], [409, h === "ivo" ? "this one can't be removed right now" : "that file is still in use"], `${h}: ${JSON.stringify(r)}`);
+      if (h === "ivo") assert.equal(r.refused.hint, undefined, "the mark alone: no advice to take anything down");
       assert.deepEqual(keys, [], `${h}: storage untouched`);
       assert.equal((await ledgerOf(h)).deleted_at, null, `${h}: never claimed`);
       assert.equal((await mediaQuota(paperOnPool(fresh()), h)).used, PNG.length, `${h}: no quota released`);

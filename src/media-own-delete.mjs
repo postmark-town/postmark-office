@@ -108,9 +108,14 @@ export async function deleteOwnUpload({
       : "it hangs somewhere in the town, and the town's record of a past crossing (a log or a public replay) shows it too. That record is kept as it was, so a picture it shows stays and cannot be deleted, whatever is taken down elsewhere",
       { in_use: holders });
   };
+  // A FILE THE TOWN HAS MARKED AS IN USE, AND NOTHING ELSE: one sentence, no reason and no advice, since no
+  // take-down of the household's could ever free it. Whatever else holds the file too gives the ordinary words.
+  const cannotNow = () => refusal(409, "this one can't be removed right now", undefined);
+  const inUseBy = (holders, marked) => (!holders.length && marked ? cannotNow() : inUse(holders));
   const hungMeanwhile = () => refusal(409, "that file is still in use",
     "a door hung it while the town was checking, so nothing was deleted: take it down from there first, then ask again");
-  if (token == null) return hungMeanwhile(); // a hanging door cleared the clock between the stamp and this read
+  // token == null: something cleared the clock between the stamp and this read. Nothing can be claimed now (the
+  // claim needs the clock it stamped), and the reads below still run, only to choose the refusal's words.
 
   const key = rowKey(row);
   const unread = async (failed) => {
@@ -144,9 +149,9 @@ export async function deleteOwnUpload({
     }
     const d = await claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams });
     if (d.claimedBy) return finishClaimed(paper, d.claimedBy, { now, del, log }); // another hand freed it meanwhile
-    if (d.hung) return hungMeanwhile();
+    if (d.hung) return d.marked && !holders(d.inUse ?? []).length ? cannotNow() : hungMeanwhile();
     if (d.unread) return unread(d.unread);
-    if (d.inUse) return inUse([...holders(slow.sources), ...holders(d.inUse)]);
+    if (d.inUse) return inUseBy([...holders(slow.sources), ...holders(d.inUse)], d.marked);
     if (d.noCause) {
       await unstamp();
       return refusal(503, "the store cannot record a household's delete yet", "the store has not taken 110_media_deleted_by_household.sql; nothing was deleted");
@@ -158,7 +163,7 @@ export async function deleteOwnUpload({
     if (!fast.ok) return unread(fast.sources.filter((s) => s.error));
     if (fast.keys.has(key)) {
       await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE ${KEY_WHERE} AND deleted_at IS NULL`, ...keyArgs(row));
-      return inUse(holders(fast.sources));
+      return inUseBy(holders(fast.sources), fast.marked);
     }
     const claimed = await paper.run(
       `UPDATE media SET deleted_at = ?, deleted_cause = ?, deleted_by = ?, deleted_reason = ? WHERE ${KEY_WHERE} AND deleted_at IS NULL AND unreferenced_since = ?`,
@@ -243,14 +248,19 @@ async function claimUnderLock(pool, { row, token, key, by, now, storeSources, se
     const done = async (answer) => { await client.query("ROLLBACK"); return answer; };
     if (!held) return done({ hung: true });
     if (held.deleted_at != null) return done({ claimedBy: { ...row, ...held } });
-    if (held.unreferenced_since == null || Number(held.unreferenced_since) !== Number(token)) return done({ hung: true });
+    if (held.unreferenced_since == null || Number(held.unreferenced_since) !== Number(token)) {
+      // hung meanwhile: nothing is claimed. The store is still read, under the same lock, only to choose the words
+      // (a file the town has marked as in use, and nothing else, reads one sentence); a read that fails chooses nothing.
+      const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key }).catch(() => null);
+      return done(fast?.ok ? { hung: true, inUse: fast.sources, marked: fast.marked } : { hung: true });
+    }
     if (seams.underLock) await seams.underLock();
     const fast = await storeReferences(client, { storeSources, drafts: !!session, locate: key });
     if (!fast.ok) return done({ unread: fast.sources.filter((s) => s.error) });
     if (fast.keys.has(key)) {
       await client.query("UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL", [row.household, row.sha]);
       await client.query("COMMIT");
-      return { inUse: fast.sources };
+      return { inUse: fast.sources, marked: fast.marked };
     }
     try {
       await client.query(

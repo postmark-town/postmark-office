@@ -542,11 +542,14 @@ export async function storeReferences(q, { storeSources = STORE_SOURCES, drafts 
   for (const src of storeSources)
     await take(`store:${src.table}`, false, q && (async () => ({ found: await storeKeys(q, src) })));
   if (drafts) await take("store:drafts", false, q && (async () => ({ found: await draftKeysIn(q) })));
+  let marked = false;
   if (q) {
-    try { for (const k of await inUseKeys(q)) keys.add(k); }
+    try { for (const k of await inUseKeys(q)) { keys.add(k); if (k === locate) marked = true; } }
     catch { sources.push({ name: "ledger", error: "the media ledger could not be read whole" }); }
   }
-  return { keys, sources, ok: sources.every((s) => !s.error) };
+  // `marked` answers one caller's one question (the household's delete, which asks after its own file by
+  // `locate`): is that file on the list? It is never a source, a count or a field of any report or answer.
+  return { keys, sources, ok: sources.every((s) => !s.error), marked };
 }
 
 /**

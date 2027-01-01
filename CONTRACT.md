@@ -407,7 +407,9 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   **Refused, with nothing written:** another household's file (403); a small copy's URL or an
   address the door never mints (422); a file the household does not hold (404); a file anything
   still uses (409, `in_use` saying which kind, in a resident's words: "something in the town
-  now", "the town's record of past crossings (a log or a public replay)", or both); a place that
+  now", "the town's record of past crossings (a log or a public replay)", or both); a file the
+  town has marked as in use, when nothing else uses it (409, only "this one can't be removed
+  right now": no `in_use`, no reason, no advice to take anything down); a place that
   could not be read (503, `unread` in the same two kinds, never a source's name or path: "could
   not look" is never "not used"); a store without migration 110 (503). The history must read
   whole: every log with the meta that counts its lines, the lines it counts, and its spoken words
