@@ -171,22 +171,22 @@ test("a sketchbook-only mark (no claim row at all) is also a draft — the pre-f
   assert.ok(r.sources.includes("sketchbook"));
 });
 
-test("NEVER-WAS is the only case that may say the record holds no such mark", () => {
+test("NONE-STANDS says that no mark stands under the name, and not that there never was one (POS-1927)", () => {
   const r = receiptFrom({ id: "nobody/a-thing-that-was-not", canon: null, settlement: S59, claims: [] });
-  assert.equal(r.status, "never-was");
-  assert.match(r.says, /no canon entry, no claim on the docket, and nothing in your own compose space/);
+  assert.equal(r.status, "none-stands");
+  assert.match(r.says, /^no mark stands under this name: none is in the World, none is waiting on the docket, and none is in your own compose space$/);
 });
 
 // ── the disclosure: an unreadable docket is never an empty one ──────────────
 
-test("claims: null and claims: [] are DIFFERENT — an unreadable store discloses instead of answering 'never-was'", () => {
+test("claims: null and claims: [] are DIFFERENT — an unreadable store discloses instead of answering for the docket", () => {
   const readable = receiptFrom({ id: ID, canon: null, settlement: S59, claims: [] });
   const unreadable = receiptFrom({ id: ID, canon: null, settlement: S59, claims: null });
 
-  assert.equal(readable.status, "never-was");
+  assert.equal(readable.status, "none-stands");
   assert.equal(readable.docket, undefined, "a store that answered has nothing to disclose");
 
-  assert.equal(unreadable.status, "never-was");
+  assert.equal(unreadable.status, "none-stands");
   assert.equal(unreadable.docket.readable, false);
   assert.match(unreadable.docket.reason, /a claim standing on the docket would not appear in it/);
   assert.match(unreadable.says, /the docket could not be read/,

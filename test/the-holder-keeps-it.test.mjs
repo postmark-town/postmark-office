@@ -99,8 +99,8 @@ const KEPT = (h) => [`sbx-fay/${h}-withdrawn`, `sbx-fay/${h}-let-fall`], LET_GO 
 const TABLE = [...Object.keys(HOLDERS).flatMap((h) => [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]), LATE, NEW_ONE];
 const LAMP = "sbx-dee/a-lamp", CONE = "sbx-dee/a-cone", CUP = "sbx-dee/a-cup", ROPE = "sbx-dee/a-rope", SKETCH = "sbx-dee/a-sketch", BOX = "sbx-cy/a-box";
 // POS-1927: taken out by their maker; given away, then taken out by its maker; taken out by the town in its maker's name; let go by a settlement
-const OWN = "sbx-dee/a-page-of-mine", GIVEN = "sbx-dee/a-page-given-away", TOWNS = "sbx-dee/a-page-the-town-took", FELL = "sbx-dee/a-page-that-fell";
-const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", [OWN]: "What dee wrote, and took back.", [GIVEN]: "What dee wrote, and gave to cy.", [TOWNS]: "What the town took down.", [FELL]: "What nobody stood behind.", ...Object.fromEntries([...TABLE, ...AGAINS, ...HISTORIC.map((x) => x.id)].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
+const OWN = "sbx-dee/a-page-of-mine", GIVEN = "sbx-dee/a-page-given-away", TOWNS = "sbx-dee/a-page-the-town-took", FELL = "sbx-dee/a-page-that-fell", HELD = "sbx-dee/a-page-in-hands";
+const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", [OWN]: "What dee wrote, and took back.", [GIVEN]: "What dee wrote, and gave to cy.", [TOWNS]: "What the town took down.", [FELL]: "What nobody stood behind.", [HELD]: "What dee wrote, and cy carries.", ...Object.fromEntries([...TABLE, ...AGAINS, ...HISTORIC.map((x) => x.id)].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
 const PRIVATE = "Words dee has told nobody.";
 
 let pool, walk, hold, kinds, world, apex, stake, resetLawSnapshot, resetWorldGraph;
@@ -282,13 +282,16 @@ test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands 
 test("POS-1927 · the maker who took a mark out reads its last words; everybody else is told what they are told of a mark that never was", { skip }, async () => {
   const q = (sql, ...p) => owner((c) => c.query(sql, p));
   // each had its claim on the docket, as every published mark did: what a departed mark's old claim says must not give it away
-  for (const id of [OWN, GIVEN, TOWNS, FELL]) await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (299, 'thing', 'sbx-dee', 'hh:sbx-dee', 'locked', $1, '{}', 0, '{}', $2)", WORDS[id], id);
+  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD]) await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (299, 'thing', 'sbx-dee', 'hh:sbx-dee', 'locked', $1, '{}', 0, '{}', $2)", WORDS[id], id);
+  for (const id of [OWN, GIVEN, TOWNS, FELL, HELD]) await q("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 1, $2)", id, "d".repeat(40));
+  await act("take", { thing: HELD }, CY);
   await act("take", { thing: GIVEN }, CY); // it is cy's now, and then cy lets go of it
   await act("drop", { thing: GIVEN, accept: true }, CY);
   await world.withdrawMarkViaOffice(repo, { mark: OWN }, DEE);
   await world.withdrawMarkViaOffice(repo, { mark: GIVEN }, DEE);
+  await world.withdrawMarkViaOffice(repo, { mark: HELD }, DEE);
   await world.withdrawMarkViaOffice(repo, { mark: TOWNS }, null, { operator: { household: "sbx-dee", reason: "a repair of the town's (test)" } });
-  await leave([OWN, GIVEN, TOWNS], "settlement-withdraw");
+  await leave([OWN, GIVEN, TOWNS, HELD], "settlement-withdraw");
   await leave([FELL], "settlement-unpublish");
 
   const asks = [["the close look", (mark, k) => world.worldInvestigate({ mark }, k)], ["read: leave-mark", async (mark, k) => (k ? (await apex.worldApex({ read: "leave-mark", handle: [...k.handles][0], args: { mark } }, k)).mark : world.worldInvestigate({ mark }, k))]];
@@ -299,16 +302,27 @@ test("POS-1927 · the maker who took a mark out reads its last words; everybody 
       for (const [id, name] of [[OWN, "A Page of Mine"], [GIVEN, "A Page Given Away"]]) {
         const r = await ask(id, k);
         assert.deepEqual([r.mark, r.standing, r.name, r.body, r.left_the_world, r.why], [id, false, name, WORDS[id], true, "its maker withdrew it"], `${door} · ${who} · ${id}`);
-        assert.match(r.note, /only yours: whoever else asks is told that there is no such mark/);
+        assert.match(r.note, /only yours: whoever else asks is told that no mark stands under that name/);
+        // whoever may know is told which settlement carried it, and that it no longer stands (Wright, 2027-01-01)
+        assert.match(r.receipt.says, /^locked at candle 299 and carried to the world at S1 \([0-9a-f]{8}\), but the world does not hold it now: it left after it was ruled/);
+        assert.equal(r.receipt.crossing.s, 1);
       }
     for (const [who, k, ids] of [["another household", HOLDERS.eve, [OWN, GIVEN, TOWNS, FELL]], ["its later owner", CY, [GIVEN]], ["a housemate on a key of their own", DOT, [OWN, GIVEN]], ["no key at all", null, [OWN, GIVEN, TOWNS, FELL]],
       ["the maker of a mark the town took down", DEE, [TOWNS]]])
       for (const id of ids) {
         const r = await ask(id, k);
         assert.equal(r.error, "bounce", `${door} · ${who} · ${id}: ${JSON.stringify(r).slice(0, 300)}`);
+        assert.doesNotMatch(JSON.stringify(r).replaceAll(id, ""), /never|holds no mark|withdr|settlement let|left/, "it says neither that there was one nor that there was none");
         assert.deepEqual(r, await never(ask, k, id), `${door} · ${who} · ${id}: word for word what a name that never was gets`);
       }
   }
+  // one still in somebody's hands (POS-1805): its holder and its maker have its words and the truth of it; whoever else asks learns whose hands it is in, as before, and no more
+  for (const [who, k, knows] of [["its holder", CY, true], ["its maker", DEE, true], ["another household", HOLDERS.eve, false], ["no key at all", null, false]]) {
+    const r = await world.worldInvestigate({ mark: HELD }, k);
+    assert.deepEqual([r.held_by, r.left_the_world, r.body], ["sbx-cy", true, knows ? WORDS[HELD] : ""], who);
+    if (knows) assert.match(r.receipt.says, /carried to the world at S1 .*, but the world does not hold it now/, who); else assert.equal(r.receipt, undefined, who);
+  }
+  await act("drop", { thing: HELD }, CY);
   // the docket still decides a name on its way back: the maker leaves it again, and the receipt speaks for it, to everybody, as for any claim
   await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (300, 'thing', 'sbx-dee', 'hh:sbx-dee', 'pending', 'Said again.', '{}', 1, '{}', $1)", OWN);
   for (const k of [DEE, HOLDERS.eve]) assert.equal((await world.worldInvestigate({ mark: OWN }, k)).receipt.status, "pending");

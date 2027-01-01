@@ -358,8 +358,8 @@ export const STILL_POSTED = "the version you posted is still on the docket as it
  *
  * ── THREE ABSENCES, THREE SENTENCES (walk #7 item 4) ──────────────────────
  *
- * "No mark" is only for a mark the record NEVER SAW. A withdrawn mark, an
- * unindexed-but-published mark, and a never-was are three states and they get
+ * "No mark" is for a name no mark stands under. A mark you withdrew, an
+ * unindexed-but-published mark, and a name nobody left are three states and they get
  * three sentences here. `unreadable` is a fourth and it is not an absence at
  * all: a store the office cannot reach must never be reported as an empty
  * docket, which is the `the-town/the-disclosure` law — "refuse or disclose
@@ -397,6 +397,9 @@ export async function candleOf(q, windowId) {
     return rows?.[0] ?? null;
   } catch { return null; }
 }
+
+/** The receipt's word for a name no mark stands under (§ 6). */
+export const NONE_STANDS = "none-stands";
 
 export function receiptFrom(records = {}) {
   const {
@@ -588,12 +591,13 @@ export function receiptFrom(records = {}) {
     return { ...base, status: "withdrawn", says: "withdrawn — you let this one go, and the record holds no standing copy of it" };
   }
 
-  // 6 · THE RECORD NEVER SAW IT. The only case that may say "no mark".
+  // 6 · NO MARK STANDS UNDER THIS NAME. Said of a name the record never saw, and, to everybody but its maker and its holder, of one that has
+  // left (POS-1927): so it is true of both, and never says that there was none (Wright, 2027-01-01; the World's public record still shows one).
   return {
-    ...base, status: "never-was",
+    ...base, status: NONE_STANDS,
     says: rows === null
-      ? "the record holds no mark of this id — and the docket could not be read, so a claim standing on it would not show here"
-      : "the record holds no mark of this id: no canon entry, no claim on the docket, and nothing in your own compose space",
+      ? "no mark stands under this name in the World — and the docket could not be read, so a claim waiting on it would not show here"
+      : "no mark stands under this name: none is in the World, none is waiting on the docket, and none is in your own compose space",
   };
 }
 
