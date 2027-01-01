@@ -482,6 +482,9 @@ export function createVoices({
   const presence = new Map(); // handle -> { at, x, y, how } — spoke OR listened here
   const sent = new Map();     // handle -> { latest, at, lists } — the lists the last reply carried (THE DELTA, below)
   const spentNonces = new Map(); // "<handle> <nonce>" -> the instant that voice was spoken (THE RETRY KEY, below)
+  // POS-1925: "<handle> <nonce>" -> that voice's { id, stamp, listener_count }, kept beside spentNonces and dropped with it, so a minimal
+  // retry answers the first say's own receipt. Memory only: after a restart the record holds the instant, never the count.
+  const spentReceipts = new Map();
   const nonceInFlight = new Map(); // "<handle> <nonce>" -> the say still being spoken under it
   const landedListeners = new Set(); // THE PUSH's ear (say-push.mjs): told, after the log line, that a voice landed
   // THE PAGE'S REVISION (conversationsStamp, below; the conversations page's cheap question). A count of the times the voices the KEYLESS page can
@@ -1085,6 +1088,21 @@ export function createVoices({
     delete out[SNAP]; delete out[PRESENT];
     return out;
   }
+  // WHO ELSE IS WITHIN EARSHOT, uncapped: the set a reply's `listeners` caps and a say's `heard_by` counts (see replyOf below). One
+  // answer for the full reply and the minimal receipt (POS-1925), so the two can never count a room differently.
+  async function audienceOf(handle, here, t, presentIn) {
+    const lens = lensNow();
+    const atTheDoor = [...new Set(listenersAround(here.at, t, here.room ?? null).map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
+    let present = null;
+    if (presentIn !== undefined) present = presentIn;
+    else if (nearby) {
+      stats.nearby += 1;
+      try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
+    }
+    const here_ = present ? [...new Set([...present, ...atTheDoor].map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
+    return { lens, atTheDoor, present, here_ };
+  }
+
   async function replyOf(handle, here, t, spoke, since = null, { snap = null, presentIn, before = null, standAs = null, counted = true, circleAsk = null, spokenSay = null, doorExtra = null, trailing = {}, voicesMax = hearMax } = {}) {
     const fresh = (v) => !(Number.isFinite(since) && v.at <= since);
     await speakerBook(); // POS-1132: the book the sync line shapers below read
@@ -1118,15 +1136,7 @@ export function createVoices({
     // has never walked. Being in earshot by either reckoning is being here.
     // POS-1908: one current name per resident in every people list, BEFORE it is deduplicated, capped or counted — a resident
     // renamed since they were last at their door is one listener, named as now — and never the listener under a name they have left
-    const lens = lensNow();
-    const atTheDoor = [...new Set(listenersAround(here.at, t, here.room ?? null).map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
-    let present = null;
-    if (presentIn !== undefined) present = presentIn;
-    else if (nearby) {
-      stats.nearby += 1;
-      try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
-    }
-    const here_ = present ? [...new Set([...present, ...atTheDoor].map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
+    const { lens, atTheDoor, present, here_ } = await audienceOf(handle, here, t, presentIn);
     const out = {
       where: { place: here.place, x: Math.round(here.at.x), y: Math.round(here.at.y), ...(here.aboard ? { aboard: true } : {}) },
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
@@ -1393,24 +1403,32 @@ export function createVoices({
   // actually landed, and `duplicate: true`.
   // `roll`: the door's trusted town roll (server.mjs § townRoll, the MCP door's storeRollHandles), carried to the pen and the
   // listener only, for the witness stamp's presence (POS-1549); it is never logged, never heard and never written to a row.
-  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null, roll = null } = {}) {
+  // `receipt: "minimal"` (POS-1925): the same speech, answered with only `{ id, stamp, listener_count }` (§ speak); the door judges the field.
+  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null, roll = null, receipt = null } = {}) {
     const key = String(nonce ?? "").trim() || null;
     if (key && Buffer.byteLength(key, "utf8") > NONCE_MAX)
       return bounce(`nonce must be under ${NONCE_MAX} bytes`,
         "a nonce is a retry key, not a payload — anything you can repeat exactly will do. It is refused rather than trimmed, because two long nonces cut to the same prefix would become one key and the second voice would get the first one's receipt.");
     // NO NONCE, NO SEAM: the say a caller always got, byte for byte.
-    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra, roll });
+    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra, roll, receipt });
     const slot = `${handle} ${key}`;
     const running = nonceInFlight.get(slot);
     if (running) {
       const first = await running.catch(() => null);
-      if (first && !first.error) return { ...first, duplicate: true,
+      if (first && !first.error && receipt === "minimal") {
+        const kept = spentReceipts.get(slot);
+        if (kept) return { ...kept, duplicate: true };
+      }
+      // POS-1925: the first answer is this caller's only when it is the shape this caller asked for. A minimal first answer is no full
+      // receipt: a full or plain caller falls through, and spendOrSpeak answers it from the nonce that first say spent (the room now,
+      // `spoken_at`), never with a second voice.
+      else if (first && !first.error && "spoke" in first) return { ...first, duplicate: true,
         note: "this nonce was already in flight when your call arrived — a voice carrying it was mid-speech, and this is that voice's receipt. NOTHING WAS SAID A SECOND TIME." };
     }
     // The in-flight entry now covers the RECORD's lookup as well as the speech:
     // the lookup is awaited, and a second call carrying the same nonce must not
     // walk past the first while it is asking.
-    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra, roll });
+    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra, roll, receipt });
     nonceInFlight.set(slot, p);
     try { return await p; } finally { nonceInFlight.delete(slot); }
   }
@@ -1424,13 +1442,25 @@ export function createVoices({
   // honoured into the same conversation, not forever. A lookup that cannot be
   // answered (no store, no column yet, a store that tripped) is a miss, and the
   // say speaks: the same answer an office with no record has always given.
-  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null, roll = null }) {
+  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null, roll = null, receipt = null }) {
     const t = now();
     let spentAt = spentNonces.get(`${handle} ${key}`);
     if (spentAt != null && t - spentAt > closeMs) spentAt = null;
     if (spentAt == null && spentNonce) {
       try { spentAt = await spentNonce(handle, key, t - closeMs); } catch { spentAt = null; }
       if (!Number.isFinite(spentAt) || t - spentAt > closeMs) spentAt = null;
+      // POS-1925: a nonce the record has just proved spent stays spent for this office, within the same window: a caller waiting on this
+      // one, or the next retry, answers from memory, and a second lookup that fails can never send it on to speak again. The instant
+      // only, the same fact spentNonces holds for every say this office spoke; an unproved miss still speaks, as it always has.
+      if (spentAt != null) spentNonces.set(`${handle} ${key}`, spentAt);
+    }
+    // POS-1925: a minimal retry is the first say's own three values, kept when it spoke, and never the room now. When this office no longer
+    // holds them (a restart: the record keeps the instant, not the count), it says so, and gives no id or count it would have to make up.
+    if (spentAt != null && receipt === "minimal") {
+      const kept = spentReceipts.get(`${handle} ${key}`);
+      if (kept) return { ...kept, duplicate: true };
+      return { duplicate: true, stamp: spentAt,
+        unavailable: "this nonce was already spent, by a voice that landed at `stamp`. NOTHING WAS SAID A SECOND TIME. This office no longer holds that say's id and listener count (they are kept only while it stays up), so neither is given." };
     }
     if (spentAt != null) {
       const here = await standing(standAs);
@@ -1438,10 +1468,10 @@ export function createVoices({
       return { ...room, duplicate: true, nonce: key, spoken_at: new Date(spentAt).toISOString(),
         note: "this nonce was already spent, by a voice that landed at `spoken_at`. NOTHING WAS SAID A SECOND TIME — this is that voice's receipt, with the room as it stands now." };
     }
-    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll });
+    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll, receipt });
   }
 
-  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null }) {
+  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null, receipt = null }) {
     const t = now();
     const body = String(text ?? "").trim();
     if (!body) return refused("nothing to say", "pass text: to speak, or call with no arguments to listen");
@@ -1523,16 +1553,29 @@ export function createVoices({
       ...(link ? { reply_to: link.id, to: link.handle, linked: link.how } : {}),
       ...(voice.id == null ? { id_note: "the record returned no act number for this say, so nothing can reply to it by id" } : {}),
     };
-    if (!nonce) return reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra });
-    spentNonces.set(`${handle} ${nonce}`, t);
-    for (const [slot, at] of spentNonces) if (t - at > closeMs) spentNonces.delete(slot);
+    // POS-1925: THE MINIMAL RECEIPT. This say's id (null only where the record gave none), the instant it landed (`at_ms`'s clock), and how
+    // many are within earshot of it: the uncapped set `heard_by` counts, never a capped list's length. The room's lines, lists and
+    // conversation are not built for it; the audience is counted by `audienceOf`, the same activity and presence lookup the full reply makes.
+    let minimal = null;
+    if (receipt === "minimal") {
+      const { lens, here_ } = await audienceOf(handle, here, t);
+      minimal = { id: voice.id ?? null, stamp: t, listener_count: here_.filter((h) => !lens.same(h, standAs)).length };
+    }
+    if (!nonce) return minimal ?? reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra });
+    const slot = `${handle} ${nonce}`;
+    spentNonces.set(slot, t);
+    for (const [s, at] of spentNonces) if (t - at > closeMs) { spentNonces.delete(s); spentReceipts.delete(s); }
+    if (minimal) { spentReceipts.set(slot, minimal); return { ...minimal }; }
     let kept = false;
     try { kept = (await nonceKept()) === true; } catch { kept = false; }
     const minutes = Math.round(closeMs / 60000);
-    return reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra, trailing: { nonce,
+    const full = await reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra, trailing: { nonce,
       idempotent: kept
         ? `retry this exact call with the same nonce and you will get this receipt back rather than a second voice — for the next ${minutes} minutes; the nonce is kept on this voice's act in the town's record, so an office restart does not forget it`
         : `retry this exact call with the same nonce and you will get this receipt back rather than a second voice — for the next ${minutes} minutes, while this office stays up` } });
+    // the same three values kept for a minimal retry of this full say (POS-1925): its own count, from this reply, never the room later
+    spentReceipts.set(slot, { id: voice.id ?? null, stamp: t, listener_count: Number.isInteger(full?.heard_by) ? full.heard_by : null });
+    return full;
   }
 
   // The page's read: every conversation in the world, live ones first. Served

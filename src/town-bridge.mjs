@@ -348,7 +348,8 @@ export const drainLine = (r) =>
     + (r.bounced ? ` BOUNCED=${r.bounced}` : "")
     + (r.held ? ` HELD=${r.held}(not landed, cursor still)` : "")
     + (r.refused ? ` REFUSED=${r.refused}` : "")
-    : `skipped — ${r.skipped}`} took=${r.took_ms}ms`;
+    : `skipped — ${r.skipped}`} took=${r.took_ms}ms`
+    + (r.steps_ms && Object.keys(r.steps_ms).length ? ` (${Object.entries(r.steps_ms).map(([step, ms]) => `${step} ${ms}`).join(", ")})` : "");
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -404,7 +405,12 @@ export async function runTownDrain(odb, {
   stopsFor = stoppedLetters,
 } = {}) {
   const t0 = Date.now();
-  const done = (r) => { const out = { ...r, took_ms: Date.now() - t0 }; log?.(drainLine(out)); return out; };
+  // WHERE THE TIME WENT (POS-2128): the drain holds the town lock for all of it, so its line says each step's own milliseconds, in
+  // the order they ran; a run that stops early says the steps it finished.
+  const steps_ms = {};
+  let stepFrom = t0;
+  const stepDone = (step) => { const at = Date.now(); steps_ms[step] = at - stepFrom; stepFrom = at; };
+  const done = (r) => { const out = { ...r, took_ms: Date.now() - t0, steps_ms }; log?.(drainLine(out)); return out; };
 
   // ── the flag ─────────────────────────────────────────────────────────────
   // A NO-OP THAT SAYS SO. The bridge ships live on a box where the flag is off,
@@ -461,6 +467,7 @@ export async function runTownDrain(odb, {
   // asserted rather than assumed because the cursor is about to be set from it.
   if (plan.head !== head)
     throw new Error(`the town log moved during the drain: the invoker read head ${head}, the join plan read ${plan.head} — the cursor is set from this and must not be guessed`);
+  stepDone("plan");
 
   // ── THE GANGWAY HOLDS THE CURSOR, NOT JUST THE ROWS ──────────────────────
   //
@@ -709,6 +716,7 @@ export async function runTownDrain(odb, {
   if (commit)
     for (const handle of settledHandles)
       await recordAshore({ handle, sha: commit, road: "drain", clone, log: { error: (l) => log?.(l) } });
+  stepDone("joins");
 
   // ── updates and letters, in seq order ────────────────────────────────────
   //
@@ -822,6 +830,7 @@ export async function runTownDrain(odb, {
       log(`drain: ${batchRefused} — every mail and paper row is held`);
     }
   }
+  stepDone("copy");
   const inBatch = new Map(); // act name → { entry, row, recs } for every act the batch carries
   // `entry` is the report's own object, filled in place, so the landing
   // below can give each act its commit (or its hold) where the report reads it.
@@ -880,6 +889,7 @@ export async function runTownDrain(odb, {
         () => replayLetter(standing, { doors, db: letterDb, clone: wt })));
     }
   } finally { if (batch) closePenBatch(batch); }
+  stepDone("replay");
 
   // ── the batch lands: one commit, or the acts it cannot land held ─────────
   let batchCommits = [];
@@ -898,12 +908,14 @@ export async function runTownDrain(odb, {
     if (out.held.size)
       log(`drain: ${out.held.size} of ${inBatch.size} act(s) in the batch did not land and are held — the cursor is held`);
   }
+  stepDone("landing");
   // the town clone takes the worktree's tip, so the ferry's sweep finds what
   // landed and the clone stands no further behind the town than the drain read
   // NOT PUSHING (dev, the sandbox), what landed is only in the worktree, which the
   // next crossing resets: a clone that did not take it keeps the cursor still
   const cloneBehind = batch ? !catchUpClone(clone, git(wt, "rev-parse", "HEAD"), log) && process.env.TOWN_PUSH !== "1" : false;
   if (cloneBehind) log("drain: not pushing, and the clone did not take the batch — the cursor is held");
+  stepDone("clone");
 
   // ── the first-idea sweep (the Think Tank, 2026-08-30) ────────────────────
   // Rides every crossing beside the join drain: a household's first published
@@ -942,6 +954,8 @@ export async function runTownDrain(odb, {
     // the ledger next crossing, so passing over loses nothing).
     firstIdea = { ran: false, error: String(e?.message ?? e) };
   }
+
+  stepDone("ideas");
 
   // ── the cursor, LAST — and not at all while the gangway holds a row ──────
   if (held)
