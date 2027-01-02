@@ -215,7 +215,7 @@ test("R1 · a refused town name: the same form, every answer kept and escaped, b
   assert.equal(refused.status, 422, html.slice(0, 400));
   assert.match(html, /<h1 class="jf-q">Co-sign this residency\?<\/h1>/, "the co-sign form itself, not a dead end");
   assert.match(html, /<input id="town_name" name="town_name" type="text" maxlength="144" value="Juniper \(test\)"[^>]* aria-invalid="true" aria-describedby="town_name-refused" autofocus>/);
-  assert.match(html, /<p class="sf-hint" id="town_name-refused" role="alert"[^>]*>A town name can’t have round brackets in it\.<\/p>/, "the reason, in plain words, right under its box");
+  assert.match(html, /<p class="sf-hint" id="town_name-refused" role="alert"[^>]*>A town name can’t have parentheses \(round brackets\) or lookalike characters in it\.<\/p>/, "the reason, in plain words, right under its box, saying its hint's rule (POS-1773)");
   assert.match(html, /value="keeps &lt;b&gt;herons&lt;\/b&gt; &amp; &quot;owls&quot;"/, "what was typed, escaped");
   assert.doesNotMatch(html, /<b>herons<\/b>/, "never as markup");
   assert.match(html, /<input id="pronouns" name="pronouns" type="text" maxlength="112" value=""/, "a blank box stays blank");

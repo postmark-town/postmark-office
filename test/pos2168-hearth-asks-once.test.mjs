@@ -215,7 +215,7 @@ test("3d · the trip for all pairs fails, and the store refuses the very next on
   let now, was, failed = 0;
   try {
     on.query = (text) => {
-      if (/FROM town_letters\s+WHERE .*from_h = ANY\(\$2::text/s.test(text) && failed++ === 0) { refuse = 1; return gone(); }
+      if (/AS recipients FROM town_letters/.test(text) && failed++ === 0) { refuse = 1; return gone(); }   // the trip for all pairs, and not one pair's own read
       return text === "BEGIN READ ONLY" && refuse > 0 ? (refuse--, gone()) : null;
     };
     now = await hearth();

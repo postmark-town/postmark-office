@@ -101,6 +101,7 @@ const TOWN_SQL = `SELECT
     (SELECT count(*) || ':' || coalesce(max(id), 0) FROM acts WHERE class = 'stance') AS stance_acts`;
 
 // Every town_* row carries the digest of its own content, and the ingest writes only the rows that moved (town-index-ingest.mjs § diffTable).
+// The letters are counted under every name a resident has held, as the page counts them (POS-2240).
 // A returned letter's age is counted from the ledger's newest day (queries.mjs § mailAwaitingOf), so only a page that shows one takes that day in.
 const INDEX_SQL = `SELECT h.handle,
     (r.handle IS NOT NULL) AS lives,
@@ -113,9 +114,9 @@ const INDEX_SQL = `SELECT h.handle,
   LEFT JOIN town_stamps s ON s.handle = h.handle
   LEFT JOIN town_quest_progress p ON p.handle = h.handle
   LEFT JOIN town_quest_standing q ON q.handle = h.handle
-  LEFT JOIN (SELECT to_h, count(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = ANY($1::text[]) GROUP BY to_h) got ON got.to_h = h.handle
-  LEFT JOIN (SELECT from_h, count(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = ANY($1::text[]) GROUP BY from_h) sent ON sent.from_h = h.handle
-  LEFT JOIN (SELECT from_h, count(*) AS n FROM town_letters WHERE box = 'outbox' AND from_h = ANY($1::text[]) GROUP BY from_h) out ON out.from_h = h.handle`;
+  LEFT JOIN (SELECT n.handle, count(*) AS n FROM unnest($2::text[], $3::text[]) AS n(handle, spelling) JOIN town_ledger x ON x.to_h = n.spelling AND x.kind = 'delivery' GROUP BY n.handle) got ON got.handle = h.handle
+  LEFT JOIN (SELECT n.handle, count(*) AS n FROM unnest($2::text[], $3::text[]) AS n(handle, spelling) JOIN town_ledger x ON x.from_h = n.spelling AND x.kind = 'delivery' GROUP BY n.handle) sent ON sent.handle = h.handle
+  LEFT JOIN (SELECT n.handle, count(*) AS n FROM unnest($2::text[], $3::text[]) AS n(handle, spelling) JOIN town_letters x ON x.from_h = n.spelling AND x.box = 'outbox' GROUP BY n.handle) out ON out.handle = h.handle`;
 
 const INBOX_SQL = `SELECT n.handle, count(*)::int AS n, md5(string_agg(l.digest, '' ORDER BY l.id COLLATE "C")) AS h
   FROM unnest($1::text[], $2::text[]) AS n(handle, spelling)
@@ -207,7 +208,7 @@ export async function doorstepPrints(handles, { nowMs = Date.now(), clone, odb =
   };
   const house = new Map(list.map((h) => [h, houseOf(h)]));
   const lens = pins ? rename.renameLensOf(pins) : rename.IDENTITY_LENS;
-  const spelled = list.flatMap((h) => lens.spellingsOf(h).map((s) => [h, s]));
+  const spelled = list.flatMap((h) => lens.spellingsOf(h).map((s) => [h, s])), names = [spelled.map((p) => p[0]), spelled.map((p) => p[1])];
   const classes = Object.keys(townPosts.POST_CLASSES);
 
   // the store, in one short read-only turn
@@ -215,8 +216,8 @@ export async function doorstepPrints(handles, { nowMs = Date.now(), clone, odb =
     const { standingRowsVia } = await import("./standing-store.mjs");
     return {
       town: (await c.query(TOWN_SQL)).rows[0],
-      index: new Map((await c.query(INDEX_SQL, [list])).rows.map((r) => [r.handle, r])),
-      inbox: new Map((await c.query(INBOX_SQL, [spelled.map((p) => p[0]), spelled.map((p) => p[1])])).rows.map((r) => [r.handle, `${r.n}:${r.h}`])),
+      index: new Map((await c.query(INDEX_SQL, [list, ...names])).rows.map((r) => [r.handle, r])),
+      inbox: new Map((await c.query(INBOX_SQL, names)).rows.map((r) => [r.handle, `${r.n}:${r.h}`])),
       funding: new Map((await c.query(FUNDING_SQL, [[...new Set(list.flatMap((h) => [h, house.get(h).slug].filter(Boolean)))]])).rows.map((r) => [r.party, r.h])),
       standing: await standingRowsVia(c, list),
       posts: (await c.query(POSTS_SQL, [classes])).rows,
