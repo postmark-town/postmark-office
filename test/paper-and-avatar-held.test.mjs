@@ -31,6 +31,7 @@ Object.assign(process.env, ENV);
 const pg = (await import("pg")).default;
 const { uploadMedia, useMediaLedger, mediaQuota, __laneDepthForTest, __townLaneDepthForTest } = await import("../src/media.mjs");
 const { deleteOwnUpload } = await import("../src/media-own-delete.mjs");
+const { runSweep } = await import("../src/media-sweep.mjs");
 const { paperOnPool, paperworkPoolTypes } = await import("../src/paperwork.mjs");
 const acts = await import("../src/world2-acts.mjs");
 const { updateProfileAtDoor, updateProfileAvatar } = await import("../src/edit.mjs");
@@ -42,7 +43,7 @@ const owner = await store.connect("world2_owner");
 after(() => owner.end());
 
 const keyOf = (h) => ({ household: h, handles: new Set([h]) });
-for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam"].entries())
+for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy"].entries())
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1)", [h, i]);
 acts.__setPoolForTest(fresh(2));
 const LEDGER = paperOnPool(fresh());
@@ -58,6 +59,7 @@ const clean = (clone) => execFileSync("git", ["-C", clone, "status", "--porcelai
 const bio = (clone, url) => updateProfileAtDoor({ handle: "sam", bio: `the lamp I painted: ${url}` }, keyOf("sam"), null, clone, paperOnPool(fresh()));
 const until = async (cond, what) => { for (const by = Date.now() + 20_000; !(await cond());) { if (Date.now() > by) throw new Error(`never: ${what}`); await new Promise((ok) => setTimeout(ok, 10)); } };
 const FREED = "the town no longer holds that file";
+const DAY = 24 * 60 * 60 * 1000;
 
 test("A BIO FIRST: committed after the delete's slow read, before its decision; the delete finds it and frees nothing", async () => {
   const up = await upload("lee"), clone = town(), before = await stored("lee"), asked = [];
@@ -107,17 +109,26 @@ test("A BIO HELD AT ITS CLOCK TOUCH, INSIDE THE TOWN'S LANE: the delete reads th
   } finally { if (!released) hold.release(); useMediaLedger(LEDGER); }
 });
 
-test("A BIO WHOSE PICTURE'S CLOCK CANNOT BE CLEARED IS NOT WRITTEN: the ledger does not answer, so nothing is published; a bio naming no picture is written as ever", async () => {
-  const up = await upload("lee"), clone = town();
+test("A BIO WHOSE PICTURE'S CLOCK CANNOT BE CLEARED IS NOT WRITTEN, AGAINST AN ALREADY-PLANNED SWEEP: the ledger does not answer, so nothing is published, and the sweep frees no picture a town text names; a bio naming no picture is written as ever", async () => {
+  const up = await upload("ivy"), clone = town();
+  await owner.query("UPDATE office_media SET unreferenced_since = 1 WHERE household = 'ivy'"); // unused since long ago: due
   const dead = fresh(1); await dead.end();
-  useMediaLedger(paperOnPool(dead)); // a ledger that does not answer
-  try {
-    await assert.rejects(bio(clone, up.url), (e) => e?.code === 503 && /could not record that this text names a picture/.test(e.defect));
-    assert.doesNotMatch(profileOf(clone), new RegExp(up.sha), "nothing published");
-    const plain = await updateProfileAtDoor({ handle: "sam", bio: "the lamp I painted" }, keyOf("sam"), null, clone, paperOnPool(fresh()));
-    assert.ok(plain, "a text naming no picture needs no clock");
-    assert.match(profileOf(clone), /the lamp I painted/);
-  } finally { useMediaLedger(LEDGER); }
+  let wrote = null;
+  // the daily sweep reads its plan; the bio comes in that moment, its ledger not answering; then the sweep claims
+  const r = await runSweep({ odb: paperOnPool(fresh()), worldClone: world(), townClone: clone, replayDir: replays(), pool: fresh(),
+    apply: true, now: NOW + 40 * DAY, del: async () => {}, officeFiles: [], seams: { afterPlan: async () => {
+      useMediaLedger(paperOnPool(dead)); // a ledger that does not answer
+      try { wrote = await bio(clone, up.url).then((v) => ({ v }), (e) => ({ e })); } finally { useMediaLedger(LEDGER); }
+    } } });
+  assert.ok(r.due?.rows?.some((x) => x.url.includes(up.sha)), `it was on the plan: ${JSON.stringify(r.due)}`);
+  const freed = r.freed?.rows?.some((x) => JSON.stringify(x).includes(up.sha)) ?? false;
+  assert.equal(freed && new RegExp(up.sha).test(profileOf(clone)), false, `a published bio names a freed picture: ${JSON.stringify(r.freed)}`);
+  assert.equal(wrote?.e?.code, 503, JSON.stringify(wrote));
+  assert.match(wrote.e.defect, /could not record that this text names a picture/);
+  assert.doesNotMatch(profileOf(clone), new RegExp(up.sha), "nothing published");
+  const plain = await updateProfileAtDoor({ handle: "sam", bio: "the lamp I painted" }, keyOf("sam"), null, clone, paperOnPool(fresh()));
+  assert.ok(plain, "a text naming no picture needs no clock");
+  assert.match(profileOf(clone), /the lamp I painted/);
 });
 
 // ── the avatar, its upload found again ('already': the same bytes, the same household) ─────────────────────────────
