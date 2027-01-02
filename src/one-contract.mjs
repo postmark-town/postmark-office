@@ -25,14 +25,16 @@
 //
 // ── WHAT THIS MODULE IS ─────────────────────────────────────────────────────
 //
-// Not a third mechanism. It is the apexes' existing judgement — "<tool> does
-// not take: <fields>", `unknown_fields`, `allowed`, against the flat tool's own
-// schema — lifted into one function (`judgeActFields`), plus the table that
-// binds each plain-API route to the act it performs (`ROUTE_ACTS`). The route's
-// validation is therefore GENERATED: the schema is the flat tool's, the
-// sentence is the apex's, and the only thing a route declares is which act it
-// is. Change a field on the schema and the card, the MCP refusal and the REST
-// refusal all follow in the same commit.
+// Not a third mechanism. It is the apexes' existing judgement — `unknown_fields`
+// and `allowed`, against the flat tool's own schema — lifted into one function
+// (`judgeActFields`), plus the table that binds each plain-API route to the act
+// it performs (`ROUTE_ACTS`). The route's validation is therefore GENERATED:
+// the schema is the flat tool's, the judgement is the apex's, and the only
+// thing a route declares is which act it is. Change a field on the schema and
+// the card, the MCP refusal and the REST refusal all follow in the same commit.
+// One judgement, not one sentence: a plain route says "<tool> does not take:
+// <fields>" in its own verb, and an apex door names the call its reader made,
+// `household { do: "<act>" }` or `town { do: "<act>" }` (POS-1876).
 //
 // It imports no door. The schemas are handed DOWN as data (the household apex's
 // own pattern, "a line of data beats a cycle"): mcp.mjs imports the apexes, the

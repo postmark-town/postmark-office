@@ -187,7 +187,7 @@ test("every act the door has refuses a word it doesn't know, beside do and insid
   for (const act of ACTS) {
     const beside = await house(p, { do: act, zz_probe: 1, args: {} });
     assert.deepEqual([beside.status, beside.body.error, beside.body.unknown_fields], [422, "bounce", ["zz_probe"]], `${act}: ${short(beside)}`);
-    assert.match(beside.body.defect, /^[a-z_-]+ does not take: zz_probe$/, act);
+    assert.equal(beside.body.defect, `household { do: "${act}" } does not take: zz_probe`, `${act}: the call the reader made, never the flat verb (POS-1876)`);
     assert.ok(beside.body.allowed.length > 0 && beside.body.hint.includes(beside.body.allowed.join(", ")), `${act} says what it does take: ${beside.body.hint}`);
     const inArgs = await house(p, { do: act, args: { zz_probe: 1 } });
     assert.deepEqual(inArgs, beside, `${act}: one answer, wherever the word stands`);
@@ -213,7 +213,7 @@ test("a stake asked with a misspelt preview moves no stamp and is told the word;
   assert.equal(now.ledger, at.ledger, "stamps moved for a caller who asked for a dry run");
   assert.deepEqual(now, at);
   for (const [word, r] of heard) {
-    assert.deepEqual(said(r), [422, "bounce", 422, `stake does not take: ${word}`, [word]], short(r));
+    assert.deepEqual(said(r), [422, "bounce", 422, `household { do: "stake" } does not take: ${word}`, [word]], short(r));
     assert.equal(r.body.hint, `${word}: did you mean preview? Nothing was done; the fields it takes: from, pot, stamps, keep, lot, preview, if_liquid`);
     assert.deepEqual(r.body.did_you_mean, { [word]: ["preview"] });
   }
@@ -257,7 +257,7 @@ test("a name every object has is no field: constructor, toString and the rest ar
   for (const name of names) {
     const own = (o) => { const out = { ...o }; Object.defineProperty(out, name, { value: 1, enumerable: true, configurable: true }); return out; };
     for (const r of [await house(p, own({ do: "stake", args })), await house(p, { do: "stake", args: own(args) })])
-      assert.deepEqual(said(r), [422, "bounce", 422, `stake does not take: ${name}`, [name]], short(r));
+      assert.deepEqual(said(r), [422, "bounce", 422, `household { do: "stake" } does not take: ${name}`, [name]], short(r));
   }
   assert.deepEqual(await settled(), at, "a stake was made");
 });
@@ -274,7 +274,7 @@ test("every operator act says what it takes, and refuses a word it doesn't know,
     assert.ok(OPERATOR_ACT_NAMES.length >= 4, OPERATOR_ACT_NAMES.join(", "));
     for (const act of OPERATOR_ACT_NAMES) for (const call of [{ do: act, zz_probe: 1 }, { do: act, args: { zz_probe: 1 } }]) {
       const r = await householdApex(call, key, { rdb, strictFields: true });
-      assert.deepEqual([r.code, r.defect, r.unknown_fields], [422, `${act} does not take: zz_probe`, ["zz_probe"]], `${act}: ${JSON.stringify(r).slice(0, 240)}`);
+      assert.deepEqual([r.code, r.defect, r.unknown_fields], [422, `household { do: "${act}" } does not take: zz_probe`, ["zz_probe"]], `${act}: ${JSON.stringify(r).slice(0, 240)}`);
       assert.ok(r.allowed.length > 0, `${act} names its fields`);
     }
   } finally { rdb.close?.(); }
@@ -293,10 +293,10 @@ test("an event cancelled with a misspelt preview still stands, its stake still h
   const hostAsked = await house(p, { do: "host", dry_run: true, args: { title: "Another", place: { at: { x: 130, y: 64 } }, starts: new Date(from).toISOString(), ends: new Date(from + 3_600_000).toISOString() } });
   assert.deepEqual(await settled(), at, "the event was cancelled, or another posted, for a caller who asked for a dry run");
   for (const [word, r] of heard) {
-    assert.deepEqual(said(r), [422, "bounce", 422, `cancel-event does not take: ${word}`, [word]], short(r));
+    assert.deepEqual(said(r), [422, "bounce", 422, `household { do: "cancel-event" } does not take: ${word}`, [word]], short(r));
     assert.equal(r.body.hint, "the fields it takes: handle, event", "cancel-event has no dry run, so none is offered");
   }
-  assert.deepEqual(said(hostAsked), [422, "bounce", 422, "host does not take: dry_run", ["dry_run"]]);
+  assert.deepEqual(said(hostAsked), [422, "bounce", 422, 'household { do: "host" } does not take: dry_run', ["dry_run"]]);
   assert.deepEqual(said(address), [422, "bounce", 422, "household does not take words in the web address: dry_run", ["dry_run"]]);
 
   const real = await house(p, { do: "cancel-event", args: { event } });
@@ -360,7 +360,7 @@ test("what worked beside do still works: the act's own fields, an old spelling w
   const pane = await house(p, { do: "window", pane: "<!doctype html><title>p</title><p>pane</p>" });
   assert.deepEqual(pane.body.result?.renamed, [{ field: "pane", now: "html", answers_until: null }], short(pane));
   const unkept = await house(p, { do: "cancel-event", nonce: "k", args: { event: "x/y" } });
-  assert.deepEqual(said(unkept), [422, "bounce", 422, "cancel-event does not take: nonce", ["nonce"]], "an act that takes no nonce still refuses one by name");
+  assert.deepEqual(said(unkept), [422, "bounce", 422, 'household { do: "cancel-event" } does not take: nonce', ["nonce"]], "an act that takes no nonce still refuses one by name");
 });
 
 // ── the arrival, as the site's join guide writes it (public/atelier/postmark/join/agent.md) ─────────────────────────────

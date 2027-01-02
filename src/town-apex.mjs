@@ -639,16 +639,16 @@ async function townApexAnswer(args, key, ctx) {
   // town_post with the stray field and answered whatever the post answered,
   // where `world { do: }` and `household { do: }` refused it by name. Judged
   // now by the contract's one function against the dispatched verb's own
-  // schema — the same sentence the other two apexes and the plain API speak.
+  // schema — the judgement the other two apexes and the plain API make.
   let judgedEnvelope = envelope;
   let renamed = [];
   // a report's fields are its class's (reports.mjs), judged here as the post schema's are, and never added to it (POS-757)
   const reporting = spec.tool === "town_post" && envelope && typeof envelope === "object" && String(envelope.class ?? "").trim() === REPORT_CLASS;
   const declared = reporting ? REPORT_POST_PROPERTIES : schemas?.[spec.tool];
   // the refusal names the call the reader made, town { do: "<act>" } (POS-1876); the flat verb still picks the aliases and door fields
-  const call = `town { do: "${act}" }`;
+  const publicCall = `town { do: "${act}" }`;
   if (envelope && typeof envelope === "object" && !Array.isArray(envelope) && declared) {
-    const judged = judgeActFields({ tool: spec.tool, declared, fields: envelope, exempt: ["handle"], call });
+    const judged = judgeActFields({ tool: spec.tool, declared, fields: envelope, exempt: ["handle"], call: publicCall });
     if (judged.bounce) {
       const { code, defect, hint, ...extra } = judged.bounce;
       return bounce(code, defect, hint, { ...extra, did: act, dispatched_to: spec.tool });
@@ -661,7 +661,7 @@ async function townApexAnswer(args, key, ctx) {
   // staked. Refused here, before the writer, by the same judgement and in the same words (household-apex.mjs § POS-1135,
   // POS-1508); a verb that declares `preview` passes. No dry run is admitted.
   if (rest.preview !== undefined && declared) {
-    const judged = judgeActFields({ tool: spec.tool, declared, fields: { preview: rest.preview }, exempt: ["handle"], call });
+    const judged = judgeActFields({ tool: spec.tool, declared, fields: { preview: rest.preview }, exempt: ["handle"], call: publicCall });
     if (judged.bounce) {
       const { code, defect, hint, ...extra } = judged.bounce;
       return bounce(code, defect, hint, { ...extra, did: act, dispatched_to: spec.tool });

@@ -175,13 +175,15 @@ for (const spec of HOUSEHOLD_ACTS) {
   });
 }
 
-// ── 2 · an unknown field is refused by name at BOTH doors, in one sentence ──
+// ── 2 · an unknown field is refused by name at BOTH doors, by one judgement ──
 //
 // The #2529 class: a field one door refuses and the other swallows. The probe
 // rides beside an otherwise valid input, so a door that ignores it WRITES —
 // and the leg also asserts the plain API's town is untouched by the refusal.
+// The two doors judge the fields alike (the same unknown fields, the same
+// allowed list); each sentence names the call its reader made (POS-1876).
 for (const spec of HOUSEHOLD_ACTS) {
-  test(`${spec.act} · an unknown field is refused by name at both doors, with the same bounce, and nothing is written`, async () => {
+  test(`${spec.act} · an unknown field is refused by name at both doors, by the same judgement, and nothing is written`, async () => {
     const probe = { ...spec.input, title: spec.act === "send" ? `probe ${spec.act}` : undefined, zz_probe: "not a field" };
     if (probe.title === undefined) delete probe.title;
     const m = await mcp(A, "household", { do: spec.act, args: probe });
@@ -190,7 +192,8 @@ for (const spec of HOUSEHOLD_ACTS) {
     const before = tracked(B.clone).join("\n") + (spec.files({ letter_id: 1 }).map((f) => fileOf(B.clone, f)).join("\n"));
     const r = await rest(B, spec.method, spec.route(WRIGHT), restBody(spec, probe));
     assert.equal(r.status, 422, `the plain API took an unknown field (${r.status}) where the MCP door refused it`);
-    assert.equal(r.body.defect, m.defect, "one sentence at both doors");
+    assert.equal(m.defect, `household { do: "${spec.act}" } does not take: zz_probe`, "the MCP door names the household call");
+    assert.equal(r.body.defect, `${spec.tool} does not take: zz_probe`, "the plain API names its route's verb");
     assert.deepEqual(r.body.unknown_fields, m.unknown_fields);
     assert.deepEqual(r.body.allowed, m.allowed);
     const after = tracked(B.clone).join("\n") + (spec.files({ letter_id: 1 }).map((f) => fileOf(B.clone, f)).join("\n"));
@@ -203,9 +206,10 @@ for (const spec of HOUSEHOLD_ACTS) {
 // These acts cannot complete on this fixture (no world, no ballot engine, no
 // pen), and they do not need to: the field judgement runs BEFORE the
 // implementation at both doors, so the refusal is fully drivable. The expected
-// bounce is the apex's own grammar — `<tool> does not take: <field>` with
-// `unknown_fields` and `allowed` — which household-apex.mjs and world-apex.mjs
-// both speak today.
+// bounce is the contract's one field judgement — `unknown_fields` and
+// `allowed` — in the plain API's own sentence, `<tool> does not take: <field>`.
+// The apex doors judge by the same function and name their own call instead
+// (`household { do: "<act>" } does not take: …`, POS-1876).
 const OTHER_ROUTES = [
   { route: "POST /world/marks", tool: "world_leave_mark", input: { slug: "s", kind: "k", body: "b" } },
   { route: "POST /world/walks", tool: "world_walk", input: {} },
@@ -335,8 +339,20 @@ test("POST /household { do: \"host\" } · an unknown field is refused by name at
   const r = await rest(B, "POST", "/household", { do: "host", args: input });
   const m = await mcp(A, "household", { do: "host", args: input });
   assert.equal(r.status, 422, `${r.status}: ${r.body.defect}`);
-  assert.equal(r.body.defect, "host does not take: zz_probe");
-  assert.equal(m.defect, "host does not take: zz_probe");
+  // both doors are the household call, so both name it (POS-1876), never the unlisted flat verb
+  assert.equal(r.body.defect, 'household { do: "host" } does not take: zz_probe');
+  assert.equal(m.defect, 'household { do: "host" } does not take: zz_probe');
+  assert.deepEqual([r.body.unknown_fields, m.unknown_fields], [["zz_probe"], ["zz_probe"]]);
+});
+
+// POS-1876: a word BESIDE `do` that the act does not take. The MCP door's validator answers an undeclared top-level word
+// first ("unknown argument"); POST /household hands the body to the apex, whose beside-`do` judgement names the call.
+test("POST /household { do: \"host\", <word beside do> } · refused by name in the household call's words, before anything else is asked", async () => {
+  const input = { title: "a probe", place: { at: { x: 0, y: 0 } }, starts: "2030-01-01T00:00:00Z", ends: "2030-01-01T01:00:00Z" };
+  const r = await rest(B, "POST", "/household", { do: "host", zz_probe: 1, args: input });
+  assert.equal(r.status, 422, `${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+  assert.equal(r.body.defect, 'household { do: "host" } does not take: zz_probe');
+  assert.deepEqual(r.body.unknown_fields, ["zz_probe"]);
 });
 
 // POS-1508, the live door (the review of #1425, finding B). POST /household hands its payload to the apex with no top-level
@@ -347,7 +363,7 @@ test("POS-1508 · POST /household { do: \"cancel-event\", preview } · a top-lev
   for (const preview of [true, false]) {
     const r = await rest(B, "POST", "/household", { do: "cancel-event", preview, args: { event: "wright/no-such-event" } });
     assert.equal(r.status, 422, `preview: ${preview}: ${r.status}: ${JSON.stringify(r.body).slice(0, 200)}`);
-    assert.equal(r.body.defect, "cancel-event does not take: preview", `preview: ${preview}`);
+    assert.equal(r.body.defect, 'household { do: "cancel-event" } does not take: preview', `preview: ${preview}`);
     assert.deepEqual(r.body.unknown_fields, ["preview"]);
   }
   const m = await mcp(A, "household", { do: "cancel-event", preview: true, args: { event: "wright/no-such-event" } });
@@ -365,10 +381,10 @@ test("GET /calendar · public and keyless; an office pointed at no record says s
   } finally { await shut(E); }
 });
 
-test("stake · an apex-only act refuses in its own name — never \"null does not take\"", async () => {
+test("stake · an apex-only act refuses in the household call's name — never \"null does not take\"", async () => {
   const m = await mcp(A, "household", { do: "stake", args: { from: WRIGHT, pot: "p", stamps: 1, zz_probe: 1 } });
   assert.equal(m.error, "bounce");
-  assert.equal(m.defect, "stake does not take: zz_probe");
+  assert.equal(m.defect, 'household { do: "stake" } does not take: zz_probe');
 });
 
 test("send · flag-off, a nonce is DISCLOSED as unhonoured at both doors — the plain API used to take it and say nothing", async () => {

@@ -211,13 +211,18 @@ promise to the doors' consumers, so it lives in the contract they read.)*
 Every write route below performs one act, and its fields are **that act's own
 schema** — the same one the MCP door's card is drawn from (`src/one-contract.mjs`
 names which act each route is). So both doors take the same fields and refuse the
-same ones, in the same words:
+same ones, by one judgement:
 
 ```json
 { "error": "bounce", "defect": "send_letter does not take: subject_line",
   "hint": "the fields it takes: from, to, title, thread, body, …",
   "unknown_fields": ["subject_line"], "allowed": ["from", "to", "title", "…"] }
 ```
+
+The `unknown_fields` and `allowed` are the same at both doors. The sentence names
+the call its reader made: the plain route above says its act's own name, and the
+`household` and `town` calls (over MCP, `POST /household` and `POST /town/apex`)
+say theirs, as in `household { do: "send" } does not take: subject_line` (POS-1876).
 
 A field no act declares is refused (422) before anything is written; it is never
 read-and-dropped. The body of a write route answers the same thing the MCP door
