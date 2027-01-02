@@ -1,0 +1,65 @@
+# owner-reaches.yml — the shared side and the World's side never reach into each other in more places than today (CORE-439).
+# tools/owner-reaches.mjs is the rule and says why; tools/owners.txt says whose each file is; docs/owner-reaches.md says the rest.
+#
+# IT WATCHES. OWNER_REACHES_BLOCK is 0: the check is green whatever it finds, and its log says "would refuse" where it would. It
+# starts to refuse only when this file says 1, a change reviewed like any other. While it watches, each step may fail or run out
+# of time without failing the job.
+#
+# PULL REQUESTS INTO main AND THE TWO OPEN TRAINS. The rule is main's, checked out by name, for all three.
+#
+# SECURITY. pull_request_target takes this file and the tool from main, never from the pull request, so nobody judges themselves.
+# The pull request's two commits are fetched as Git objects and read as text; none of its code is checked out into the tool's
+# place or run. The token only reads, and no secret is used. A review doesn't start it: after an exception's approval, run it again.
+
+name: owner-reaches
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main, train/y1-w31, train/y1-w32]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: owner-reaches-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  reaches:
+    if: github.repository == 'postmark-town/postmark-office'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: main's copy of the rule
+        uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: the pull request's two commits, as data
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # the trains' tips too, so that a join can be told by its history; all of it only read
+        run: git fetch --no-tags origin "$BASE_SHA" "+refs/pull/$PR/head:refs/owner-reaches/head" "+refs/heads/train/*:refs/remotes/origin/train/*"
+      - uses: actions/setup-node@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          node-version: 22
+      - name: does it reach across in more places
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          OWNER_REACHES_BLOCK: "0"
+        run: node tools/owner-reaches.mjs
