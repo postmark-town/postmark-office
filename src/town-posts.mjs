@@ -105,6 +105,7 @@ import { BUG_STATES } from "./bugs.mjs";
 import { QUEST_STATES } from "./quests.mjs";
 import { IDEA_STAGES } from "./ideas.mjs";
 import { ALIAS_NOTE } from "./post-words.mjs";
+import { judgeQ, holdsEveryWord, qNoneNote, qMoreNote } from "./post-search.mjs";
 
 import { REPORT_CLASS, REPORT_IS_PRIVATE } from "./reports.mjs";
 
@@ -142,7 +143,7 @@ export const CLASS_STATES = Object.freeze({
 });
 
 /** The query parameters the posts list takes over HTTP; stage is state's permanent alias (POS-778). */
-export const POSTS_PARAMS = Object.freeze(["class", "state", "stage", "limit", "offset", "sort"]);
+export const POSTS_PARAMS = Object.freeze(["class", "state", "stage", "limit", "offset", "sort", "q"]);
 
 /** The sorts the posts list takes (POS-854, Darko 2026-11-16 22:51 EST: "by recency or by like most stamps staked … keep it simple"). */
 export const POST_SORTS = Object.freeze(["recent", "staked"]);
@@ -252,7 +253,7 @@ export function thinkTankPointer(tank) {
 export const BUG_PAGE = 50;
 
 /** One page of the bug list, in the paged-read grammar (queries.mjs § regionPage's shape). */
-function bugPageOf(all, { limit, offset } = {}) {
+function bugPageOf(all, { limit, offset } = {}, { moreNote = null } = {}) {
   const n = Math.min(Math.max(wholeNumber(limit) || BUG_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
   const page = all.slice(start, start + n);
@@ -261,7 +262,7 @@ function bugPageOf(all, { limit, offset } = {}) {
   return {
     total: all.length, shown: page.length, limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${all.length - next} further bug${all.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
+      more_note: moreNote ? moreNote(all.length - next, next) : `${all.length - next} further bug${all.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
     posts: page,
   };
 }
@@ -284,7 +285,9 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
   const cls = judgePostsClass(fields);
   const wanted = judgeStateFilter(fields, cls);
   const sortAsked = judgeSort(fields);
+  const words = judgeQ(fields);   // POS-1146: the word search (post-search.mjs)
   const one = String(fields?.post ?? "").trim();
+  if (words && one) throw refuse(422, "q searches the list, and post opens one post: pass one of them", `town { read: "posts", args: { class: "${cls}", q } } finds it by its words`, { field: "q" });
   let rows;
   let history = null;
   let extras = null;
@@ -372,6 +375,13 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
     posts = posts.filter((p) => wanted.states.includes(p.state));
     if (wanted.alias) filterNote = ALIAS_NOTE;
   }
+  // THE WORD SEARCH (POS-1146): what the reader can already read on this list, the title and the body where the class carries
+  // one, holds every word of q. Before the sort and the page, so `total` counts what matched; counts_by_state stays the class's.
+  let qNote = null;
+  if (words) {
+    posts = posts.filter((p) => holdsEveryWord(words, p.title, p.body));
+    if (!posts.length) qNote = qNoneNote(cls, fields.q);
+  }
   // THE SORT (POS-854). `staked` has something to sort by only where a class takes a stake; elsewhere it says so
   // and answers newest first, never a refusal (Wright's settlement of Darko's 22:51 word, POS-844).
   let sortUsed = null;
@@ -386,9 +396,10 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
   }
   const head = { as_of: new Date(now).toISOString(), class: cls, finished: [...READ_CLASSES[cls].finished],
     ...(unavailable ? { unavailable } : {}) };
-  const listHead = { ...head, ...(wanted.states && !one ? { state: wanted.states } : {}), counts_by_state,
+  const listHead = { ...head, ...(wanted.states && !one ? { state: wanted.states } : {}), ...(words ? { q: fields.q } : {}), counts_by_state,
     ...(sortUsed ? { sort: sortUsed } : {}), ...(sortNote ? { sort_note: sortNote } : {}),
-    ...(filterNote ? { note: filterNote } : {}) };
+    ...(filterNote ? { note: filterNote } : {}), ...(qNote ? { q_note: qNote } : {}) };
+  const moreNote = words ? qMoreNote(cls, fields.q) : null;
   if (one) {
     const hit = posts.find((p) => p.id === one);
     if (!hit) throw refuse(404, `no ${cls} "${one}"`, `town { read: "posts", args: { class: "${cls}" } } lists them`);
@@ -398,11 +409,11 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
     const catchers = bugCatchersOf(wholeClass, { unavailable: Boolean(history?.unavailable) });
     // the plain REST list keeps the bug class's own page (default 50, unheld), as the snapshot readers have always read it
     if (whole) {
-      const { posts: page, ...paging } = bugPageOf(posts, fields);
+      const { posts: page, ...paging } = bugPageOf(posts, fields, { moreNote });
       return { ...listHead, ...paging, catchers, posts: page };
     }
     // POS-732 (Rivet's Settled, 2026-12-10): at the agent's doors the bug class pages as every class does, default 20, held under the cap
-    const page = pageRows(posts, fields, { noun: "bug", key: "posts", around: { ...listHead, catchers }, hold });
+    const page = pageRows(posts, fields, { noun: "bug", key: "posts", around: { ...listHead, catchers }, hold, moreNote });
     return keepOrder({ ...listHead, total: 0, shown: 0, limit: 0, offset: 0, complete: 0, next_offset: 0, more_note: 0, catchers: 0, posts: 0 }, page);
   }
   const tail = cls === IDEA_CLASS && pointer ? { think_tank: thinkTankPointer(await Promise.resolve().then(tank).catch(() => null)) } : {};
@@ -410,5 +421,5 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
   // The plain REST list (GET /posts) keeps its whole answer when it names neither, for the snapshot readers that make
   // one request and no continuation (site tools/lib/fetch-town-data.mjs); `limit` or `offset` on it pages.
   if (whole && fields.limit == null && fields.offset == null) return { ...listHead, total: posts.length, posts, ...tail };
-  return { ...pageRows(posts, fields, { noun: cls, key: "posts", around: listHead, hold }), ...tail };
+  return { ...pageRows(posts, fields, { noun: cls, key: "posts", around: listHead, hold, moreNote }), ...tail };
 }

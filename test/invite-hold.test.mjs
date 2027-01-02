@@ -172,6 +172,16 @@ test("the read is the hands': a resident is refused; the pay pass's store read s
   assert.match(honest.unavailable, /could not be read with an invite grammar/);
 });
 
+// POS-1146: the posts read's word search reads a post's title and body, and an invitation has neither. A hand's q is refused by
+// name (never ignored, never an empty success), and a resident's q is the same 403 as a resident's bare read: it learns nothing.
+test("POS-1146: q on the invitations' read is refused by name for a hand, and a resident's q is still the 403", { skip }, async () => {
+  await assert.rejects(() => invitesAtOffice({ q: "keep" }, littleBird, {}), (e) => e.code === 422 && /no title or body for q/.test(e.defect) && e.field === "q");
+  await assert.rejects(() => invitesAtOffice({ q: "keep" }, resident, {}), (e) => e.code === 403);
+  const viaDoor = await town({ read: "posts", args: { class: "invite", q: "keep" } }, littleBird);
+  assert.equal(bounceOf(viaDoor)?.code ?? viaDoor.code, 422, JSON.stringify(viaDoor).slice(0, 300));
+  assert.ok(!(await invitesAtOffice({ q: "" }, littleBird, {})).error, "an empty q is no search, as on every class");
+});
+
 const INVITE_TOWN = process.env.INVITE_TOWN_CLONE || null;
 test(`the hand's read shows each invitation's evidence and both sides, against the town's ledger ${INVITE_TOWN ? "" : "(skipped: needs postmark#4424's invite grammar: set INVITE_TOWN_CLONE)"}`, { skip: skip || (INVITE_TOWN ? false : "needs postmark#4424's invite grammar (unshipped): set INVITE_TOWN_CLONE") }, async () => {
   await fresh();

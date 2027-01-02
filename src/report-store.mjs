@@ -22,6 +22,7 @@ import { keyHouseholdOf } from "./world2-claims.mjs";
 import { houseOfVia, sessionKeysVia } from "./household-deriver.mjs";
 import { refuse } from "./events.mjs";
 import { holdsHand } from "./named-hand.mjs";
+import { judgeQ, holdsEveryWord, qNoneNote } from "./post-search.mjs";
 import {
   REPORT_CLASS, REPORT_HANDS, REPORT_FINISHED, REPORT_STATES, REPORT_ID_RE, STATE_FILED,
   judgeReport, judgeMove, reportId, REPORT_NOT_FOUND,
@@ -143,6 +144,9 @@ export async function advanceReport(fields = {}, key = null, id, { now = Date.no
 export async function reportsAtOffice(fields = {}, key = null, { env = process.env } = {}) {
   if (!key) throw refuse(401, "a report is private", 'sign in: your household reads its own reports with its key, town { read: "posts", args: { class: "report" } }');
   const one = String(fields?.post ?? "").trim();
+  // the word search (POS-1146, post-search.mjs): over each report this key may read, its `about` and body, after the read's own gate
+  const words = judgeQ(fields);
+  if (words && one) throw refuse(422, "q searches the list, and post opens one report: pass one of them", 'town { read: "posts", args: { class: "report", q } } finds it by its words', { field: "q" });
   if (one && !REPORT_ID_RE.test(one)) throw REPORT_NOT_FOUND(one);
   const hand = REPORT_HANDS.find((h) => holdsHand(key, h)) ?? null;
   try {
@@ -160,10 +164,13 @@ export async function reportsAtOffice(fields = {}, key = null, { env = process.e
       if (!rows[0]) throw REPORT_NOT_FOUND(one);
       return { class: REPORT_CLASS, report: reportRow(rows[0]), note: REPORT_PRIVATE_NOTE };
     }
+    const reports = rows.map(reportRow).filter((r) => !words || holdsEveryWord(words, r.about, r.body));
     return {
       class: REPORT_CLASS, states: REPORT_STATES, finished: REPORT_FINISHED,
       reader: hand ? `the town's hands (${hand})` : household,
-      total: rows.length, reports: rows.map(reportRow), note: REPORT_PRIVATE_NOTE,
+      ...(words ? { q: fields.q } : {}),
+      total: reports.length, reports, note: REPORT_PRIVATE_NOTE,
+      ...(words && !reports.length ? { q_note: qNoneNote("report you may read", fields.q, "its about and body together") } : {}),
     };
   } catch (e) {
     if (notYetLanded(e) || e?.name === "NoRecordError")
