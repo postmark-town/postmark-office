@@ -231,8 +231,19 @@ test("the envelope: unknown fields bounce by name against the target's schema", 
   const r = await householdApex({ do: "window", args: { nonsense: 1 } }, key,
     { clone: null, schemas: { update_window: { handle: {}, html: {}, blueprint: {} } } });
   assert.equal(r.code, 422);
-  assert.match(r.defect, /does not take: nonsense/);
+  // the call the reader made, never the unlisted flat verb it dispatches to (POS-1876)
+  assert.equal(r.defect, 'household { do: "window" } does not take: nonsense');
+  assert.deepEqual(r.unknown_fields, ["nonsense"]);
   assert.ok(r.allowed.includes("html"));
+});
+
+test("beside do: a word the act does not take bounces by name in the household call's words (POS-1876)", async () => {
+  const key = { household: "keemin", handles: new Set(["wright"]) };
+  const r = await householdApex({ do: "window", nonsense: 1, args: { html: "<p>x</p>" } }, key,
+    { clone: null, schemas: { update_window: { handle: {}, html: {}, blueprint: {} } } });
+  assert.equal(r.code, 422);
+  assert.equal(r.defect, 'household { do: "window" } does not take: nonsense');
+  assert.deepEqual(r.unknown_fields, ["nonsense"]);
 });
 
 test("read: address and home answer from the index; a berth's is honest about settling", async () => {
@@ -312,13 +323,14 @@ test("PARITY · documented arguments answer exactly as before", async () => {
 
 test("PARITY · the ACT branch's own validation is unchanged — one door, two branches, one grammar", async () => {
   // The act branch's bounce sentence is older and differently shaped
-  // (`update_window does not take: nonsense`). It is deliberately NOT restrung
-  // here: frozen consumers read it, and this lane's ruling was about the reads.
+  // (`<act's call> does not take: nonsense`). It was NOT restrung by the reads'
+  // lane, whose ruling was about the reads; since POS-1876 it names the
+  // household call rather than the flat verb, and its fields are unchanged.
   const key = { household: "keemin", handles: new Set(["wright"]) };
   const r = await householdApex({ do: "window", args: { nonsense: 1 } }, key,
     STRICT({ clone: null, schemas: { update_window: { handle: {}, html: {}, blueprint: {} } } }));
   assert.equal(r.code, 422);
-  assert.match(r.defect, /does not take: nonsense/);
+  assert.equal(r.defect, 'household { do: "window" } does not take: nonsense');
   assert.ok(r.allowed.includes("html"));
 });
 
