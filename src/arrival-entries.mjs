@@ -250,7 +250,9 @@ const deferred = new Map();   // walk act id → the ms before which this proces
  * decide (held, or its walk act unreadable) stands aside for ARRIVAL_DEFER_MS,
  * skipped by the due probe itself, so the rows behind it are reached. A row
  * that still cannot be decided ARRIVAL_EXPIRE_MS after it fell due is settled
- * `expired`, unless the office simply could not try (an outage never expires).
+ * `expired`, unless the office simply could not try (an outage never expires),
+ * or could not read whether the entry is already on the record: that row waits,
+ * however old it is, and the log names it at every try.
  *
  * deps (all injectable; the defaults are the office's own):
  *   query(text, params)  the store (actsQuery)
@@ -268,6 +270,11 @@ export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, 
   const rows = (await query(DUE_SQL, [iso(now), batch, [...deferredIds.keys()]])) ?? [];
   const out = { due: rows.length, entered: [], refused: [], already: [], overtaken: [], expired: [], held: [], walking: [] };
   const defer = (walk) => deferredIds.set(walk, now + ARRIVAL_DEFER_MS);
+  // "expired" says the entry was never made. While the record of this walk's entry can't be read, nobody can say that, whatever the row's age.
+  const onRecord = async (row, { act = null } = {}) => {
+    try { return { done: await prior(row) }; }
+    catch (e) { return { unread: `${act == null ? "whether this walk was entered" : `this walk was entered, by act ${act}, and that act`} could not be read: ${errorSaid(e).split("\n")[0]}`.slice(0, 160) }; }
+  };
   for (const row of rows) {
     const walk = String(row.walk);
     const stale = now - Date.parse(iso(row.due_at)) >= ARRIVAL_EXPIRE_MS;
@@ -275,7 +282,8 @@ export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, 
     try {
       // A RE-RUN AFTER A CRASH between the write and the settle: the enter that
       // was written is the answer, never a second judgement (review, finding 2).
-      const done = await prior(row);
+      const { done, unread } = await onRecord(row);
+      if (unread) { out.held.push({ walk, why: unread }); defer(walk); continue; }
       if (done) settle = recordedOutcome(done, row);
       else if ((await current(row.handle)) !== walk) settle = { outcome: "overtaken" };
       else {
@@ -290,8 +298,8 @@ export async function arrivalTick({ now = Date.now(), query = actsQuery, prior, 
           try { r = arrivalOutcome(await enter(row, a)); }
           catch (error) {
             // the pen found this walk's enter already written: what it recorded is the answer, as above
-            const had = error?.arrival_settled != null ? await prior(row) : null;
-            r = had ? recordedOutcome(had, row) : arrivalOutcome({ error });
+            const had = error?.arrival_settled != null ? await onRecord(row, { act: error.arrival_settled }) : {};
+            r = had.done ? recordedOutcome(had.done, row) : had.unread ? { held: had.unread } : arrivalOutcome({ error });
           }
           if (r.held) { out.held.push({ walk, why: r.held }); defer(walk); continue; }   // could not try: an outage never expires
           settle = r;

@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
-  ARRIVAL_DEFER_MS, ARRIVAL_OUTCOMES, arrivalLine, arrivalOutcome, arrivalTick, enterAtArrival, entryAtTheWalk,
+  ARRIVAL_DEFER_MS, ARRIVAL_EXPIRE_MS, ARRIVAL_OUTCOMES, arrivalLine, arrivalOutcome, arrivalTick, enterAtArrival, entryAtTheWalk,
   precheckVerdict, recordedOutcome, startArrivalTick, stopArrivalTick,
 } from "../src/arrival-entries.mjs";
 import { enterViaOffice } from "../src/world-crossings.mjs";
@@ -151,6 +151,34 @@ test("NEVER TWICE — a re-run whose enter the pen already holds is settled as t
   await arrivalTick({ deferredIds: new Map(), now: NOW, query: q.query, current: async () => "10", arrival: async () => ({ arrived: true }),
     enter: async () => { priors[10] = enterAct("55", "a/room", ["a/room"]); throw bounce(409, "walk 10 was already entered on arrival, by act 55", "nothing was written a second time", { arrival_settled: "55" }); } });
   assert.deepEqual(q.settled, [{ walk: "10", outcome: "entered", enter_act_id: "55", words: null }]);
+});
+
+test("AN ENTRY THAT WAS MADE NEVER EXPIRES — its act can't be read back: the row waits however old it is, and is settled as that act once it can (Rivet, #1900)", async () => {
+  const late = NOW + ARRIVAL_EXPIRE_MS + 60_000, act = enterAct("55", "a/room", ["a/room"]);
+  // how each read of the record goes, in order: none (not there yet), down (the read fails), or the act
+  const run = async (reads, { at = late, ids = new Map() } = {}) => {
+    const q = queue([row(10)]), out = []; let judged = 0;
+    for (const [i, now] of [at, at + ARRIVAL_DEFER_MS, at + 2 * ARRIVAL_DEFER_MS].entries()) {
+      if (!reads[i]) break;
+      const these = [...reads[i]];
+      out.push(await arrivalTick({ deferredIds: ids, now, query: q.query, current: async () => "10", arrival: async () => ({ arrived: true }),
+        prior: async () => { const r = these.shift(); if (r === "down") throw new Error("the store dropped the read"); return r === "none" ? null : r; },
+        enter: async () => { judged++; throw bounce(409, "walk 10 was already entered on arrival, by act 55", "nothing was written a second time", { arrival_settled: "55" }); } }));
+      assert.deepEqual(these, [], "every read asked for was made");
+    }
+    return { out, judged, settled: q.settled };
+  };
+  // the pen names the act, and reading it back fails: this tick, and the first read of the next one
+  const r = await run([["none", "down"], ["down"], [act]]);
+  for (const o of r.out.slice(0, 2)) { assert.equal(o.held.length, 1); assert.deepEqual(o.expired, []); assert.match(o.line, /1 held \(walk 10: /, "the log names it at every try"); }
+  assert.match(r.out[0].line, /entered, by act 55, and that act could not be read/);
+  assert.equal(r.settled.length, 1, "nothing was settled while the act could not be read");
+  assert.equal(r.settled[0].outcome, "entered");
+  assert.equal(String(r.settled[0].enter_act_id), "55", "the act that was made, not none");
+  assert.equal(r.judged, 1, "the entry is judged once");
+  // a young row waits the same way
+  const young = await run([["none", "down"], [act]], { at: NOW });
+  assert.deepEqual([young.out[0].held.length, young.settled.length, young.judged], [1, 1, 1]);
 });
 
 test("RESTART CATCH-UP — rows that fell due while the office was down are entered at the tick's first run, at boot", async () => {
