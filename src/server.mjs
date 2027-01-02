@@ -2290,8 +2290,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         const offset = url.searchParams.get("offset") ?? undefined;
         // sort= recent | staked (POS-854); staked on a class that takes no stake answers newest first and says so
         const sortQ = url.searchParams.get("sort") ?? undefined;
+        // q= the word search (POS-1146): a post's title and body together hold every word, over what this public list already shows
+        const q = url.searchParams.get("q") ?? undefined;
         return stray.then((bad) => { if (bad) throw bad; return import("./town-posts.mjs"); })
-          .then(({ postsAtOffice }) => postsAtOffice({ class: cls, post, limit, offset, state: stateQ, stage: stageQ, sort: sortQ }, { whole: true })) // POS-732: the plain REST list keeps its whole answer when it names no page
+          .then(({ postsAtOffice }) => postsAtOffice({ class: cls, post, limit, offset, state: stateQ, stage: stageQ, sort: sortQ, q }, { whole: true })) // POS-732: the plain REST list keeps its whole answer when it names no page
           .then((r) => j(res, 200, r))
           .catch((e) => e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e)
             : bounceFault(res, "the posts tripped", e));
