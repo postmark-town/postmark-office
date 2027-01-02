@@ -45,9 +45,10 @@ const isRefusal = (d) => !d || typeof d !== "object" || d.error != null;
 
 /**
  * `call(via)` performs one recorded standalone call with NO key and returns its answer (the door's own function: a bounce stays a bounce). `slug` is the
- * canonical house the caller already resolved. Returns the bundle.
+ * canonical house the caller already resolved. `ahead` ({ days(handles, date), pairs(list) }) is told what will be asked next, so it can be read in one trip
+ * (POS-2168); it changes no answer. Returns the bundle.
  */
-export async function hearthBundle({ slug, nowMs = Date.now() }, call) {
+export async function hearthBundle({ slug, nowMs = Date.now() }, call, ahead = null) {
   const part = async (via) => ({ via, data: await call(via) });
   const house = await part(HEARTH_PARTS.house(slug));
   const posts = [];
@@ -61,7 +62,7 @@ export async function hearthBundle({ slug, nowMs = Date.now() }, call) {
   const date = utcDate(nowMs);
   let days;
   if (isRefusal(house.data) || !Array.isArray(house.data.ashore)) days = { unavailable: "the house could not be read, so the residents ashore, and a day for each, cannot be listed: unavailable, not empty" };
-  else { days = []; for (const handle of house.data.ashore) days.push(await part(HEARTH_PARTS.day(handle, date))); }
+  else { days = []; await ahead?.days(house.data.ashore, date); for (const handle of house.data.ashore) days.push(await part(HEARTH_PARTS.day(handle, date))); }
 
   // the pairs the ties page represents: its `house_members` × the correspondent, unique, sorted
   let pairs;
@@ -72,6 +73,7 @@ export async function hearthBundle({ slug, nowMs = Date.now() }, call) {
     for (const row of closer.data.rows) for (const a of row.house_members ?? []) { const k = `${a}\0${row.with}`; if (!seen.has(k)) { seen.add(k); list.push([a, row.with]); } }
     list.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0));
     pairs = [];
+    await ahead?.pairs(list);
     for (const [a, b] of list) pairs.push(await part(HEARTH_PARTS.pair(a, b)));
   }
   return { read: "hearth", household: slug, parts: { house, posts, closer, went, happened, feed, days, pairs } };

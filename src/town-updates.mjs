@@ -176,17 +176,19 @@ export async function logPaperAct(odb, { act, handle, household, args, key, comm
 // first and gets its receipt, exactly as town-mail.mjs § sendLetterAsRow does.
 const paperInFlight = new Map(); // "<household>|<act>|<handle>|<nonce>" -> the first call's promise
 
-export function paperDoor(act, impl) {
+export function paperDoor(act, impl, logged = impl) {
   // A LIVE PAPER WRITE TAKES THE TOWN CLONE'S LANE (POS-737, media.mjs § inTownLane): before its file write's rollback
   // snapshot, so a household's delete makes its last town read and its claim either before or after this text, never
   // between. The logged door (the box's: TOWN_SINGLE_LOG=1, and an async door already) first clears, durably, the
   // clock of a file the text names (§ touchHeldOrRefuse): the daily sweep is another process, which plans once and
   // then claims by the clock, so its stale plan cannot free the file under the text; and a clock that cannot be
-  // cleared publishes nothing. Nothing is refused for naming an address. The flag-off door stays as synchronous as it
-  // always was while nothing holds the lane (it runs whole in its own turn, where nothing can come between), and waits
-  // its turn when something does. The drain's replay (key.replay) writes the drain's own worktree, synchronously, and
-  // is untouched.
-  const call = paperDoorUnlaned(act, impl);
+  // cleared publishes nothing. Nothing is refused for naming an address. Its write is a save in a process of its own
+  // (POS-2091, town-saves.mjs § townSave), whose snapshot is taken in that process; the lane is held until the save
+  // answers, so it spans the save's wait in the queue and its commit, not only its place in line. The flag-off door
+  // stays as synchronous as it always was while nothing holds the lane (it runs whole in its own turn, where nothing
+  // can come between), and waits its turn when something does. The drain's replay (key.replay) writes the drain's own
+  // worktree, synchronously, and is untouched.
+  const call = paperDoorUnlaned(act, impl, logged);
   return function paperDoorCall(args, key, db, clone, odb = null) {
     if (key?.replay) return call(args, key, db, clone, odb);
     if (!odb || !townLogEnabled()) return clone ? inLaneNow(townLaneKey(clone), () => call(args, key, db, clone, odb)) : call(args, key, db, clone, odb);
@@ -197,17 +199,17 @@ export function paperDoor(act, impl) {
   };
 }
 
-function paperDoorUnlaned(act, impl) {
+function paperDoorUnlaned(act, impl, logged) {
   return function paperDoorCall(args, key, db, clone, odb = null) {
     if (!odb || !townLogEnabled()) return paperDoorLogless(act, impl, args, key, db, clone);
     const nonce = String(args?.nonce ?? "").trim() || null;
-    if (!nonce) return paperDoorLogged(act, impl, args, key, db, clone, odb);
+    if (!nonce) return paperDoorLogged(act, logged, args, key, db, clone, odb);
     const slot = `${key?.household ?? ""}|${act}|${args?.handle ?? ""}|${nonce}`;
     const running = paperInFlight.get(slot);
     if (running) return running.catch(() => null).then((first) => first && !first.error
       ? { ...first, duplicate: true, nonce, note: "this nonce was already in flight when your call arrived — an edit carrying it was mid-write, and this is that edit's receipt. NOTHING WAS WRITTEN A SECOND TIME." }
-      : paperDoorLogged(act, impl, args, key, db, clone, odb));
-    const p = paperDoorLogged(act, impl, args, key, db, clone, odb);
+      : paperDoorLogged(act, logged, args, key, db, clone, odb));
+    const p = paperDoorLogged(act, logged, args, key, db, clone, odb);
     paperInFlight.set(slot, p);
     return p.finally(() => paperInFlight.delete(slot));
   };

@@ -389,7 +389,7 @@ test("P9 · a failed log warns on stderr and does NOT fail the edit", async () =
 
       const said = [];
       const realError = console.error;
-      console.error = (...a) => said.push(a.join(" "));
+      console.error = (...a) => { const line = a.join(" "); if (line.startsWith("[town-log]")) said.push(line); }; // the save's own process logs beside it (POS-2091)
       let out;
       try { out = await updateProfile({ handle: "wright", bio: "the log will fail" }, key, db, clone, broken); }
       finally { console.error = realError; }

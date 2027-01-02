@@ -505,6 +505,23 @@ by `workflow_dispatch` with `target: prod` and that tag's name.
 sudo mkdir -p /srv/postmark-office && sudo chown $USER /srv/postmark-office
 git clone https://github.com/postmark-town/postmark-office.git /srv/postmark-office
 git clone https://github.com/postmark-town/postmark.git /srv/postmark-office/town-clone
+git clone https://github.com/postmark-town/postmark-world.git /srv/postmark-office/world-clone
+
+# 1b. WHICH LINE OF THE WORLD IS LIVE, on every World clone, before the first
+#     settlement here. GitHub says it: if the World has a branch `live`, that is
+#     the one. (Without that branch there is nothing to do.) On a new server
+#     every clone follows main, so they all agree, nothing rings, and what is
+#     only merged would go live.
+git ls-remote --heads https://github.com/postmark-town/postmark-world.git live
+sudo -u meepo sh /srv/postmark-office/deploy/world-line.sh /srv/postmark-office/world-clone live
+#     As the account the clone belongs to, meepo on ours: anybody else is
+#     refused ("dubious ownership"), and nothing is changed.
+#     The settlement and its shadow make a clone of their own at their first
+#     run, settlement-clone and shadow-clone, and a new clone follows main. The
+#     settlement then stops and rings ("the settlement's clone follows main"):
+#     set the line there the same way, and start it again by hand. The shadow
+#     doesn't ring, so set it too.
+#     /srv/world2-lab/ingest-clones/world needs nothing: it asks world-clone.
 
 # 2. secrets — NEVER in either repo
 #    QUOTE ANY VALUE THAT HOLDS A SPACE OR A SHELL CHARACTER (; & | # $ ` ( ) < >),
@@ -536,7 +553,8 @@ sudo chmod 600 /etc/postmark-office.env
 
 # 2b. pen credentials + identity on the town clone (the pen = the machine
 #     GitHub account, e.g. postmark-pen: classic PAT, public_repo scope only,
-#     write access to postmark-town/postmark and NOTHING else; token custody =
+#     write access to postmark-town/postmark and postmark-town/postmark-world,
+#     because this server pushes both with it; token custody =
 #     this box + the principal's password manager, never either repo)
 git -C /srv/postmark-office/town-clone config credential.helper \
   "store --file /srv/postmark-office/.git-credentials"
@@ -544,6 +562,18 @@ printf 'https://postmark-pen:<TOKEN>@github.com\n' > /srv/postmark-office/.git-c
 chmod 600 /srv/postmark-office/.git-credentials
 git -C /srv/postmark-office/town-clone config user.name  "Postmark Pen"
 git -C /srv/postmark-office/town-clone config user.email "<pen-noreply-email>"
+
+# 2c. the same store for the World's clone, as the account it belongs to. The
+#     crossing save, a withdrawal and a boarding commit there and push.
+sudo -u meepo git -C /srv/postmark-office/world-clone config credential.helper \
+  "store --file /srv/postmark-office/.git-credentials"
+#     It needs no name of its own: each commit brings one (BOT_NAME, BOT_EMAIL).
+#     Only when somebody else pushed first, and the pen rebases, git takes the
+#     account's, from meepo's ~/.gitconfig. That one has to be there.
+#     TO MAKE THIS CLONE AGAIN, when its .git is damaged: as meepo, move it
+#     aside, clone it from the address in step 1, run this, and set its
+#     line (1b) if the old one followed one. The settlement's own clone is only
+#     moved aside: its next start makes it, name and credentials with it.
 
 # 3. units (office + the keeping tick + the ferry at the published crossings).
 #    No rehydrate: office.db is retired (POS-268 part 5b) and the office reads
@@ -3354,9 +3384,14 @@ established shape for a fact that changed while a claim was held.
 
 ### Which branch the ingest lane reads (2026-09-05)
 
-`world2-refresh-clone.sh world` defaults to **`main`**. That default is the whole
-of the lane's branch policy — measured on the box on 2026-09-05, nothing else
-sets it:
+`world2-refresh-clone.sh world` defaults to **the line that the office's own World
+clone follows** (`/srv/postmark-office/world-clone`; `sh deploy/world-line.sh
+<clone>` says it). Without a setting there that is `main`. If that clone can't be
+read, the refresh stops and says so; it never falls back to `main`. `WORLD_CLONE`
+names another clone to ask; the World's units don't set it, and the office's own
+environment file names that same path. That default
+is the whole of the lane's branch policy — measured on the box on 2026-09-05,
+nothing else sets it:
 
     /etc/postmark-world2-dev.env   carries no W2_WORLD_BRANCH
     the ingest unit                carries no inline Environment=
@@ -3400,6 +3435,12 @@ and, if a copy is not wanted yet, the in-place edit that makes the same change:
 Neither is run by this change. Verify either with:
 
     ssh meepo-ec2 'grep -n W2_WORLD_BRANCH /srv/world2-lab/ops/world2-refresh-clone.sh'
+
+**The copy has to be carried before the World goes live on a line of its own.** An
+older copy doesn't ask the office's clone and goes on reading `main`, and nothing
+rings. This must print 2 or more:
+
+    ssh meepo-ec2 'grep -c line_followed /srv/world2-lab/ops/world2-refresh-clone.sh'
 
 **The branch fix has since been carried.** Verified read-only on the box
 2026-09-19: `/srv/world2-lab/ops/world2-refresh-clone.sh:58` reads
@@ -3513,6 +3554,28 @@ alone fails every night at `ship`, because the lane won't run without a bucket:
    the unit once by hand (`sudo systemctl start postmark-world2-backup.service`);
    `state/backup.json` should read `shipped`, with its `s3` field naming the
    night.
+
+**When a night's upload fails (POS-1813).** The lane tries the file again after
+20 seconds, and once more after 60. What stopped two nights in December 2026 was
+a short SSH login as meepo that ended during the backup: aws is a snap, so while
+meepo is logged in it runs in that login's session, and is stopped with it.
+With that login gone, the next try stays in the backup's own unit.
+
+If no try succeeds, the unit fails at `ship`, and the journal and
+`state/backup.json` name the file, aws's exit code (with the signal, when one
+ended it) and what it said. If systemd stopped the job itself, as it does after a
+kill for memory, there was no further try and the receipt is still the night
+before's: look in the journal then.
+
+After a failure at `ship` the dump is on the box, and its sum and `LATEST.json`
+are kept beside it in `unshipped-<stamp>` (the newest only). Ship that night by
+hand, as meepo, `LATEST.json` last. The check of the sum comes first: a dump that
+is damaged, or trimmed since, must not get a `LATEST.json`. **Keep the login open
+until the count is printed:** closing it early can stop the upload the same way.
+
+    cd /srv/world2-lab/private-dumps && . /srv/world2-lab/ops/world2-lib.sh
+    sha256sum -c unshipped-<stamp>/world2-<stamp>.dump.sha256 && w2_ship_s3 <bucket> world2/<stamp> world2-<stamp>.dump unshipped-<stamp>/world2-<stamp>.dump.sha256 \
+      roles-<stamp>.db intake-<stamp>/* unshipped-<stamp>/LATEST.json     # prints how many went; a missing file is skipped
 
 **The cold restore, when the box is gone.** This is a hand-run, and **only ever
 into a new, empty database: never against the live store.** It runs on a new
@@ -4194,12 +4257,12 @@ Darko, 2026-11-13: "Printout only", and three answers the same evening: **/a "Ev
 - **The clearing decides, then SAVES what it decided** (Darko 2026-11-21, POS-1025/d: "Save first, then pay"). Before the seal it retires the owner's withdrawals (`settlement-withdraw`, and over a same-window hold printout: WLD-179, "Withdrawal wins") and the unbacked commons marks (`settlement-unpublish`, back to their drafts); it decides what the settlement's words and limits take away (the town's returns and R11, the fold w48's crossing ran after the seal) and WLD-230's filing holds, each held in the seal's `held` list, never printed or registered, its store row kept; and it keeps the publications registry (`settlement_publications`), as the sweep and `retire-unpublished.mjs` did after it (`world2/tools/settlement-decides.mjs`). Then it numbers the settlement (one more than the greatest of the sealed numbers, the saved decisions' and `settlements.number`) and SAVES the header exactly as it will be sealed, with the removal's day and its town returns, in `settlement_decisions` (095 § 4), in the transaction that closes the window. The candle never waits on anything after that.
 - **The crossing pays, then seals, in number order** (Wright 2026-11-22 03:26Z). `deploy/settlement-auto.sh`, after the docket, runs `world2/tools/settlement-seal.mjs --through <docket>`: for each saved decision not sealed yet, lowest number first, it pays the town's returns through POS-1138's writer under the town's once-only id for the SAVED `S<n>` and day (POS-1175; only with `--town-returns` and `SETTLEMENT_DRY` absent), reads the gate, and copies the saved header into `world_snapshots`. A return the gate holds is a **blocked settlement**: nothing is sealed for it or after it, nothing prints, the receipt's `seal.blocked` names its removal, each held mark with its stakers and the reason, the escalation files `seal-blocked` (TOP PRIORITY, SHIPPING § 9), and the next crossing retries the same decision. A DRY crossing pays and seals nothing; its printout rehearses the saved header.
 - **No new stake on a mark being removed** (Darko 2026-11-21 23:46 EST, POS-1177/a, "Yes, refuse them"). While a saved removal awaits its seal, the stake door refuses a new stake on each mark it takes, under the town flock and the mark's lock, before the engine runs: 409, "this mark is being removed at the next seal". Withdrawing a stake still works.
-- **The crossing prints.** `deploy/settlement-auto.sh` waits for the docket as before, then: the printout (`world2/tools/settlement-printout.mjs print`: the sealed delta from the last printed seal, rendered onto world main, one commit `settlement: S<n> printout — N written, M removed, K re-framed`; a settlement that changed nothing is an EMPTY printout commit, so every settlement has its own commit for its tag), the harm gate (reported), the push (never forced), the annotated tag `settlement/S<n>` at the pushed printout (naming the number, window, snapshot and digest; never moved; a tag already standing elsewhere is refused and alarmed), the record (`record_printout`: `printout_sha`, `printed_at`, and the `world-marks` head for the highest printed), then the world suite (reported). Exit 0 published or quiet, 1 refused, 2 race, as before. A refused printout publishes nothing and alarms (`printout-refused`); its window stays sealed and unprinted, and the next printout's delta carries it, because it measures from the last printout, not from the last window.
+- **The crossing prints.** `deploy/settlement-auto.sh` waits for the docket as before, then: the printout (`world2/tools/settlement-printout.mjs print`: the sealed delta from the last printed seal, rendered onto world main, one commit `settlement: S<n> printout — N written, M removed, K re-framed`; a settlement that changed nothing is an EMPTY printout commit, so every settlement has its own commit for its tag), the harm gate (reported), the push (never forced), the annotated tag `settlement/S<n>` at the pushed printout (naming the number, window, snapshot and digest; never moved; a tag already standing elsewhere is refused and alarmed), the record (`record_printout`: `printout_sha`, `printed_at`, and the `world-marks` head for the highest printed), then the world suite (reported). Exit 0 published or quiet, 1 refused, 2 race, as before. A refused printout publishes nothing and alarms (`printout-refused`); its window stays sealed and unprinted, and the next printout's delta carries it, because it measures from the last printout, not from the last window. **One mark it cannot place never stops the rest:** that mark is left out as it stands on main, named on the receipt (`printout.left_out`) and in the commit (`Left-out: <mark>`), and every later printout tries it again until one carries it (`Back-in: <mark>`). No stamps move for it, and its maker's receipt says that the change waits. What stops a printout is only what is wrong with the whole: no seal, no base, a stale replay, a World that cannot be read or folded, any error that is no refusal, and more than ten new causes at once (`too-many-left-out`; what already waited from an earlier settlement does not count). A ground's welcome of a mark that is held back from main waits with it (`printout.welcomes_left_out`: the pair, why, and the seal it was read from). The `left-out` issue stays open and gets a comment at every settlement in which something still waits.
 - **A retry never mints a second identity.** A crossing whose printout landed but whose record did not finds it on main by its subject (`already-on-main`), tags and records it under the same number; one already recorded answers `already-printed` and does nothing.
 - **Retired, with their tests:** the git source (`SETTLEMENT_SOURCE=git` now refuses by name), the drain, the write-down's sketchbook half, the sweep invocation, `deploy/surveyed-reading.mjs`, `deploy/refused-marks.mjs`, `deploy/settlement-classify.mjs`, `world2/tools/retire-unpublished.mjs`, and the marks pen: `world2/tools/marks-ingest.mjs`, `deploy/world2-marks-ingest.sh` and `postmark-world2-marks-ingest.{service,timer}` (its roll-call row is `retired`; its tree row is gone).
 - **The operator's repair** (`household { do: "repair-mark", args: { mark, act: "amend" | "withdraw", reason, … } }`): the town's hands only, filed as the mark's own author and household through the resident's own doors and every guard, the operator recorded as the act's hand on the `operator` route (079), no stamp moved; law and class marks refused (`src/mark-repair.mjs`).
 - **The notary** certifies the newest window's settlement number and snapshot digest beside its other bindings, only for a window sealed with a number, so every certification already signed re-derives byte for byte. A newest window decided and not sealed yet is not certified at all: the run says so by name (`CANNOT RUN`, as for a ferry not yet sailed) and certifies once its seal lands.
-- **Alarms** (the existing route): the receipt carries `settlement`, `printout`, `tag`, `record`, `harm` and `suite`; the escalation files `printout`, `tag` and `harm-warning` as well as `suite-warning`; the sentinel reads a printout subject as a publication and reads named harm, or a refused tag or record over it, as DOWN; the roll-call alarms on `printout-refused` at once and on three crossings in a row that published without a record (`unrecorded_runs`).
+- **Alarms** (the existing route): the receipt carries `settlement`, `printout`, `tag`, `record`, `harm` and `suite`; the escalation files `printout`, `tag`, `harm-warning` and `left-out` as well as `suite-warning`; the sentinel reads a printout subject as a publication and reads named harm, or a refused tag or record over it, as DOWN; the roll-call alarms on `printout-refused` at once and on three crossings in a row that published without a record (`unrecorded_runs`).
 
 **The paired cutover, Jetto's hand, never a lane's: dev first, then the box.** World's POS-1026 (Bevel) deletes the sweep on the world side; it merges only after this cutover is live on the box, and the printout keeps calling the world's `tools/marks-fold.mjs` and `tools/reparent-keep-world.mjs`, which Bevel keeps. The Worldkeeper's blessing changes too: the crossing cuts `settlement/S<n>` itself, so the keeper stops tagging at the cutover (World doctrine, Rei's; it is a precondition, not code here). No crossing between the steps below may run the old code against the new store or the reverse, and no retired writer may run against a release that no longer carries it: do 1 to 6 between two crossings (after the 05:45:40 / 17:45:40Z clearing's settlement has finished, before the next clearing).
 
@@ -4217,7 +4280,7 @@ Darko, 2026-11-13: "Printout only", and three answers the same evening: **/a "Ev
    `SELECT max(number) FROM settlements` equals the newest `settlement/S<n>` on the world's origin. If the keeper blesses between this step and step 5, run it again.
 3. **Seed the registry once,** from world main as it stands at the cutover (dry first; a re-run with the same rows is `already-seeded`, a different registry in the store is refused):
    ```sh
-   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse origin/main)
+   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse HEAD)
    . /srv/world2-lab/ops/world2-lib.sh && w2_pgenv world2_owner PG_WORLD2_OWNER_PASSWORD
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA" --dry-run
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA"

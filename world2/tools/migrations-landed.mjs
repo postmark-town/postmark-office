@@ -185,6 +185,8 @@ export const LANDED = {
   "109_private_report_room.sql":  { probe: "EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.reports') AND pg_get_constraintdef(oid) LIKE '%length(body) <= 3000%') AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.reports') AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%about_household%')" },
   // 110 (POS-737): a media file's freeing cause may be 'household', the household's own delete (080's check, widened); and the in-use list, read-only to the office, fenced on the ledger row.
   "110_media_deleted_by_household.sql": { probe: "EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'office_media_deleted_cause_known' AND pg_get_constraintdef(oid) LIKE '%household%') AND to_regclass('public.office_media_in_use') IS NOT NULL AND has_table_privilege('office_api', 'office_media_in_use', 'SELECT') AND NOT has_table_privilege('office_api', 'office_media_in_use', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'office_media_in_use_fence')" },
+  // 111 (POS-2232; 110 is an open pull request's): the mail ledger by recipient, by sender and by day, for the doorstep's three reads of it.
+  "111_town_ledger_by_resident.sql": { probe: `${rel("town_ledger_delivered_to")} AND ${rel("town_ledger_delivered_from")} AND ${rel("town_ledger_day")}` },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */

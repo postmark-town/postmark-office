@@ -16,10 +16,11 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { startStore } from "./helpers/embedded-store.mjs";
+import { heldTown, sh } from "./helpers/held-town.mjs";
 import { NOW, world, town, replays, PNG, put } from "./helpers/media-fixtures.mjs";
 
 const store = await startStore({ db: "paper_and_avatar_held_test" });
@@ -43,7 +44,7 @@ const owner = await store.connect("world2_owner");
 after(() => owner.end());
 
 const keyOf = (h) => ({ household: h, handles: new Set([h]) });
-for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy"].entries())
+for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy", "limen", "wright"].entries())
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1)", [h, i]);
 acts.__setPoolForTest(fresh(2));
 const LEDGER = paperOnPool(fresh());
@@ -161,4 +162,56 @@ test("THE AVATAR FOUND AGAIN, the avatar first: committed between the delete's s
   assert.deepEqual([r.refused?.code, r.refused?.defect], [409, "that file is still in use"], JSON.stringify(r));
   assert.match(profileOf(clone, "oz"), new RegExp(up.sha));
   assert.deepEqual([await stored("oz"), asked], [before, []], "nothing claimed, nothing off the wall, storage untouched");
+});
+
+// ── a save in a process of its own (POS-2091): the boundary spans the save's commit, not its place in the queue ─────
+// GitHub holds the save's pull (helpers/held-town.mjs), so its process has written nothing yet when the delete comes; a
+// boundary let go when the save was queued would let the delete claim, and the save would then publish the freed address.
+const heldSave = async (t, go, url) => {
+  // a real town names some picture (the town source reads a town that names none as a wrong ref or an empty clone): another one
+  writeFileSync(join(t.clone, "WHITE_PAGES", "wright", "NOTE.md"), `${url.split("/").slice(0, -1).join("/")}/${"b".repeat(64)}.png\n`);
+  sh(t.clone, "add", "-A"); sh(t.clone, "commit", "-qm", "another picture"); sh(t.clone, "push", "-q");
+  process.env.TOWN_PUSH = "1"; // the save's process pulls first, and GitHub holds that pull
+  t.hold("pull");
+  try { return await go(); } finally { delete process.env.TOWN_PUSH; await t.end(); }
+};
+const soon = (p, ms = 3000) => Promise.race([p, new Promise((ok) => setTimeout(ok, ms))]);
+
+test("A BIO SAVED IN ITS OWN PROCESS, HELD BEFORE IT WRITES: the delete waits for the save to answer, not for its place in the queue, then finds the bio", async () => {
+  const up = await upload("limen"), t = heldTown(), clone = t.clone, asked = [];
+  await heldSave(t, async () => {
+    const saved = updateProfileAtDoor({ handle: "limen", bio: `the lamp I painted: ${up.url}` }, keyOf("limen"), null, clone, paperOnPool(fresh()))
+      .then((v) => ({ v }), (e) => ({ e }));
+    await t.reached(); // the save's process is at its pull: nothing of it is in the clone
+    let slow = false;
+    const del = deleting("limen", up.url, { townClone: clone, del: async (k) => { asked.push(k); }, seams: { afterSlow: () => { slow = true; } } });
+    await soon(del); // a delete that could decide now would have decided
+    const early = await Promise.race([saved, Promise.resolve(null)]), decided = await Promise.race([del, Promise.resolve(null)]);
+    assert.equal(slow, true, `the delete made its slow read while the save was held (the save: ${JSON.stringify(early?.e?.defect ?? early?.e?.message ?? early?.v ?? "still held")}; the delete: ${JSON.stringify(decided ?? "undecided")})`);
+    t.letGo();
+    const [r, { v, e }] = await Promise.all([del, saved]);
+    const profile = profileOf(clone, "limen");
+    assert.equal(r.deleted === true && new RegExp(up.sha).test(profile), false, `a published bio names a freed picture: ${JSON.stringify(r)}`);
+    assert.ok(v && !e, `the bio was saved: ${JSON.stringify(e?.defect ?? e?.message ?? v)}`);
+    assert.match(profile, new RegExp(up.sha));
+    assert.deepEqual([r.refused?.code, r.refused?.defect, asked], [409, "that file is still in use", []], JSON.stringify(r));
+  }, up.url);
+});
+
+test("AN AVATAR FOUND AGAIN, SAVED IN ITS OWN PROCESS, HELD BEFORE IT WRITES: the file's row and lane stay taken until the save answers, and the delete then finds it", async () => {
+  const up = await upload("wright"), t = heldTown(), clone = t.clone, asked = [];
+  await heldSave(t, async () => {
+    const saved = updateProfileAvatar({ handle: "wright", image: PNG.toString("base64") }, keyOf("wright"), null, clone, paperOnPool(fresh()), { upload: uploadMedia })
+      .then((v) => ({ v }), (e) => ({ e }));
+    await t.reached();
+    const del = deleting("wright", up.url, { townClone: clone, del: async (k) => { asked.push(k); } });
+    await soon(del);
+    t.letGo();
+    const [r, { v, e }] = await Promise.all([del, saved]);
+    const profile = profileOf(clone, "wright");
+    assert.equal(r.deleted === true && new RegExp(up.sha).test(profile), false, `a published avatar names a freed picture: ${JSON.stringify(r)}`);
+    assert.equal(v?.already, true, `the upload was found again: ${JSON.stringify(e?.defect ?? e?.message ?? v)}`);
+    assert.match(profile, new RegExp(up.sha));
+    assert.deepEqual([r.refused?.code, r.refused?.defect, asked], [409, "that file is still in use", []], JSON.stringify(r));
+  }, up.url);
 });

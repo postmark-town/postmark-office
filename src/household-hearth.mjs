@@ -21,11 +21,10 @@
 
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { penTransaction } from "./write.mjs";
 import { loadRegistryRows, setHouseholdHearth } from "./registry-store.mjs";
 import { registryFromRows } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
-import { drainRegistry } from "../tools/registry-drain.mjs";
+import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
 
 /** An entry id's own spelling: the folder name (the site's ENTRY_ID, the column's CHECK). */
@@ -77,7 +76,7 @@ export function judgeHearth(hearth, { clone = null, registered = registeredHeart
  * record binds. Answers `{ household, hearth, registry, commit }`; `hearth` is what is now saved (null: the default).
  */
 export async function chooseHearth({ slug, hearth, ghId, ghLogin } = {},
-  { clone = null, env = process.env, registered = registeredHearths, write = setHouseholdHearth, drain = drainRegistry } = {}) {
+  { clone = null, env = process.env, registered = registeredHearths, write = setHouseholdHearth, drain = null } = {}) {
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "a Hearth is chosen for one household: PATCH /households/<slug>/hearth");
   if (ghId == null) throw bounce(403, "a Hearth is chosen by the household's human", "this credential carries no verified GitHub account; sign in on the site and choose there");
@@ -105,7 +104,7 @@ export async function chooseHearth({ slug, hearth, ghId, ghLogin } = {},
   let drained = null;
   let failed = null;
   try {
-    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the household's Hearth ${id === null ? "set back to the default" : `chosen: ${id}`} (POS-962)` }));
+    drained = await printRegistry({ clone, env, drain, note: `${s}: the household's Hearth ${id === null ? "set back to the default" : `chosen: ${id}`} (POS-962)` });
   } catch (e) {
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`household-hearth: ${s}'s Hearth is kept on its record, and the print after it threw: ${errorSaid(e)}`);

@@ -73,6 +73,7 @@ import { fileURLToPath } from "node:url";
 import { eventEvidenceInputs, composeEventEvidence, presentParticipants, eventSparksOf, eventSparkIds, eventGalleryOf, sparkNoteOf, hostingStakeNote, sparkTextRefusal } from "./event-sparks.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1217: a human's public presentation, the book a conversation's lines are said over
 import { faultLogged } from "./fault-words.mjs"; // POS-1035: an event's window, room and who came; its stake
+import { standingMark } from "./standing-mark.mjs"; // POS-1927: the mark that stands under a name, or none
 
 /**
  * The settlements this office has published (ms), where a conversation splits — world.mjs's one reader of them, asked lazily so
@@ -243,8 +244,7 @@ const announcementsByEvent = (list) => {
 
 async function placeFor(client, shape) {
   if (shape.at) return { mark: null, name: null, x: shape.at.x, y: shape.at.y };
-  const { rows } = await client.query("SELECT slug, status, kind, geometry FROM marks WHERE slug = $1", [shape.mark]);
-  return placeFromMarkRow(rows[0] ?? null, shape.mark);
+  return placeFromMarkRow(await standingMark(client, shape.mark, "slug, status, kind, geometry"), shape.mark);
 }
 
 function actRow({ action, actor, event, payload, place, now }) {
