@@ -124,6 +124,12 @@ fresh as the main thread:
 
 ## Where a doorstep or household read's time goes (POS-1064/b)
 
+**The doorsteps' fingerprints (POS-1445).** A `/doorsteps` line also carries `timing.prints`: what reading the fingerprints of its residents cost (`ms`),
+and how they did against the pages that were composed (`src/doorstep-prints.mjs` § countPrints). `missed` is a page that moved although its fingerprint did
+not; `unexplained` is a part of a page that moved although none of the fingerprint's parts that stand for it did. Both must stay at zero before anything is
+ever left uncomposed. `raced` is a row that landed while the pages were composed. The fingerprints hold an answer up for a second at most, the look before the pages and the second look together (`gave_up`; a second look that runs out is `unread.again`). Each worker compares with the last time it composed
+that resident itself. Names of parts and counts only. `DOORSTEP_PRINTS=0` in the office's environment and a restart switch all of it off.
+
 Measurement only (`src/read-timing.mjs`; nothing about routing, pools, transactions or answers changes). The doorstep and household doors (REST
 `/doorstep/<h>`, `/doorsteps`, `/household`; MCP `household`, `doorstep`, flat `read_doorstep`) put a `timing` object on their ONE access line
 (`telemetry/access-YYYY-MM-DD.jsonl`, written by the main thread on finish; a worker writes no line, it reports back with its answer). Every other path's line is

@@ -179,6 +179,20 @@ test("an overflowing bulletin page at the connector's town door names town { rea
     assert.match(page.more_note, new RegExp(`town \\{ read: "bulletin", args: \\{ offset: ${page.next_offset} \\} \\}`));
     assert.match(page.more_note, /town \{ read: "bulletin", args: \{ slug \} \}/);
     assert.doesNotMatch(page.more_note, /read_bulletin/);
+    // POS-1769: the call the note names WORKS at this door. Taken out of the sentence as a reader would copy it and made through
+    // the same town door, it walks on from next_offset, and the walk reaches the end with nothing skipped or repeated.
+    const seen = [...page.entries.map((e) => e.slug)];
+    let at = page;
+    while (!at.complete) {
+      const m = /town \{ read: "bulletin", args: \{ offset: (\d+) \} \}/.exec(at.more_note);
+      assert.ok(m, `the note names no call to walk on with: ${at.more_note}`);
+      const next = await callTool("town", { read: "bulletin", args: { offset: Number(m[1]) } }, {});   // exactly the note's call
+      assert.equal(next.offset, at.next_offset, "the named call answers the page the note promised");
+      seen.push(...next.entries.map((e) => e.slug));
+      at = next;
+    }
+    assert.equal(seen.length, page.total, "the walk reaches every entry");
+    assert.equal(new Set(seen).size, seen.length, "and repeats none");
   } finally {
     if (pool) { (await import("../src/world2-pen.mjs")).__setPoolForTest(null); await pool.end(); }
     for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

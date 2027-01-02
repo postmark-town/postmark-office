@@ -48,7 +48,7 @@ import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs
 import { DOOR_FIELDS, judgeActFields, withNearWords, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
-import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
+import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync, fullNote } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
 import { actionFields, declareStanceAtOffice, nameTypeRefusal, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
@@ -2259,8 +2259,20 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // counts both halves, `shown` stays the rows listed here (the standing
         // half), and `complete` says whether those are all of them.
         const inOutbox = Number(settled.inOutbox) || 0;
-        return {
-          handle, box: "pending", total: inOutbox + standing.length, shown: standing.length, complete: inOutbox === 0,
+        // ── THE STANDING ROWS PAGE (POS-1769) ─────────────────────────────────
+        //
+        // limit and offset were accepted and ignored: four standing letters at limit: 3 came back four, and offset: 500 the same
+        // four. The listed half pages now as the other mail views do (default 20, max 200, held under the cap, the walk-on pair
+        // while rows follow). `total` stays both halves and `freshness` still counts every standing row. `complete` ends the walk of
+        // the LISTED rows: true once the last standing row has been shown, whatever waits in the outbox. Those letters are counted,
+        // never listed, on no page of this view, so an unfinished `complete` beside them sent a paging reader after rows no call
+        // could fetch (a live call, POS-1769). They are told apart in `in_outbox`, in words of their own, and never as a page.
+        // THE WHOLE ANSWER IS HELD, NOT ITS ROWS ALONE (POS-1769). The pager holds a page under PAGE_BYTES counting what rides
+        // beside the rows (`around`), so the crossing, the ladder, the outbox's explanation, the note and the reading law go in with
+        // them. The pager names its own total (the standing rows); the answer's is both halves, a few digits longer, so the
+        // delivered answer is measured once more and a row given back while it is over, never below the one row every page keeps.
+        const { textBytes, PAGE_BYTES } = await import("./household-read-page.mjs");
+        const around = {
           expected_crossing: nextCrossing(),
           // The ladder, from the doorstep's own computer. `in_outbox` is the
           // settled count this view is the other half of, so the two tenses are
@@ -2270,11 +2282,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
             ...settled,
             standing: standing.length,
           }),
-          standing,
           ...(inOutbox ? {
             in_outbox: {
               count: inOutbox,
-              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here.`,
+              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here, on this page or any other: no call fetches them as rows, and complete speaks of the listed letters only.`,
             },
           } : {}),
           ...(block ? { note: block.note } : {
@@ -2284,6 +2295,25 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
           }),
           reading_law: READING_LAW,
         };
+        const asked = pageAsked(f).limit;
+        const answerOf = (limit) => {
+          const page = pageRows(standing, { ...f, limit }, { key: "standing", noun: "standing letter", moreNote: MORE_NOTES.pending,
+            around: { handle, box: "pending", ...around } });
+          const { expected_crossing, freshness, in_outbox, note, reading_law } = around;
+          return {
+            handle, box: "pending", total: inOutbox + standing.length, shown: page.shown, limit: page.limit, offset: page.offset,
+            complete: page.complete,
+            ...(page.next_offset != null ? { next_offset: page.next_offset, more_note: page.more_note } : {}),
+            ...(page.limit < asked ? { limit_note: fullNote(page.limit, asked, "standing letter") } : {}),
+            expected_crossing, freshness,
+            standing: page.standing,
+            ...(in_outbox ? { in_outbox } : {}),
+            note, reading_law,
+          };
+        };
+        let answer = answerOf(asked);
+        while (answer.standing.length > 1 && textBytes(answer) > PAGE_BYTES) answer = answerOf(answer.standing.length - 1);
+        return answer;
       }
       return bounce(422, `"${view}" is not a mail view`,
         `view: "inbox" | "outbox" | "pending" | "awaiting" | "correspondents" — pending is what you have written that has not sailed (your own, never anyone else's); awaiting is what you owe: the threads where the other side spoke last, your replies merged but not yet sailed, and the ledger they come from; correspondents is WHO you have exchanged letters with, how many each, and whether the last word was yours. The town's public letter index is elsewhere: town { read: "letters" }`);

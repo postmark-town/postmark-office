@@ -53,6 +53,7 @@ import * as townIndexStore from "./town-index-store.mjs"; // the town index, the
 import { admittedRecord } from "./ashore.mjs"; // the record that a handle came ashore: the resident read's proof of admission (POS-1409)
 import { probeOf, isUnreachable, UNREACHABLE_DEFECT } from "./index-probe.mjs"; // the write path's questions of the index (POS-268)
 import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
+import { takePrints } from "./doorstep-prints.mjs"; // POS-1445: the doorsteps' fingerprints, counted and never acted on
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
 import { withRev, revOf, splitGlobal, parseKnown, GLOBAL_VERSION } from "./doorstep-rev.mjs"; // POS-1086: a doorstep's content revision, REST doors only
 import { giftAdmission, giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
@@ -2289,8 +2290,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         const offset = url.searchParams.get("offset") ?? undefined;
         // sort= recent | staked (POS-854); staked on a class that takes no stake answers newest first and says so
         const sortQ = url.searchParams.get("sort") ?? undefined;
+        // q= the word search (POS-1146): a post's title and body together hold every word, over what this public list already shows
+        const q = url.searchParams.get("q") ?? undefined;
         return stray.then((bad) => { if (bad) throw bad; return import("./town-posts.mjs"); })
-          .then(({ postsAtOffice }) => postsAtOffice({ class: cls, post, limit, offset, state: stateQ, stage: stageQ, sort: sortQ }, { whole: true })) // POS-732: the plain REST list keeps its whole answer when it names no page
+          .then(({ postsAtOffice }) => postsAtOffice({ class: cls, post, limit, offset, state: stateQ, stage: stageQ, sort: sortQ, q }, { whole: true })) // POS-732: the plain REST list keeps its whole answer when it names no page
           .then((r) => j(res, 200, r))
           .catch((e) => e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e)
             : bounceFault(res, "the posts tripped", e));
@@ -2430,11 +2433,14 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // with its rev, exactly as with no `known`, so an older site reader can never carry a stale block.
         if (known && url.searchParams.get("global") !== String(GLOBAL_VERSION)) known = null;
         const ix = townIndexStore.storeIndexPooled(TOWN_CLONE);
-        return mapLanes(handles, async (handle) => {
+        // before the pages: a row that lands while they are composed must not be in the print (doorstep-prints.mjs)
+        const prints = takePrints(handles, { clone: TOWN_CLONE, odb });
+        return prints.then(() => mapLanes(handles, async (handle) => {
           const d = (await doorstepBundle(handle, { key: null, asOf: AS_OF, clone: TOWN_CLONE, odb, canWrite, ix, conversationsOffset: 0 })) ?? null;
           return { handle, doorstep: d };
-        })
-          .then((rows) => {
+        }))
+          .then(async (rows) => {
+            await (await prints)?.count(rows);
             if (!known) return j(res, 200, { doorsteps: rows.map((r) => ({ handle: r.handle, doorstep: withRev(r.doorstep) })) });
             const first = rows.find((r) => r.doorstep);
             return j(res, 200, {
