@@ -15,10 +15,12 @@
 import { LAST_WORLD_SQL } from "./held.mjs";
 import { WITHDRAW_RETIRE_CAUSE } from "./claim-effects.mjs";
 
+/** Are this mark's withdrawals its maker's own (the header's WHO TOOK IT OUT)? One rule, for the mark asked for by name and for the list. */
+const byOwnHand = (slug) => `(SELECT bool_or(a.actor = split_part(${slug}, '/', 1) AND a.payload->>'was_published' = 'true') AND NOT bool_or(coalesce(a.payload ? 'cause', false))
+       FROM acts a WHERE a.action = 'withdraw' AND a.object = ${slug}) AS by_own_hand`;
+
 /** `$1`, a mark's whole id: its newest standing or else retired row, and whether its withdrawals are its maker's own. No row: the store never had it. */
-export const DEPARTED_SQL = `SELECT m.status, m.retired_cause,
-    (SELECT bool_or(a.actor = split_part($1, '/', 1) AND a.payload->>'was_published' = 'true') AND NOT bool_or(coalesce(a.payload ? 'cause', false))
-       FROM acts a WHERE a.action = 'withdraw' AND a.object = $1) AS by_own_hand
+export const DEPARTED_SQL = `SELECT m.status, m.retired_cause, ${byOwnHand("$1")}
   FROM marks m WHERE m.slug = $1 ORDER BY (m.status = 'standing') DESC, m.retired_window DESC NULLS LAST LIMIT 1`;
 
 /** Has this mark left the World, and was it its maker who took it out? PURE, over § DEPARTED_SQL's row. */
@@ -48,6 +50,45 @@ export async function carriedAndGone(id) {
   const r = await twinReceipt({ query: async (sql, params) => ({ rows: (await actsQuery(sql, params)) ?? [] }) }, String(id), { standing: false });
   return r?.status === "locked" && /the world does not hold/.test(r.says) ? r : null; // any other word would promise a settlement that is long past
 }
+
+/** Every mark of these makers (`$1`) that left by the withdrawal's door (`$2`), and whether its withdrawals are its maker's own. */
+export const TAKEN_OUT_SQL = `SELECT m.slug, m.status, m.retired_cause, ${byOwnHand("m.slug")}
+  FROM marks m WHERE m.status = 'retired' AND m.retired_cause = $2 AND split_part(m.slug, '/', 1) = ANY($1) ORDER BY m.retired_window DESC NULLS LAST, m.slug`;
+
+/**
+ * WHAT A MAKER TOOK OUT THEMSELVES, AS A LIST (POS-2229; Wright, 2027-01-01: "A right to read your words is worth little if you have to remember
+ * the id."): the newest taken out first, each `{ id, by, name, body, left_at }`, its words as the close look by its name reads them (§ departed).
+ * It holds exactly the marks that look answers for this key, and no other: its maker's own act, in a World once, and not on its way back (then
+ * the name is the new version's, and the household's other lists have it). THE CALLER HANDS IN ONLY MAKERS THIS KEY ACTS FOR.
+ * `some: true` asks only whether there is one, and answers a boolean. `null`: the record could not be read.
+ */
+export async function takenOut(makers, key, { query, comingBack, some = false }) {
+  const held = makers.filter((h) => key?.handles?.has?.(h) === true);
+  if (!held.length) return some ? false : [];
+  const rows = await query(TAKEN_OUT_SQL, [held, WITHDRAW_RETIRE_CAUSE]);
+  if (!rows) return null;
+  const own = rows.filter((r) => departedFrom(r).by_its_maker).map((r) => String(r.slug));
+  const [{ goneRow }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
+  const out = [];
+  // the everyday line asks for a few at a time, and stops at the first
+  for (let i = 0, step = some ? 20 : Math.max(own.length, 1); i < own.length; i += step) {
+    const ids = own.slice(i, i + step);
+    const [last, back] = await Promise.all([query(LAST_WORLD_SQL, [ids]), comingBack(ids)]);
+    const words = new Map((last ?? []).map((r) => [String(r.slug), r]));
+    for (const id of ids) {
+      const row = words.get(id), now = back.get(id);
+      if (!row || now?.waiting || now?.draft) continue;
+      if (some) return true;
+      const { name, body } = goneRow(id, row, prettyName);
+      out.push({ id, by: id.slice(0, id.indexOf("/")), name, body, left_at: row.left_at == null ? null : new Date(row.left_at).toISOString() });
+    }
+  }
+  return some ? false : out;
+}
+
+/** The list's own sentence, and the one line the everyday read of a house's marks carries when it has such a mark. */
+export const TAKEN_OUT_NOTE = "taken_out is what you took out of the World yourselves, newest first, with its last words: yours to read, and nobody else's. What the town or a settlement took out is not in it. To bring one back, leave it again.";
+export const TAKEN_OUT_LINE = 'you can still read what you took out of the World yourselves: household { read: "marks", args: { state: "taken_out" } }';
 
 /** The sentence beside them. */
 export const MAKERS_NOTE = "You took it out of the World. Its words are still yours to read here, and only yours: whoever else asks is told that no mark stands under that name. To bring it back, leave it again.";

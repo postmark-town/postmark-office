@@ -692,7 +692,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
               since: { type: "string", description: "the cursor your last answer handed you: only what happened after it (without one, the last 12 hours)" },
               before: { type: "string", description: "the `next_before` a cut answer handed you: the acts below it" } },
   waiting: {},
-  marks: { state: { type: "string", enum: ["drafts", "pending", "standing", "made_in_hand"], description: "one list only; omit for all four" },
+  marks: { state: { type: "string", enum: ["drafts", "pending", "standing", "made_in_hand", "taken_out"], description: "one list only; omit for the first four. taken_out is given only when asked for: the marks you took out of the World yourselves, with their last words, for you alone" },
            limit: { type: "number", description: "rows per list (default 20, cap 100)" },
            offset: { type: "number", description: "walk past the first rows of each list" } },
   blocks: { limit: { type: "number", description: "how many blocks a page carries (default 20, at most 200)" },
@@ -1779,6 +1779,8 @@ async function householdWaiting(key, ctx) {
  *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor and publishedMarksOf (its rows and its made),
  *              the three tenses marksCountsFor counts and the things made in hand, per resident; newest first,
  *              each list paged by limit/offset; `state` narrows to one
+ *   taken_out  makers-own-words.mjs § takenOut (POS-2229): only when `state` asks for it; otherwise one line, for a
+ *              house that has such a mark
  *   decided    claim-effects.mjs § readClaimEffects, the outcomes read's derivation,
  *              the house's own marks over its same two crossings
  *   at_risk    doorstep-stakes.mjs § stakesFor, the stakes read's rows the next
@@ -1815,7 +1817,11 @@ export async function householdMarks(f, key, ctx) {
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
   // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own, and the
   // three held as one answer, in step (POS-1102's rule for the stakes read's two parts: fewer rows of each, all saying the smaller `limit`)
-  const sorted = Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, [...rows].sort(newestFirst)]));
+  // POS-2229: what these residents took out of the World themselves, for the key that acts for them. Asked for by name, or said in one line.
+  const own = await import("./makers-own-words.mjs");
+  const taken = !only || only === "taken_out" ? await (ctx.readers?.takenOut ?? takenOutOf)(ashore, key, { some: !only }).catch(() => null) : false;
+  if (only === "taken_out") { if (taken) lists.taken_out = taken; else unread.taken_out = "the record of what was taken out could not be read"; }
+  const sorted = Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, k === "taken_out" ? rows : [...rows].sort(newestFirst)]));
   const page = (k, n) => pageRows(sorted[k], { limit: n, offset }, { max: 100, key: "rows",
     moreNote: (left, next) => `${left} further — call again with offset: ${next}` });
   const { readClaimEffects, RULINGS_SINCE_CROSSINGS } = await import("./claim-effects.mjs");
@@ -1827,6 +1833,7 @@ export async function householdMarks(f, key, ctx) {
   return holdByLimit((n) => ({
     read: "marks", residents: ashore,
     ...Object.fromEntries(["drafts", "pending", "standing", "made_in_hand"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
+    ...(sorted.taken_out ? { taken_out: page("taken_out", n), taken_out_note: own.TAKEN_OUT_NOTE } : !only && taken === true ? { taken_out_note: own.TAKEN_OUT_LINE } : {}),
     decided: effects.readable === false ? { unavailable: effects.reason ?? "the docket store could not be read" }
       : { since_crossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), rows: (effects.events ?? []).filter((e) => e.yours && (e.kind === "claim-locked" || e.kind === "claim-refused" || e.kind === "mark-withdrawn")) },
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
@@ -1834,6 +1841,12 @@ export async function householdMarks(f, key, ctx) {
     ...(Object.keys(unread).length ? { unread } : {}),
     note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { mark: \"<id>\" }, and a pending one by its row's `mark`. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
+}
+
+/** makers-own-words.mjs § takenOut over the office's own store; a store that is not there answers null, never "none". */
+async function takenOutOf(makers, key, asked) {
+  const [{ takenOut }, { actsQuery }, { comingBackOf }] = await Promise.all([import("./makers-own-words.mjs"), import("./world2-acts.mjs"), import("./world2-claims.mjs")]);
+  return takenOut(makers, key, { ...asked, query: (sql, params) => actsQuery(sql, params), comingBack: (ids) => comingBackOf(ids, { key }) });
 }
 
 /** An unknown-field refusal in this door's shape, naming the near word among those `accepted` there (one-contract.mjs § withNearWords). */
