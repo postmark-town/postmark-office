@@ -45,9 +45,11 @@ export const PEN_KEY = Object.freeze({
  * knows, and an event id is neither (MEASUREMENT.md, finding 1).
  */
 export function penMailPort({ db, clone, odb = null, key = PEN_KEY, send = sendAtDoor } = {}) {
-  return async ({ to, title, body }) => {
+  // `nonce` (POS-1675, the idea conversion's notices): the send's own retry key, handed to the one send as any door hands it (the town log
+  // keeps it while the letter stands; flag-off the send says it is not honoured). The earpiece passes none, so its letters are as before.
+  return async ({ to, title, body, nonce }) => {
     if (!clone) return { ok: false, detail: "no town clone is configured (TOWN_CLONE), so the pen has nowhere to write" };
-    const { result } = await send({ from: PEN_HANDLE, to, title, body, thread: "new" }, key, { db, clone, odb });
-    return { ok: true, letter_id: result?.letter_id ?? null };
+    const { result } = await send({ from: PEN_HANDLE, to, title, body, thread: "new", ...(nonce ? { nonce } : {}) }, key, { db, clone, odb });
+    return { ok: true, letter_id: result?.letter_id ?? null, ...(result?.duplicate ? { duplicate: true } : {}) };
   };
 }
