@@ -1046,12 +1046,12 @@ export async function callTool(name, args, ctx) {
     case "read_feed": {
       const { feedRead } = await import("./town-feed.mjs");
       const { realSources } = await import("./town-feed-sources.mjs");
-      try { return await feedRead(args ?? {}, { sources: realSources({ ix: townIndexStore.storeIndexPooled(clone), clone }) }); }
+      try { return await feedRead(args ?? {}, { sources: realSources({ ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone), clone, readers: ctx.once?.readers }) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_pair": {
       const { pairRead } = await import("./pair-read.mjs");
-      try { return await pairRead(args ?? {}, { ix: townIndexStore.storeIndexPooled(clone) }); }
+      try { return await pairRead(args ?? {}, { ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_docs": {
@@ -1396,7 +1396,7 @@ async function handleMessage(msg, ctx) {
       // (act-law.mjs). Below the gates that refuse a caller for who they are.
       if (writeShaped(name, args) && ctx.key && (name === "world" || String(name).startsWith("world_"))) {
         const moved = await lawForAnAct();
-        if (moved) return refusal(msg.id, { error: "bounce", code: moved.code, defect: moved.defect, hint: moved.hint, behind: moved.behind });
+        if (moved) return refusal(msg.id, { error: "bounce", code: moved.code, defect: moved.defect, hint: moved.hint, behind: moved.behind, ...(moved.retry_after ? { retry_after: moved.retry_after } : {}) });
       }
       // Visitor scope: a signed-in account with no household reads the whole town
       // and may declare_household or request_residency — but no other write acts

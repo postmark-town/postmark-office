@@ -102,7 +102,7 @@ import { byBand, presenceEnabled, presentNear, near as presenceNear, everyone as
 import { MEDIA_BASE, mediaUrlOk, mediaHeldRefusal } from "./media.mjs"; // the mark door's image allowlist: only the town's own media hangs on marks, and only what the ledger holds (POS-738)
 import { imageFormat, MEDIA_FORMATS } from "./edit.mjs"; // the bytes decide the type, never the filename (with_image, below)
 import { everyonePlaced, withFrames } from "./positions.mjs"; // where is everyone: walk records ∪ parcel households, one derivation — plus Stage D's frame overlay
-import { createPlacement, createPositionGrid, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
+import { createGridKeeper, createPlacement, createPositionProjection, recordOfMovement } from "./position-projection.mjs"; // POS-264: the governing departure per resident, kept current by the walk door
 import { announce, onAnnounce } from "./read-workers.mjs"; // POS-266: the workers learn what a walk moved
 import { boardAt, pinSnapshot, pinsAt, publicPin } from "./event-pins.mjs"; // POS-281: the pinned board reads the calendar
 import { ORIGIN, NO_GROUND_NEIGHBOURHOOD, isGroundlessDefault, groundlessStandpoint } from "./groundless.mjs"; // where a resident with no ground stands: the Origin, said once (#2900)
@@ -1001,11 +1001,12 @@ export async function projectedHeardFrom(voice, t, room = null) {
 
 // ── near(point, radius), over the projection ─────────────────────────────────
 //
-// The grid is rebuilt whenever what it was built from moves: a recorded walk
-// (the projection's epoch), a new fold (the world's sha), or a change in who
-// rides (the rider frames' handles). Each is a pure recompute over the
-// projection's hundred-odd rows; none reads the record.
-let _grid = null;   // { key, grid }
+// The grid follows whatever it was built from: a recorded walk (the
+// projection's epoch) updates it for who moved (POS-2158), and a new fold (the
+// world's sha), a change in who rides (the rider frames' handles) or a rebuilt
+// projection rebuilds it whole. Each is a recompute over the projection's
+// rows; none reads the record.
+const _grid = createGridKeeper();   // the one grid held, and what it stands at (position-projection.mjs § createGridKeeper)
 
 /**
  * Presence's rows, from the projection: the vessel is a mark that moves and is
@@ -1043,9 +1044,13 @@ async function projectedPresenceRows(atMs) {
     const want = new Set(handles);
     return rows.filter((r) => want.has(r.handle));
   };
-  const key = `${positionProjection.epoch}|${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
-  if (_grid?.key !== key) _grid = { key, grid: await createPositionGrid({ rowsFor, frames }).build(atMs) };
-  return { grid: _grid.grid, rowsFor };
+  // POS-2158: a recorded walk updates the held grid for who moved; a new fold, a change in who rides and anything else builds it whole.
+  // The epoch is the SNAPSHOT's, never a second read of the projection's: a walk recorded while the snapshot is on its way back is in the
+  // second and not in these rows, and a grid stamped with it would be updated from the wrong epoch and keep that walker in their old cell.
+  const epoch = snap.epoch;
+  const base = `${w?._raw?.sha ?? "no-fold"}|${frames ? [...frames.keys()].sort().join(",") : ""}`;
+  const grid = await _grid.at({ base, epoch, changed: (from) => positionProjection.changedSince(from, epoch), rowsFor, frames, atMs });
+  return { grid, rowsFor };
 }
 
 /** Everyone within `radiusM` of a point, nearest first — the projection's `near`. */
@@ -1080,11 +1085,13 @@ export async function projectedNearby(at, { room = null } = {}) {
 //
 // `everyonePlaced` is kept per projection epoch, fold and roll
 // (position-projection.mjs § createPlacement), and only the residents who are
-// walking are placed again at each question. Every door that asks the plural
-// question over the projection comes through here: orient, open-your-eyes, the
-// witness, GET /world/present, the hearing grid and the walkers door. Each
-// thread keeps its own; a read worker places the town once per change too,
-// never once per request.
+// walking are placed again at each question. Since POS-2158 a recorded walk
+// carries the placement to the new epoch and places the walker again, and
+// nobody else; any other change places the town whole. Every door that asks the
+// plural question over the projection comes through here: orient,
+// open-your-eyes, the witness, GET /world/present, the hearing grid and the
+// walkers door. Each thread keeps its own; a read worker places the town once
+// per whole change too, never once per request.
 const keptPlacement = createPlacement();
 const _objectIds = new WeakMap();
 let _objectIdNext = 0;
@@ -1098,14 +1105,33 @@ const objectIdOf = (o) => {
 // answer must not cross from one to the other.
 const worldIdOf = (w) => (!w ? "no-fold" : w._raw?.sha ?? `fold-${objectIdOf(w)}`);
 
+// THE NAMES THE DEPARTURES ANSWER TO (POS-2158). A rename moves no epoch, and the walkers door reads the snapshot through the lens
+// at each call (POS-1908), so the same epoch can hand over a resident under a new name. Before the delta the next walk placed
+// everyone again; a placement carried across walks would keep the old name. While the lens knows any rename, the handles the
+// placement is given are part of its base, so a rename makes it whole. A town with no rename pays nothing.
+const namesOf = (departures) => (!lensNow().size ? ""
+  : `|names-${createHash("sha256").update((departures ?? []).map((d) => d?.handle ?? "").join("\n")).digest("hex").slice(0, 16)}`);
+
 /** An `everyonePlaced` whose answer is kept for this epoch. `tag` names which departures the caller passes. */
 function placedAt(tag, epoch) {
-  return (args) => keptPlacement.rows({
-    key: `${tag}|${epoch}|${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}`,
-    at: args.at,
-    place: (only, at) => everyonePlaced({ ...args, at, only }),
-  });
+  // POS-2158: `base` is the key without the epoch, and `changed` who walked since an earlier one, so a walk re-places the walker alone
+  const asked = (args) => {
+    const rest = `${worldIdOf(args.world)}|where-${args.where ? objectIdOf(args.where) : "none"}|${(args.roll ?? []).join(",")}${namesOf(args.departures)}`;
+    return {
+      key: `${tag}|${epoch}|${rest}`, base: `${tag}|${rest}`, epoch,
+      changed: (from) => positionProjection.changedSince(from, epoch),
+      at: args.at,
+      place: (only, at) => everyonePlaced({ ...args, at, only }),
+    };
+  };
+  const placed = (args) => keptPlacement.rows(asked(args));
+  /** Who of those rows stands within `radiusM` of `point`, asked of the placement's cells; null when it answers by rows alone. */
+  placed.near = (args, point, radiusM, apart = null) => keptPlacement.near(asked(args), point, radiusM, apart);
+  return placed;
 }
+
+/** For a test and the operator (POS-2158): how the kept placement and the held grid have been answering on this thread. */
+export const placementCensus = () => ({ placement: keptPlacement.tally(), grid: _grid.census() });
 
 /**
  * What a presence read is handed when this office keeps positions: the
@@ -1587,6 +1613,17 @@ export async function placeWords({ x, y, aboard = false, moving = false, handle 
   } catch { return both.outside; }
 }
 
+/**
+ * The words placeWords answers everybody at a point, WITH the commit of the World they were read from: `{ words, world }` (POS-2146). The two come
+ * out of one derivation, or out of the memory of it (§ placeWordsBoth), so `world` is the words' own World even when a newer one is published
+ * by now. Null where no World gave the words: aboard, or a World that couldn't be read.
+ */
+export async function placeWordsAndWorld({ x, y, aboard = false, moving = false } = {}) {
+  if (aboard) return { words: await placeWords({ aboard, moving }), world: null };
+  const both = await placeWordsBoth({ x, y });
+  return { words: both?.outside ?? null, world: both?.world ?? null };
+}
+
 async function placeWordsBoth({ x, y } = {}) {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   // POS-1559: keyed on the ACTUAL point. It was a ten-metre cell (round(x/10), round(y/10)), so two points in one cell shared one
@@ -1618,7 +1655,7 @@ async function placeWordsBoth({ x, y } = {}) {
       fold: async () => {
         const w = await world(); // place names are public — always published main
         const { verbs } = await mods();
-        return bothWords(w, { x, y }, verbs);
+        return { ...bothWords(w, { x, y }, verbs), world: w._raw?.sha ?? null };
       },
       store: async (snap) => {
         const { verbs } = await mods();
@@ -1628,7 +1665,7 @@ async function placeWordsBoth({ x, y } = {}) {
         // what it may answer has not replaced anything.
         const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
         const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
-        return veto ? cannotAnswer(veto) : bothWords({ marks: snap.marks }, { x, y }, verbs);
+        return veto ? cannotAnswer(veto) : { ...bothWords({ marks: snap.marks }, { x, y }, verbs), world: snap.asOfWorld };
       },
     });
   } catch { return null; } // no world to read: the coordinates still speak
@@ -1652,9 +1689,10 @@ async function placeWordsBoth({ x, y } = {}) {
 // mark's household are one derivation over one published mark list (fold or store, as `servedRead` chooses, the same as
 // placeWordsBoth), taken over what the public may see (standpointSight with no occupancy: a point inside a dungeon reads as the
 // dungeon, and its owner). A held label is qualified only when it IS those words for that point, so a household is never appended to
-// words resolved some other way; a label already held qualifies on read, with no new say. Only live conversations: a closed one keeps
-// the words it was spoken with (and the record's fixed rooms, their recorded places), so history is never relabelled from today's
-// ownership. Aboard, open ground and an unknown or unread household add nothing.
+// words resolved some other way; a label already held qualifies on read, with no new say. A conversation that has gone QUIET reads as it
+// did while it was live (POS-2146), but only while the place is the same place, unchanged, as when its last line was spoken
+// (place-history.mjs): one that has since moved, left or changed hands, or that the record can't tell about, keeps the words it was
+// spoken with, so history is never relabelled from today's ownership. Aboard, open ground and an unknown or unread household add nothing.
 
 /**
  * Every positioned ground mark's name (markName's own rule, no determined slot), by id, and how many such marks bear each name,
@@ -1870,29 +1908,66 @@ async function currentPlaceAt({ x, y }, nameOf) {
   } catch { return null; }
 }
 
+/** The held words `place` at a voice's own point with their household, or null when nothing is added: without the lookup (`ask`) where that is certain. */
+async function placeWithHouse(place, v, prepared, nameOf, ask = currentPlaceAt) {
+  let plain;   // undefined, a fault included: the lookup answers
+  if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
+  if (plain !== undefined) return plain;
+  const here = await ask(v, nameOf);
+  return here?.qualified && here.words === place ? here.qualified : null;
+}
+
+// A QUIET CONVERSATION'S PLACE (POS-2146). What a published World answers for one is kept as long as that World is (the preparation's own
+// life, § placePrepFor): the answer, and each household name it asked for, so a household renamed since is asked again. A page of quiet
+// conversations is then a look in a map for each, whoever reads it next.
+const QUIET_KEPT = 4096;
+const _quietOf = new WeakMap();
+let _recordSeam = null;
+/** Tests only: what the World published at a commit (place-history.mjs § worldRecord), or null for the clone's. */
+export const __setWorldRecordForTest = (r) => { _recordSeam = r ?? null; };
+async function quietPlace(place, v, { prep, verbs, geom }, nameOf) {
+  const { placeHistory, samePlace, worldCommit, worldRecord } = await import("./place-history.mjs"), from = worldCommit(v.world);
+  if (!from || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return null;   // a say that doesn't say which World its words came from keeps them
+  let q = _quietOf.get(prep);
+  if (!q) _quietOf.set(prep, (q = { said: new Map(), history: placeHistory({ record: _recordSeam ?? worldRecord(WORLD_CLONE), now: prep, prepare: (marks) => currentPlacePrep({ marks }, verbs) }) }));
+  const key = `${v.x},${v.y},${from},${place}`, kept = q.said.get(key);
+  if (kept && kept.asked.every(([m, house]) => nameOf(m) === house)) return kept.whole;
+  const asked = [], p = { x: v.x, y: v.y };
+  // only the household the mark was DECLARED for: its author's house of today may not be the one that was there. The town's own marks
+  // are declared for no household, and are the town's then as now.
+  const declared = (m) => { const mark = m.declared_household === "solo:the-town" ? m : { declared_household: m.declared_household }, house = nameOf(mark); asked.push([mark, house]); return house; };
+  // asked of the World the answer is compared with and kept for, never read again: a settlement may land meanwhile, and a failed read would be kept
+  let whole = await placeWithHouse(place, v, { prep, verbs, geom }, declared, () => currentPlaceFrom(prep.from, p, verbs, declared, prep));
+  const ends = (ground, at) => { const { spine, near } = placeMarksOnGround(ground, at, verbs); return spine.length ? [spine[spine.length - 1].id, spine[0].id] : near ? [near.id] : []; };
+  if (whole) { const then = await q.history(from); if (!then || !samePlace(then, { p, now: prep, verbs, within: PLACE_NEAR_M, frame: WORLD_FRAME, ends })) whole = null; }
+  if (q.said.size >= QUIET_KEPT) q.said.delete(q.said.keys().next().value);
+  q.said.set(key, { whole, asked });
+  return whole;
+}
+
 /**
- * The conversations body (worldConversations's), with each LIVE thread's place qualified where its name is shared: the page's live
- * threads and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
+ * The conversations body (worldConversations's), with each thread's place qualified where its name is shared: the page's threads, live
+ * and quiet (§ quietPlace), and a found room's header. `latest` is `Map(thread id → { x, y, aboard, world })`, the latest voice of each thread as the read
  * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
  */
 export async function withCurrentPlaces(body, latest, ready = null) {
-  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(body?.find?.room ? [body.find.room] : [])]
-    .filter((t) => t?.live === true && typeof t.place === "string" && latest?.has(t.id));
+  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(Array.isArray(body?.closed) ? body.closed : []), ...(body?.find?.room ? [body.find.room] : [])]
+    .filter((t) => t && typeof t.place === "string" && latest?.has(t.id));
   if (!threads.length) return body;
   // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
   // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
   // qualifies nothing, as an unread registry does not.
   const [nameOf, prepared] = await (ready ?? currentPlacesReady());
   if (!nameOf || !prepared) return body;   // no household is guessed
+  const quiet = [];
   for (const t of threads) {
     const v = latest.get(t.id);
     if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
-    let plain;   // undefined, a fault included: the lookup answers
-    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
-    if (plain !== undefined) { if (plain) t.place = plain; continue; }
-    const here = await currentPlaceAt(v, nameOf);
-    if (here?.qualified && here.words === t.place) t.place = here.qualified;
+    if (t.live !== true) { quiet.push(quietPlace(t.place, v, prepared, nameOf).then((whole) => { if (whole) t.place = whole; }, () => {})); continue; }   // a fault costs the page nothing: the recorded words
+    const whole = await placeWithHouse(t.place, v, prepared, nameOf);
+    if (whole) t.place = whole;
   }
+  await Promise.all(quiet);
   return body;
 }
 
@@ -2380,6 +2455,8 @@ function voiceEntry(voice, spoken, { at, witnesses, crossing, nonce = null }) {
     payload: {
       text: voice.text,
       place: voice.place ?? null,
+      // POS-2146: the commit of the published World those words were read from. Never on a page; public in the archive, as the World's own record is.
+      ...(voice.place_world ? { place_world: voice.place_world } : {}),
       ...(voice.aboard ? { aboard: true } : {}),
       ...(voice.room ? { room: voice.room } : {}), // WLD-74: spoken inside a dungeon room: its record is shown only to readers in that room
       // POS-1152: the mark this conversation's ROOT started at, recorded once on that root say (no reply_to), derived by the office at the
@@ -2557,7 +2634,7 @@ const voices = createVoices({
     if (here?.placed) return here;
     return { handle, placed: true, x: ORIGIN.x, y: ORIGIN.y, aboard: false, moving: false };
   },
-  place: (at) => placeWords(at),
+  place: (at) => placeWordsAndWorld(at),
   placeMark: (at) => placeMarkAt(at), // POS-1152: the conversation's start-place mark, one derivation with the witnessed line
   parcelGround: (at) => parcelGroundAt(at), // POS-1836: the parcel household a say is filed by (not the start-place mark above)
   markGround: (id) => parcelGroundOfMark(id), // POS-1836: a room founded before it, read from its recorded start-place mark
@@ -7913,8 +7990,15 @@ export function unwalkableTarget(mark, within = null) {
   const defect = `"${mark.id}" is a parcel — ground held on the record, not somewhere you can stand`;
   if (within === null)
     return { defect, hint: "a parcel holds sited marks and those are what you arrive at — open your eyes nearby to see which, and walk to one of them" };
-  if (!within.length)
-    return { defect, hint: "and nothing is sited within it yet, so there is nothing inside to arrive at — give x/y if you mean to stand on the ground itself" };
+  if (!within.length) {
+    // THE REFUSAL HANDS OVER THE POINT IT MEANS (postmark#4734). "Give x/y" sent a guest off to look up two numbers the mark in this function's
+    // hand already carries, and three guests of an hour hosted on a bare parcel bounced here (moose/the-quay-workshop, 2026-11-15). The names are
+    // the world door's (to_x/to_y); the flat tool's x/y are said beside them. enter_on_arrival is named because it is the next thing a guest tries,
+    // and a point refuses it. A parcel whose record carries no point keeps the sentence without numbers.
+    const x = mark.at?.x, y = mark.at?.y;
+    const point = Number.isFinite(x) && Number.isFinite(y) ? `walk to to_x: ${x}, to_y: ${y} (x and y on the flat tool)` : "give x/y";
+    return { defect, hint: `and nothing is sited within it yet, so there is nothing inside to arrive at — ${point} if you mean to stand on the ground itself, and leave enter_on_arrival off: a point is not enterable` };
+  }
   // WHAT STANDS ON IT FIRST (POS-335, Office Hours 2026-10-02 Q12). A walk to
   // wright/the-trueing-house-parcel was answered with eleven sited marks in the
   // record's file order: the house, then its desk, its kettle ring and its
@@ -8043,6 +8127,8 @@ export function walkEntryReceipt(entry, { arrived, stop, eta, queued = true, why
     entry,
     arrived_note: entry.refused
       ? `arrived; entry refused: ${entry.refused}`
+      // a door that asked for a word was not stepped into (POS-1768); the entry's own note says what was recorded
+      : entry.awaiting ? `arrived; ${entry.entered?.length ? `entered ${entry.entered.join(", ")}, and stopped at the next door` : "stopped at the door"}: it asks for your word first, and it was not entered`
       : "arrived, and stepped inside — the entry was adjudicated at the arrival instant, by its own door",
   };
   const { entered, within, aboard, exited, landed, walk_ended, portals, ledger, log, ...doorsWords } = entry;
@@ -9105,7 +9191,7 @@ export const WORLD_TOOLS = [
       handle: { type: "string", description: "which of YOUR residents is walking (omit if your key holds one; a multi-resident key must name one, or it bounces with the list)" },
       exit: { type: "boolean", description: "DEC-5: if this walk would carry you OUT of a mark you are within, pass true to step out of it (innermost outward) and walk in one call; without it such a walk is refused and names the mark. Walking INTO a footprint never enters — entry stays your own act." },
       enter_on_arrival: { type: "boolean", description: "step inside the mark you are walking to, when you arrive. Only meaningful with mark_id — a coordinate is not enterable, and pairing it with x/y bounces by name. The mark's law is checked now, and the entry is made at the ARRIVAL instant by the ordinary enter and that law as it stands then, so riding a walk bypasses nothing. Until you arrive the receipt reads queued_for_arrival, never entered. A mark that refuses you now, or wants your word (accept: true) or a way (into:), queues nothing and says why. IF THE ENTRY REFUSES, THE WALK STILL STANDS." },
-      accept: { type: "boolean", description: "your explicit word at the threshold, for use with enter_on_arrival where the door declares a counter-edge (the Post Office's `aboard`). Walk once without it to READ the terms; walk again with it to have the entry made on arrival." },
+      accept: { type: "boolean", description: "your explicit word at the threshold, for use with enter_on_arrival where the door declares a counter-edge (the Post Office's `aboard`). Without it the answer shows the terms and that door is not entered, but the walk itself is made. Walk again with it to have the entry made on arrival. If you already stand there, the entry is tried at once, and marks around the door that ask for no word are entered and recorded." },
       into: { type: "string", description: "with enter_on_arrival, at a portal that leads more than one way: which way, one of the ids its answer lists in `choose`." },
     }, additionalProperties: false } },
   { name: "world_withdraw_mark",

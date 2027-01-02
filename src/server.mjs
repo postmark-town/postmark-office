@@ -97,7 +97,7 @@ import { servedEnterExitLedger, DEPRECATED_DOOR } from "./enter-exit-ledger.mjs"
 import { Bouncer, DOORSTEPS_PER_READ, bulkCost, listParam, boxLocal, clientIp, keyIdForToken, worldWriteVerbForRest, worldWriteCost, worldWriteHolder } from "./bouncer.mjs";
 import { loopLag } from "./loop-lag.mjs"; // POS-267: how long the one thread keeps a caller waiting
 import { threadId } from "node:worker_threads"; // POS-965: which thread answered, in the quest board's fault line
-import { storeTxnWatch } from "./store-txn-watch.mjs"; // POS-370: does any office connection sit idle inside a transaction
+import { storeTxnWatch, webAnswer } from "./store-txn-watch.mjs"; // POS-370: does any office connection sit idle inside a transaction
 import { readReleaseStamp } from "./release.mjs"; // POS-60: the deploy receipt the auto-deploy probes
 import { currentCrossing, CROSSING_DERIVATION } from "./crossings.mjs"; // the town clock, served at the door
 import { withLastActiveOn } from "./last-active.mjs"; // the roster's and the card's last_active, from the store's acts (POS-481)
@@ -1160,7 +1160,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     });
   }
   if (path === "/ops/loop-lag" && req.method === "GET") return j(res, 200, loopLag.read()); // POS-267 (src/loop-lag.mjs)
-  if (path === "/ops/store-txn" && req.method === "GET") return j(res, 200, storeTxnWatch.read()); // POS-370 (src/store-txn-watch.mjs)
+  if (path === "/ops/store-txn" && req.method === "GET") return j(res, 200, webAnswer(storeTxnWatch.read())); // POS-370, POS-429 (src/store-txn-watch.mjs)
   // POS-292: how arrivals heard, weekly COUNTS only, keyless. Safe by
   // construction: the store's own function folds every cell under 3 and never
   // returns a note (030_arrival_heard.sql, src/arrival-heard.mjs).
@@ -1995,18 +1995,18 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // engaged (so it reaches what memory no longer holds), else from memory, which says it is only memory (`earlier.source`).
         try {
           const fromRecord = Boolean(url.searchParams.get("before") || url.searchParams.get("circle") || url.searchParams.get("room")) && world2ServeEnabled();
-          // POS-1839: on the memory route (the live page), the registry and the world's shared names are started now, so they are read
-          // while the body is composed (neither rejects); a record page starts them only if it holds a live thread to label
-          const places = fromRecord ? null : currentPlacesReady();
+          // POS-1839: the registry and the world's shared names are started now, so they are read while the body is composed (neither
+          // rejects): every page of either road labels its threads, the quiet ones too (POS-2146)
+          const places = currentPlacesReady();
           await speakerBook(); // POS-1132: the book the sync line shapers read, so a human's line says what their profile says now
           // POS-1035: a named circle or room (?circle= / ?room=) is looked for in the record too, where the store is engaged — memory
           // only holds the last voices, and history past the first page must answer complete, folded or unavailable honestly
-          // POS-1839: each read hands back its threads' latest voices (`latest`), so a live thread's place says whose it is where its name is shared
+          // POS-1839: each read hands back its threads' latest voices (`latest`), so a thread's place says whose it is where its name is shared
           const latest = new Map();
           if (fromRecord) {
             const r = await world2Serve("/world2/conversations", url.searchParams, { latestOut: latest });
             if (r.code !== 200) return bounce(res, r.code, r.body.defect, r.body.hint);
-            return j(res, 200, await withCurrentPlaces(worldConversations(null, r.body), latest));
+            return j(res, 200, await withCurrentPlaces(worldConversations(null, r.body), latest, places));
           }
           const body = worldConversations(url.searchParams, null, latest);
           if (body.find?.refused) return bounce(res, 422, body.find.refused.defect, body.find.refused.hint);
@@ -3503,6 +3503,7 @@ const handle = (req, res) => withRoute(routeOfRequest(req), () => handleRequest(
 async function lawMovedRefused(res) {
   const moved = await lawForAnAct();
   if (!moved) return false;
+  if (moved.retry_after) res.setHeader("retry-after", String(moved.retry_after)); // the office is just starting (POS-2178)
   j(res, moved.code, { error: "bounce", defect: moved.defect, hint: moved.hint, behind: moved.behind });
   return true;
 }

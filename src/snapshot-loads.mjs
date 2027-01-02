@@ -28,16 +28,22 @@ export const MAX_LOADS = Number(process.env.REFRESH_MAX_LOADS ?? 2);
 /** The server-side limit on each statement a refresh sends (ms): a little above the 3 s deadline. */
 export const REFRESH_STATEMENT_TIMEOUT_MS = Number(process.env.REFRESH_STATEMENT_TIMEOUT_MS ?? 4_000);
 
-const loads = { running: 0, skipped: 0 };
+const loads = { running: 0, skipped: 0, first: 0 };
 
-/** Take a slot for a refresh, or false at the cap (and the skip is counted). */
-export function startLoad() {
+/** Take a slot for a refresh, or false at the cap (and the skip is counted). `first`: the one a refresher makes as the office starts. */
+export function startLoad({ first = false } = {}) {
   if (loads.running >= MAX_LOADS) { loads.skipped += 1; return false; }
   loads.running += 1;
+  if (first) loads.first += 1;
   return true;
 }
 /** Give the slot back when the refresh has finished, however it finished. */
-export function endLoad() { loads.running = Math.max(0, loads.running - 1); }
+export function endLoad({ first = false } = {}) {
+  loads.running = Math.max(0, loads.running - 1);
+  if (first) loads.first = Math.max(0, loads.first - 1);
+}
+/** True while a load the office's own start began still runs, one let go at its deadline included (POS-2178). */
+export const officeStarting = () => loads.first > 0;
 
 // ── A REFRESH'S ERROR, IN PLAIN WORDS (POS-663's rule; Wright's review of #761) ──
 // The refreshers' standing rides GET /release, a keyless page. A store's own
