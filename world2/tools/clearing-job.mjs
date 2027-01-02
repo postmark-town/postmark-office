@@ -7,9 +7,10 @@
 // withdrawn → retracted · left_drafted → stays pending · rebased → ceases to
 // exist (git mechanics, not a decision)."
 //
-// LAW (census.md Decision 2, verbatim): "Competing claims on the same ground in
-// one window: neither locks; both held for REVIEW (a mind rules). Stake-weight
-// is advisory context, never an auto-win."
+// LAW (POS-1803, Darko 2026-12-23): of two parcels claimed on the same empty
+// ground in one window the first stands, and the later one is refused. It
+// replaces census.md's Decision 2 ("neither locks; both held for REVIEW (a mind
+// rules)"). Stake-weight is advisory context, never an auto-win.
 //
 // LAW (census.md seams amendment): stamp ingest runs "again as clearing_job's
 // first step" at window close, then the window pins law_sha + town_sha —
@@ -88,6 +89,7 @@ import { checkDroppedUnits } from "./drop-provenance.mjs";
 import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
+import { laterClaims } from "./parcel-contest.mjs"; // POS-1803: of two parcels claimed on one empty ground, the first stands
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -274,7 +276,7 @@ try {
   //     AHEAD OF THE GEOMETRY, which is the point of the ruling, and AFTER
   //     steps 1-2 (a duplicate or a superseded claim is not a claim on ground).
   //     The cost, named: a sibling claim refused LATER (step 3's escrow, step
-  //     4's overlap, step 5's counterclaim, step 5.4's house, step 5.5's commons
+  //     4's overlap, step 5's earlier claim, step 5.4's house, step 5.5's commons
   //     stake, step 6's unfileable) has already counted against its household's
   //     headroom, so a claim judged after it can be opposed that would have fit.
   //     A refused claim can be filed again; ground held by an over-limit parcel
@@ -388,20 +390,24 @@ try {
     if (rows.length) decide(c.id, "refused", `parcel-overlap: standing parcel "${rows[0].slug}"`);
   }
 
-  // 5 · geometry vs THE WINDOW'S OTHER CLAIMS: the counterclaim rule (D2).
-  //     "neither locks; both held for REVIEW".
-  const survivors = pending.filter((c) => !outcomes.has(c.id));
-  for (let i = 0; i < survivors.length; i++) {
-    for (let j = i + 1; j < survivors.length; j++) {
-      const a = survivors[i], b = survivors[j];
-      if (a.class !== "parcel" || b.class !== "parcel" || !a.bbox || !b.bbox) continue;
-      const { rows } = await q(
-        `SELECT 1 FROM (SELECT bbox FROM claims WHERE id = $1) a,
-                      (SELECT bbox FROM claims WHERE id = $2) b WHERE ${OVERLAP}`, [a.id, b.id]);
-      if (rows.length) {
-        decide(a.id, "held_review", `counterclaim: collides with ${b.id} — a mind rules (census D2)`);
-        decide(b.id, "held_review", `counterclaim: collides with ${a.id} — a mind rules (census D2)`);
-      }
+  // 5 · geometry vs THE WINDOW'S OTHER CLAIMS: the first parcel claimed on empty ground stands, and the later one is refused
+  //     (POS-1803; parcel-contest.mjs carries the rule and its order). One that a later step refuses holds no ground, so those steps'
+  //     questions, 5.4's and 5.7's, are asked here of a claim in a contest. They are only asked: each step still refuses in its own words.
+  {
+    const undecided = () => pending.filter((c) => !outcomes.has(c.id));
+    const moves = (c) => amends.has(String(c.id)) && isGround({ kind: c.class, at: c.geometry?.at }, classes);
+    const cannotStand = async (c) => {
+      if ((await houseOrRefusal(q, c.claimant)).check) return true;
+      if (!moves(c)) return false;
+      const { rows } = await q("SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'");
+      const plans = carryPlan({ rows, movers: undecided().filter(moves).map((m) => ({ claimId: String(m.id), slug: slugOf(m), next: m.geometry })), waiting: carryWaiting(pending), houseOf: await liveHouseOfVia(q), classes });
+      const plan = plans.get(String(c.id)); if (!plan) return false;
+      const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
+      return plan.stuck.length > 0 || (await riderStuck(q, plan, { windowId, moving, except: [String(c.id), ...[...outcomes.keys()].map(String)] })).length > 0;
+    };
+    for (const r of await laterClaims(q, { claims: undecided().filter((c) => c.class === "parcel" && c.bbox && slugOf(c)), windowId, cannotStand })) {
+      decide(r.id, "refused", r.check);
+      console.log(`  ⚑ parcels: ${r.slug} refused, ${r.first} was claimed on that ground first`);
     }
   }
 

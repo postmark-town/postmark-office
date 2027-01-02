@@ -249,6 +249,8 @@ run("I1 a change held for a person's ruling, then join, then the ruling, then se
   await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
     VALUES ($1, 'parcel', 'sbx-dee', 'hh:sbx-dee', 'pending', 'A rival.', $2, $3::box, 0, '{}', 'sbx-dee/rival')`,
     [WIN, JSON.stringify({ slug: "sbx-dee/rival", at: RIVAL, extent: P }), box(RIVAL, P)]));
+  // both held for a person, as the clearing left two such claims until POS-1803; a contest held before then is still a person's to rule on
+  const job = await store.connect("clearing_job"); try { await job.query("UPDATE claims SET status = 'held_review', decided_at = now(), refusal_check = 'counterclaim: a mind rules (census D2)' WHERE window_id = $1 AND status = 'pending' AND slug = ANY($2)", [WIN, [M.home.id, "sbx-dee/rival"]]); } finally { await job.end(); }
   settled(clear());
   const [held] = await read("SELECT id::text FROM claims WHERE slug = $1 AND status = 'held_review'", [M.home.id]);
   assert.ok(held, "the rig: the two parcel claims contest the ground, and both are held");

@@ -170,13 +170,12 @@ export const commonsAtZero = (mark) =>
  */
 /**
  * WHAT HAPPENS TO A CLAIM ON THE DOCKET (POS-1947, Truey's Finding 1 and Facet's FIX 2), said the way the pending receipt says it
- * (mark-receipt.mjs § PENDING_RULING): the candle's clearing rules at its close, and it can lock, refuse by name, or hold for review
- * (world2/tools/clearing-job.mjs: contested claims are "held for REVIEW (a mind rules)"); only a lock reaches the world, at the
- * settlement that carries that candle. "Locks or is refused by name at the next settlement" (and "… when that candle is ruled")
- * left out the hold and folded the clearing into the carriage. Every pending-claim sentence of this door and the leave door
+ * (mark-receipt.mjs § PENDING_RULING): the candle's clearing rules at its close, and it locks or is refused by name (it held two
+ * claims on one ground for a person until POS-1803, and holds none since); only a lock reaches the world, at the settlement that
+ * carries that candle. "Locks or is refused by name at the next settlement" folded the clearing into the carriage. Every pending-claim sentence of this door and the leave door
  * (world.mjs re-exports it; it imports this module, so the sentence lives here) reads it from this one place.
  */
-export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it or refuses it by name, and only a locked mark reaches the world, at the settlement that carries that candle";
 
 function homeWords(tier) {
   if (tier === "constitution") return "by the crossing's own walk it reads as the town's own as things stand now, which needs no stake";

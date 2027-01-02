@@ -121,7 +121,7 @@ export const CAUSE_WORDS = Object.freeze(["held", "contested", "unbacked", "malf
  * The first version of this map was built from the SWEEP's channel names and
  * never measured against the writers that actually fill the column. Every one
  * of them — `world2/tools/clearing-job.mjs` (steps 1 duplicate, 2 supersession,
- * 4 parcel overlap and 5 counterclaim write their own text there; step 3, escrow
+ * 4 and 5 parcel overlap write their own text there; step 3, escrow
  * sufficiency, takes its `insufficient-stamps:` text from
  * `escrow-presence.mjs § unbackedStakesAmong`) and
  * `world2/tools/review-rule.mjs § main` — writes `<name>: <detail>`:
@@ -130,7 +130,8 @@ export const CAUSE_WORDS = Object.freeze(["held", "contested", "unbacked", "malf
  *     superseded: a later claim in this candle amends this one
  *     insufficient-stamps: staked 3, held 0, liquid 1 at town 9f2a1b0c
  *     parcel-overlap: standing parcel "k-of-garrison/the-long-field"
- *     counterclaim: collides with 77 — a mind rules (census D2)
+ *     parcel-overlap: parcel "finch/plot", claimed there first in this same window
+ *     counterclaim: collides with 77 — a mind rules (census D2)        (until POS-1803)
  *     review-ruling: wright refused this contest — <because>
  *
  * A map keyed on whole strings matched **0 of 8**. So every refusal the town
@@ -368,12 +369,12 @@ export const STILL_POSTED = "the version you posted is still on the docket as it
 /**
  * WHEN A PENDING CLAIM IS DECIDED, AND WHAT COULD REFUSE IT (POS-1947/7). "pending at candle 355 … it rides when that candle
  * closes" stood beside crossing 397 and S214, and promised a ride the close does not give: the candle's clearing RULES at the
- * close (locked, refused by name, or held for a mind), and only a locked mark reaches the world, at the settlement that carries
+ * close (locked, or refused by name), and only a locked mark reaches the world, at the settlement that carries
  * that candle. The close time is the candle's own recorded `windows.closes_at` (`candle`, read by the caller), never a time
  * worked out from the crossing, settlement or candle numbers, which count different things (RECEIPT_CLOCK). Unread, it is said
  * to be unread.
  */
-export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle";
+export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …); only a locked mark reaches the world, at the settlement that carries that candle";
 // an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)");
 // the pending sentence and both refusal sentences say their times through it (POS-1879)
 const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
