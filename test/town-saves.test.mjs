@@ -440,7 +440,10 @@ test("a landed save tells the site refresh, once for a burst, as on the office's
 test("the picture door uploads here and saves its page in the queue", async () => {
   const t = town();
   const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEElEQVR42mMQKHAAIgYIBQAUTgMBVe7jVwAAAABJRU5ErkJggg==";
-  const url = "https://media.postmark.town/media/wright/1a2b.png";
+  const sha = "1a2b".repeat(16), url = `https://media.postmark.town/media/wright/${sha}.png`;
+  // a real upload's file is in the ledger, and the door holds it through the save (POS-737); this upload is stubbed, so its row is put there
+  (await import("../src/media.mjs")).ensureMediaTable(t.odb);
+  t.odb.prepare("INSERT INTO media (household, sha, ext, bytes, by_handle, created) VALUES (?, ?, ?, ?, ?, ?)").run("wright", sha, "png", 10, "wright", Date.now());
   const r = await updateProfileAvatar({ handle: "wright", image: PNG }, key("wright"), null, t.clone, t.odb, { upload: async () => ({ url }) });
   assert.equal(r.avatar_url, url);
   assert.equal(r.founded, true);
