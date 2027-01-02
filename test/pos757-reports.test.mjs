@@ -241,3 +241,31 @@ test("a report is never amended or closed, and explain: \"report\" teaches its f
   assert.deepEqual(Object.keys(ex.fields).sort(), ["about", "asks", "body", "handle"]);
   assert.match(ex.private, /not told/);
 });
+
+// ── POS-1146: THE WORD SEARCH STAYS INSIDE WHAT THE KEY MAY READ ─────────────
+// q narrows the reports this key already reads, over their `about` and body. FALSIFIER: another household's private words
+// (the marker) must never match, and a search that finds nothing must not read as a refusal, nor a refusal as empty.
+test("FALSIFIER (POS-1146): q searches only the reports this key may read; another household's private words never match", { skip }, async () => {
+  await fresh();
+  const MARK = "zq-foreign-marker";
+  await file({ about: "beta", body: "The shared fence was moved again." });
+  const theirs = await town({ do: "post", args: { class: "report", about: "alpha", body: `Private to Yonder: ${MARK} and the fence.` }, handle: "beta" }, yonder);
+  assert.equal(theirs.did, "post", JSON.stringify(theirs).slice(0, 300));
+  const mine = await read({ q: "fence" }, hearth);
+  assert.equal(mine.total, 1, "the filer's household finds its own report, and only it");
+  assert.match(mine.reports[0].body, /shared fence/);
+  assert.equal(mine.q, "fence");
+  const foreign = await read({ q: MARK }, hearth);
+  assert.deepEqual(foreign.reports, [], "another household's private words matched");
+  assert.equal(foreign.total, 0);
+  assert.match(foreign.q_note, /nothing was found \(the record was read\)/);
+  const { q: _q, q_note: _n, ...rest } = foreign;
+  assert.ok(!JSON.stringify(rest).includes(MARK) && !JSON.stringify(foreign).includes("Private to Yonder"), "nothing of theirs rides the answer beyond the caller's own q");
+  assert.equal((await read({ q: "fence" }, third)).total, 0, "a stranger finds nothing");
+  assert.equal((await read({ q: MARK }, founders)).total, 1, "the town's hands read every report, so they find it");
+  assert.equal((await read({ q: "beta" }, hearth)).total, 1, "about is searched too");
+  const both = await read({ q: "fence", post: mine.reports[0].id }, hearth);
+  assert.equal(both.code, 422, JSON.stringify(both).slice(0, 200));
+  assert.equal((await read({ q: 5 }, hearth)).code, 422);
+  assert.equal((await read({ q: "fence" }, null)).code, 401, "no key is still the refusal, q or not");
+});
