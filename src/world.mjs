@@ -19,7 +19,7 @@
 
 import { wholeNumber } from "./whole-number.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
-import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's five lists, paged in step and held
+import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's six lists (`received` since POS-2239), paged in step and held
 import { worldFreezeBounce } from "./freeze.mjs";
 import { STARTER_SLOTS, starterHint } from "./entity-predicates.mjs"; // WLD-83: the describe card's starter set
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
@@ -4488,8 +4488,8 @@ const MARKS_PAGE = 20;
  * The caller can therefore still reach everything: each withheld id is exactly
  * what `world { read: "leave-mark", args: { mark: <id> } }` takes.
  */
-// POS-732 (Darko, POS-1524/a: "one limit and one offset move every list together … a list of held-back ids becomes a count"): the five
-// lists are cut at the same window, [offset, offset + limit), and what a page holds back is counted, not named. An offset past a list's
+// POS-732 (Darko, POS-1524/a: "one limit and one offset move every list together … a list of held-back ids becomes a count"): the six
+// lists (five until POS-2239's `received`) are cut at the same window, [offset, offset + limit), and what a page holds back is counted, not named. An offset past a list's
 // end is that list's empty page (it no longer clamps to the last row, which would serve a row twice in step).
 export function markPage(rows, offset = 0, limit = MARKS_PAGE) {
   const start = Math.max(wholeNumber(offset) || 0, 0);
@@ -4501,9 +4501,9 @@ export const PORTFOLIO_LISTS = ["drafts", "docket", "locked", "published", "rece
 /** The received shelf's label (POS-2239), in CORE-351's words; world2/tools/portfolio-reads.mjs § PORTFOLIO_LABELS holds it verbatim. */
 export const RECEIVED_LABEL = "RECEIVED — yours now, made by another household: `by` is its maker, `owned_by` whose it is now, and its words and editing stay its maker's.";
 /**
- * THE PORTFOLIO'S FIVE LISTS, ONE PAGE (POS-732; Darko, POS-1524/a). Both doors that answer your marks compose their tail here: 1.0's
- * worldMyMarks and 2.0's portfolioAnswerFrom (world2/tools/portfolio-reads.mjs, handed this as its pager). `lists` holds the five
- * whole lists; `asked` the caller's `limit` (default 20, at most 200) and `offset`; `answer(tail)` builds the whole answer around a
+ * THE PORTFOLIO'S SIX LISTS, ONE PAGE (POS-732; Darko, POS-1524/a; the sixth, `received`, POS-2239). Both doors that answer your marks
+ * compose their tail here: 1.0's worldMyMarks and 2.0's portfolioAnswerFrom (world2/tools/portfolio-reads.mjs, handed this as its
+ * pager). `lists` holds the six whole lists; `asked` the caller's `limit` (default 20, at most 200) and `offset`; `answer(tail)` builds the whole answer around a
  * tail, so the page is held under the cap as a whole (page-rows.mjs § holdByLimit): over it, every list takes fewer rows, all saying
  * the smaller `limit`. The tail keeps the read's own names: `counts` (each list's whole length) and `shown` (each list's rows here),
  * beside `total`, `limit`, `offset`, `complete`, and while any list has more, `next_offset` and `more_note`; `withheld` is the count
@@ -4757,7 +4757,7 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
     },
     counts,
     shown,
-    // POS-732 (Darko, POS-1524/a): the five lists page in step, and what a page holds back is counted (`withheld`), no longer named
+    // POS-732 (Darko, POS-1524/a): the six lists page in step, and what a page holds back is counted (`withheld`), no longer named
     // by id; `offset` walks every list together (world.mjs § portfolioTail)
     ...pager,
   }));

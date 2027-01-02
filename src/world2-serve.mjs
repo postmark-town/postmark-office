@@ -361,7 +361,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const lockedBlock = await lockedReader([...handles], { key, facts, canonIds: new Set(carriedRows.map((m) => m.id)) });
 
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, received, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the five lists in step
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, received, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the six lists in step (`received`: POS-2239)
   });
 
   return {

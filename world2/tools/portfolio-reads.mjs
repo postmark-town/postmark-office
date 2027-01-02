@@ -4,7 +4,8 @@
 //
 // ── WHAT 1.0 DOES, AND OUT OF WHAT ──────────────────────────────────────────
 //
-// `src/world.mjs § worldMyMarks` composes five lists from four readers:
+// `src/world.mjs § worldMyMarks` composes five lists from four readers (and, since POS-2239, a sixth, `received`, from the
+// canon marks and the kept hold record: RECEIVED_MARKS_SQL below):
 //
 //   drafts/docket  `guardedDraftsForKey(WORLD_CLONE, key)` — the overlay. Its
 //                  live half is ALREADY ported (`guard-reads.mjs §
@@ -173,7 +174,7 @@ export function splitLive(live = []) {
  * no clone and no key.
  *
  * `pager` is 1.0's `portfolioTail` (world.mjs; POS-732, Darko's POS-1524/a: the
- * five lists page in step under one `limit` and `offset`, and what a page holds
+ * six lists (`received` since POS-2239) page in step under one `limit` and `offset`, and what a page holds
  * back is a count), handed in rather than imported, so this module stays free of
  * `src/` and the falsifier can hold the port to the ORIGINAL function rather
  * than to a copy of it.
