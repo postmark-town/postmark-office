@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { copyTownTools } from "./helpers/town-tools.mjs";
 import { pinTown } from "./helpers/pinned-town.mjs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { OFFICE_ROOT } from "./fixture-paths.mjs";
@@ -897,6 +897,41 @@ test("POS-1518 · one pass, both weeks: an older key's payment holds the house (
       assert.match(receipt, /^quest:hearth-entry\/hh:the-lantern-house → wren · 10 \(hearth:the-lantern-house, wren\)$/m, "an unaccepted row's receipt line is as week 52 wrote it");
     } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// POS-1575: the town's verbs run with the town as their working folder, so a relative --town handed on to them named <town>/<town> and the apply the plan had
+// just printed was refused. The verbs are stood in for, as above, and each reads its --repo and --key from that folder, as the real ones do.
+test("POS-1575 · --town and --key given relative: the plan's own apply command names both absolute, and the apply pays, verifies and lands", async () => {
+  const dir = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]), was = { cwd: process.cwd(), pins: process.env.TOWN_PINS_DIR };
+  const ledger = (repo) => join(repo, "WHITE_PAGES", "stamp-ledger.md");
+  const ran = [];
+  const spawn = (town, argv) => {
+    const at = (k) => argv[argv.indexOf(k) + 1], repo = resolve(town, at("--repo"));
+    ran.push(argv.includes("--quest-mint") ? "mint" : "verify");
+    if (!existsSync(ledger(repo))) return { status: 1, stdout: "", stderr: `no ledger at ${repo}` };
+    if (!argv.includes("--quest-mint")) return { status: 0, stdout: "", stderr: "" };
+    if (!existsSync(resolve(town, at("--key")))) return { status: 1, stdout: "", stderr: "no key" };
+    writeFileSync(ledger(repo), readFileSync(ledger(repo), "utf8") + `- ${at("--date")} · MINT → ${at("--quest-mint")} · 10 · for: quest:${at("--quest")}/${at("--household")} · by: the-town\n`);
+    return { status: 0, stdout: "", stderr: "" };
+  };
+  try {
+    process.env.TOWN_PINS_DIR = pinTown(dir);
+    writeFileSync(`${dir}-key.pem`, "not a key: the stood-in mint only looks for it\n");
+    process.chdir(dirname(dir));
+    const pass = async (extra) => { const out = []; const code = await main(["--town", basename(dir), "--key", `${basename(dir)}-key.pem`, "--quest", HQ, "--date", "2026-12-06", ...extra],
+      { spawn, log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} }); return { code, text: out.join("\n") }; };
+    const plan = await pass([]);
+    assert.equal(plan.code, 0, plan.text);
+    assert.deepEqual(/ --town (\S+) --quest \S+ --date \S+ --apply --key (\S+) /.exec(plan.text)?.slice(1), [join(process.cwd(), basename(dir)), join(process.cwd(), `${basename(dir)}-key.pem`)], plan.text);
+    const applied = await pass(["--apply", "--expect", plan.text.match(/^digest: (sha256:[0-9a-f]+)$/m)[1]]);
+    assert.equal(applied.code, 0, applied.text);
+    assert.deepEqual(ran, ["mint", "verify"]);
+    assert.match(execFileSync("git", ["-C", dir, "show", "HEAD", "--format=%s"], { encoding: "utf8" }), /^mint: the reviewed quest pass[\s\S]*\n\+- 2026-12-06 · MINT → wren · 10 · for: quest:hearth-entry\/hh:the-lantern-house/);
+  } finally {
+    process.chdir(was.cwd);
+    if (was.pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was.pins;
+    rmSync(dir, { recursive: true, force: true }); rmSync(`${dir}-key.pem`, { force: true });
+  }
 });
 
 // POS-1518 (the money-path review of #1426, its probe): the ONE ROW WHERE BOTH RULES DECIDE AT ONCE. An author line a hand accepts

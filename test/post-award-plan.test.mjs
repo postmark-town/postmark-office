@@ -38,8 +38,8 @@ import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { execFileSync, spawn as spawnChild, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { copyTownTools } from "./helpers/town-tools.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
@@ -200,6 +200,24 @@ test("1 · two award acts, an empty ledger: two owed rows; --apply writes two li
     assert.equal(awardLinesOf(town.repo).length, 2, "a second --apply wrote a line");
     assert.equal(await storeHeld(office), held, "a second --apply recorded a row");
   } finally { town.cleanup(); }
+});
+
+test("1b · POS-1575: --town and --key given relative: the plan's own apply command names both absolute, and the apply writes, verifies and lands as with absolute paths", { skip: NO_VERB }, async () => {
+  const office = await freshStore();
+  const id = await ideaWithAwards([[WRIGHT, { to: "finn", stamps: 25, label: "the-lantern", note: "Built it." }]]);
+  const town = syntheticTown(), was = process.cwd();
+  try {
+    process.chdir(dirname(town.repo));
+    const given = ["--town", basename(town.repo), "--key", basename(town.keyFile), "--date", DATE];
+    const plan = say();
+    assert.equal(await main(given, plan), 0, plan.text());
+    const printed = / --town (\S+) --date \S+ --apply --key (\S+) /.exec(plan.text());
+    assert.deepEqual(printed?.slice(1).map((p) => [p, realpathSync(p)]), [town.repo, town.keyFile].map((p) => [join(process.cwd(), basename(p)), realpathSync(p)]), plan.text());
+    const applied = say();
+    assert.equal(await main([...given, "--apply", "--expect", DIGEST_RE.exec(plan.text())[1]], applied), 0, applied.text());
+    assert.deepEqual(awardLinesOf(town.repo).map((l) => l.replace(/ · sig: \S+$/, "")), [`- ${DATE} · MINT → finn · 25 · for: post:${id}/the-lantern · by: wright`]);
+    assert.deepEqual((await verifyStampLinesVia(office, town.repo)).problems, []);
+  } finally { process.chdir(was); town.cleanup(); }
 });
 
 // ── the apply writes the plan that was read (--expect) ──────────────────────
