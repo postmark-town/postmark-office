@@ -240,16 +240,16 @@ async function placementPrints(q, { windowId, through, client }) {
 
 /**
  * WHOSE HANDS EACH THING IS IN AS THIS WINDOW CLOSES, AND WHERE THE OTHERS WERE SET DOWN (CORE-340): `{ held: Map(thing → holder), setDown:
- * Map(thing → geometry) }`, off the hold record step 6.2 prints from and not off the standing rows, which still say what the last settlement
+ * Map(thing → geometry), act: Map(thing → the id of the hold act that says so) }`, off the hold record step 6.2 prints from and not off the standing rows, which still say what the last settlement
  * printed. `setDown` holds only the set-downs that aren't printed yet. A holder may be a thing, a chest (held.mjs § inSomebodysHands).
  */
 export async function handsAtTheClose(q, { windowId }) {
-  const client = { query: (text, params) => q(text, params) }, none = { held: new Map(), setDown: new Map() };
+  const client = { query: (text, params) => q(text, params) }, none = { held: new Map(), setDown: new Map(), act: new Map() };
   const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
   if (!Number.isFinite(through)) return none;
   const last = latestRows((await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through));
   const prints = await placementPrints(q, { windowId, through, client });
-  return { held: new Map([...last].filter(([, a]) => a.policy === "cascade" && a.entity != null).map(([t, a]) => [t, String(a.entity)])),
+  return { act: new Map([...last].map(([t, a]) => [t, actIdOf(a)])), held: new Map([...last].filter(([, a]) => a.policy === "cascade" && a.entity != null).map(([t, a]) => [t, String(a.entity)])),
     setDown: new Map(prints.filter((p) => p.geometry != null).map((p) => [p.slug, p.geometry])) };
 }
 
@@ -259,8 +259,13 @@ export async function handsAtTheClose(q, { windowId }) {
  * materializeClaims, bound), `houseOrRefusal` its owner-house resolver and
  * `liveHouseOf` its stored-spelling-to-live-house map. Returns the receipt the
  * window keeps: `{ hold_through, printed, returned, notes }`.
+ *
+ * `judged` (CORE-340): `Map(thing → the hold act step 5.5 read it by)`, for the things whose maker's new words lock with no stamp because
+ * somebody held them then. ONE ANSWER FOR BOTH STEPS: such a thing is printed as it was judged, still held, and an act on it that came in
+ * the seconds between is printed at the next settlement, as one committed late is. Else a set-down then would put unstamped words on
+ * ground that asks for a stamp. A return this settlement makes itself is printed as ever.
  */
-export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusal, boxOf, liveHouseOf = async () => (k) => k }) {
+export async function writeHoldThrough(q, { windowId, judged = new Map(), materialize, houseOrRefusal, boxOf, liveHouseOf = async () => (k) => k }) {
   const client = { query: (text, params) => q(text, params) };
   if (!Number.isFinite(Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN)))
     return { hold_through: null, printed: [], returned: [], notes: ["no hold act on record"] };
@@ -356,8 +361,11 @@ export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusa
 
   // ── THE PRINTOUT, of the record as the returns left it ──
   const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
-  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through);
-  const holding = await pgHoldingRows(client, {});
+  const back = new Set(returned.map((r) => r.slug)), later = new Set();
+  const asJudged = (thing, act) => { const ok = !judged.has(thing) || back.has(thing) || !(act > judged.get(thing)); if (!ok) later.add(thing); return ok; };
+  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through && asJudged(String(r.target), actIdOf(r)));
+  const holding = (await pgHoldingRows(client, {})).filter((r) => asJudged(String(r.object ?? r.payload?.thing), Number(r.seq)));
+  for (const t of later) notes.push(`${t}: it changed hands or was set down after its maker's new words were judged, and that is printed at the next settlement`);
   const drops = new Map();
   for (const r of holding) if (r.action === "drop" && Number(r.seq) <= through) drops.set(String(r.object ?? r.payload?.thing), r);
   const setDowns = new Set(holding.filter((r) => r.action === "set-down").map((r) => String(r.seq)));

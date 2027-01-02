@@ -841,6 +841,28 @@ test("CORE-340 · changed while it stood, and picked up before the window closed
   assert.deepEqual([row.body, row.geometry, row.data.held_by], ["a cone, mended.", null, "sb-ash"]);
 });
 
+test("CORE-340 · set down in the seconds between the judging and the printing: one answer for both, so it prints as held now, and as set down at the next settlement", { skip }, async () => {
+  await seed({ from: 100, acts: HELD_NOW }); await withLaw(); await changed();
+  const c = await store.connect("world2_owner");
+  try {
+    // as the cone's new words file (step 6), sb-ash sets it down on open ground (act 900): after 5.5 judged them, before 6.2 prints
+    await c.query(`CREATE FUNCTION core340_between() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN
+      INSERT INTO acts (id, at, crossing, actor, action, object, at_dx, at_dy, class, payload) OVERRIDING SYSTEM VALUE
+      VALUES (900, now(), ${WIN + 0.1}, 'sb-ash', 'drop', '${CONE}', 230, 99, 'holding', '{"thing":"${CONE}","holder":null,"policy":"detach","made_by":"berthillon"}') ON CONFLICT DO NOTHING;
+      RETURN NULL; END $f$`);
+    await c.query(`CREATE TRIGGER core340_between AFTER INSERT OR UPDATE ON marks FOR EACH ROW WHEN (NEW.slug = '${CONE}' AND NEW.body = 'a cone, mended.') EXECUTE FUNCTION core340_between()`);
+    const now = clear(); assert.equal(now.code, 0, now.out);
+    assert.equal((await read("SELECT count(*)::int AS n FROM acts WHERE id = 900"))[0].n, 1, "the rig: the set-down came in between");
+    const cone = async () => (await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]))[0];
+    let row = await cone();
+    assert.deepEqual([row.body, row.geometry, row.data.held_by], ["a cone, mended.", null, "sb-ash"]);
+    assert.match(now.out, /a-cone: it changed hands or was set down after its maker's new words were judged, and that is printed at the next settlement/);
+    const next = clear(WIN + 1); assert.equal(next.code, 0, next.out);
+    row = await cone();
+    assert.deepEqual([row.body, row.geometry?.at, row.data.held_by], ["a cone, mended.", { x: 230, y: 99 }, undefined]);
+  } finally { await c.query("DROP TRIGGER IF EXISTS core340_between ON marks; DROP FUNCTION IF EXISTS core340_between()"); await c.end(); }
+});
+
 /** berthillon's own parcel, under an id the bag doesn't have (§ withLaw's parcel shares the bag's). */
 async function homeGround() {
   const c = await store.connect("world2_owner");

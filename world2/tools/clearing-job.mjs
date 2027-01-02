@@ -519,8 +519,8 @@ try {
   // was taken, unless the change itself says a place (then its maker's word stands, hold-through.mjs). Only the words (amend-carry.mjs § onlyTheWords): any other change of a held thing is judged as ever, where the change puts it.
   // One that lies in a chest isn't held (held.mjs § inSomebodysHands): it is judged on the ground the chest stands on; where the chest stands
   // nowhere itself, being in somebody's hands, where the thing last stood, as before.
-  // Asked once, and only when a claim changes a standing thing. Step 6.2 reads the hold record again when it prints: a set-down in the seconds
-  // between lands its words unasked, on the ground it was set down on. Known and left so: it is rare, and only words.
+  // Asked once, and only when a claim changes a standing thing. Step 6.2 reads the hold record again to print it, and prints a thing judged held
+  // here as held, whatever came in the seconds between (hold-through.mjs § writeHoldThrough, `judged`).
   const wordsOf = new Map();   // claim id -> its thing's slug, for a claim that changes a standing thing's words and nothing else
   let hands = null;
   const readHands = async () => {
@@ -766,8 +766,9 @@ try {
   //     filed (so it is compared with the rows as this window leaves them), each
   //     under its own savepoint: one the store refuses is a note, never the window.
   //     hold-through.mjs carries the law and the cases it never prints.
+  const judged = new Map(pending.filter((c) => !outcomes.has(c.id) && inHands(c)).map((c) => [slugOf(c), hands.act.get(slugOf(c))]));   // CORE-340: § 5.5
   const held = await writeHoldThrough(q, {
-    windowId, houseOrRefusal, boxOf: (g) => boxOf(g.at, g.extent), liveHouseOf: () => liveHouseOfVia(q),
+    windowId, judged, houseOrRefusal, boxOf: (g) => boxOf(g.at, g.extent), liveHouseOf: () => liveHouseOfVia(q),
     materialize: ({ claims, amends, refuseEach }) => materializeClaims(q, { claims, amends, windowId, label: `window ${windowId} hold write-through`, refuseEach }),
   });
   for (const h of held.printed) console.log(`  ⚑ hold: ${h.slug} — ${h.why}`);
