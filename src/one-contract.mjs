@@ -216,14 +216,18 @@ export function previewRefusal({ tool, declared, fields }) {
   return { code: 422, defect: "preview is true or false", hint: `got ${JSON.stringify(sent)} — nothing was written` };
 }
 
-export function judgeActFields({ tool, declared, fields, exempt = [] }) {
+// `tool` is the flat verb the act dispatches to: it picks the aliases, the door's own fields and the preview exceptions, and it
+// names the refusal on the plain API, where that verb's route is the caller's call. `call` (POS-1876) is what the refusal names
+// instead where the caller came through another door: `household { do: "send" }`, `town { do: "post" }`, the call the connector
+// lists. Only the sentence changes; the judgement is the same one.
+export function judgeActFields({ tool, declared, fields, exempt = [], call = tool }) {
   const aliased = aliasFields(tool, fields, declared);
   if (aliased.bounce) return aliased;
   const { fields: out, renamed } = aliased;
   if (declared) {
     const unknown = unknownNames(out, declared, [...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
     if (unknown.length) {
-      return { bounce: { code: 422, defect: `${tool} does not take: ${unknown.join(", ")}`,
+      return { bounce: { code: 422, defect: `${call} does not take: ${unknown.join(", ")}`,
         hint: `the fields it takes: ${Object.keys(declared).join(", ")}`,
         unknown_fields: unknown, allowed: Object.keys(declared) } };
     }

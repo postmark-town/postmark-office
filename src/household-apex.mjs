@@ -2661,7 +2661,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // too. An act that declares `preview` keeps its dry run. The bare-Origin preview above keeps its own refusal.
   const doorWords = Object.keys(HOUSEHOLD_TOOL.inputSchema.properties);
   const actTakes = [...Object.keys(declared ?? {}), ...(DOOR_FIELDS[spec.tool ?? act] ?? []), "handle"]; // what may be offered for a slip: `args` too, beside do
-  const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords,
+  // the refusal names the call the reader made, household { do: "<act>" } (POS-1876); the flat verb still picks the aliases and door fields
+  const call = `household { do: "${act}" }`;
+  const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords, call,
     fields: Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !["do", "read", "args"].includes(k))) });
   if (beside.bounce) return unknownWords(beside.bounce, [...actTakes, "args"]);
   args = { ...beside.fields, do: args.do, args: args.args };
@@ -2678,8 +2680,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   let judgedEnvelope = envelope;
   if (envelope && declared) {
     // `stake` and `fund-verify` dispatch to no flat tool, so their refusal
-    // used to read "null does not take: …" — the act's own name stands in.
-    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"] });
+    // used to read "null does not take: …" — the act's own name stands in
+    // as the tool. The sentence names the reader's own call (POS-1876).
+    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"], call });
     if (judged.bounce) return unknownWords(judged.bounce, actTakes);
     judgedEnvelope = judged.fields;
     renamed = [...renamed, ...judged.renamed];
