@@ -29,10 +29,9 @@
 //      picture kept and the file a crossing behind, exactly as the ceremonies
 //      report it (`src/ceremony.mjs § drainOutcome`).
 
-import { penTransaction } from "./write.mjs";
 import { mediaUrlOk } from "./media.mjs";
 import { setHomeImage } from "./registry-store.mjs";
-import { drainRegistry } from "../tools/registry-drain.mjs";
+import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
 
 // The doors' bounce, as edit.mjs and media.mjs spell it: a thrown Error
@@ -46,7 +45,7 @@ const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, 
  * @returns {Promise<{ handle, household, picture, registry, commit }>}
  */
 export async function setHomePicture({ handle, url } = {}, key = null,
-  { clone = null, env = process.env, write = setHomeImage, drain = drainRegistry } = {}) {
+  { clone = null, env = process.env, write = setHomeImage, drain = null } = {}) {
   const h = String(handle ?? "").trim();
   if (!h) throw bounce(422, "which resident's house?", "pass handle: one of your residents");
   if (!key?.handles?.has(h))
@@ -73,7 +72,7 @@ export async function setHomePicture({ handle, url } = {}, key = null,
   let drained = null;
   let failed = null;
   try {
-    drained = await penTransaction(clone, () => drain({ clone, env, note: `${h}: house picture kept on ${written.slug}'s record (POS-219)` }));
+    drained = await printRegistry({ clone, env, drain, note: `${h}: house picture kept on ${written.slug}'s record (POS-219)` });
   } catch (e) {
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`home-picture: ${h}'s picture is kept on ${written.slug}'s record, and the print after it threw: ${errorSaid(e)}`);

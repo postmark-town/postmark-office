@@ -101,6 +101,9 @@ export function newTiming(t0 = nowMs(), rid = null) {
   return { rid: rid ?? randomBytes(6).toString("hex"), t0, routed: null, hand: null, answer: null, leases: groupOf(), bundle: { n: 0, sum: 0, max: 0 } };
 }
 
+/** The current request asked a pool for a connection and got none in time (store-pool.mjs § acquire; read by refused-503.mjs). Not in the timing line. */
+export function noteNoConnection() { const tm = currentTiming(); if (tm) tm.no_connection = true; }
+
 /** Run `fn` with `tm` as the current request's context (every async continuation under it sees it, and no other request does). */
 export function runTiming(tm, fn) {
   // ONE invocation, and the callback's own result or exception, untouched: there is no catch here that could run `fn` a second time or replace what it threw.
