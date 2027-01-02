@@ -37,6 +37,8 @@ export const MORE_NOTES = Object.freeze({
   letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
   commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
   correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
+  // the pending view's standing letters (POS-1769): the sender's own, walked at the same door; the in_outbox half is counted, never listed
+  pending: (left, next) => `${left} further standing letter${s(left)} of yours — call again with offset: ${next} (limit up to 200)`,
   stamps: (left, next) => `${left} further account${s(left)} hold stamps — call again with offset: ${next} (limit up to 200). Accounts outnumber residents because escrow (stake:*) accounts are rows too.`,
   bulletin: (left, next) => `${left} older entr${left === 1 ? "y" : "ies"} stand on the board — town { read: "bulletin", args: { offset: ${next} } } walks to them, and town { read: "bulletin", args: { slug } } opens any one of them in full`,
   search: (left, next, q) => `${left} further letter${s(left)} match "${q}" — call again with offset: ${next} (limit up to 200)`,
@@ -1859,7 +1861,7 @@ export async function nextStepsFor(handle, clone, { own = false, worldBlock: inj
     // the line is built from are a COPY where card, home and window are
     // complete when the record says so. A stranger's line stays the index's,
     // with no new read.
-    const fresh = own ? await freshFor(handle, { odb, clone, asOf }) : null;
+    const fresh = own ? await freshFor(handle, { odb, clone, asOf, ix }) : null;
     const paperRows = own ? await paperGapRows(handle, { clone, worldBlock, key, ix, odb, asOf, fresh }) : null;
     const lineFacts = own ? ownerFacts(facts, { handle, tools, paperRows, ctx: freshnessFor(handle, { ...fresh, asOf }), clone }) : facts;
     const onboarding = tools.onboardingBoard(registry, lineFacts, handle, { worldSited });
@@ -1936,7 +1938,7 @@ export function stampsRosterPage({ minted, accounts, n, start }, balances) {
     ...(complete ? {} : { next_offset: next,
       more_note: MORE_NOTES.stamps(accounts - next, next) }),
     balances,
-    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — you can't forge a stamp without forging the mail",
+    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — every stamp is a signed line that names the act it came from",
   };
 }
 
@@ -2098,9 +2100,9 @@ const POT_ROWS = 20;
 // (POS-370); the pooled store adds the givers once its connection is back
 // (town-index-store.mjs § storeIndexPooled). A store that cannot be asked
 // leaves the board exactly as the index answered it.
-export async function withGivers(board) {
+export async function withGivers(board, lookup = giverLookup) {
   if (!board?.list?.length) return board;
-  const of = await giverLookup();
+  const of = await lookup();
   if (!of) return board;
   return {
     ...board,
@@ -2694,9 +2696,10 @@ export function inviteEntry(value, handle) {
  * Called by the store's questBoardOfRows (town-index-store.mjs), whose `src`
  * answers from the rows it already read.
  */
-export async function questBoardWith(src, meta, handle, clone, { worldSited: decided = undefined, worldBlock = null, givers = true } = {}) {
+export async function questBoardWith(src, meta, handle, clone, { worldSited: decided = undefined, worldBlock = null, givers = true, asks = {} } = {}) {
   // the gifts' households (POS-550), unless the caller shows no pots (the doorstep)
-  const named = givers ? withGivers : async (board) => board;
+  // (`asks` are this board's questions outside the index, asked once for a whole house's boards: ask-once.mjs § boardAsksOnce)
+  const named = givers ? (board) => withGivers(board, asks.giverLookup) : async (board) => board;
   const registry = JSON.parse(meta.quest_registry ?? '{"quests":[]}');
   const { boardForHandle, townDay } = await questTools(clone);
   const today = townDay();
@@ -2733,9 +2736,9 @@ export async function questBoardWith(src, meta, handle, clone, { worldSited: dec
   // boolean and the standing join wants the date beside it.
   // The household's residents from the store's registry (POS-342), read here at
   // the async edge and handed down: `firstIdeaStanding` is synchronous.
-  const ideaHouse = (await householdOf(handle))?.residents ?? null;
+  const ideaHouse = (await (asks.householdOf ?? householdOf)(handle))?.residents ?? null;
   // the household's idea POSTS (POS-854), `false` when the store cannot say
-  const ideaPosts = await import("./idea-store.mjs").then((m) => m.ideaPostDatesBy(ideaHouse ?? [handle])).catch(() => false);
+  const ideaPosts = await import("./idea-store.mjs").then((m) => (asks.ideaDates ?? m.ideaPostDatesBy)(ideaHouse ?? [handle])).catch(() => false);
   const idea = firstIdeaStanding(handle, { house: ideaHouse, posts: ideaPosts });
   // ── AND ONE WORLD READ FOR THE `walk-the-world` ROW (#2773) ───────────────
   //

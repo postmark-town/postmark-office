@@ -55,6 +55,7 @@ function recordingPool(rows, log, { failSelect = false } = {}) {
 }
 
 // The guard's lease names its caller before BEGIN and sets the pool's own name back after COMMIT/ROLLBACK, before the release (POS-1697).
+const WORDS = "SELECT concat_ws(':', current_database(),"; // first, whether the history is still the one last read (POS-2167); this pool has no words, so it is read
 const NAMED = "name postmark-office:pen:guards", UNNAMED = "name postmark-office:pen";
 
 const between = (log, from, to) => log.slice(log.indexOf(from) + 1, log.indexOf(to));
@@ -64,7 +65,7 @@ test("THE REAL CALLER OVER THE REAL TRANSACTION: the holding record is hydrated 
   pen.__setPoolForTest(recordingPool([1, 2, 3].map((n) => act(n, log)), log));
   const rows = await guardedAttachments();
   const tx = log.filter((e) => e !== "hydrate");
-  assert.deepEqual(tx, [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "COMMIT", UNNAMED, "release"], `one read-only transaction around the one SELECT, then the connection goes home: ${log.join(" | ")}`);
+  assert.deepEqual(tx, [NAMED, "BEGIN READ ONLY", WORDS, "SELECT id, at,", "COMMIT", UNNAMED, "release"], `one read-only transaction around the question and the one reading, then the connection goes home: ${log.join(" | ")}`);
   assert.ok(log.includes("hydrate"), "the probe is live: the thread did read the rows");
   assert.deepEqual(between(log, "BEGIN READ ONLY", "COMMIT").filter((e) => e === "hydrate"), [],
     `no row was worked on while the transaction was open: ${log.join(" | ")}`);
@@ -88,7 +89,7 @@ test("`until` and the strict refusal are unchanged, and a refusal is still the g
   pen.__setPoolForTest(recordingPool([act(1, log), act(2, log, { thing: undefined })], log));
   await assert.rejects(guardedAttachments(), (e) => e.name === "GuardsUnreachableError" && e.code === 503 && e.which === "holder",
     "a holding act that matches no era refuses the read, as the strict port always did");
-  assert.deepEqual(log.filter((e) => e !== "hydrate"), [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "COMMIT", UNNAMED, "release"], "and the connection was already home when it threw");
+  assert.deepEqual(log.filter((e) => e !== "hydrate"), [NAMED, "BEGIN READ ONLY", WORDS, "SELECT id, at,", "COMMIT", UNNAMED, "release"], "and the connection was already home when it threw");
   const log2 = [];
   pen.__setPoolForTest(recordingPool([act(1, log2), act(2, log2)], log2));
   assert.deepEqual((await guardedAttachments({ until: Date.UTC(2026, 10, 1, 0, 0, 1) })).map((r) => r.target), ["sable/thing-1"], "`until` still cuts the record");
@@ -98,7 +99,7 @@ test("a failed read still rolls back and releases the connection (nothing about 
   const log = [];
   pen.__setPoolForTest(recordingPool([], log, { failSelect: true }));
   await assert.rejects(guardedAttachments(), (e) => e.name === "GuardsUnreachableError" && /holder/.test(e.which));
-  assert.deepEqual(log, [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "ROLLBACK", UNNAMED, "release"]);
+  assert.deepEqual(log, [NAMED, "BEGIN READ ONLY", WORDS, "SELECT id, at,", "ROLLBACK", UNNAMED, "release"]);
 });
 
 test("the whole record is still read in ONE statement (the lease did not become several), via pgAttachmentRows then attachmentsFromRows", () => {

@@ -39,6 +39,8 @@
 //               held_ms    acquired → released, summed and the longest: the whole time the pen was held, SQL and JavaScript between statements alike
 //               failed_wait_ms  the time failed acquisitions waited
 //             `main` is the main thread's leases for this request (admission's credential read, and the door itself when it ran there); `worker` the worker's.
+//   prints    POS-1445, door "doorsteps" only: how the residents' fingerprints did against the pages composed (doorstep-prints.mjs § countPrints): counts, and
+//             names from that file's fixed lists and the doorstep's own top-level keys
 //   cov       "pen": WHICH POOL the leases cover. Other pools (acts, claims, serve) are not measured here.
 //
 //   rid       an opaque random id, joined across the handover: the same on both threads, on a retry, and never derived from the request
@@ -100,6 +102,9 @@ const groupOf = () => ({ n: 0, failed: 0, acquire_sum: 0, acquire_max: 0, held_s
 export function newTiming(t0 = nowMs(), rid = null) {
   return { rid: rid ?? randomBytes(6).toString("hex"), t0, routed: null, hand: null, answer: null, leases: groupOf(), bundle: { n: 0, sum: 0, max: 0 } };
 }
+
+/** The current request asked a pool for a connection and got none in time (store-pool.mjs § acquire; read by refused-503.mjs). Not in the timing line. */
+export function noteNoConnection() { const tm = currentTiming(); if (tm) tm.no_connection = true; }
 
 /** Run `fn` with `tm` as the current request's context (every async continuation under it sees it, and no other request does). */
 export function runTiming(tm, fn) {
@@ -268,7 +273,7 @@ const bundleGroup = (b) => (b && b.n ? { n: b.n, sum_ms: round(b.sum), max_ms: r
  * are epoch ms; the main thread does the subtraction against its own `sent`.
  */
 export function workerReport(tm, taken, done = nowMs()) {
-  try { return { rid: tm.rid, taken, done, bundle: bundleGroup(tm.bundle), leases: leaseGroup(tm.leases) }; } catch { return null; }
+  try { return { rid: tm.rid, taken, done, bundle: bundleGroup(tm.bundle), leases: leaseGroup(tm.leases), ...(tm.prints ? { prints: tm.prints } : {}) }; } catch { return null; }
 }
 
 const ACT_DOORS = new Set(["world-act", "household-act", "town-act", "mcp-act"]); // POS-1110
@@ -318,6 +323,7 @@ export function timingLine(tm, { door = null, read = null, calls = 1, status = n
       bundle: onWorker ? (w?.bundle ?? null) : bundleGroup(tm.bundle),
       leases: { main: leaseGroup(tm.leases), worker: onWorker ? (w?.leases ?? null) : null },
       cov: "pen",
+      ...(door === "doorsteps" && (w?.prints ?? tm.prints) ? { prints: w?.prints ?? tm.prints } : {}), // POS-1445: the doorsteps' fingerprints, counted (doorstep-prints.mjs)
       ...(ACT_DOORS.has(door) ? { act: { seg: segGroup(tm.act?.seg ?? {}), ...lookOf(tm.calls?.["act-look"]) } } : {}), // POS-1110: an act's phases; a read's line is unchanged
     };
   } catch { return null; }

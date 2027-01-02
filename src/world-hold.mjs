@@ -99,10 +99,26 @@ export function liveHolder(rows, thingId) {
   return last.policy === "cascade" ? last.entity : null;
 }
 
-/** Everything this resident is holding, in the order they took it. */
+/** Who holds each thing, by `liveHolder`'s own rule (the last row decides), in the order the things first appear. One pass over the rows (POS-1945). */
+function holderOfEach(rows) {
+  const holders = new Map();
+  for (const r of rows) holders.set(r.target, r.policy === "cascade" ? r.entity : null); // a thing seen before keeps its place
+  return holders;
+}
+const heldIn = (holders, handle) => [...holders].filter(([, holder]) => holder === handle).map(([thing]) => thing);
+
+/**
+ * Everything this resident is holding, in the order the things first appear in the rows. The rows are the whole town's holding history, and every act and look asks
+ * this: never a pass over them for each thing (POS-1945: some 0.4 s of the office's one thread for each act, at the live town's size).
+ */
 export function holdingsOf(rows, handle) {
-  const targets = [...new Set(rows.map((r) => r.target))];
-  return targets.filter((t) => liveHolder(rows, t) === handle);
+  return heldIn(holderOfEach(rows), handle);
+}
+
+/** `holdingsOf` for several holders at once, from the same one pass: `{ <handle>: [the things it holds] }`. */
+export function holdingsOfEach(rows, handles) {
+  const holders = holderOfEach(rows);
+  return Object.fromEntries(handles.map((h) => [h, heldIn(holders, h)]));
 }
 
 /**
@@ -456,11 +472,12 @@ export async function reachContext(thing, actor, { key = null } = {}) {
         // answering noprotocol-keith on #553): the set is drop-recovery's
         // `standingClaim`, the one definition, never a copy here.
         if (!ownDraftExists) {
-          const [{ claimRowsForSlug }, { standingClaim }] = await Promise.all([
+          const [{ claimRowsForSlug, markStandingStatus }, { standingClaim }] = await Promise.all([
             import("./world2-claims.mjs"), import("./drop-recovery.mjs"),
           ]);
-          const rows = await claimRowsForSlug(thing, { key });
-          if (rows.some(standingClaim)) ownDraftExists = true;
+          const rows = (await claimRowsForSlug(thing, { key })).filter(standingClaim);
+          // a mark's first claim stays `locked` for ever, so a locked one speaks only while the store's own row stands (POS-1927)
+          ownDraftExists = rows.some((r) => r.status !== "locked") || (rows.length > 0 && !(await markStandingStatus({ slug: thing })).retired);
         }
         // DID YOU MEAN, from the same read. Added after the first review of
         // this fix (Emily, 2026-10-14): the commonest way to land in the refusal

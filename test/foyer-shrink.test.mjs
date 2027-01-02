@@ -1669,8 +1669,10 @@ test("F8b · postmark#3550: the pending total counts the letters in the outbox t
     const quiet = await householdApex({ read: "mail", view: "pending", handle: "wright" }, KEY, ctx({ odb, clone, slim: true }));
     assert.equal(quiet.total, inOutbox, "a letter waiting in the outbox has not sailed, so it is pending");
     assert.equal(quiet.shown, 0);
-    assert.equal(quiet.complete, false, "it is counted and not listed, and the answer must say so");
+    // it is counted and not listed, and the answer says so in words of its own (in_outbox), never as a page still to fetch (POS-1769)
+    assert.equal(quiet.complete, true, "no listed row remains: complete speaks of the listed letters only");
     assert.equal(quiet.in_outbox?.count, inOutbox);
+    assert.match(quiet.in_outbox.note, /not listed here, on this page or any other/);
     assert.doesNotMatch(quiet.note, /every letter you have written has sailed/, "the all-clear may not ride beside a waiting letter");
 
     // one standing in the log: both halves
@@ -1679,7 +1681,8 @@ test("F8b · postmark#3550: the pending total counts the letters in the outbox t
     assert.equal(r.total, inOutbox + 1, "pending total = in_outbox + standing, the doorstep's own number");
     assert.equal(r.total, r.freshness.in_outbox + r.freshness.standing_in_log, "the total agrees with the ladder printed beside it");
     assert.equal(r.shown, 1);
-    assert.equal(r.complete, false);
+    assert.equal(r.complete, true, "the one standing letter is listed; the outbox half is counted in in_outbox, not paged");
+    assert.equal(r.next_offset, undefined);
     odb.close();
 
     // an empty outbox: nothing counted that is not listed
@@ -1690,6 +1693,202 @@ test("F8b · postmark#3550: the pending total counts the letters in the outbox t
     assert.equal(empty.complete, true);
     assert.equal(empty.in_outbox, undefined);
     lodb.close();
+  });
+});
+
+// POS-1769 (Kogane's T3 finding): with four letters waiting to sail, limit: 3 gave all four, limit: 3, offset: 3 the same four, and
+// offset: 500 the same four. The standing rows page now as the other mail views do; the total keeps both halves.
+test("F8c · POS-1769: the standing rows page — limit 3, the next page, offset 500, the default — with nothing skipped or repeated", async () => {
+  await flagOn(async () => {
+    assert.equal(await settledOf("limen"), 0, "limen's outbox must be empty, so every pending letter is a listed one");
+    const odb = logDb();
+    const clone = mailClone();
+    for (let i = 1; i <= 4; i++) await sendLetterAsRow(letter({ from: "limen", to: "wright", title: `standing ${i}`, body: `Wright —\n\nLetter ${i}.` }), LIMEN, null, clone, odb);
+    const read = (args = {}) => householdApex({ read: "mail", view: "pending", handle: "limen", ...args }, LIMEN, ctx({ odb, clone, slim: true }));
+    const all = await read();
+    assert.equal(all.total, 4);
+    assert.equal(all.shown, 4, "the default page (20) holds all four");
+    assert.equal(all.limit, 20);
+    assert.equal(all.offset, 0);
+    assert.equal(all.complete, true);
+    assert.equal(all.next_offset, undefined);
+    const ids = (r) => r.standing.map((s) => s.seq);
+    const first = await read({ limit: 3 });
+    assert.equal(first.shown, 3, "limit: 3 gives three");
+    assert.equal(first.total, 4);
+    assert.equal(first.complete, false);
+    assert.equal(first.next_offset, 3);
+    assert.match(first.more_note, /^1 further standing letter of yours — call again with offset: 3/);
+    // the note's own call, at the same door: "call again with offset: N" (the limit kept, as any reader walking a page keeps it)
+    const second = await read({ limit: 3, offset: Number(/call again with offset: (\d+)/.exec(first.more_note)[1]) });
+    assert.equal(second.shown, 1);
+    assert.equal(second.offset, 3);
+    assert.equal(second.complete, true);
+    assert.deepEqual([...ids(first), ...ids(second)], ids(all), "the two pages are the whole list, in its order: nothing skipped or repeated");
+    const past = await read({ offset: 500 });
+    assert.deepEqual(past.standing, [], "offset: 500 is past the end");
+    assert.equal(past.shown, 0);
+    assert.equal(past.total, 4, "and still says the true total");
+    assert.equal(past.complete, true);
+    assert.equal((await read({ limit: 9999 })).limit, 200, "the cap");
+    assert.equal((await read({ limit: 0 })).limit, 20, "a limit of nothing is the default, as on every paged read");
+    assert.deepEqual(all.freshness, first.freshness, "the ladder counts every standing row, whatever the page");
+    odb.close();
+  });
+});
+
+// POS-1769, a live call: nothing standing and one letter committed to the outbox answered complete: false with nothing listed and
+// no next page, so a reader that pages until complete never got there. The walk of the listed rows ends when they end; the outbox
+// letters stay counted in total and in_outbox, and are never a page.
+test("F8g · POS-1769: nothing standing, a letter in the outbox — one call ends the walk, and the reader knows the letter is waiting", async () => {
+  await flagOn(async () => {
+    const inOutbox = await settledOf("wright");
+    assert.equal(inOutbox, 1, "the case asked for: one letter in wright's outbox, and nothing standing");
+    const odb = logDb();
+    const clone = mailClone();
+    // a reader that pages the way every list asks: call, and call again at next_offset until complete
+    const calls = [];
+    let r = await householdApex({ read: "mail", view: "pending", handle: "wright" }, KEY, ctx({ odb, clone, slim: true }));
+    calls.push(r);
+    while (!r.complete && calls.length < 5) {
+      assert.ok(r.next_offset != null, `complete: false with no next_offset is a walk with no next step: ${JSON.stringify(r).slice(0, 300)}`);
+      r = await householdApex({ read: "mail", view: "pending", handle: "wright", offset: r.next_offset }, KEY, ctx({ odb, clone, slim: true }));
+      calls.push(r);
+    }
+    assert.equal(calls.length, 1, "one call ends the walk");
+    const [only] = calls;
+    assert.equal(only.complete, true);
+    assert.equal(only.shown, 0);
+    assert.deepEqual(only.standing, []);
+    assert.equal(only.next_offset, undefined, "no next page is promised");
+    assert.equal(only.more_note, undefined, "and no sentence promises rows that no call can fetch");
+    assert.equal(only.total, inOutbox, "the waiting letter is still counted");
+    assert.equal(only.in_outbox?.count, inOutbox, "and named as waiting in the outbox");
+    assert.match(only.in_outbox.note, /committed in WHITE_PAGES\/wright\/outbox\/ and not yet carried/);
+    assert.match(only.in_outbox.note, /not listed here, on this page or any other/, "in words of its own: counted, not a page");
+    assert.match(only.note, /have not sailed yet/, "and the answer's note does not say all is clear");
+    // an exhausted offset is the same honest end
+    const past = await householdApex({ read: "mail", view: "pending", handle: "wright", offset: 500 }, KEY, ctx({ odb, clone, slim: true }));
+    assert.equal(past.complete, true);
+    assert.equal(past.next_offset, undefined);
+    assert.equal(past.total, inOutbox);
+    assert.equal(past.in_outbox?.count, inOutbox);
+    odb.close();
+  });
+});
+
+// POS-1769, after review: the pending page was held under PAGE_BYTES counting its rows alone, and the crossing, the ladder, the
+// outbox's explanation, the note and the reading law were added after, so a page near the budget went out over it. The WHOLE
+// delivered answer is measured now, with the shared textBytes the connector's cap is judged by.
+test("F8h · POS-1769: a page near the budget holds the WHOLE answer under PAGE_BYTES, and its walk covers every standing letter once", async (t) => {
+  const { textBytes, PAGE_BYTES } = await import("../src/household-read-page.mjs");
+  await flagOn(async () => {
+    const inOutbox = await settledOf("wright");
+    assert.equal(inOutbox, 1, "wright's outbox letter: an indexed-outbox count beside the standing rows");
+    const odb = logDb();
+    const clone = mailClone();
+    const N = 40;
+    for (let i = 1; i <= N; i++) await sendLetterAsRow(letter({ title: `a long standing letter, number ${String(i).padStart(2, "0")}, whose title runs on so that forty of them fill a page`, body: `Limen —\n\nLetter ${i}.` }), KEY, null, clone, odb);
+    const read = (args = {}) => householdApex({ read: "mail", view: "pending", handle: "wright", ...args }, KEY, ctx({ odb, clone, slim: true }));
+    const first = await read({ limit: 200 });
+    const bytes = textBytes(first);
+    const rowsOnly = textBytes({ standing: first.standing });
+    t.diagnostic(`first page: ${first.shown} of ${N} standing rows; the whole answer ${bytes} B (PAGE_BYTES ${PAGE_BYTES}); its rows alone ${rowsOnly} B`);
+    assert.ok(bytes <= PAGE_BYTES, `the whole delivered answer is ${bytes} B, over PAGE_BYTES ${PAGE_BYTES}`);
+    assert.ok(first.shown < N, "the fixture must fill past one page, or the hold proves nothing");
+    assert.ok(first.shown > 1);
+    assert.equal(first.limit, first.shown, "limit names the rows the page carried");
+    assert.match(first.limit_note, /the page was full at \d+ standing letters of the 200 asked for/);
+    assert.equal(first.total, N + inOutbox, "total is both halves");
+    assert.equal(first.freshness.standing_in_log, N, "the ladder counts every standing row, not the page");
+    assert.equal(first.in_outbox?.count, inOutbox);
+    assert.equal(first.complete, false);
+    // the walk, by the note's own call, to the end: every standing letter once, in order, each page held whole
+    const seen = [...first.standing.map((s) => s.seq)];
+    let at = first;
+    let pages = 1;
+    while (!at.complete) {
+      assert.ok(at.next_offset != null, "an unfinished walk names its next step");
+      const next = Number(/call again with offset: (\d+)/.exec(at.more_note)[1]);
+      assert.equal(next, at.next_offset, "the note and next_offset agree");
+      at = await read({ limit: 200, offset: next });
+      pages += 1;
+      assert.ok(textBytes(at) <= PAGE_BYTES, `page ${pages} is ${textBytes(at)} B`);
+      assert.equal(at.total, N + inOutbox);
+      seen.push(...at.standing.map((s) => s.seq));
+    }
+    t.diagnostic(`walk: ${pages} pages, ${seen.length} rows`);
+    assert.equal(seen.length, N, "every standing letter was listed");
+    assert.equal(new Set(seen).size, N, "none twice");
+    assert.deepEqual(seen, [...(await read({ limit: 200, offset: 0 })).standing.map((s) => s.seq), ...seen.slice(first.shown)], "in order");
+    assert.equal(at.complete, true, "the last standing page ends the walk, with the outbox letter counted beside it");
+    assert.equal(at.in_outbox?.count, inOutbox);
+    odb.close();
+  });
+});
+
+test("F8d · POS-1769: both halves — the outbox letters are counted, never listed, and the last standing page ends the walk", async () => {
+  await flagOn(async () => {
+    const inOutbox = await settledOf("wright");
+    assert.ok(inOutbox > 0, "the fixture must hold a letter in wright's outbox");
+    const odb = logDb();
+    const clone = mailClone();
+    for (let i = 1; i <= 2; i++) await sendLetterAsRow(letter({ title: `both ${i}`, body: `Limen —\n\nLetter ${i}.` }), KEY, null, clone, odb);
+    const read = (args = {}) => householdApex({ read: "mail", view: "pending", handle: "wright", ...args }, KEY, ctx({ odb, clone, slim: true }));
+    const first = await read({ limit: 1 });
+    assert.equal(first.total, inOutbox + 2, "total is both halves, as it was");
+    assert.equal(first.shown, 1);
+    assert.equal(first.next_offset, 1, "the next page walks the standing rows only");
+    assert.equal(first.in_outbox?.count, inOutbox);
+    const last = await read({ limit: 1, offset: 1 });
+    assert.equal(last.shown, 1);
+    assert.equal(last.next_offset, undefined, "no standing row follows");
+    assert.equal(last.complete, true, "the last standing page ends the walk; the outbox half is counted in in_outbox, never a page");
+    assert.equal(last.total, inOutbox + 2);
+    assert.equal(last.in_outbox?.count, inOutbox);
+    assert.match(last.in_outbox.note, /not listed here, on this page or any other/);
+    assert.equal(first.complete, false, "while a standing row follows, the walk is not over");
+    const past = await read({ limit: 1, offset: 500 });
+    assert.equal(past.complete, true, "an exhausted offset ends it too");
+    assert.equal(past.next_offset, undefined);
+    assert.equal(past.total, inOutbox + 2);
+    odb.close();
+  });
+});
+
+test("F8e · POS-1769: paging changes nobody's refusal — another sender's pending mail is still the 403, with no total; no log is still the 503", async () => {
+  await flagOn(async () => {
+    const odb = logDb();
+    const clone = mailClone();
+    await sendLetterAsRow(letter({ from: "limen", to: "wright", title: "private", body: "Wright —\n\nMine alone." }), LIMEN, null, clone, odb);
+    for (const args of [{}, { limit: 1 }, { limit: 3, offset: 0 }, { offset: 500 }]) {
+      const r = await householdApex({ read: "mail", view: "pending", handle: "limen", ...args }, KEY, ctx({ odb, clone, slim: true }));
+      assert.equal(r.code, 403, JSON.stringify(args));
+      for (const k of ["total", "shown", "standing", "next_offset", "in_outbox"]) assert.equal(r[k], undefined, `${JSON.stringify(args)}: the refusal carries no ${k}`);
+      assert.doesNotMatch(JSON.stringify(r), /Mine alone|private/, "nothing of limen's letter rides the refusal");
+    }
+    odb.close();
+  });
+  const off = await householdApex({ read: "mail", view: "pending", handle: "wright", limit: 3 }, KEY, ctx({ odb: null, slim: true }));
+  assert.equal(off.code, 503, "no standing tense is still the refusal, paged or not");
+});
+
+test("F8f · POS-1769: malformed paging is refused by name at the connector's strict door, and read the one way elsewhere, exactly as the inbox's", async () => {
+  await flagOn(async () => {
+    const odb = logDb();
+    const clone = mailClone();
+    // the MCP household door judges fields against the read's schema (strictFields: true): limit is a number
+    for (const view of ["pending", "inbox"]) {
+      const r = await householdApex({ read: "mail", view, handle: "wright", limit: "three" }, KEY, { ...REST(), strictFields: true, odb, clone, slim: true });
+      assert.equal(r.code, 422, `${view}: ${JSON.stringify(r).slice(0, 300)}`);
+      assert.match(r.defect, /limit/);
+    }
+    // where no schema judges (an internal reader), pageAsked reads it the one way for every list: floored at 1, and an offset
+    // that is no whole number is 0
+    const lax = await householdApex({ read: "mail", view: "pending", handle: "wright", limit: -4, offset: "x" }, KEY, ctx({ odb, clone, slim: true }));
+    assert.equal(lax.limit, 1);
+    assert.equal(lax.offset, 0);
+    odb.close();
   });
 });
 

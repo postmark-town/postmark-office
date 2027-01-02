@@ -93,7 +93,7 @@ import { stanceQuery } from "./world2-acts.mjs";
 import { importBlessedWorldTool, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
 import { isWorldPinStop, worldPinUnavailable } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
 import {
-  AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
+  AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, answeredClaim, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
   lawMarksAt, lawShaFor, onCurrentVersion, readVersions,
 } from "./town-stance.mjs";
 import { join } from "node:path";
@@ -599,7 +599,7 @@ const STANCE_CLAIM_SELECT = `
     FROM claims
    WHERE status = ANY($1)
      AND NOT (status = 'draft' AND COALESCE(data ? '_returned', false))
-   ORDER BY slug`;
+   ORDER BY slug, submitted_at, id`; // oldest first within a mark, as answeredClaim reads them
 
 // The same two statuses `guard-reads.mjs § LIVE_STATUSES` reads, spelled here
 // rather than imported: `world2/tools/` is the port's own tree and `src/` does
@@ -736,6 +736,16 @@ async function lockedPrint(env) {
   return `${row.n}|${newest}|${row.writes ?? ""}`;
 }
 
+/**
+ * EVERY CLAIM THE STORE HOLDS, AS ONE PRINT (POS-1445): how many, and the sum of their row versions, so it moves when anybody files, changes, withdraws or
+ * is ruled on, drafts included. Numbers only, and none of them says whose: it is read with this read's own credential because the office's may not see
+ * another household's draft. Null when it cannot be read, which is never "nothing moved".
+ */
+export async function claimsPrint(env = process.env) {
+  const r = await stanceQuery("SELECT count(*)::int AS n, coalesce(sum(xmin::text::bigint), 0)::text AS writes FROM claims", [], env);
+  return r?.rows?.length === 1 ? `${r.rows[0].n}|${r.rows[0].writes}` : null;
+}
+
 const KEPT = new Map(); // repo → { built, loading }, each { state, liveKey, print, … }
 const RECTS = new WeakMap(); // the engine's geometry module → (a mark object → its rectangle); read in stanceInbox
 /** Tests only: forget the kept stance world. */
@@ -796,7 +806,10 @@ export async function worldForStances(repo, { dbPath: _dbPath = null, env = proc
   const answer = await stanceQuery(STANCE_CLAIM_SELECT, [LIVE_CLAIM_STATUSES], env);
   if (answer.unreachable) return { unreachable: answer.unreachable };
 
-  const live = answer.rows
+  // ONE VERSION OF EACH MARK, picked by rule and never by row order: the one its neighbors answer.
+  const versionsOf = new Map();
+  for (const r of answer.rows) versionsOf.set(r.slug, [...(versionsOf.get(r.slug) ?? []), r]);
+  const live = [...versionsOf.values()].map(answeredClaim)
     .map(stanceCandidateOf)
     .filter((m) => m && m.at && m.extent);
 

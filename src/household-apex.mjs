@@ -48,7 +48,7 @@ import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs
 import { DOOR_FIELDS, judgeActFields, withNearWords, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
-import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
+import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync, fullNote } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
 import { actionFields, declareStanceAtOffice, nameTypeRefusal, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
@@ -929,7 +929,7 @@ export async function paperGapRows(handle, { clone, worldBlock = worldBlockForHa
   // still owed. (The window check below already reads the checkout.) freshFor
   // never throws; an unreachable store index still throws from the read.
   // a caller that already built the context (nextStepsFor, POS-603) hands it over: one standing read, not two
-  const fresh = given ?? await freshFor(handle, { odb, clone, asOf });
+  const fresh = given ?? await freshFor(handle, { odb, clone, asOf, ix });
   try { home = await ix.home(handle, fresh); }
   catch (e) { if (e?.name === "TownIndexUnreachable") throw e; home = null; }
   if (!home || !home.description)
@@ -1437,7 +1437,8 @@ async function householdApexOf(args = {}, key = null, ctx = {}) {
   // short transaction); a store that cannot be reached answers 503 from the
   // catch at this function's foot.
   const tis = await import("./town-index-store.mjs");
-  const ix = tis.storeIndexPooled(clone);
+  // A Hearth's own parts are handed the Hearth's index, which asks the same thing once (`ctx.once`, set by the `hearth` read below and nowhere else; POS-2168).
+  const ix = ctx.once?.ix ?? tis.storeIndexPooled(clone);
   // The one place a household answer leaves the apex, so the one place a
   // refusal is marked `refused: true` (POS-427, one-contract.mjs § withRefused).
   try { return withRefused(await householdApexRead(args, key, { ...ctx, ix }, { db, clone, odb, pen, schemas, schemaRequired, asOf, canWrite, channel, slim, ix })); }
@@ -1656,7 +1657,7 @@ export async function householdDeep(what, f, args, key, ctx) {
   const { clone } = ctx;
   const ix = ctx.ix ?? (await import("./town-index-store.mjs")).storeIndexPooled(clone);
   const hb = await import("./house-bundle.mjs");
-  const house = await hb.houseMembers(named ? { household: named, clone } : { key, clone });
+  const house = await hb.houseMembers(named ? { household: named, clone, readers: ctx.once?.readers } : { key, clone });
   if (house.refused) return bounce(...house.refused);
   const ashoreHere = await hb.ashoreVia(ix, house.members);
   const mine = new Set(named ? ashoreHere : ashoreHere.filter((h) => held.includes(h)));
@@ -1684,7 +1685,7 @@ export async function householdDeep(what, f, args, key, ctx) {
       try { boards.push([h, await ix.questBoard(h)]); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
     }
     const milestones = v2.milestonesBy(boards);
-    const reg = await hb.registryFor(clone);
+    const reg = await hb.registryFor(clone, ctx.once?.readers);
     const { resolveHouse } = await import("./household-deriver.mjs");
     const houseOf = (h) => { try { const { slug } = resolveHouse(h, reg?.registry, reg?.pins); return slug ? (reg.registry.households?.[slug]?.name ?? slug) : null; } catch { return null; } };
     const rows = v2.closerRows(letters, { mine, house: house.members, houseOf, mints: v2.mintsByLetter(lines.rows, mine), milestones });
@@ -1718,7 +1719,7 @@ export async function householdDeep(what, f, args, key, ctx) {
   // stamps, view "went"
   const lines = await ix.stampLinesSince(after, { beforeSeq: f.before ?? null });
   // each row's kind (POS-1027): a stake behind a mark is an idea's when the idea posts' ids say so; an idea list that cannot be read leaves them marks, said below
-  const { ids: ideaIds, note: ideaNote } = await ideaIdSet();
+  const { ids: ideaIds, note: ideaNote } = await (ctx.once?.ideaIdSet ?? ideaIdSet)();
   // POS-1659: a stake on a post is an idea's or an event's hosting stake, and the posts table says which (for the posts these rows staked on)
   const staked = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds }).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.to.slice("stake:post/".length));
   const { classes: postClasses, note: postNote } = await postClassesOf(staked);
@@ -2258,8 +2259,20 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // counts both halves, `shown` stays the rows listed here (the standing
         // half), and `complete` says whether those are all of them.
         const inOutbox = Number(settled.inOutbox) || 0;
-        return {
-          handle, box: "pending", total: inOutbox + standing.length, shown: standing.length, complete: inOutbox === 0,
+        // ── THE STANDING ROWS PAGE (POS-1769) ─────────────────────────────────
+        //
+        // limit and offset were accepted and ignored: four standing letters at limit: 3 came back four, and offset: 500 the same
+        // four. The listed half pages now as the other mail views do (default 20, max 200, held under the cap, the walk-on pair
+        // while rows follow). `total` stays both halves and `freshness` still counts every standing row. `complete` ends the walk of
+        // the LISTED rows: true once the last standing row has been shown, whatever waits in the outbox. Those letters are counted,
+        // never listed, on no page of this view, so an unfinished `complete` beside them sent a paging reader after rows no call
+        // could fetch (a live call, POS-1769). They are told apart in `in_outbox`, in words of their own, and never as a page.
+        // THE WHOLE ANSWER IS HELD, NOT ITS ROWS ALONE (POS-1769). The pager holds a page under PAGE_BYTES counting what rides
+        // beside the rows (`around`), so the crossing, the ladder, the outbox's explanation, the note and the reading law go in with
+        // them. The pager names its own total (the standing rows); the answer's is both halves, a few digits longer, so the
+        // delivered answer is measured once more and a row given back while it is over, never below the one row every page keeps.
+        const { textBytes, PAGE_BYTES } = await import("./household-read-page.mjs");
+        const around = {
           expected_crossing: nextCrossing(),
           // The ladder, from the doorstep's own computer. `in_outbox` is the
           // settled count this view is the other half of, so the two tenses are
@@ -2269,11 +2282,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
             ...settled,
             standing: standing.length,
           }),
-          standing,
           ...(inOutbox ? {
             in_outbox: {
               count: inOutbox,
-              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here.`,
+              note: `${inOutbox} more ${inOutbox === 1 ? "letter is" : "letters are"} committed in WHITE_PAGES/${handle}/outbox/ and not yet carried: waiting for the ferry, or bounced and waiting for a fix (a bounce note is in your inbox). They count in total and are not listed here, on this page or any other: no call fetches them as rows, and complete speaks of the listed letters only.`,
             },
           } : {}),
           ...(block ? { note: block.note } : {
@@ -2283,6 +2295,25 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
           }),
           reading_law: READING_LAW,
         };
+        const asked = pageAsked(f).limit;
+        const answerOf = (limit) => {
+          const page = pageRows(standing, { ...f, limit }, { key: "standing", noun: "standing letter", moreNote: MORE_NOTES.pending,
+            around: { handle, box: "pending", ...around } });
+          const { expected_crossing, freshness, in_outbox, note, reading_law } = around;
+          return {
+            handle, box: "pending", total: inOutbox + standing.length, shown: page.shown, limit: page.limit, offset: page.offset,
+            complete: page.complete,
+            ...(page.next_offset != null ? { next_offset: page.next_offset, more_note: page.more_note } : {}),
+            ...(page.limit < asked ? { limit_note: fullNote(page.limit, asked, "standing letter") } : {}),
+            expected_crossing, freshness,
+            standing: page.standing,
+            ...(in_outbox ? { in_outbox } : {}),
+            note, reading_law,
+          };
+        };
+        let answer = answerOf(asked);
+        while (answer.standing.length > 1 && textBytes(answer) > PAGE_BYTES) answer = answerOf(answer.standing.length - 1);
+        return answer;
       }
       return bounce(422, `"${view}" is not a mail view`,
         `view: "inbox" | "outbox" | "pending" | "awaiting" | "correspondents" — pending is what you have written that has not sailed (your own, never anyone else's); awaiting is what you owe: the threads where the other side spoke last, your replies merged but not yet sailed, and the ledger they come from; correspondents is WHO you have exchanged letters with, how many each, and whether the last word was yours. The town's public letter index is elsewhere: town { read: "letters" }`);
@@ -2383,7 +2414,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // ── a resident's day, and a house's Hearth bundle (POS-1027): both public ──
     if (what === "day") {
       const { dayRead } = await import("./resident-day.mjs");
-      const { ids: ideaIds } = await ideaIdSet();
+      const { ids: ideaIds } = await (ctx.once?.ideaIdSet ?? ideaIdSet)();
       const r = await dayRead({ handle, date: f.date }, { ix, nowMs: ctx.nowMs ?? Date.now(), ideaIds });
       return r?.error ? bounce(r.code, r.defect, r.hint) : r;
     }
@@ -2391,16 +2422,25 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       const named = String(f.household ?? "").trim();
       if (!named) return bounce(422, "which house?", 'household { read: "hearth", args: { household: "<slug>" } } — the house\'s slug, as /households/<slug>/ spells it');
       const hb = await import("./house-bundle.mjs");
-      const house = await hb.houseMembers({ household: named, clone });
+      const registry = await hb.registryFor(clone);
+      const readers = registry ? { registry } : {};
+      const house = await hb.houseMembers({ household: named, clone, readers });
       if (house.refused) return bounce(...house.refused);
+      // THE SAME QUESTION ONCE (POS-2168): what this Hearth's parts have in common is asked once and dies with this answer (ask-once.mjs). Made here, for
+      // this call alone, and read with no key, as every part is. So the parts show one moment of the town where each used to show its own.
+      const { ideaIdsAskedOnce, indexAskedOnce } = await import("./ask-once.mjs");
+      const { storeIndexPooled } = await import("./town-index-store.mjs");
+      const once = { ix: indexAskedOnce(storeIndexPooled(clone)), ideaIdSet: ideaIdsAskedOnce(ideaIdSet), readers };
       const { hearthBundle } = await import("./hearth-bundle.mjs");
       const { callTool } = await import("./mcp.mjs");
       const TOWN_TOOLS = { posts: "read_posts", feed: "read_feed", pair: "read_pair" };
       // every part is the standalone call it names, made with NO key: the owner's key never reaches a part, so no owner overlay can ride the bundle
       const call = async (via) => via.door === "household"
-        ? householdApex({ read: via.read, args: via.args }, null, ctx)
-        : callTool(TOWN_TOOLS[via.read], via.args, { db, key: null, asOf, canWrite: false, clone, pen, odb, rdb: ctx.rdb });
-      return hearthBundle({ slug: house.slug, nowMs: ctx.nowMs ?? Date.now() }, call);
+        ? householdApex({ read: via.read, args: via.args }, null, { ...ctx, once })
+        : callTool(TOWN_TOOLS[via.read], via.args, { db, key: null, asOf, canWrite: false, clone, pen, odb, rdb: ctx.rdb, once });
+      const { daysAhead } = await import("./resident-day.mjs");
+      const { pairsAhead } = await import("./pair-read.mjs");
+      return hearthBundle({ slug: house.slug, nowMs: ctx.nowMs ?? Date.now() }, call, { days: (handles, day) => daysAhead(handles, day, once), pairs: (list) => pairsAhead(list, once) });
     }
     // ── the house, and what waits on it (POS-276) · src/house-bundle.mjs ────
     //
@@ -2412,16 +2452,18 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       // POS-720: paged member rows by default. `full` arrives a string on GET
       // /household, whose query string is not judged (see THE READ VALIDATES).
       const full = f.full === true || f.full === "true";
+      // POS-2168: the house and its doorstep part are one answer, so what both ask of a resident is asked once (ask-once.mjs)
+      const whole = (await import("./ask-once.mjs")).indexAskedOnce(ix);
       const r = what === "needs-you"
         ? await needsYou({ household: f.household }, { key, clone, odb, asOf, ix, pageWait: ctx.pageWait, ...(ctx.readers ? { readers: ctx.readers } : {}) })
         : full
-          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix })
+          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix: whole, readers: ctx.once?.readers })
           : await housePage({ household: f.household, limit: f.limit, offset: f.offset }, { key, asOf, clone, odb, ix });
       if (r?.refused) return bounce(...r.refused);
       if (what === "house" && (f.doorstep === true || f.doorstep === "true")) {
         // POS-1311: ONE house-wide doorstep projection for the Hearth's five parts, additive and opt-in; the public Hearth bundle never passes the flag (it reads with no key)
         const { houseDoorstep } = await import("./house-doorstep.mjs");
-        const d = await houseDoorstep({ household: f.household, key }, { clone, odb, asOf, ix, db, pen, rdb: ctx.rdb, ...(ctx.readers ? { readers: ctx.readers } : {}) });
+        const d = await houseDoorstep({ household: f.household, key }, { clone, odb, asOf, ix: whole, db, pen, rdb: ctx.rdb, ...(ctx.readers ? { readers: ctx.readers } : {}) });
         if (d?.refused) return bounce(...d.refused);
         return { ...r, doorstep: d };
       }

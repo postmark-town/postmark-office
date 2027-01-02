@@ -181,6 +181,10 @@ export const LANDED = {
   "107_pot_choices.sql": { probe: `${rel("town_pot_lots")} AND ${rel("town_pot_lots_handle")} AND has_table_privilege('law_ingester', 'town_pot_lots', 'INSERT') AND NOT has_table_privilege('law_ingester', 'town_pot_lots', 'UPDATE') AND EXISTS (SELECT 1 FROM registry WHERE object = 'town_pot_lots')` },
   // 108 (POS-1776): the clearing sets aside the untouched draft a settlement returned; the row stays private, and only the clearing writes the return marker.
   "108_returned_draft_set_aside.sql": { probe: `EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'claims_status_check' AND pg_get_constraintdef(oid) LIKE '%set_aside%') AND ${policy("claims_read", " AND qual LIKE '%set_aside%'")} AND ${policy("claims_insert", " AND with_check LIKE '%set_aside%'")} AND ${policy("claims_update_office", " AND qual LIKE '%set_aside%' AND with_check LIKE '%set_aside%'")} AND ${policy("claims_update_clearing", " AND qual LIKE '%_returned%' AND with_check LIKE '%set_aside%'")} AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'claims_update_guard' AND prosrc LIKE '%set_aside%') AND EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'claims_insert_carry_only' AND prosrc LIKE '%set_aside%' AND prosrc LIKE '%_held_through%' AND prosrc LIKE '%_carried_by%')` },
+  // 109 (POS-2200): a private report holds 3,000 characters, and may be about the filer's own household.
+  "109_private_report_room.sql":  { probe: "EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.reports') AND pg_get_constraintdef(oid) LIKE '%length(body) <= 3000%') AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.reports') AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%about_household%')" },
+  // 111 (POS-2232; 110 is an open pull request's): the mail ledger by recipient, by sender and by day, for the doorstep's three reads of it.
+  "111_town_ledger_by_resident.sql": { probe: `${rel("town_ledger_delivered_to")} AND ${rel("town_ledger_delivered_from")} AND ${rel("town_ledger_day")}` },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */

@@ -41,7 +41,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { threadId } from "node:worker_threads";
-import { leaseStart } from "./read-timing.mjs"; // POS-1064/b: each pen lease's acquire wait and held time, under the request that took it (measurement only)
+import { leaseStart, noteNoConnection } from "./read-timing.mjs"; // POS-1064/b: each pen lease's acquire wait and held time, under the request that took it (measurement only)
 import { penCaller, penCallerLabel, penLabelBase } from "./pen-caller-labels.mjs"; // POS-1697: each pen borrow's fixed caller name
 
 export const ACQUIRE_MS_DEFAULT = 10_000;
@@ -112,6 +112,7 @@ const isAcquireTimeout = (e) => /timeout exceeded when trying to connect/i.test(
 export async function acquire(pool, name) {
   try { return await pool.connect(); }
   catch (e) {
+    if (isAcquireTimeout(e)) noteNoConnection(); // POS-2209: whatever sentence this becomes on its way out, the request knows
     if (isAcquireTimeout(e)) throw new StoreAcquireTimeout(name, pool.options?.max ?? "?", pool.options?.connectionTimeoutMillis ?? "?", e);
     throw e;
   }

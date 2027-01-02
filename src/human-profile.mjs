@@ -52,11 +52,10 @@
 // writes (the Hearth's test, household-hearth.mjs). Any of the house's bound
 // accounts may set them.
 
-import { penTransaction } from "./write.mjs";
 import { loadRegistryRows, setHouseholdHumanProfile } from "./registry-store.mjs";
 import { registryFromRows, HUMAN_PROFILE_KEYS } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
-import { drainRegistry } from "../tools/registry-drain.mjs";
+import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
 
 export const HUMAN_PROFILE_CAPS = Object.freeze({ town_name: 72, short_line: 240, pronouns: 56 });
@@ -78,6 +77,9 @@ const BRACKETED = new RegExp(`[${ROUND_BRACKETS.map((n) => `\\u{${n.toString(16)
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 /** The household's human's own form: a browser sign-in, the one road that sets the profile (POS-721/c). */
 export const humanProfileLink = (slug) => `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}`;
+/** The household's own page on this office's website, where the form's edit link is (the website is PUBLIC_BASE less its /api, as
+ *  oauth.mjs § JOIN_AGAIN): every answer of the form links back to it (POS-1770). */
+export const householdPageLink = (slug) => `${PUBLIC_BASE.replace(/\/api$/, "")}/households/${encodeURIComponent(slug)}/`;
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 /** Each field as a refusal names it to a person. */
@@ -112,7 +114,7 @@ export function judgeHumanProfile(body) {
     if (NOT_ONE_LINE.test(value)) throw refuse(f, `${f} is one line`, `send ${f} as one line of text, without a line break, tab or other control character`, `${called} must be one line, with no line breaks or tabs.`);
     if (TURNS_TEXT.test(value)) throw refuse(f, `${f} carries a text-direction control`, `send ${f} without the invisible characters that turn text around (U+202A to U+202E, U+2066 to U+2069)`, `${called} has hidden characters in it that turn text around. Type it again without them.`);
     if (f === "town_name" && BRACKETED.test(value))
-      throw refuse(f, "town_name holds no brackets", "the town's reads put your house in brackets beside your town name, \"DARKO (Starforge)\", so a bracket in the name itself could pass for another house's: send it without ( or ) or anything that looks like them", "A town name can’t have round brackets in it.");
+      throw refuse(f, "town_name holds no brackets", "the town's reads put your house in brackets beside your town name, \"DARKO (Starforge)\", so a bracket in the name itself could pass for another house's: send it without ( or ) or anything that looks like them", "A town name can’t have parentheses (round brackets) or lookalike characters in it.");
     const cap = HUMAN_PROFILE_CAPS[f];
     if ([...value].length > cap) throw refuse(f, `${f} is longer than ${cap} characters`, `keep ${f} at ${cap} characters or fewer`, `${called} can be at most ${cap} characters.`);
     if (value) set[f] = value;
@@ -148,7 +150,7 @@ export function profileShown(p) {
  * @returns {Promise<{ household, human_profile, registry, commit }>}
  */
 export async function setHumanProfile({ slug, body, ghId } = {},
-  { clone = null, env = process.env, loadRows = loadRegistryRows, write = setHouseholdHumanProfile, drain = drainRegistry, browserSignIn = false } = {}) {
+  { clone = null, env = process.env, loadRows = loadRegistryRows, write = setHouseholdHumanProfile, drain = null, browserSignIn = false } = {}) {
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "the human's profile belongs to one household: open its form at /oauth/human?household=<slug>");
   if (browserSignIn !== true) throw notByKey(s);
@@ -176,11 +178,15 @@ export async function setHumanProfile({ slug, body, ghId } = {},
   let drained = null;
   let failed = null;
   try {
-    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+    drained = await printRegistry({ clone, env, drain, note: `${s}: the human's profile (${what}) (POS-721)` });
   } catch (e) {
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${errorSaid(e)}`);
   }
+  // A REFUSED print is an answer, not a throw (registry-drain.mjs § drainRegistry's shrink guard): its sentence is for the operators, who must
+  // resolve it before anything prints, so it goes to the log whole, and the person's page says it in its own words (POS-1770)
+  if (drained?.refused)
+    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it was refused: ${drained.refused}`);
   return {
     household: written.slug,
     human_profile: profileShown(written.human_profile),

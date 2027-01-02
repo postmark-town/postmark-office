@@ -207,7 +207,7 @@ test("a read's card offers only the fields that read takes", async () => {
     .filter((m) => m[1] !== "do" && TOWN_READS[m[2] ?? own]) // an act's fields are the act's card's business, and read: "<act>" is that act's card
     .flatMap((m) => m[3].replace(/"[^"]*"|\[[^\]]*\]/g, "").split(",").map((s) => ({ of: m[2] ?? own, field: s.trim().split(/[?:\s]/)[0] })))
     .filter((x) => /^[a-z_]+$/.test(x.field));
-  assert.deepEqual(offered("posts").map((x) => x.field), ["class", "post", "state", "sort"], "the names are read off the card");
+  assert.deepEqual(offered("posts").map((x) => x.field), ["class", "post", "state", "sort", "q"], "the names are read off the card");
   assert.ok(offered("resident").some((x) => x.of === "letters" && x.field === "resident"), "and a pointer's names go with the read it points at");
   let checked = 0;
   for (const read of TOWN_READABLE) {
