@@ -795,7 +795,7 @@ export async function callTool(name, args, ctx) {
       const rollFor = () => townIndexStore.storeRollHandles();
       // the read's shape rides the MCP door's own calls only (POS-486, #455 finding 1): REST reaches this
       // dispatcher too (GET/POST /town/apex), without the marker, and keeps the full read
-      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}), ...(ctx.calendar ? { calendar: ctx.calendar } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
+      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}), ...(ctx.calendar ? { calendar: ctx.calendar } : {}), ...(ctx.worldParts ? { parts: ctx.worldParts } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
       if (r !== null) return r;
     } catch (e) {
       // The same extras as world-apex.mjs § the act branch, from the one list
@@ -1047,12 +1047,12 @@ export async function callTool(name, args, ctx) {
     case "read_feed": {
       const { feedRead } = await import("./town-feed.mjs");
       const { realSources } = await import("./town-feed-sources.mjs");
-      try { return await feedRead(args ?? {}, { sources: realSources({ ix: townIndexStore.storeIndexPooled(clone), clone }) }); }
+      try { return await feedRead(args ?? {}, { sources: realSources({ ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone), clone, readers: ctx.once?.readers }) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_pair": {
       const { pairRead } = await import("./pair-read.mjs");
-      try { return await pairRead(args ?? {}, { ix: townIndexStore.storeIndexPooled(clone) }); }
+      try { return await pairRead(args ?? {}, { ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_docs": {
@@ -1553,7 +1553,7 @@ export function handleMcp(req, res, ctx) {
     // (refusal-log.mjs § WHERE IT IS TAKEN). Taken in the background; the answer is already built and goes out unchanged.
     const replies = (await Promise.all(messages.map(async (m) => {
       const reply = await handleMessage(m, ctx);
-      noteMcpRefusal(m, ctx, reply, { writeShaped });
+      noteMcpRefusal(m, ctx, reply, { writeShaped, shapeOf: (n, a) => callShape(callableList().some((t) => t.name === n) ? n : "other", a, { door: "mcp" }) });
       return reply;
     }))).filter((r) => r !== null);
 

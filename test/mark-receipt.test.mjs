@@ -83,6 +83,32 @@ test("AN UNMAPPED CHECK IS NOT 'malformed' — the receipt says it has no word y
   assert.match(r.says, /no word in the bulletin's five yet/);
 });
 
+// POS-1879: the store hands decided_at over as a Date (pg's timestamptz), and the refusal sentences printed it as the
+// machine's date string ("Sun Sep 06 2026 17:45:00 GMT+0000 (…)"). They say it as a UTC ISO instant now, as the pending
+// sentence does; an ISO string is kept as it came, and a refusal with no time keeps the sentence it had.
+const OPPOSED = "opposed: the-town/claim-cap: s03/plot — parcel claim capped — this credential household already holds 3";
+const refusedSays = (over) => receiptFrom({ id: ID, canon: null, settlement: S59, claims: [claim({ status: "refused", ...over })] }).says;
+
+test("POS-1879 · a refusal decided at a stored Date says the instant in UTC ISO", () => {
+  assert.equal(refusedSays({ refusal_check: "escrow", decided_at: new Date("2026-09-06T17:45:00Z") }),
+    "refused at candle 174 — unbacked (2026-09-06T17:45:00Z)");
+  assert.equal(refusedSays({ refusal_check: "escrow", decided_at: new Date("2026-09-06T17:45:00.250Z") }),
+    "refused at candle 174 — unbacked (2026-09-06T17:45:00.250Z)", "a fraction of a second is kept");
+  assert.equal(refusedSays({ refusal_check: "escrow", decided_at: "2026-09-06T17:45:00Z" }),
+    "refused at candle 174 — unbacked (2026-09-06T17:45:00Z)", "an ISO string is said as it came");
+  assert.equal(refusedSays({ refusal_check: "escrow", decided_at: null }),
+    "refused at candle 174 — unbacked", "no time keeps the sentence it had");
+});
+
+test("POS-1879 · an opposed parcel decided at a stored Date says the instant in UTC ISO", () => {
+  const says = (decided_at) => refusedSays({ refusal_check: OPPOSED, decided_at });
+  assert.equal(says(new Date("2026-12-27T18:10:54Z")),
+    "opposed at candle 174, citing the-town/claim-cap: the parcel is over its limit and holds no ground (2026-12-27T18:10:54Z)");
+  assert.equal(says("2026-12-27T18:10:54Z"),
+    "opposed at candle 174, citing the-town/claim-cap: the parcel is over its limit and holds no ground (2026-12-27T18:10:54Z)", "an ISO string is said as it came");
+  assert.equal(says(null), "opposed at candle 174, citing the-town/claim-cap: the parcel is over its limit and holds no ground", "no time keeps the sentence it had");
+});
+
 test("held_review is 'held' — a mind rules on it; it did not ride and it was not refused", () => {
   const r = receiptFrom({ id: ID, canon: null, settlement: S59, claims: [claim({ status: "held_review" })] });
   assert.equal(r.status, "held_review");
@@ -171,22 +197,22 @@ test("a sketchbook-only mark (no claim row at all) is also a draft — the pre-f
   assert.ok(r.sources.includes("sketchbook"));
 });
 
-test("NEVER-WAS is the only case that may say the record holds no such mark", () => {
+test("NONE-STANDS says that no mark stands under the name, and not that there never was one (POS-1927)", () => {
   const r = receiptFrom({ id: "nobody/a-thing-that-was-not", canon: null, settlement: S59, claims: [] });
-  assert.equal(r.status, "never-was");
-  assert.match(r.says, /no canon entry, no claim on the docket, and nothing in your own compose space/);
+  assert.equal(r.status, "none-stands");
+  assert.match(r.says, /^no mark stands under this name: none is in the World, none is waiting on the docket, and none is in your own compose space$/);
 });
 
 // ── the disclosure: an unreadable docket is never an empty one ──────────────
 
-test("claims: null and claims: [] are DIFFERENT — an unreadable store discloses instead of answering 'never-was'", () => {
+test("claims: null and claims: [] are DIFFERENT — an unreadable store discloses instead of answering for the docket", () => {
   const readable = receiptFrom({ id: ID, canon: null, settlement: S59, claims: [] });
   const unreadable = receiptFrom({ id: ID, canon: null, settlement: S59, claims: null });
 
-  assert.equal(readable.status, "never-was");
+  assert.equal(readable.status, "none-stands");
   assert.equal(readable.docket, undefined, "a store that answered has nothing to disclose");
 
-  assert.equal(unreadable.status, "never-was");
+  assert.equal(unreadable.status, "none-stands");
   assert.equal(unreadable.docket.readable, false);
   assert.match(unreadable.docket.reason, /a claim standing on the docket would not appear in it/);
   assert.match(unreadable.says, /the docket could not be read/,

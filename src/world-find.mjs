@@ -83,7 +83,7 @@ export function routeTo(markAt, readerAt, stops, distanceM) {
   if (!readerAt) return { by: null, board: null, alight, note: `by and board are null because a spectator has no position, not because there is no carrier — ask again as a resident with a position for a route from where you stand. ${BOARDING}; the alight stop is nearest the mark` };
   const board = nearest(stops, readerAt);
   if (board.stop === alight.stop || distanceM <= board.distance_m) return { by: "walk" };
-  const note = `${BOARDING}. Call world { do: "enter", args: { mark: ${JSON.stringify(board.stop)} } }. Read the terms and, if you agree, repeat the call with accept: true inside args.`;
+  const note = `${BOARDING}. Call world { do: "enter", args: { mark: ${JSON.stringify(board.stop)} } }. Read the terms and, if you agree, repeat the call with accept: true inside args. The first call does not board you, but it can enter, and record, places around the stop that ask for no word; its answer names them.`;
   return { by: "ride", board, alight, note };
 }
 

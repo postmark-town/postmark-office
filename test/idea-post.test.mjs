@@ -164,7 +164,7 @@ function ideaTables() {
 function setup() {
   resetChainMemo();
   const t = ideaTables();
-  const pen = installActsPen({ households: HOUSES, marks: [{ id: 1, slug: "errant/a-tank-mark" }], also: t.also });
+  const pen = installActsPen({ households: HOUSES, marks: [{ id: 1, slug: "errant/a-tank-mark" }, { id: 2, slug: "errant/a-mark-that-left", status: "retired" }], also: t.also });
   return { ...t, pen };
 }
 test.afterEach(() => uninstallActsPen());
@@ -251,6 +251,8 @@ test("3 · the hands move an idea to any named stage, in any order, with credit,
   // duplicate names what it repeats: an idea post or a Think Tank mark
   await post({ class: "idea", title: "Lights by the boat", body: "Same thing." }, FINN);
   await refusedWith(advance({ post: "finn/lights-by-the-boat", to: "duplicate", of: "nobody/nothing" }), 404, /no idea "nobody\/nothing"/);
+  // a mark that has left is none, in the words of a name nobody left (POS-1927)
+  await refusedWith(advance({ post: "finn/lights-by-the-boat", to: "duplicate", of: "errant/a-mark-that-left" }), 404, /^no idea "errant\/a-mark-that-left" to be a duplicate of /);
   await advance({ post: "finn/lights-by-the-boat", to: "duplicate", of: "errant/a-tank-mark" });
   assert.equal((await read("finn/lights-by-the-boat")).fields.of, "errant/a-tank-mark");
 });

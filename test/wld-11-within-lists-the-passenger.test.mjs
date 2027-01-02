@@ -142,6 +142,17 @@ test("arrived, not yet exited: still listed", async () => {
   assert.equal((await walkSays("marigold"))?.aboard, true);
 });
 
+test("POS-2168 · aboard and ashore, at every leg: the three parts the house page shows are the whole view's own", async () => {
+  const { sameHere } = await import("./helpers/here-parts.mjs");
+  let aboard = 0;
+  for (const [when, at] of Object.entries({ BERTHED, UNDER_WAY, ARRIVED, AFTER_EXIT })) for (const h of ["marigold", "dom-pidgey", "sparrow"]) for (const key of [keyOf(h), keyOf("somebody-else"), null]) {
+    freeze(at);
+    const r = await sameHere({ handle: h }, key, {}, `${h}, ${when}, ${key ? [...key.handles][0] : "nobody signed in"}`);
+    if ((r.you?.within ?? []).some((m) => m.id === SHIP)) aboard++;
+  }
+  assert.ok(aboard > 0, "somebody is aboard in some of them");
+});
+
 test("two passengers: each is listed with the vessel once", async () => {
   freeze(UNDER_WAY);
   for (const h of ["marigold", "kestrel"]) assert.equal(count(await withinIds(h, keyOf(h)), SHIP), 1, h);
