@@ -44,6 +44,8 @@ import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia
 import { LOST_RACE, penCommit } from "../../src/write.mjs";
 import { uatHandoff, withHandoff } from "../../src/stamp-trust.mjs"; // POS-1214: UAT's trust, one policy for every verifier
 import { PEN_CALLERS } from "../../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
+import { SNAPSHOT_SQL, fenceMoved, loggingClient, printsOf } from "../../src/keep-preparation.mjs"; // POS-2185: the decision's store reads, fenced
+import { unreadChangesBetween } from "../../src/keep-unread-changes.mjs"; // POS-2185: the turned list
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -110,6 +112,8 @@ const landTxMs = (env) => { const n = Number(env.WORLD2_PG_LAND_TX_MS); return N
 
 const MOVED = Symbol("the chain's head moved");
 const racedNote = (n) => n ? ` (decided again after ${n} lost push race${n === 1 ? "" : "s"})` : "";
+// POS-2185: a carried landing is tried again after a lost push, never decided again
+const triedNote = (n) => n ? ` (tried again after ${n} lost push race${n === 1 ? "" : "s"})` : "";
 
 /**
  * The pass. A WRITE TRANSACTION NEVER SPANS NON-SQL WORK (Wright's review of
@@ -232,7 +236,9 @@ export async function mintFromStore(clone, { keyPem, message = "mint: crossing p
 // same clean arrival head, and `landPlannedMint` does step 4: inside one short write transaction it re-reads the chain's head, and if
 // it is not the head the plan decided against nothing lands (MOVED); else it inserts the rows and lands the commit, the store
 // committing last, exactly as mintFromStore does. A lost push race unmakes the commit (penCommit) and nothing is decided again in
-// this tick: a plan is never re-signed onto another tail, and the next tick decides from the new head.
+// this tick: a plan is never re-signed onto another tail, and the next tick decides from the new head. POS-2185: the keep tick may
+// land the same signed lines on a later head, or try again after a lost push, only while every change since the arrival is on the
+// turned list and the store's inputs stand (§ landPlannedMint); the lines are never signed again, and the chain's head is the same.
 
 /** A plan, or a snapshot (POS-1912), another writer overtook: nothing landed, and it is the caller's to decide again (the CLI's exit 4). */
 const stale = (message) => Object.assign(new Error(message), { stale: true });
@@ -286,8 +292,14 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
     }
     throw e;
   }
-  const { inputs, entries } = await officeRead(async (client) =>
-    ({ inputs: await mintInputsVia(client), entries: await stampLinesVia(client) }), { env });
+  // POS-2185: the decision's inputs are read in ONE snapshot, and the pins, rooms and delivery lines it read are fingerprinted by
+  // Postgres in that same snapshot (src/keep-preparation.mjs § FENCE_SQL), so a carried landing can ask whether they still stand.
+  const { inputs, entries, fence } = await officeRead(async (client) => {
+    await client.query(SNAPSHOT_SQL);
+    const logged = loggingClient(client);
+    const read = await mintInputsVia(logged.client);
+    return { inputs: read, entries: await stampLinesVia(client), fence: await printsOf(client, logged.log) };
+  }, { env });
   // POS-1912: a line that landed between the store's sync above and this read, the same race a moment later
   if (shared && recordMovedPast(clone, shared, entries, eng)) throw movedPast();
   if (!inputs.rooms.size) throw new Error("town_rooms is empty: the store has no key base yet (apply 067 and run the town-index ingest)");
@@ -300,7 +312,7 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
   // POS-1309: a plan that owes no mint still names the head it decided against, so the keep tick lands the tick's OWN lines (the
   // welcome, invite and bug-stage passes') through the store too (landPlannedMint with no signatures of its own), never by a raw
   // commit and a --sync after the push.
-  if (!d.lines.length) return { appended: 0, head, sigs: [], summary: "stamp-ledger: up to date — nothing to mint" };
+  if (!d.lines.length) return { appended: 0, head, sigs: [], fence, summary: "stamp-ledger: up to date — nothing to mint" };
   eng.appendSigned(clone, d.lines, keyPem);
   // ONLY A GREEN VERIFY COMMITS (the ferry's POS-295 rule): the town's verifier over the snapshot's export, before anything lands
   const v = await verifyLedger(clone);
@@ -308,17 +320,32 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
   const fresh = stampRowsPast(clone, head, { engine: eng, env, keyPlan });
   if (fresh.length !== d.lines.length) throw new Error(`signed ${d.lines.length} line(s) and the export holds ${fresh.length} past the store; nothing committed`);
   return {
-    appended: d.lines.length, head, sigs: fresh.map((r) => r[2]),
+    appended: d.lines.length, head, sigs: fresh.map((r) => r[2]), fence,
     summary: `stamp-ledger: appended ${d.lines.length} line(s) — ${d.mints} mint(s), ${d.moved} transfer(s), ${d.voided} void(s) (${d.recorded} already recorded), decided from the store`,
   };
 }
+
+/** How many times a landing is tried in all, when a lost push leaves a tip whose every change is on the turned list (POS-2185). */
+export const LAND_TRIES = 3;
 
 /**
  * Step 4, under the caller's town lock, in the SHARED clone holding the plan's verified bytes: the store's head must still be the
  * plan's and the export's first rows past it must be exactly the lines the plan signed (the tick's own later lines, the welcome and
  * stage passes', may follow them and are recorded with them). Returns the landed summary, or throws with nothing landed.
+ *
+ * A LANDING CARRIED OVER PROVED-UNREAD CHANGES (POS-2185; Darko, 2027-01-01, "build more now"). Given `arrival` (the commit the
+ * plan was made on) and `candidate` (the file holding the plan's exact verified ledger), the landing may stand on a later head,
+ * only while ALL hold, asked each time it is tried:
+ *   · every file changed from the arrival to the head is on the turned list (src/keep-unread-changes.mjs), so the stamp ledger
+ *     the candidate replaces is the arrival's own and nothing the pass read has moved;
+ *   · the store's inputs the plan decided from (its pins, rooms and delivery lines, `plan.fence`) answer as they did, asked
+ *     inside the landing's own transaction, after the chain's head;
+ *   · a lost push is tried again from the remote's new tip, at most LAND_TRIES times in all, on the same two conditions.
+ * Anything else is stale (the CLI's 4): nothing lands, and the next tick decides from the new head, as before. Without `arrival`
+ * and `candidate` the landing is exactly what it was: on the clone as it stands, a lost push stale at once. A carried landing
+ * answers `carried: true`; its commit's tree is NOT the tree the plan verified whole, and the caller must not say it is.
  */
-export async function landPlannedMint(clone, plan, { message = "mint: tick catch-up pass", env = process.env, engine = null } = {}) {
+export async function landPlannedMint(clone, plan, { message = "mint: tick catch-up pass", env = process.env, engine = null, arrival = null, candidate = null } = {}) {
   const eng = engine ?? await engineOf(clone);
   const { officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintRun);
   const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
@@ -326,33 +353,73 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
     throw new Error("the plan names no store head (a plan written before POS-1309): nothing landed; the next tick plans again");
   // POS-1546: UAT's key plan from the caller's env, as mintFromStore and prepareMint load it (null in production)
   const keyPlan = await stampKeyPlanFor(clone, env);
-  const fresh = stampRowsPast(clone, plan.head, { engine: eng, env, keyPlan });
-  if (fresh.length < plan.sigs.length || plan.sigs.some((sig, i) => fresh[i][2] !== sig))
-    throw new Error("the shared clone's export does not hold the lines the plan signed, past the plan's head; nothing landed");
-  if (!fresh.length) return { appended: 0, recorded: 0, commit: null, summary: "stamp-ledger: nothing past the plan's head to land" };
-  let out;
-  const landed = { commit: undefined };
+  const carries = arrival != null && candidate != null;
+  let raced = 0;
+  // the candidate's bytes this landing put on a head of its own go back off it when nothing lands there (only over that head)
+  let wroteAt = null;
+  const putBackCandidate = () => {
+    if (wroteAt && git(clone, "rev-parse", "HEAD") === wroteAt) { git(clone, "reset", "-q", "--", "WHITE_PAGES/stamp-ledger.md"); git(clone, "checkout", "-q", "HEAD", "--", "WHITE_PAGES/stamp-ledger.md"); }
+    wroteAt = null;
+  };
   try {
-    out = await officeWrite(async (client) => {
-      await lockStampLinesVia(client);
-      const now = await stampHeadVia(client);
-      if (!now || now.seq !== plan.head.seq || now.sig !== plan.head.sig) return MOVED;
-      await insertStampRowsVia(client, fresh);
-      await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [String(landTxMs(env))]);
-      landed.commit = penCommit(clone, [ledger], message, { rebase: false });
-      return { commit: landed.commit };
-    }, { env });
-  } catch (e) {
-    if (e?.pen === LOST_RACE) throw stale("the plan's push lost a race (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head");
-    if (landed.commit === undefined) throw e;
-    // POS-1309: git landed and the store's COMMIT failed. The lines are the town's now; the next tick's prepare records them
-    // (syncStampLinesVia, first), and nothing is minted twice. Said as LANDED, never as a failed mint.
-    landedNotRecorded(landed.commit, e);
-    return { appended: plan.sigs.length, recorded: 0, commit: landed.commit, unrecorded: true,
-      summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) and ${fresh.length - plan.sigs.length} of the tick's own; the store did NOT record them (the next tick's prepare does)` };
-  }
-  if (out === MOVED) throw stale("the stamp chain's head moved since the plan was decided (another writer appended); nothing landed: the next tick decides from the new head");
-  return { appended: plan.sigs.length, recorded: fresh.length, commit: out.commit, summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) (${fresh.length} recorded with the tick's own), decided from the store` };
+    for (let attempt = 1; ; attempt++) {
+      const at = git(clone, "rev-parse", "HEAD");
+      const carried = carries && at !== arrival;
+      let over = 0;
+      if (carried) {
+        // THE TURNED LIST: every change since the arrival proved unread, or nothing lands (a read that fails throws: nothing lands)
+        const judged = unreadChangesBetween(clone, arrival, at);
+        if (!judged.ok) throw stale(`the town moved since this plan's arrival with a change the pass may read (${judged.why}); nothing landed: the next tick decides from the new head${triedNote(raced)}`);
+        if (!Array.isArray(plan.fence) || !plan.fence.length) throw stale("the plan carries no fence over the store's inputs it decided from, so it does not land on a moved head; nothing landed: the next tick decides from the new head");
+        // nothing but the ledger may differ from the head in the clone, and the ledger takes the candidate's exact bytes: the
+        // arrival's own ledger with the plan's lines, as the list guarantees the head's ledger is the arrival's
+        const dirty = git(clone, "diff", "--name-only", "HEAD", "--").split("\n").filter(Boolean).filter((p) => p !== "WHITE_PAGES/stamp-ledger.md");
+        if (dirty.length) throw stale("the shared clone holds changes nobody committed beside the ledger, so nothing is carried onto it; nothing landed");
+        writeFileSync(ledger, readFileSync(candidate, "utf8"));
+        wroteAt = at;
+        over = Number(git(clone, "rev-list", "--count", `${arrival}..${at}`));
+      }
+      const fresh = stampRowsPast(clone, plan.head, { engine: eng, env, keyPlan });
+      if (fresh.length < plan.sigs.length || plan.sigs.some((sig, i) => fresh[i][2] !== sig))
+        throw new Error("the shared clone's export does not hold the lines the plan signed, past the plan's head; nothing landed");
+      if (!fresh.length) return { appended: 0, recorded: 0, commit: null, summary: "stamp-ledger: nothing past the plan's head to land" };
+      let out;
+      const landed = { commit: undefined };
+      try {
+        out = await officeWrite(async (client) => {
+          await lockStampLinesVia(client);
+          const now = await stampHeadVia(client);
+          if (!now || now.seq !== plan.head.seq || now.sig !== plan.head.sig) return MOVED;
+          // THE STORE'S OWN INPUTS, ASKED AGAIN (Alance's third condition): a carried landing stands only on the pins, rooms and
+          // delivery lines its decision read; one row different, one more or one fewer, and nothing lands
+          if (carried) { const moved = await fenceMoved(client, plan.fence); if (moved) return { fenced: moved }; }
+          await insertStampRowsVia(client, fresh);
+          await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [String(landTxMs(env))]);
+          landed.commit = penCommit(clone, [ledger], message, { rebase: false });
+          return { commit: landed.commit };
+        }, { env });
+      } catch (e) {
+        if (e?.pen === LOST_RACE) {
+          raced++;
+          // THE LIST HOLDS AT THE PUSH TOO (Alance's second): the pen has unmade the commit and brought the clone to the remote's
+          // tip; it is judged again from the arrival and tried again, never re-signed, at most LAND_TRIES times in all
+          if (carries && attempt < LAND_TRIES) { wroteAt = null; continue; }
+          throw stale(`the plan's push lost a race${raced > 1 ? ` ${raced} times` : ""} (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head`);
+        }
+        if (landed.commit === undefined) throw e;
+        // POS-1309: git landed and the store's COMMIT failed. The lines are the town's now; the next tick's prepare records them
+        // (syncStampLinesVia, first), and nothing is minted twice. Said as LANDED, never as a failed mint.
+        landedNotRecorded(landed.commit, e);
+        return { appended: plan.sigs.length, recorded: 0, commit: landed.commit, unrecorded: true, carried,
+          summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) and ${fresh.length - plan.sigs.length} of the tick's own${carried ? `, carried over ${over} later commit(s)` : ""}; the store did NOT record them (the next tick's prepare does)` };
+      }
+      if (out === MOVED) throw stale(`the stamp chain's head moved since the plan was decided (another writer appended); nothing landed: the next tick decides from the new head${triedNote(raced)}`);
+      if (out?.fenced) throw stale(`the store's inputs this plan decided from changed since it read them (${out.fenced}); nothing landed: the next tick decides from the new head`);
+      return { appended: plan.sigs.length, recorded: fresh.length, commit: out.commit, carried, raced,
+        summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) (${fresh.length} recorded with the tick's own), decided from the store`
+          + (carried ? `, carried over ${over} later commit(s) that change only files the pass never reads` : "") + triedNote(raced) };
+    }
+  } catch (e) { putBackCandidate(); throw e; }
 }
 
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
@@ -369,6 +436,8 @@ async function main() {
   // plan written (or nothing owed), 1 refused; with --shared <the shared town clone> (the crossing, POS-1912), 4 when the record
   // moved after the snapshot was taken, nothing signed or written (§ recordMovedPast). --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
   // lost its race), nothing landed; 1 refused, nothing landed; 5 LANDED and NOT recorded by the store (UNRECORDED_EXIT, POS-1309).
+  // With --arrival <commit> --candidate <ledger file> (POS-2185) the landing may carry over later commits that change only files the
+  // pass never reads, and tries again after a lost push (§ landPlannedMint); 4 when it can't, exactly as before.
   // --append (the ferry): 0 landed, 1 refused, 5 landed and not recorded.
   const prepare = arg("prepare"), land = arg("land");
   if (prepare || land) {
@@ -381,7 +450,10 @@ async function main() {
         writeFileSync(prepare, `${JSON.stringify(plan)}\n`);
         console.log(plan.summary);
       } else {
-        const out = await landPlannedMint(clone, JSON.parse(readFileSync(land, "utf8")), { message: arg("message", "mint: tick catch-up pass") });
+        // POS-2185: --arrival <commit> --candidate <file> (the keep tick names both) let the landing carry over proved-unread changes
+        const arrival = arg("arrival"), candidate = arg("candidate");
+        if ((arrival == null) !== (candidate == null) || (candidate != null && !existsSync(candidate))) { console.error("--arrival <commit> and --candidate <ledger file> go together, and the file must exist"); return 1; }
+        const out = await landPlannedMint(clone, JSON.parse(readFileSync(land, "utf8")), { message: arg("message", "mint: tick catch-up pass"), arrival, candidate });
         console.log(out.summary);
         if (out.unrecorded) return UNRECORDED_EXIT;
       }
