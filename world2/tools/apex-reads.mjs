@@ -80,9 +80,10 @@ import { DISPATCH_TOOLS, fieldsFor } from "../../src/world-apex.mjs";
 // and splitting them is how the 44-handle order trap happened one lane over.
 
 /** Every standing mark, with everything the fold's shape needs — `id` rides so
- *  the `parent` uuid can be resolved back to a slug from the same rows. */
+ *  the `parent` uuid can be resolved back to a slug from the same rows, and `locked_window` so a town mark's words can be told from
+ *  the printed World's age (src/world-settlement.mjs § townAuthoredRows). */
 export const MARK_ROWS_SQL = `
-  SELECT id::text, slug, kind, owner, household, body, geometry, data, status, parent::text
+  SELECT id::text, slug, kind, owner, household, body, geometry, data, status, parent::text, locked_window
     FROM marks WHERE status = 'standing' ORDER BY slug`;
 
 /** The law at ONE sha. Never `max(law_sha)` — see `lawShaFor` below. */
