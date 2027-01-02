@@ -352,6 +352,21 @@ test("M3d · STAMP_LINES=store: the signed key line lands in the store's stamp_l
   } finally { await c.query("TRUNCATE stamp_lines"); await c.end(); }
 });
 
+// POS-2258: REKEY-HOUSEHOLD'S REAL RUN, here because this file has what it needs and its own file has not: a signed ledger, the pen's key and a real store.
+test("M3e · rekey-household, STAMP_LINES=store: the re-key's signed line lands in the store's stamp_lines with the commit, and the store is its export", { skip: SKIP }, async () => {
+  const { rekeyHousehold } = await import("../tools/rekey-household.mjs");
+  const t = await town();
+  const c = await asOwner();
+  try {
+    await c.query("TRUNCATE stamp_lines");
+    const out = await withPen(t, () => rekeyHousehold({ from: "new-nook", to: "the-quiet-nook", name: "The Quiet Nook", clone: t.dir, date: D, env: { ...process.env, STAMP_LINES: "store" } }));
+    assert.match(out.commit, /^[0-9a-f]{40}$/);
+    assert.equal(out.unrecorded, undefined, "landed and recorded");
+    assert.equal((await c.query("SELECT canonical FROM stamp_lines ORDER BY seq DESC LIMIT 1")).rows[0].canonical, `- ${D} · registry: moss = hh:the-quiet-nook`, "the store's last line is this one");
+    assert.deepEqual((await withPen(t, () => verifyStampLinesVia(c, t.dir))).problems, [], "the store holds exactly what the town's ledger shows");
+  } finally { await c.query("TRUNCATE stamp_lines"); await c.end(); }
+});
+
 // ── M4 only the owner ───────────────────────────────────────────────────────
 
 test("M4 · only the owner writes the move: as office_api it is refused, and nothing moves or is published", { skip: SKIP }, async () => {

@@ -59,6 +59,8 @@ import { penTransaction } from "../src/write.mjs";
 import { registryLine, HOUSE_KEY_REFUSALS } from "../src/house-key.mjs";
 import { settleUnderLock, SETTLE_REFUSALS, ledgerKnowsUnbound } from "../src/settle-join.mjs";
 import { ledgerChecks } from "../tools/bind-household-account.mjs";
+import { syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
+import { writeMintInputs } from "../src/mint-inputs.mjs";
 import { admitHandJoin, describe, main, ADMIT_REFUSALS, readAdmitProofs, handleDays, keysOnDays, storeKeyCheck } from "../tools/admit-hand-join.mjs";
 import { joinHousehold, NO_DRAIN } from "../src/ceremony.mjs";
 
@@ -333,6 +335,25 @@ test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day befor
   assert.equal(again.plan.mode, "resume");
   assert.deepEqual(again.plan.ledger.lines, [], "never the line twice");
   await untouched(t, rows1, h1, "the repeat");
+});
+
+// POS-2258 (as POS-1568 for the two movers): THE REAL RUN WITH THE STAMP LINES IN THE STORE, and nothing stood in for the commit. Without it a default
+// that went back to the plain pen commit would pass every test here, and leave the store behind the town's ledger.
+test("A10 · STAMP_LINES=store: the handle's line lands in the store's stamp_lines with act 1's commit, by the tool's own default, and the store is its export", { skip: SKIP }, async () => {
+  const t = await town();
+  const env = { ...process.env, STAMP_LINES: "store" };
+  const c = await IX.store.connect("world2_owner");
+  try {
+    await c.query("TRUNCATE stamp_lines");
+    // the store as the box has it: every line the ledger shows, and the rooms its welcome check reads
+    await withPins(t, () => syncStampLinesVia(c, t.dir));
+    await withPins(t, () => writeMintInputs(c, t.dir));
+    const out = await withPins(t, async () => admitHandJoin(await go(t, { env })));
+    assert.match(out.line_commit, /^[0-9a-f]{40}$/);
+    assert.equal(out.unrecorded, undefined, "landed and recorded");
+    assert.equal((await c.query("SELECT canonical FROM stamp_lines ORDER BY seq DESC LIMIT 1")).rows[0].canonical, registryLine(D, "janus", SLUG), "the store's last line is this one");
+    assert.deepEqual((await withPins(t, () => verifyStampLinesVia(c, t.dir))).problems, [], "the store holds exactly what the town's ledger shows");
+  } finally { await c.query("TRUNCATE stamp_lines, town_rooms, town_mail_lines"); await c.end(); }
 });
 
 // ── A2 earned on the very day ───────────────────────────────────────────────

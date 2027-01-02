@@ -152,10 +152,12 @@ export const applyHint = (digest, { town, world, listFile, ref, date, keyPath, r
 export async function main(argv = process.argv.slice(2), { facts = null, marks = null, store = undefined, convert = null, carry = carryApply, log = console.log, err = console.error, env = process.env } = {}) {
   const unit = scheduled(env);
   if (unit) { err(`convert-idea-marks: refused — ${unit}, and the conversion never runs from the tick: an operator runs it, by hand or as their own systemd-run unit (POS-854, POS-1674). Nothing read, nothing written.`); return 2; }
-  const town = arg("--town", argv);
+  // Absolute once, here: the town's verbs run with the town as their working folder, where a relative path would be resolved a second time (POS-1575, POS-2258).
+  const absolute = (path) => path && resolve(path);
+  const town = absolute(arg("--town", argv));
   const world = arg("--world", argv);
   const apply = argv.includes("--apply");
-  const keyPath = arg("--key", argv);
+  const keyPath = absolute(arg("--key", argv));
   const expect = arg("--expect", argv);
   const receipt = arg("--receipt", argv);
   const ref = arg("--ref", argv) ?? "HEAD";

@@ -83,7 +83,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy, checked against the clone
 
@@ -424,9 +424,11 @@ const arg = (name, argv) => { const i = argv.indexOf(name); return i === -1 ? nu
  * path in-process against a stub store and a synthetic town.
  */
 export async function main(argv = process.argv.slice(2), { facts = null, spawn = run, log = console.log, err = console.error, env = process.env } = {}) {
-  const town = arg("--town", argv);
+  // Absolute once, here: the town's verbs run with the town as their working folder, where a relative path would be resolved a second time (POS-1575, POS-2258).
+  const absolute = (path) => path && resolve(path);
+  const town = absolute(arg("--town", argv));
   const apply = argv.includes("--apply");
-  const keyPath = arg("--key", argv);
+  const keyPath = absolute(arg("--key", argv));
   if (!town || !existsSync(town)) { err("bug-stage-plan: --town <town-clone> is required and must exist"); return 1; }
   if (apply && (!keyPath || !existsSync(keyPath))) { err("bug-stage-plan: --apply needs --key <ed25519-private-pem>"); return 1; }
 
