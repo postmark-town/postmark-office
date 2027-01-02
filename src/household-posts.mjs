@@ -338,6 +338,7 @@ let backingCache = null;
 /** Who a town return's `latest.by` names: the town, not the staker it went back to (POS-1142). */
 const TOWN_ACTOR = "the-town";
 
+export { backingOf as ideaBacking };   // POS-1445: the doorstep's fingerprint reads the same fold (doorstep-prints.mjs)
 async function backingOf(townClone) {
   const ledger = join(townClone, "WHITE_PAGES", "stamp-ledger.md");
   let stamp = "absent";

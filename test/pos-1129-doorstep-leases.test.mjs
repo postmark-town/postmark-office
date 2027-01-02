@@ -445,7 +445,9 @@ test("4 · THE LEASES at the real doors: GET /doorstep/<h> and GET /doorsteps ta
   assert.equal((await bulk.json()).doorsteps.filter((r) => r.doorstep).length, handles.length, "every named resident's doorstep was composed");
   const many = await lineFor("doorsteps", 1);
   assert.equal(many.timing.bundle?.n, handles.length, "the bulk line names one doorstep per resident");
-  assert.ok(leasesOf(many) <= 3 * handles.length,
-    `GET /doorsteps (${handles.length} residents) took ${leasesOf(many)} pen leases; POS-1129: at most ${3 * handles.length} (it took ${11 * handles.length})`);
+  // POS-1445: the fingerprints beside them are read once for the whole request, never once a resident (doorstep-prints.mjs)
+  const PRINTS = 4;
+  assert.ok(leasesOf(many) <= 3 * handles.length + PRINTS,
+    `GET /doorsteps (${handles.length} residents) took ${leasesOf(many)} pen leases; POS-1129: at most ${3 * handles.length}, and ${PRINTS} for the fingerprints (it took ${11 * handles.length})`);
   assert.equal(many.timing.leases.worker?.failed ?? many.timing.leases.main?.failed ?? 0, 0, "no acquisition failed");
 });

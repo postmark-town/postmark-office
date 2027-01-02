@@ -105,6 +105,16 @@ export function revOf(doorstep) {
   return createHash("sha256").update(canonical({ rest, town_wide_keys: Object.keys(global.town_wide).sort() })).digest("hex").slice(0, 16);
 }
 
+/**
+ * The same revision, with a short hash of each of the page's own keys beside it (POS-1445): what moved when the revision did. Top-level keys only, and
+ * hashes only, so it says which part of a page moved and nothing of what it says.
+ */
+export function revAndParts(doorstep) {
+  const { rest, global } = splitGlobal(doorstep);
+  const hash = (v, n) => createHash("sha256").update(canonical(v)).digest("hex").slice(0, n);
+  return { rev: hash({ rest, town_wide_keys: Object.keys(global.town_wide).sort() }, 16), parts: Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, hash(v ?? null, 12)])) };
+}
+
 /** The body with its `rev` appended as the last key; null stays null (a 404's row). */
 export function withRev(doorstep) {
   return doorstep ? { ...doorstep, rev: revOf(doorstep) } : doorstep;
