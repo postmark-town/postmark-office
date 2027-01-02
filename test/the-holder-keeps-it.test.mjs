@@ -444,6 +444,10 @@ test("POS-1927 · the maker who took a mark out reads its last words; everybody 
     assert.deepEqual(walked, whole);
   });
   await act("drop", { thing: HELD }, CY);
+  // POS-2229: a draft of its maker's under the old name is on its way back too, and only they can see it: the name leaves the list, and stands among their drafts
+  const redrafted = await world.leaveMarkViaOffice(repo, { slug: HELD.split("/")[1], kind: "sited", class: "thing", at: { x: 1010, y: 10 }, extent: { w: 1, h: 1 }, body: "A draft under the old name." }, DEE);
+  assert.equal(redrafted.error, undefined, JSON.stringify(redrafted).slice(0, 300));
+  assert.ok(!(await list(DEE)).rows.some((r) => r.id === HELD), "POS-2229: a mark with a draft under its name is not in the list");
   // the docket still decides a name on its way back: the maker leaves it again, and the receipt speaks for it, to everybody, as for any claim
   await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (300, 'thing', 'sbx-dee', 'hh:sbx-dee', 'pending', 'Said again.', '{}', 1, '{}', $1)", OWN);
   for (const k of [DEE, HOLDERS.eve]) assert.equal((await world.worldInvestigate({ mark: OWN }, k)).receipt.status, "pending");

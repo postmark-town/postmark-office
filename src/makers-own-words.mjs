@@ -87,7 +87,7 @@ export async function takenOut(makers, key, { query, comingBack, some = false })
 }
 
 /** The list's own sentence, and the one line the everyday read of a house's marks carries when it has such a mark. */
-export const TAKEN_OUT_NOTE = "taken_out is what you took out of the World yourselves, newest first, with its last words: yours to read, and nobody else's. What the town or a settlement took out is not in it. To bring one back, leave it again.";
+export const TAKEN_OUT_NOTE = "taken_out is what you took out of the World yourselves, newest first, with its last words: yours to read here, and nobody else's. What the town or a settlement took out is not in it. To bring one back, leave it again.";
 export const TAKEN_OUT_LINE = 'you can still read what you took out of the World yourselves: household { read: "marks", args: { state: "taken_out" } }';
 
 /** The sentence beside them. */
