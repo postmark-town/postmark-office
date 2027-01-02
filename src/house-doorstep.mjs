@@ -23,6 +23,7 @@
 
 import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { youPart, herePart, townPart, firstLive, liveOnes, offeredQuests, votesOf } from "./doorstep-apex.mjs";
+import { HERE_PARTS } from "./world-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
 import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
 import { townDay } from "./invite-pay.mjs";
@@ -129,7 +130,7 @@ function officeReaders(key, ctx) {
   let asked = null;
   const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep(pageWait))(); // whole, in one read; every resident's World part reads the same one
   return {
-    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar, pageWait }),
+    call: async (tool, fields, { asKey = false, parts = null } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { ...(parts ? { worldParts: parts } : {}), db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar, pageWait }),
     marksOf: async (ids) => (await import("./world.mjs")).markRows(ids),
     calendar, pageWait,
     unread: async (handles) => (await import("./unread-store.mjs")).unreadFor(handles, { ix: ctx.ix }),
@@ -153,7 +154,7 @@ export async function houseDoorstep({ household = null, key = null } = {}, ctx =
   const heldAshore = held.filter((h) => ashore.includes(h));
   const viewer = heldAshore.length ? "house" : "town";
 
-  const call = (tool, fields, { asKey = false } = {}) => readers.call(tool, fields, { asKey });
+  const call = (tool, fields, { asKey = false, parts = null } = {}) => readers.call(tool, fields, { asKey, ...(parts ? { parts } : {}) });
   const out = { serves: "household.house.doorstep", household: house.slug, as_of: asOf, viewer, town: await townFacts({ call, marksOf: readers.marksOf, calendar: readers.calendar }) };
   if (viewer === "town") return { ...out };
 
@@ -176,8 +177,9 @@ export async function houseDoorstep({ household = null, key = null } = {}, ctx =
     }
     const steps = await (async () => { try { return (await readers.steps(h)) ?? { error: true }; } catch { return { error: true }; } })();
     you.push(youRow(h, { unread, steps }));
-    // each resident's OWN viewpoint: a key that holds them, asked as them, never substituted by another's view
-    here.push(hereRow(h, await (async () => { try { return await call("world", { handle: h, read_shape: "v2" }, { asKey: true }); } catch { return null; } })()));
+    // each resident's OWN viewpoint: a key that holds them, asked as them, never substituted by another's view. Only the three parts `hereRow` draws are asked
+    // for (world-apex.mjs § THREE PARTS OF THIS READ, POS-2168): a whole view each is what made a large house's own page slow
+    here.push(hereRow(h, await (async () => { try { return await call("world", { handle: h, read_shape: "v2" }, { asKey: true, parts: HERE_PARTS }); } catch { return null; } })()));
   }
   return { ...out, scope: { held, of: ashore.length }, you: { needs, residents: you }, here: { residents: here } };
 }
