@@ -247,7 +247,13 @@ export function mirrorAct(row, seq, env = process.env) {
       // `mirrorLaneAct` passes `null`, and `actsInsert` has no column for it.
       // Nothing pairs the two stores any more.
       const { text, values } = actsInsert(guarded, household);
-      await p.query(text, values);
+      // A PICTURE THE ACT NAMES IS TAKEN WITH IT (POS-737, media.mjs § touchHeldIn), in one transaction with the
+      // insert, as the pen's insertAct does; a row naming no picture is the one statement it always was
+      const payload = typeof guarded.payload === "string" ? guarded.payload : JSON.stringify(guarded.payload ?? null);
+      const { touchHeldIn, MEDIA_BASE } = await import("./media.mjs");
+      if (payload.includes(MEDIA_BASE.replace(/^https?:\/\//, "")))
+        await actsTransaction(async (client) => { await touchHeldIn(client, payload, { env }); await client.query(text, values); }, env);
+      else await p.query(text, values);
       state.written += 1;
     } catch (err) {
       state.failed += 1;
@@ -286,6 +292,28 @@ export async function actsQuery(text, params = [], env = process.env) {
   const p = await pool(env);
   const { rows } = await p.query(text, params);
   return rows;
+}
+
+/**
+ * ONE TRANSACTION on the same pool, for a register write that must commit with
+ * another statement or not at all (POS-737: a picture's held check under its
+ * ledger row, and the write that hangs it; media.mjs § hangHeld). `fn(client)`;
+ * `null`, as actsQuery answers, when the register is not configured.
+ */
+export async function actsTransaction(fn, env = process.env) {
+  if (!world2Enabled(env)) return null;
+  const p = await pool(env);
+  const client = await p.connect();
+  let broken = false;
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch { broken = true; }
+    throw e;
+  } finally { client.release(broken); }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

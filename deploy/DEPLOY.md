@@ -4187,6 +4187,57 @@ Box steps (Jetto's hand, never a lane's):
 2. **Deploy the code: the train PR's approval, only once step 1's proof reads as above.** Its own release-train run deploys it. With `OFFICE_AUTODEPLOY` off, the deploy is the hand-carry of that tag, which also follows step 1. A minute after the next sign-in or refresh, `SELECT kind, count(*) FROM oauth_tokens WHERE family IS NOT NULL GROUP BY 1` names `access` and `refresh`, and `spent` once a refresh has run. Read it by count only: a token is never printed or copied.
 3. **Rollback** of the code needs no store step. The old code ignores `family`, and `spent` rows are inert to it (no reader matches the kind, and its sweep skips their NULL expiry). Refreshes keep working, without the reuse rule. After a later re-deploy, the sweep removes the `spent` rows whose sign-in has no live key left.
 
+## 110: a household deletes its own upload that nothing uses (POS-737/c)
+
+Darko, 2026-11-21 21:18 EST, POS-737/c, "Yes, both": a household gets a delete for its own pictures that nothing uses, with a receipt. The door is `household { do: "delete-media", args: { url } }` (`CONTRACT.md` has the caller's words; the law is `src/media-own-delete.mjs § THE HOUSEHOLD'S OWN DELETE`). It decides on the daily sweep's own reference set, so it reads what the sweep reads: `WORLD_CLONE`, `TOWN_CLONE` and `MEDIA_SWEEP_EXTRA_CLONES` from `/etc/postmark-office.env` (080 § step 2 already puts a clone of unpublished work there, which both the office and the sweep's unit load), and the store through the office's own paper. No unit, timer or grant changes; one env line is new (POS-737/b, below).
+
+**History counts as in use (POS-737/b; Darko, 2026-11-25 08:34 EST, "1 as rec").** The reference set also reads the world's `STATE/log/` at the same two refs (no new setting: `WORLD_CLONE` is already bound), and the public replays, which need one operator's binding in `/etc/postmark-office.env`, the file the office and the sweep's unit both load:
+
+```
+MEDIA_SWEEP_REPLAY_DIR=/var/www/postmark-town-site/world-engine/replay
+```
+
+The webroot is a symlink the site refresh swaps at every :10 and :40. The sweep resolves it once at the start of a run, and the directory must be readable by `meepo`. The replays are read whole: the `index.json` the site writes beside them, and every `<n>.json` it lists, each parsed as JSON.
+
+**The code fails closed without it.** The `replays` source is unread, so the sweep frees nothing (`refused` names `replays`) and a household's delete answers 503, if the binding is:
+- unset, missing or unreadable;
+- without its index, or holding no replay;
+- missing a crossing its index lists;
+- holding a replay that is not whole JSON.
+
+**The replays' frames need no new setting.** A replay page draws the town's marks from `WORLD/world-state.json` as it stood at each crossing's `as_of_world` commit (each log's `N.meta.json`). So the reference set reads that file at every such commit in `WORLD_CLONE`. A commit the clone does not hold is unread, not empty: the clone keeps its full history, as it does now (never a shallow clone).
+
+**History is read whole the same way.** Every `STATE/log/N.jsonl` needs its `N.meta.json`, and its line count must equal the meta's `event_count`. Every meta names the World commit its crossing was read at (`as_of_world`). A log that left words out (`words_left_out`) is unread, not short, and so is a meta with no commit.
+
+**The history must reach the settlement's newest printout.** The settlement commits a window's journal in its own clone, pushes it, and then records the printout's commit in the store (`world_snapshots.printout_sha`, 095). If `WORLD_CLONE` does not yet hold that commit, the history stops short, so it is unread: the sweep refuses its run, and a household's delete answers 503. A printout recorded while a read runs does the same. This needs no setting. It clears when the clone holds the commit, and the dry read-back below shows it (`world-history` with no `error`).
+
+**110** makes two changes, and nothing else:
+- It widens 080's check on `office_media.deleted_cause` to admit `'household'`.
+- It adds `office_media_in_use`, a list keyed by the upload's own `(household, sha)`: a file the town has marked as in use counts as used, by both the sweep and the household's delete. It is normally empty, and read whole and empty it is an answer. `office_api` may read it and nothing more; no door writes it. Marking and unmarking take the file's ledger row, so they take turns with a deletion's claim (the header of the migration file has the detail).
+
+**Apply 110 BEFORE the code.** The office on this code reads the list as one of its sources. A store without it is an unread source, not an empty one:
+- the sweep refuses its run (`refused` names `ledger`), and writes nothing, not even the clock;
+- a household's delete answers 503.
+
+The office before this code ignores both changes, so 110 can land any time before the code.
+
+Box steps (the ship's hand, never a lane's):
+
+1. **Apply 110,** away from the clearing (05:45:40 / 17:45:40Z) and the settlement (06:00 / 18:00Z): it takes `office_media`'s lock for the moment it checks the rows. It is idempotent and runs in one transaction. Same pipe as 094 above, with `world2/schema/110_media_deleted_by_household.sql`. Proof (the probe `world2/tools/migrations-landed.mjs` holds for 110):
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'office_media_deleted_cause_known'"   # names 'household'
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('office_api', 'office_media_in_use', 'SELECT'), has_table_privilege('office_api', 'office_media_in_use', 'INSERT'), EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'office_media_in_use_fence')"   # t|f|t
+   ```
+2. **The replay binding** above goes into `/etc/postmark-office.env` by the deploy.
+3. **Deploy the code: the train PR's approval, only once steps 1 and 2 read as above.**
+4. **Read it back with one dry run** (the sweep stays dry; its `MEDIA_SWEEP_APPLY` hold is not this change's). `sources` carries `world-history`, `replay-frames` and `replays`, each with a `found` count and no `error` (`replays` also carries `files`, the corpus size). There is no `ledger` error, and no `refused`. The spot-check run (`--max-delete 100`) waits for this, and is the operator's, on Darko's go.
+5. **Rollback** of the code needs no store step:
+   - The old code reads a `household` row as freed, like a swept one (its hang refusal then says the sweep's words). A re-upload of the same bytes still lives again.
+   - The old code does not read the in-use list, the history or the replays. An apply run of the old sweep would not count them as use.
+
+This leaves the old records where they are; removing them is a separate step.
+
 ## Two site rebuilds per run, not three (POS-944, 2026-11-08)
 
 On the evening of 2026-11-07 the town kept moving while the site built, so the refresh rebuilt up to three times per run, and each pass took 12 to 22 minutes. The unit's 45-minute limit (`TimeoutStartSec`) killed the 22:10Z run in its third pass, before its report step, and the sentinel read the missing report as stale. Darko ruled the cap (2026-11-07 22:06 EST, POS-944/a: "Cap at 2 rebuilds per run"). Installed on the box at 03:08Z on 11-08:

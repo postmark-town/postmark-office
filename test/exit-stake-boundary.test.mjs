@@ -296,6 +296,42 @@ test("A · THE PROMOTION'S OWN GUARD: with the door's early read gone stale, a s
   assert.equal(ledger(), before.ledger);
 });
 
+test("A · THE PUT-FORWARD ASKS FOR ITS PICTURE (POS-737): a draft whose picture its household has since deleted is refused inside the promotion's transaction in the held check's words — the draft stays a draft, no stamp moves; a live picture goes forward as ever", { skip }, async () => {
+  await seed();
+  const { MEDIA_BASE } = await import("../src/media.mjs");
+  const was = process.env.OFFICE_PAPERWORK_STORE;
+  process.env.OFFICE_PAPERWORK_STORE = "1"; // the ledger is on the store, as on the box
+  try {
+    const draftWith = async (label, image) => {
+      const mark = `${CY}/${label}`;
+      await q1(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                VALUES ($1, 'sited', $2, $3, 'draft', 'A lamp, invented.', $4, '((0,0),(1,1))', 0, $5, $6)`,
+      [WIN, CY, HH, JSON.stringify({ slug: mark, at: { x: 0, y: 0 }, extent: { w: 1, h: 1 } }), JSON.stringify({ by: CY, image }), mark]);
+      return mark;
+    };
+    const file = async (sha, freed) => {
+      await q1(`INSERT INTO office_media (household, sha, ext, bytes, by_handle, created, deleted_at, deleted_cause, deleted_by, purged_at)
+                VALUES ('sbx-house', $1, 'png', 100, $2, 0, $3, $4, $5, $3)`, [sha, CY, freed ? Date.now() : null, freed ? "household" : null, freed ? CY : null]);
+      return `${MEDIA_BASE}/media/sbx-house/${sha}.png`;
+    };
+    const mark = await draftWith("a-freed-lamp", await file("e".repeat(64), true));
+    const before = { ledger: ledger(), census: await census(), claim: await q1("SELECT status FROM claims WHERE slug = $1", [mark]) };
+    const r = await worldStakeViaOffice({ mark, stamps: 1 }, KEY_CY, doorDeps());
+    assert.deepEqual([r.code, r.defect], [422, "the town no longer holds that file"], JSON.stringify(r));
+    assert.match(r.hint, /its household deleted it .*Nothing was staked and your stamps are untouched/);
+    assert.deepEqual(await q1("SELECT status FROM claims WHERE slug = $1", [mark]), before.claim, "never put forward");
+    assert.deepEqual(await census(), before.census, "no act, no claim promoted or changed");
+    assert.equal(ledger(), before.ledger, "no ledger line: no stamp moved");
+    // the control: the same stake on a draft whose picture the town holds goes forward, and the picture's clock is cleared under its row
+    const okMark = await draftWith("a-held-lamp", await file("f".repeat(64), false));
+    await q1("UPDATE office_media SET unreferenced_since = 1 WHERE sha = $1", ["f".repeat(64)]);
+    const ok = await worldStakeViaOffice({ mark: okMark, stamps: 1 }, KEY_CY, doorDeps());
+    assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 400));
+    assert.deepEqual(await q1("SELECT status FROM claims WHERE slug = $1", [okMark]), [{ status: "pending" }]);
+    assert.deepEqual(await q1("SELECT unreferenced_since FROM office_media WHERE sha = $1", ["f".repeat(64)]), [{ unreferenced_since: null }], "a put-forward is a reference");
+  } finally { if (was === undefined) delete process.env.OFFICE_PAPERWORK_STORE; else process.env.OFFICE_PAPERWORK_STORE = was; }
+});
+
 test("A · INTERLEAVING 1 — a stake that passed its check after the exit's first read but BEFORE its act committed lands after it, and the late pass, reading under the lock, returns it once", { skip }, async () => {
   await seed();
   const m = await droppedMark();

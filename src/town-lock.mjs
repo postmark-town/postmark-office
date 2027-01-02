@@ -28,6 +28,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trippedError } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { inLaneWithin, namesMedia, townLaneKey } from "./media-lanes.mjs"; // POS-737: the office's turn on its town clone
 import { copyFree } from "./town-saves.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -71,12 +72,31 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 // An act that writes the TOWN's copy first waits for the household saves asked for before it (POS-2091, town-saves.mjs), which run
 // outside the lock: the office never could start one in the middle of a save. While a stopped save's undo is still owed the act is not started at all,
 // and answers what every such exec answers over a changed copy: its one JSON line with the typed 503. The acts that write the World's copy do not wait.
+//
+// AND THE OFFICE'S TURN ON ITS TOWN CLONE (POS-737, media.mjs § inTownLane). An act on the town's copy may print public text
+// there (a founding's full address, a join's card), and a household's delete makes its last town read and its claim in that
+// clone's turn, in this process. So such an act takes the turn here, after the saves asked for before it and before it
+// spawns, and keeps it until it exits: its text lands before the delete's last look (and keeps the file) or after its claim.
+// A paper save holds the same turn until its own process answers (town-updates.mjs § paperDoor), so no such act starts in the
+// middle of one either. The turn's wait is bounded like flock's, with flock's busy shape (lockTimedOut). The exclusive flock
+// already kept every such act one at a time, so no order among them changes. The acts on the World's copy and the pooled
+// draft lane (shared, the World's draft branches) print nothing into the town clone and take no turn.
+// An act whose text names a picture first has that file's clock cleared, durably, so the daily sweep (another process, which
+// plans once and claims by the clock) cannot free it under the text; a clock that cannot be cleared spawns nothing.
 export const WORLD_COPY_EXECS = new Set(["walk-exec.mjs", "crossing-exec.mjs", "leave-exec.mjs"]);
 
 export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
-  const free = WORLD_COPY_EXECS.has(basename(exec)) ? null : copyFree(env?.TOWN_CLONE);
   const run = () => runLocked(exec, payload, env, note, lock);
-  return free ? free.then((shut) => (shut ? `${JSON.stringify({ error: { code: shut.code, defect: shut.defect, hint: shut.hint } })}\n` : run())) : run();
+  if (lock.shared) return run();
+  const touched = async () => {
+    if (namesMedia(payload)) await (await import("./media.mjs")).touchHeldOrRefuse(payload);
+    return run();
+  };
+  if (WORLD_COPY_EXECS.has(basename(exec))) return touched();
+  const clone = env?.TOWN_CLONE ?? process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
+  const turn = () => inLaneWithin(townLaneKey(clone), 30_000, touched);
+  const free = copyFree(env?.TOWN_CLONE);
+  return free ? free.then((shut) => (shut ? `${JSON.stringify({ error: { code: shut.code, defect: shut.defect, hint: shut.hint } })}\n` : turn())) : turn();
 }
 
 function runLocked(exec, payload, env, note, lock) {
@@ -122,6 +142,7 @@ export async function runLockedExec(exec, payload, { clone, tripped, keepField =
     out = await execUnderTownLock(exec, JSON.stringify(payload), { ...process.env, TOWN_CLONE: clone });
   } catch (e) {
     if (lockTimedOut(e)) throw Object.assign(new Error(LOCK_BUSY.defect), LOCK_BUSY);
+    if (e?.code === 503 && e.defect) throw e; // refused before the spawn (a picture's clock not recorded): nothing ran
     throw trippedError(tripped, e);
   }
   const result = JSON.parse(out.trim().split("\n").at(-1));

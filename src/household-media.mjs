@@ -32,6 +32,7 @@ import { join } from "node:path";
 import { mediaConfigured, mediaQuota, mediaLedgerRows } from "./media.mjs";
 import { lawOf, openStore } from "./world-apex.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
+import { asPaper } from "./paperwork.mjs";
 
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
 
@@ -229,6 +230,8 @@ export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limi
           ? "a surface would not open, so every file not already found elsewhere answers `embedded: null` — unknown, never false"
           : "`embedded` is true only where the URL was actually found on one of the surfaces named above",
       },
+      // POS-737/c: the door that frees an upload, named where the uploads are listed.
+      delete: DELETE_TEACH,
       // Nothing uploaded is an answer, never a bounce. But an office with no
       // storage credentials holds nothing for a DIFFERENT reason, and a reader
       // deserves to know which emptiness this is.
@@ -240,4 +243,92 @@ export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limi
   } finally {
     store.db?.close();
   }
+}
+
+// ── the door: a household deletes its own upload (POS-737/c) ────────────────
+//
+// RULED (Darko, 2026-11-21 21:18 EST, POS-737/c, "Yes, both"): "give a
+// household a delete for its own pictures that nothing uses, with a receipt.
+// Deletion is permanent; a picture still in use can't be deleted."
+//
+// THIS FILE JUDGES THE KEY AND SPEAKS; media-own-delete.mjs § THE HOUSEHOLD'S
+// OWN DELETE DECIDES. `embedded` above is a display hint over three surfaces, with
+// a named draft blind spot, and it is never asked here: the decision is the
+// sweep's own reference set, every source, fail closed.
+
+/** The media read's one line about this door. */
+// Short on purpose: every page of uploads carries it, under the page's byte cap.
+export const DELETE_TEACH = 'household { do: "delete-media", args: { url } } deletes one for good if nothing uses it, past crossings included; refused while anything does or any place cannot be read.';
+
+/**
+ * Where a file is in use, or what could not be read, in a resident's words (`in_use`, `unread`): two kinds
+ * only, something in the town now, or the town's record (its acts, the logs of its crossings, a public replay).
+ * The sources themselves are the office's, in its log; a resident reads the kind, which is what decides whether
+ * taking something down could ever help (the record is kept as it was; an act need not be in a log yet). A file the town has marked as in use counts as used,
+ * and reads as the first kind.
+ */
+export const IN_USE_WORDS = Object.freeze({
+  now: "something in the town now",
+  past: "the town's record (its acts, the logs of its crossings, or a public replay)",
+});
+const PAST_SOURCES = new Set(["world-history", "replay-frames", "replays", "store:acts"]);
+const wordsFor = (names) => {
+  const past = names.some((n) => PAST_SOURCES.has(n)), now = !names.length || names.some((n) => !PAST_SOURCES.has(n));
+  return [...(now ? [IN_USE_WORDS.now] : []), ...(past ? [IN_USE_WORDS.past] : [])];
+};
+
+// ONE AT A TIME, the simple bound on what a call costs: every delete reads the
+// sweep's whole reference set (git over the world and town clones, and the
+// store's tables), so concurrent asks wait in line rather than each starting
+// its own read of the town.
+let deleting = Promise.resolve();
+const oneAtATime = (fn) => { const turn = deleting.then(fn); deleting = turn.catch(() => {}); return turn; };
+
+/**
+ * household { do: "delete-media", args: { url } }: the household's own upload
+ * that nothing uses, deleted for good, with a receipt. `sources` and `del` are
+ * the tests' seams (the sweep's clones and the store's pool otherwise, and the
+ * one signed DELETE); `now` the clock's.
+ */
+export async function deleteMediaAtOffice(fields, key, { odb, env = process.env, sources = null, del = undefined, now = undefined } = {}) {
+  const household = String(key?.household ?? "").trim();
+  // The callers the upload and the read refuse, refused in their words.
+  if (key?.berth && !household)
+    return bounce(403, "a berth holds no media",
+      'a berth\'s residue is ephemeral by design — declare and cosign your household first (household do: "begin"), then your media begins with your first upload');
+  if (!household)
+    return bounce(403, "media is your household's own",
+      "call with a key that holds a household — media is uploaded by a resident and kept at the household grain");
+  const held = [...(key?.handles ?? [])];
+  const by = String(fields?.handle ?? "").trim() || (held.length === 1 ? held[0] : "");
+  if (!by)
+    return bounce(422, "which of your residents?", `your key acts for ${held.join(", ") || "(none)"} — name one with handle:`, { your_residents: held });
+  if (!key?.handles?.has?.(by)) return bounce(403, `"${by}" is not one of your residents`, `this key acts for: ${held.join(", ") || "(none)"}`);
+  const url = String(fields?.url ?? "").trim();
+  if (!url) return bounce(422, "which upload?", 'name its url, as household { read: "media" } lists it');
+  if (!odb) return bounce(409, "the media ledger is not open", "the office has no credential DB configured");
+
+  const { sweepClonesFrom } = await import("./media-sweep.mjs");
+  const { deleteOwnUpload } = await import("./media-own-delete.mjs");
+  // The sweep's own sources: its clones from the office's env, and the store
+  // through the office's paper (dev and prod both run switched).
+  // and the household's own drafts, read as that household inside the delete's own fence (media-own-delete.mjs § claimUnderLock)
+  const from = sources ?? { ...sweepClonesFrom(env), pool: asPaper(odb)?.pool ?? null, draftsOf: key };
+  const r = await oneAtATime(() => deleteOwnUpload({ odb, household, by, url, ...from,
+    ...(del ? { del } : {}), ...(now != null ? { now } : {}) }));
+  if (r.refused) {
+    const { code, defect, hint, in_use, unread, ...extra } = r.refused;
+    return bounce(code, defect, hint, { ...extra,
+      ...(in_use ? { in_use: wordsFor(in_use) } : {}),
+      ...(unread ? { unread: wordsFor(unread) } : {}) });
+  }
+  const quota = await mediaQuota(odb, household);
+  const note = r.already
+    ? (r.receipt.cause === "takedown" ? "Already gone: the town's operators took it down, and its bytes left your wall then."
+      : r.receipt.cause === "sweep" ? "Already gone: the daily sweep freed it after it hung nowhere for 30 days, and its bytes left your wall then."
+      : "Already deleted: your household deleted it before, and its bytes left your wall then.")
+    : r.purged
+      ? "Deleted for good: the file and its small copies are gone from storage, and its bytes are back on your household's wall. Nothing in the town used it. The same picture uploaded again comes back at the same URL."
+      : "Its bytes are already off your wall and nothing can hang it now, but storage did not confirm the delete: call delete-media again with the same url to finish it.";
+  return { ...r, quota, note };
 }

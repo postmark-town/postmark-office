@@ -55,7 +55,7 @@ import { townSave } from "./town-saves.mjs"; // POS-2091: a save runs in its own
 // time both modules are evaluated. test/profile-act.test.mjs imports the two in
 // that dangerous order on purpose, so this condition has a falsifier and not
 // just a comment.
-import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld } from "./media.mjs";
+import { MEDIA_BASE, mediaUrlOk, readHouseFile, uploadMedia, assertMediaHeld, hangHeld, inMediaLane, mediaLedgerRegistered, ownTransaction } from "./media.mjs";
 import { setHomePicture } from "./home-picture.mjs";
 import { nameRefusal } from "./resident-name.mjs"; // POS-1005
 import { lineRefusal } from "./join-fields.mjs"; // POS-1237: the directory line's one rule
@@ -1441,19 +1441,20 @@ export async function decodeWhole(bytes, ext, what = "image") {
 // THE ROUTE AND ITS BYTES ARE UNCHANGED for a month and beyond: PATCH
 // /profile/{handle}/avatar still takes the same image. What changed is where
 // the picture is kept, and the answer says so (AVATAR_KEY_NOTE).
-async function profileAvatarWrite(args, key, db, clone, odb = null, { upload = uploadMedia } = {}) {
+// The bytes judged and uploaded: no clone is touched here, so this runs before the file's lane and the file write's
+// snapshot (POS-737, § updateProfileAvatar).
+async function profileAvatarMint(args, key, clone, odb = null, { upload = uploadMedia } = {}) {
   const { handle } = args;
   scope(handle, key);
   const bytes = decodeImage(args.image, MAX_IMAGE, "avatar"); // size first
   const { ext, mediaType } = imageFormat(bytes); // then magic bytes + enclosure
   await decodeWhole(bytes, ext, "avatar"); // then the middle — POS-150
   void args.type; // caller-declared MIME is deliberately never authoritative
-
-  const minted = await upload({ by: handle }, key, odb, { bytes, clone });
-  return townSave(clone, { door: "avatar", args: { handle, minted, mediaType }, key: saveKey(key) });
+  return { minted: await upload({ by: handle }, key, odb, { bytes, clone }), mediaType };
 }
 
-// The page's half of the picture door: the minted url written into PROFILE.md. It runs in the save's own process (POS-2091).
+// The page's half of the picture door: the minted url (or the one found again: `already`) written into PROFILE.md. It
+// runs in the save's own process (POS-2091).
 function avatarPaperWrite({ handle, minted, mediaType }, key, db, clone) {
   scope(handle, key);
   pullIfPush(clone);
@@ -1754,18 +1755,46 @@ export const updateProfile = paperDoor("profile", SAVE_DOORS.profile, ownProcess
 // admitted acts through it (town-bridge.mjs § TOWN_DOORS) and a replay must
 // never refuse what its door admitted. The three live skins (the household
 // apex, MCP and PATCH /profile) call this one.
-export async function updateProfileAtDoor(args, key, db, clone, odb = null) {
+//
+// AND IT HOLDS THE PICTURE THROUGH THE WRITE (POS-737): the check is asked again
+// under the file's ledger row, and that row stays taken until the town file's
+// commit has landed in the clone every reader of the town reads (media.mjs §
+// hangHeld, on a connection of its own, since the commit and its push take
+// seconds and make store asks of their own). So a household's delete of that
+// file comes wholly before the write (which is then refused, nothing written)
+// or finds the file in the town. The row goes with its session, so the write
+// also runs in the file's lane (media.mjs § inMediaLane), which the delete's
+// decision takes too: a session lost before or after the commit lands lets no
+// delete claim while this write can still publish. `transaction` and `lane`
+// are the tests' seams.
+export async function updateProfileAtDoor(args, key, db, clone, odb = null, { transaction = ownTransaction(), lane = inMediaLane } = {}) {
   const picture = typeof args?.image === "string" ? args.image.trim() : "";
-  if (picture && mediaUrlOk(picture)) await assertMediaHeld(picture);
-  return updateProfile(args, key, db, clone, odb);
+  if (!picture || !mediaUrlOk(picture)) return updateProfile(args, key, db, clone, odb);
+  await assertMediaHeld(picture);
+  return lane(picture, () => hangHeld(picture, () => updateProfile(args, key, db, clone, odb), { transaction }));
 }
 export const updateWindow = paperDoor("window", SAVE_DOORS.window, ownProcess("window"));
 // The image doors keep their own names (paper-seam P8b tells them from the
 // paper doors by name). They write nothing in the clone themselves: what is
-// written there is a save of its own, whole or nothing (POS-2091), so no
-// transaction stands open here while another household's save runs.
-export function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
-  return profileAvatarWrite(args, key, db, clone, odb, deps);
+// written there is a save of its own, whole or nothing (POS-2091), so no pen
+// transaction (the clone's snapshot) stands open here while another
+// household's save runs.
+// THE AVATAR IS HELD THROUGH ITS WRITE (POS-737), as the profile picture is (§ updateProfileAtDoor): fresh or found
+// again, the address is asked under its ledger row, in the file's lane, and the row and lane stay taken until the
+// save's own process has answered: its wait in the saves' queue, and its commit landed or put back. The write's
+// snapshot is taken in that process, after the lane, so no old HEAD is held across a wait. `lane` and `transaction`
+// are the tests' seams.
+export async function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
+  const { lane = inMediaLane, transaction = ownTransaction(), ...rest } = deps;
+  const made = await profileAvatarMint(args, key, clone, odb, rest);
+  // the held check first, as a hang: it clears the clock durably (an upload found again keeps its old one), so the
+  // daily sweep's stale plan cannot claim the file even if the fence's own transaction is lost after the commit lands;
+  // a clock that cannot be cleared publishes nothing. Asked of the door's own ledger (the office's, on the box); an
+  // office with no ledger at all has no clock to keep
+  if (odb || mediaLedgerRegistered()) await assertMediaHeld(made.minted.url, odb ? { odb } : undefined);
+  return lane(made.minted.url, () => hangHeld(made.minted.url,
+    () => townSave(clone, { door: "avatar", args: { handle: args.handle, minted: made.minted, mediaType: made.mediaType }, key: saveKey(key) }),
+    { transaction }));
 }
 export function updateHomeImage(args, key, db, clone, odb = null, deps = {}) {
   return homeImageWrite(args, key, db, clone, odb, deps);

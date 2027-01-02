@@ -857,6 +857,8 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   } catch (e) {
     if (e?.stakeLeft) return bounce(e.code, e.defect, e.hint);
     if (e?.offerWaits) return e.offerWaits;
+    // the draft's picture is no longer held (POS-737): refused before the ledger, so no stamp moves
+    if (e?.mediaHeld) return bounce(e.code, e.defect, `${e.hint}. Nothing was staked and your stamps are untouched.`);
     // The docket is a shadow-era pen; a store that is down must not swallow a
     // resident's stake. Loud, and the ledger still runs.
     console.error(`[world-stake] the docket could not be reached for "${args.mark}": ${String(e?.message ?? e)}`);

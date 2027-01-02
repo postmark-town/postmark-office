@@ -29,7 +29,7 @@
 //      picture kept and the file a crossing behind, exactly as the ceremonies
 //      report it (`src/ceremony.mjs § drainOutcome`).
 
-import { mediaUrlOk } from "./media.mjs";
+import { hangHeld, mediaUrlOk } from "./media.mjs";
 import { setHomeImage } from "./registry-store.mjs";
 import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
@@ -44,8 +44,12 @@ const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, 
  * @param {{ clone?: string|null, env?: object, write?: Function, drain?: Function }} [deps]
  * @returns {Promise<{ handle, household, picture, registry, commit }>}
  */
+// THE PICTURE IS HELD THROUGH ITS WRITE (POS-737): the held check under the file's ledger row, and the record's
+// write, in one transaction, so a household's delete of that file comes wholly before it or finds it (media.mjs § hangHeld)
+const heldHomeImage = (args, env) => hangHeld(args.url, (query) => setHomeImage(args, env, query), { env });
+
 export async function setHomePicture({ handle, url } = {}, key = null,
-  { clone = null, env = process.env, write = setHomeImage, drain = null } = {}) {
+  { clone = null, env = process.env, write = heldHomeImage, drain = null } = {}) {
   const h = String(handle ?? "").trim();
   if (!h) throw bounce(422, "which resident's house?", "pass handle: one of your residents");
   if (!key?.handles?.has(h))

@@ -418,6 +418,9 @@ export async function insertAct(client, rowIn, seq = null, { lateArrival = null 
   // POS-633 H4: whose hand, for whom, by which route, once the store has taken 079
   const provenance = (await actsHaveProvenance(client)) ? provenanceOf(row) : null;
   const { text, values } = actsInsert(row, household, { provenance });
+  // A PICTURE THE ACT NAMES IS TAKEN WITH IT (POS-737, media.mjs § touchHeldIn): the acts are a reference source,
+  // so this transaction takes each named file's ledger row, and a household's delete comes wholly before or after it
+  await (await import("./media.mjs")).touchHeldIn(client, typeof row.payload === "string" ? row.payload : JSON.stringify(row.payload ?? null));
   const { rows: [r] } = await client.query(`${text} RETURNING id`, values);
   // Inside an act door, the creatures are told what reached the record (POS-637
   // PR-B; act-watch.mjs § perceived). Outside one, this is nothing.
@@ -536,6 +539,7 @@ export async function penWrite(row, { claimFn = null, household = null, act = tr
   } catch (err) {
     if (err?.name === "LateCrossingError") throw err; // the pen REFUSED, it was not unreachable — the door says which
     if (guard && err?.defect) throw err;              // the guard refused, under its lock — a door's own answer
+    if (err?.mediaHeld && err?.defect) throw err;     // the claim's picture is no longer held (POS-737, media.mjs § assertMediaHeldIn) — a door's own answer
     state.refused += 1;
     state.lastError = String(err?.message ?? err);
     console.error(`[world2-pen] FLIPPED WRITE REFUSED (${row.actor} ${row.action}): ${state.lastError}`);

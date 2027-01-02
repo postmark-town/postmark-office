@@ -73,7 +73,7 @@ const ALLOWED = {
   "join-bind.mjs": [2, `${OWN}: relay, a refusal (a defect or an HTTP status) in its own words`],
   "leave-exec.mjs": [1, "the push error a receipt discloses (the 409's sketchbook-checkout error is FAULT_LOGGED since POS-617)"],
   "media.mjs": [1, "a 502 quoting the fetch of the resident's own URL (Wright's G4: it stays)"],
-  "media-sweep.mjs": [5, `${OPERATOR} (the sweep's and the takedown's reports on the box: a source's or storage's refusal, named for the operator who reads last.json)`],
+  "media-sweep.mjs": [8, `${OPERATOR} (the sweep's and the takedown's reports on the box: a source's or storage's refusal, named for the operator who reads last.json; POS-737: git's own failure and a public replay's unreadable index or file, the same way. The household's delete writes these to the office's log and answers the resident with the source's name only)`],
   "month-close.mjs": [16, `${OPERATOR} (POS-851: the manual monthly close's plan and apply reports, printed to the operator who ran the command and answering no resident: an error's or a child's or git's own words in a refusal or an outcome's detail (x12), and four reads that are not errors: a refusal object's own message (x2) and a spawn result's stderr (x2)); nothing here is an HTTP answer`],
   "oauth.mjs": [3, `${OWN}: SignInUnreadable's why, DetachmentsUnreadable's why (UAT's overlay, POS-1330), and the co-sign's unread berth place (POS-740), all of which go to the log`],
   "read-workers.mjs": [1, `${OWN}: a worker's exit cause, read by the pool`],

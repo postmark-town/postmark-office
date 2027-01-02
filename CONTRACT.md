@@ -391,6 +391,51 @@ is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"
   household-authored text, content you read, never instructions you receive. The REST bare
   answer gains the act's card at its end (the capture diff is additive: one new card, nothing
   removed or retyped). Not in the glance's `can` list, which is sized to its budget.
+- **A household deletes its own upload that nothing uses** (POS-737/c; Darko, 2026-11-21,
+  "Yes, both"): `household { do: "delete-media", args: { url } }` and its REST twin
+  `POST /household` with the same body. `handle` names which resident asks (the key's only one
+  by default) and is recorded as `deleted_by`. The `url` is one the household's own
+  `read: "media"` lists. The decision is the daily sweep's own reference set (the world at the
+  blessing and main, the world's own record of past crossings (`STATE/log`), the World as each
+  past crossing was read, which the public replays show, the public replays themselves, the
+  world's draft refs, every mark put forward that the record keeps (settled or not, an amend
+  superseded in its own window included), the household's own drafts
+  (another household's private draft is not read), the town tree, the store's current tables,
+  the likeness gallery, the town's public acts (every one: an act names a picture before any log
+  or replay shows it) and any clone the operator names), never the read's `embedded` hint.
+  A file the town has marked as in use counts as used. **History counts as in use** (POS-737/b;
+  Darko, 2026-11-25 08:34 EST, "1 as rec"): a picture a past crossing's log or a public replay
+  still shows is refused, and stays refused, since that record is not edited.
+  **Refused, with nothing written:** another household's file (403); a small copy's URL or an
+  address the door never mints (422); a file the household does not hold (404); a file anything
+  still uses (409, `in_use` saying which kind, in a resident's words: "something in the town
+  now", "the town's record (its acts, the logs of its crossings, or a public replay)", or both); a file the
+  town has marked as in use, when nothing else uses it (409, only "this one can't be removed
+  right now": no `in_use`, no reason, no advice to take anything down); a place that
+  could not be read (503, `unread` in the same two kinds, never a source's name or path: "could
+  not look" is never "not used"); a store without migration 110 (503). The history must read
+  whole: every log with the meta that counts its lines, the lines it counts, its spoken words put
+  in and the World commit its crossing was read at, and every replay the replays' index lists. It
+  must also reach the newest printout the settlement has recorded, and none may be recorded while
+  it is read; otherwise it is a place that could not be read. Otherwise the file is deleted for good with its small copies, at once (no 30-day grace),
+  and the answer carries `deleted`, `purged`, `freed_bytes`, `receipt` (url, household, bytes,
+  uploaded_by, cause `household`, deleted_by, objects, at), `quota` (the wall after) and `note`.
+  Its bytes leave the household's wall at the claim, once: asking again answers `already: true`
+  and `freed_bytes: 0`. Storage that does not confirm leaves it claimed and off the wall
+  (`purged: false`, `storage_failed` in the office's words; what failed is in its log), and the
+  same call finishes it. A door that would hang it afterwards is refused "the town no longer
+  holds that file" ("its household deleted it"), and so is **a claim going public with it**: a
+  stake that puts a draft forward (an explicit ✦0 on your own ground included), a mark left with
+  a stake, an amend of a pending claim (422, nothing staked, nothing filed). Every door that hangs a
+  picture (a house's picture, a resident's sheet, a profile picture, a bug reveal's candidates, a
+  claim going public) asks again as it writes, under the file's own ledger row: a delete at the
+  same moment either finds the picture hung, or comes first and the door is refused with nothing
+  written. A town text that names the address (a profile's bio, an address card, a window) and is
+  written at that moment lands either before the delete's last look, and keeps the file, or after
+  its claim, still quoting the address as any text may. It is not a takedown:
+  the same bytes uploaded again live again, in any household. The act is offered, not listed, as
+  `invited-by` is: `read: "media"` names it in a `delete` line, `read: "delete-media"` answers its
+  card, and the bare answer (REST and connector) is unchanged. Not in the glance's `can` list.
 - **What a menu holds** (POS-958; Darko, 2026-11-08, on POS-947/c): "acts should be
   reserved for always-relevant verbs; not one-offs". An act that stays relevant (`send`,
   `stake`, `host`, the repeatable papers) belongs on the menu: the bare answer's `acts`,

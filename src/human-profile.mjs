@@ -53,6 +53,7 @@
 // accounts may set them.
 
 import { loadRegistryRows, setHouseholdHumanProfile } from "./registry-store.mjs";
+import { touchThrough } from "./media.mjs";
 import { registryFromRows, HUMAN_PROFILE_KEYS } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
 import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
@@ -146,8 +147,12 @@ export function profileShown(p) {
  *
  * @returns {Promise<{ household, human_profile, registry, commit }>}
  */
+// THE SHORT LINE IS FREE TEXT, AND THE STORE SOURCE READS ITS ROW (POS-737): written with each file it names taken and
+// its clock cleared, refusing nothing (media.mjs § touchThrough), so a household's delete comes wholly before or after it
+const heldHumanProfile = (args, env) => touchThrough(JSON.stringify(args.set ?? {}), (query) => setHouseholdHumanProfile(args, env, query), { env });
+
 export async function setHumanProfile({ slug, body, ghId } = {},
-  { clone = null, env = process.env, loadRows = loadRegistryRows, write = setHouseholdHumanProfile, drain = null, browserSignIn = false } = {}) {
+  { clone = null, env = process.env, loadRows = loadRegistryRows, write = heldHumanProfile, drain = null, browserSignIn = false } = {}) {
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "the human's profile belongs to one household: open its form at /oauth/human?household=<slug>");
   if (browserSignIn !== true) throw notByKey(s);

@@ -1127,7 +1127,7 @@ export async function revealAtTown(fields, key, { now = Date.now(), env = proces
   if (!id) throw refuse(422, "which bug?", 'post: "<author>/<slug>" — town { read: "posts", args: { class: "bug" } } lists them', { field: "post" });
   if (fields.class !== undefined && fields.class !== BUG_CLASS)
     throw refuse(422, "a reveal is a bug's", 'only a bug post reveals a critter; send class "bug" or leave class off', { field: "class" });
-  const { mediaUrlOk, mediaHeldRefusal } = await import("./media.mjs");
+  const { mediaUrlOk, mediaHeldRefusal, assertMediaHeldIn } = await import("./media.mjs");
   // Each candidate is a picture the town holds (POS-738), asked before the
   // write. A malformed one is left to judgeReveal's own refusal.
   for (const u of Array.isArray(fields?.candidates) ? fields.candidates : []) {
@@ -1136,6 +1136,11 @@ export async function revealAtTown(fields, key, { now = Date.now(), env = proces
     if (held) throw refuse(held.code, held.defect, held.hint, { field: "candidates" });
   }
   return write(async (client) => {
+    // AND HELD THROUGH THE WRITE (POS-737): asked again under each file's ledger row, in this transaction, so a
+    // household's delete of a candidate comes wholly before this write (refused, nothing written) or finds it
+    const urls = (Array.isArray(fields?.candidates) ? fields.candidates : []).filter((u) => typeof u === "string" && mediaUrlOk(u.trim()));
+    try { await assertMediaHeldIn(client, urls.join(" "), { env }); }
+    catch (e) { if (e?.mediaHeld) throw refuse(e.code, e.defect, e.hint, { field: "candidates" }); throw e; }
     const prev = await bugRow(client, id);
     if (!prev) throw refuse(404, `no bug "${id}"`, 'town { read: "posts", args: { class: "bug" } } lists them');
     const { actor, reveal } = judgeReveal(fields, prev, key, { urlOk: mediaUrlOk });

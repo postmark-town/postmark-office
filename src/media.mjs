@@ -67,9 +67,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve as resolvePath, sep } from "node:path";
 import { decodeWhole, imageFormat, loadSharp, MAX_IMAGE, MAX_PIXELS, MEDIA_FORMATS, MEDIA_TYPE_BY_EXT } from "./edit.mjs";
-import { asPaper } from "./paperwork.mjs";
+import { asPaper, paperworkStoreOn } from "./paperwork.mjs";
 import { readBodyBytes } from "./body.mjs";
 import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849
+import { inLane, inLaneNow, laneDepth, townLaneKey } from "./media-lanes.mjs"; // POS-737: the turns on a file and a town clone
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 
@@ -123,8 +124,11 @@ export function ensureMediaTable(odb) {
 //                       (cleared again by any sweep or door that finds it hung)
 //   deleted_at          the row is CLAIMED for deletion: it is no longer held,
 //                       and its bytes leave the household's wall at once
-//   deleted_cause       'sweep' (unhung past the grace) or 'takedown' (an
-//                       operator, at once, with a reason)
+//   deleted_cause       'sweep' (unhung past the grace), 'takedown' (an
+//                       operator, at once, with a reason) or 'household' (the
+//                       household itself, at once, because nothing used it:
+//                       POS-737/c, migration 110; media-own-delete.mjs §
+//                       THE HOUSEHOLD'S OWN DELETE)
 //   deleted_by, deleted_reason   who, and why: the receipt
 //   purged_at           storage answered the DELETE for the original and its
 //                       copies; a claimed row without it is retried next run
@@ -138,6 +142,8 @@ export const MEDIA_STATE_FILE_COLUMNS = Object.freeze([
   ["deleted_by", "TEXT"], ["deleted_reason", "TEXT"], ["purged_at", "INTEGER"],
 ]);
 const STATE_COLUMNS = MEDIA_STATE_FILE_COLUMNS.map(([c]) => c);
+/** The cause a household's own delete records (POS-737/c). The store admits it from 110 on. */
+export const MEDIA_HOUSEHOLD_CAUSE = "household";
 const statesSeen = new WeakSet(); // a paper that has them keeps them; one that lacks them is asked again
 
 /** True when this ledger carries the states (the store has taken 080, or the file was given them). */
@@ -245,6 +251,8 @@ export const thumbUrlFor = (household, sha, ext, size) => `${MEDIA_BASE}/${thumb
 let LEDGER = null;
 /** The paper the hanging doors check against: the server's own, at boot. */
 export function useMediaLedger(paper) { LEDGER = paper ?? null; }
+/** Is a ledger registered at all (an office with none has no clock to keep, and no sweep to keep it from)? */
+export const mediaLedgerRegistered = () => LEDGER != null;
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** What a door-minted media URL names, or null: { household, sha, ext, size }. */
@@ -283,6 +291,11 @@ export async function mediaHeldRefusal(url, { odb = LEDGER } = {}) {
     await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE household = ? AND sha = ? AND ext = ? AND unreferenced_since IS NOT NULL${LIVE}`,
       p.household, p.sha, p.ext);
   const row = await paper.get(`SELECT ${states ? "deleted_at, deleted_cause" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ? AND ext = ?`, p.household, p.sha, p.ext);
+  return heldRefusalOf(u, row);
+}
+
+/** The held check's answer for a ledger row as read (absent, freed, or held: null), in its one set of words. */
+function heldRefusalOf(u, row) {
   if (!row)
     return { code: 422, defect: "the town holds no file at that URL",
       hint: `nothing was ever uploaded at ${u.slice(0, 140)} — ${MEDIA_NOT_HELD_HINT}` };
@@ -290,9 +303,66 @@ export async function mediaHeldRefusal(url, { odb = LEDGER } = {}) {
     return row.deleted_cause === "takedown"
       ? { code: 422, defect: "the town took that file down",
         hint: "a file the town's operators took down hangs nowhere; hang a different picture — if you think the takedown was a mistake, tell the office (a letter to wright works)" }
+      : row.deleted_cause === MEDIA_HOUSEHOLD_CAUSE
+      ? { code: 422, defect: "the town no longer holds that file",
+        hint: `its household deleted it — ${MEDIA_NOT_HELD_HINT}` }
       : { code: 422, defect: "the town no longer holds that file",
         hint: `it hung nowhere for ${MEDIA_GRACE_DAYS} days and was freed — ${MEDIA_NOT_HELD_HINT}` };
   return null;
+}
+
+/** Every file a text names by its media URL (escaped slashes too), once each: { p, u } with `u` the original's URL. */
+function heldUrlsIn(text) {
+  const urls = new Map();
+  for (const m of String(text ?? "").replace(/\\+\//g, "/").matchAll(new RegExp(`${MEDIA_BASE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/media/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{64}(-[0-9]+)?\\.[a-z0-9]+`, "g"))) {
+    const p = mediaUrlParts(m[0]);
+    if (p) urls.set(`${p.household}/${p.sha}`, { p, u: mediaUrlFor(p.household, p.sha, p.ext) });
+  }
+  return [...urls.values()];
+}
+
+/**
+ * THE HELD CHECK AT THE PUT-FORWARD (POS-737): every picture a claim going
+ * public names (`text`, the claim's stored record), asked of the ledger INSIDE
+ * that claim's own transaction on the store. Each file's ledger row is taken
+ * and its clock cleared in the one statement (a hang is a reference, as
+ * `mediaHeldRefusal` says), so the row stays held until the claim commits: a
+ * deletion that wants the same row waits, and then finds its clock gone (its
+ * claim misses) and the claim's row among the store's sources. A deletion that
+ * committed first leaves a freed row, and this refuses in the held check's own
+ * words. Throws the refusal with `mediaHeld: true`; nothing of the claim is
+ * written.
+ *
+ * On the store only. An office whose ledger is its file (no paperwork store)
+ * asks the file, as every hanging door does: one process writes that file.
+ */
+export async function assertMediaHeldIn(client, text, { env = process.env } = {}) {
+  for (const { p, u } of heldUrlsIn(text)) {
+    let refused;
+    if (paperworkStoreOn(env)) {
+      const held = await client.query(
+        "UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL RETURNING household", [p.household, p.sha]);
+      refused = held.rowCount ? null : heldRefusalOf(u, (await client.query(
+        "SELECT deleted_at, deleted_cause FROM office_media WHERE household = $1 AND sha = $2", [p.household, p.sha])).rows[0] ?? null);
+    } else refused = await mediaHeldRefusal(u);
+    if (refused) throw { error: "bounce", ...refused, mediaHeld: true };
+  }
+}
+
+/**
+ * AN ACT THAT NAMES A PICTURE TAKES ITS ROW (POS-737): the public acts are a
+ * source of the reference set (media-sweep.mjs § STORE_SOURCES), so the
+ * transaction that writes one also takes each named file's ledger row and
+ * clears its clock, as a hang does. A household's delete holds that row from
+ * before its last read until its claim commits, so an act committed before the
+ * claim is in that read, and one that waited commits after it. It refuses
+ * nothing: an act may name any address, and one naming a file already freed
+ * simply finds no live row. On the store only, like the ledger.
+ */
+export async function touchHeldIn(client, text, { env = process.env } = {}) {
+  if (!paperworkStoreOn(env) || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return;
+  for (const { p } of heldUrlsIn(text))
+    await client.query("UPDATE office_media SET unreferenced_since = NULL WHERE household = $1 AND sha = $2 AND deleted_at IS NULL", [p.household, p.sha]);
 }
 
 /** `mediaHeldRefusal`, thrown in the media door's own bounce shape. */
@@ -300,6 +370,173 @@ export async function assertMediaHeld(url, opts) {
   const r = await mediaHeldRefusal(url, opts);
   if (r) throw bounce(r.code, r.defect, r.hint);
 }
+
+/**
+ * A DOOR THAT HANGS A PICTURE HOLDS IT THROUGH ITS WRITE (POS-737). The held
+ * check above, asked alone, answers for its own moment: a household's delete
+ * (media-own-delete.mjs § claimUnderLock) that claims between it and the door's
+ * write frees a picture the write then shows. So the check is asked again as
+ * `assertMediaHeldIn`, which takes each picture's ledger row and clears its
+ * clock, inside one transaction that stays open until the door's write has
+ * landed: a store write made with `query` (actsQuery's shape: text, params ->
+ * rows) on that same transaction, which commits with the check or not at all;
+ * or a write outside the store (the town file's commit), made before the
+ * transaction ends. The delete takes the same row, so it comes wholly before
+ * (and the write is refused in the held check's words, with nothing written)
+ * or wholly after (and finds the write, and the clock cleared). Nothing is
+ * published and then taken back.
+ *
+ * `transaction(fn)` runs `fn(client)` in one transaction, or answers null when
+ * there is no store to run it on (then the write runs as it is, as it does on an
+ * office with no paperwork store, after the door's own check). The register's
+ * pool is the default; a write that takes seconds (the town file's commit and
+ * push) passes one on a connection of its own (§ ownTransaction).
+ *
+ * ONE GAP, NAMED: if the store ends the transaction (its session lost) after a
+ * write outside the store has landed, the write's answer stands (it landed),
+ * the clocks are cleared again at once, and a picture freed in that gap is
+ * logged. A store write never has the gap: it rolls back with its check.
+ */
+export async function hangHeld(text, write, { env = process.env, transaction = null } = {}) {
+  if (!paperworkStoreOn(env)) return write(undefined);
+  const tx = transaction ?? (async (fn) => (await import("./world2-acts.mjs")).actsTransaction(fn, env));
+  let landed = null, onStore = false;
+  try {
+    const out = await tx(async (client) => {
+      await assertMediaHeldIn(client, text, { env });
+      landed = { value: await write(async (sql, params = []) => { onStore = true; return (await client.query(sql, params)).rows; }) };
+      return landed;
+    });
+    return out === null ? write(undefined) : out.value;
+  } catch (e) {
+    if (e?.mediaHeld) throw bounce(e.code, e.defect, e.hint);
+    if (!landed || onStore) throw e; // refused before the write, or a store write rolled back with its check
+    for (const { u } of heldUrlsIn(text)) {
+      const refused = await mediaHeldRefusal(u).catch(() => null);
+      if (refused) console.error(`[media] a write that hangs ${u.slice(0, 140)} landed while its transaction was ended by the store, and the file is no longer held: ${refused.defect}`);
+    }
+    return landed.value;
+  }
+}
+
+/**
+ * THE FILE'S LANE IN THIS OFFICE (POS-737). A write outside the store (the
+ * profile's town-file commit) cannot be stopped once it has started, and the
+ * ledger row it holds goes with its session: a session the store ends, before
+ * or after the commit lands, lets a household's delete take the row and claim.
+ * So that write and the delete's fenced decision also take turns on the file
+ * here, in the one process that runs them both (server.mjs: the profile door
+ * and the household door), and this lane is not a session's. The delete, in
+ * its turn, reads again whatever moved since its slow read
+ * (media-own-delete.mjs), so a write that landed first is found and a write
+ * that comes after finds the file claimed. Files are taken in one order, so
+ * two lanes never wait on each other. The daily sweep is another process and
+ * needs no lane: a hang restarts its grace.
+ */
+const laneKeys = (text) => [...new Set(heldUrlsIn(text).map(({ p }) => `file:${p.household}/${p.sha}`))].sort();
+export function inMediaLane(text, fn) {
+  return laneKeys(text).reduceRight((inner, k) => () => inLane(k, inner), fn)();
+}
+/** Test seam: how many calls hold or wait in a file's lane. */
+export const __laneDepthForTest = (text) => Math.max(0, ...laneKeys(text).map(laneDepth));
+
+/**
+ * THE TOWN CLONE'S LANE (POS-737). The town source counts a media address
+ * anywhere in the town's tree (a profile's bio, an address card's body, a
+ * window's pane), and the doors that write those texts cannot know which
+ * addresses a text will carry until they write it. So every live paper write
+ * into a town clone takes that clone's lane from before its file write's
+ * rollback snapshot until it has committed or rolled back
+ * (town-updates.mjs § paperDoor), and a household's delete makes its last town
+ * read and its claim in the same lane (media-own-delete.mjs). A paper text
+ * committed before that read is read; one that comes after waits for the
+ * claim, and may still quote the address then, as any text may. Keyed by the
+ * clone's real path.
+ */
+export function inTownLane(clone, fn) {
+  return clone ? inLane(townLaneKey(clone), fn) : fn();
+}
+/** `inTownLane` for a synchronous door: at once, in the caller's own turn, when nothing holds the clone's lane. */
+export function inTownLaneNow(clone, fn) {
+  return clone ? inLaneNow(townLaneKey(clone), fn) : fn();
+}
+/** Test seam: how many calls hold or wait in a town clone's lane. */
+export const __townLaneDepthForTest = (clone) => laneDepth(townLaneKey(clone));
+
+/**
+ * A TEXT THAT NAMES A FILE CLEARS ITS CLOCK, REFUSING NOTHING (POS-737): what a
+ * hang does, for a text the town source reads (a paper write's bio, body or
+ * pane). Asked before the text is written, through the ledger the office
+ * registers, so the sweep (another process, with no lane) cannot claim the
+ * file on a clock older than the text, and a household's delete that stamped
+ * before it misses its claim. A file already freed simply finds no live row.
+ */
+export async function touchHeld(text, { odb = LEDGER } = {}) {
+  if (!odb || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return;
+  const paper = asPaper(odb);
+  if (paper.readOnly || !(await mediaLedgerHasStates(paper))) return;
+  for (const { p } of heldUrlsIn(text))
+    await paper.run(`UPDATE media SET unreferenced_since = NULL WHERE household = ? AND sha = ? AND unreferenced_since IS NOT NULL${LIVE}`, p.household, p.sha);
+}
+
+/**
+ * `touchHeld`, or nothing is published (POS-737): a text naming a file whose
+ * clock cannot be cleared is not written, since the daily sweep (another
+ * process, which plans once and then claims by the clock) could otherwise free
+ * the file under it. Thrown in the media door's bounce shape; a text naming no
+ * file, or an office with no ledger registered, goes on as before.
+ */
+export async function touchHeldOrRefuse(text) {
+  try { await touchHeld(text); }
+  catch (e) {
+    console.error(`[media] a text naming a picture was not written: its clock could not be cleared (${String(e?.message ?? e).slice(0, 160)})`);
+    throw bounce(503, "the office could not record that this text names a picture, so nothing was written",
+      "the media ledger did not answer; try again in a moment");
+  }
+}
+
+/**
+ * A STORE TEXT WRITTEN WITH ITS FILES' ROWS (POS-737): `write(query)` makes a
+ * store write of free text on one transaction that first takes, and clears the
+ * clock of, each file the text names (§ touchHeldIn), refusing nothing. The
+ * store sources read that row, so a household's delete holding a file's row
+ * comes wholly before the write or finds it. A text naming no file is the
+ * write it always was.
+ */
+export async function touchThrough(text, write, { env = process.env } = {}) {
+  if (!paperworkStoreOn(env) || !String(text ?? "").includes(MEDIA_BASE.replace(/^https?:\/\//, ""))) return write(undefined);
+  const { actsTransaction } = await import("./world2-acts.mjs");
+  const out = await actsTransaction(async (client) => {
+    await touchHeldIn(client, text, { env });
+    return { value: await write(async (sql, params = []) => (await client.query(sql, params)).rows) };
+  }, env);
+  return out === null ? write(undefined) : out.value;
+}
+
+/**
+ * `hangHeld`'s transaction on a connection of its own, for a write outside the
+ * store that takes seconds (the town file's commit, and its push). It is held
+ * from no pool: that write makes store asks of its own (its paper row, the
+ * register), and a call holding a pool's connection while it waits on a second
+ * from the same pool is how the office stalls (store-pool.mjs, POS-370). Null
+ * when no store is configured.
+ */
+export const ownTransaction = (env = process.env) => async (fn) => {
+  if (!env.WORLD2_PG_URL) return null;
+  const { default: pg } = await import("pg");
+  const client = new pg.Client({ connectionString: env.WORLD2_PG_URL, connectionTimeoutMillis: 10_000 });
+  client.on("error", () => {}); // a session the server ends mid-write fails its next statement, which is handled there
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally { await client.end().catch(() => {}); }
+};
 
 // sharp is loaded on first use, not at module load: it is a native dependency
 // (libvips), and the office's front door must open even on a box whose binary
@@ -952,7 +1189,7 @@ export async function uploadMedia(args = {}, key = null, odb = null,
   if (states && await asPaper(odb).get("SELECT 1 AS down FROM media WHERE sha = ? AND deleted_cause = 'takedown'", sha))
     throw bounce(403, "the town took this file down",
       "a file the town's operators took down cannot be uploaded again, by any household — if you think the takedown was a mistake, tell the office (a letter to wright works)");
-  const had = await asPaper(odb).get(`SELECT ${states ? "deleted_at, purged_at" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ?`, household, sha);
+  const had = await asPaper(odb).get(`SELECT ${states ? "deleted_at, deleted_cause, purged_at" : "NULL AS deleted_at"} FROM media WHERE household = ? AND sha = ?`, household, sha);
   // Same bytes, same wall: answer with the URL that already exists. This sits
   // BEFORE the quota check on purpose — re-sending what you already hold can
   // never be refused for fullness.
@@ -961,9 +1198,14 @@ export async function uploadMedia(args = {}, key = null, odb = null,
   // A FREED FILE COMES BACK as a fresh upload: the bytes are put again and its
   // row lives again. Not while the sweep is between its claim and storage's
   // answer, because then the sweep's DELETE could land after this PUT.
+  // A household's own delete (POS-737/c) is finished by the same call again,
+  // and the daily sweep only retries a claim on a run that applies.
   if (had && had.purged_at == null)
-    throw bounce(409, "the town is freeing this exact file right now",
-      "the daily sweep claimed it and storage has not answered yet — send it again after the next sweep");
+    throw had.deleted_cause === MEDIA_HOUSEHOLD_CAUSE
+      ? bounce(409, "the town is freeing this exact file right now",
+        `your household deleted it and storage has not confirmed yet — finish the delete (household { do: "delete-media", args: { url: "${url}" } }), then send it again`)
+      : bounce(409, "the town is freeing this exact file right now",
+        "the daily sweep claimed it and storage has not answered yet — send it again after the next sweep");
   if (used + bytes.length > ceiling)
     throw bounce(413, "your household's media is full",
       `${fmtMB(used)} of ${fmtMB(ceiling)} used and this file is ${fmtMB(bytes.length)} — the wall is ${fmtMB(QUOTA_PER_HOUSEHOLD)} per household; the ceiling is a dial, and a genuine need is a letter to the founders`);
