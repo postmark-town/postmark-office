@@ -38,13 +38,15 @@ import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 
 import { rowsFromRegistry, renderRegistry, renderPublicRegistry, registryFromRows, HOUSEHOLD_KEYS, HUMAN_PROFILE_KEYS } from "../src/registry-rows.mjs";
 import { publicHouse } from "../src/registry-public.mjs";
 import { judgeHumanProfile, setHumanProfile, HUMAN_PROFILE_CAPS } from "../src/human-profile.mjs";
+import { savedPage, notSavedPage, staleFormPage } from "../src/human-profile-pages.mjs";
+import { FAULT_LOGGED } from "../src/fault-words.mjs";
 import { setHouseholdHumanProfile, loadRegistryRows } from "../src/registry-store.mjs";
 import { humanPhrase, happenedRow, happenedKey } from "../src/household-read-v2.mjs";
 import { landedIn } from "../world2/tools/migrations-landed.mjs";
@@ -412,11 +414,14 @@ test("§ 5 on a booted office: no key at PATCH sets it (a household key and a si
   assert.ok(!first.html.includes(PRIVATE_NAME), "the form never shows the private name");
   const turned = await submit(first, { town_name: `DARKO${String.fromCharCode(0x202e)}`, short_line: "", pronouns: "" });
   assert.equal(turned.status, 422, turned.html.slice(0, 300));
-  assert.match(turned.html, /town_name carries a text-direction control/);
+  // the reason in a person's words on the form's own page (POS-1770), as the co-sign says it beside the box (POS-1400); the API's words stay the API's
+  assert.match(turned.html, /<strong>A town name has hidden characters in it that turn text around\. Type it again without them\.<\/strong>/);
+  assert.doesNotMatch(turned.html, /town_name carries a text-direction control/);
   assert.equal(inFile(), undefined, "a refused save keeps nothing");
   const bracketed = await submit(await open("lantern-row", KEEPER), { town_name: "DARKO (Starforge)", short_line: "", pronouns: "" });
   assert.equal(bracketed.status, 422, bracketed.html.slice(0, 300));
-  assert.match(bracketed.html, /town_name holds no brackets/);
+  assert.match(bracketed.html, /<strong>A town name can’t have parentheses \(round brackets\) or lookalike characters in it\.<\/strong>/);
+  assert.doesNotMatch(bracketed.html, /town_name holds no brackets/);
   assert.equal(inFile(), undefined, "a bracketed town name keeps nothing");
   assert.equal((await submit(first, FULL)).status, 400, "a form is used once: its nonce is spent");
   const cancelled = await open("lantern-row", KEEPER);
@@ -479,10 +484,12 @@ test("§ 5 on a booted office: no key at PATCH sets it (a household key and a si
   assert.equal(back.house.human_line, undefined);
 });
 
-// POS-1552. A tester (blueprints discussion #100, 11 December): signed in with GitHub from the website, Save or Cancel on "Your
-// name in town" answered "This sign-in expired. Start over from your connector." She used no connector, and her name was
-// already saved. Which of an expired form and a second press she met is not established; both are held here.
-test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a second press, an expired form and a never-issued one are told so in the form's words with the way back, never 'your connector'; nonce and account judged as before; nothing stale, forged or refused writes or signs in", async () => {
+// THE NAME FORM, BOOTED (POS-1552; shared with POS-1770's § 7): a mock GitHub, a town clone with its registry committed, a store, and
+// an office on them. `open` walks the household's page's edit link -> GitHub -> the form, as a browser does; `press` answers it. `own`
+// puts the store on a server of this call's own, so `ix.store.pause()` is an outage. `cloneOnly` ({ households, pins }) is printed into the clone's
+// files and never into the store: the town's files then hold what the store does not, and the registry's print refuses (POS-1770's § 7c).
+// `log()` is what the office wrote to its operator log (its stderr) so far.
+async function bootNameForm({ db, cloneDir, oauthFile, own = false, cloneOnly = null }) {
   let identity = KEEPER;
   const gh = createServer((req, res) => {
     res.setHeader("connection", "close");
@@ -502,10 +509,13 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
   CLEANUP.push(() => new Promise((ok) => gh.close(ok)));
   const GH = `http://127.0.0.1:${gh.address().port}`;
 
-  const clone = join(TMP, "town-clone-6");
+  const clone = join(TMP, cloneDir);
   mkdirSync(join(clone, "tools"), { recursive: true });
   mkdirSync(join(clone, "WHITE_PAGES"), { recursive: true });
-  const printed = renderRegistry(seed());
+  const printed = cloneOnly
+    ? renderRegistry(rowsFromRegistry({ ...structuredClone(REGISTRY), households: { ...structuredClone(REGISTRY.households), ...structuredClone(cloneOnly.households ?? {}) } },
+      { ...structuredClone(PINS), ...structuredClone(cloneOnly.pins ?? {}) }))
+    : renderRegistry(seed());
   writeFileSync(join(clone, "tools", "households.json"), printed.households);
   writeFileSync(join(clone, "tools", "github-ids.json"), printed.pins);
   const git = (...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8" });
@@ -513,10 +523,10 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
   git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "add", "-A");
   git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "the registry");
 
-  const ix = await indexStore(fixtureTown(), { db: "human_profile_presses" });
+  const ix = await indexStore(fixtureTown(), { db, own });
   CLEANUP.push(() => ix.stop());
   await seedRegistry(ix.store, REGISTRY, PINS);
-  const oauthDb = join(TMP, "oauth-6.db");
+  const oauthDb = join(TMP, oauthFile);
   const { child, port } = await bootOnFreePort((p) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(p), "--oauth-db", oauthDb], {
     env: { ...process.env, WORLD2_PG: ix.env.WORLD2_PG, WORLD2_PG_URL: ix.env.WORLD2_PG_URL, TOWN_INDEX_READS: ix.env.TOWN_INDEX_READS ?? "",
       TOWN_CLONE: clone, TOWN_PUSH: "", OFFICE_READ_WORKERS: "0", WORLD_GRAPH_NONE: "1", OFFICE_KEYS: "", PUBLIC_BASE: `http://127.0.0.1:${p}`,
@@ -526,6 +536,9 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
     stdio: ["ignore", "pipe", "pipe"],
   }));
   CLEANUP.push(async () => { if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; } });
+  let logged = "";
+  child.stderr.on("data", (d) => { logged += d; });
+  const log = () => logged;
   const base = `http://127.0.0.1:${port}`;
 
   const { DatabaseSync } = await import("node:sqlite");
@@ -550,6 +563,14 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
     body: new URLSearchParams({ ...form.hidden, ...fields, decision, ...over }),
   }).then(async (r) => ({ status: r.status, html: await r.text() }));
   const RESTART = `${base}/oauth/human?household=lantern-row`;
+  return { base, ix, clone, log, open, press, inFile, commits, minted, expire, RESTART };
+}
+
+// POS-1552. A tester (blueprints discussion #100, 11 December): signed in with GitHub from the website, Save or Cancel on "Your
+// name in town" answered "This sign-in expired. Start over from your connector." She used no connector, and her name was
+// already saved. Which of an expired form and a second press she met is not established; both are held here.
+test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a second press, an expired form and a never-issued one are told so in the form's words with the way back, never 'your connector'; nonce and account judged as before; nothing stale, forged or refused writes or signs in", async () => {
+  const { base, open, press, inFile, commits, minted, expire, RESTART } = await bootNameForm({ db: "human_profile_presses", cloneDir: "town-clone-6", oauthFile: "oauth-6.db" });
   const c0 = commits(), m0 = minted();
 
   // THE SENTENCE, UNTANGLED (the tester: "The town's reads name you as your household's human." "The words have got tangled.")
@@ -649,3 +670,166 @@ test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a
   assert.match(restart.headers.get("location"), /^http:\/\/127\.0\.0\.1:\d+\/login\/oauth\/authorize\?/);
   assert.equal(minted(), m0, "no press here, fresh, stale, forged or refused, minted a code or a token: a recovery hint is not a sign-in");
 });
+
+// POS-1770 (blueprints discussion #100, two R2 reports): Cancel answered a plain page in another look, no answer led back home, and a
+// household's page still showed the old name after a save until a later refresh. POS-1773 (Office #1563, finding 3): the refusal under
+// the box said only "round brackets", while the hint beside it names their lookalikes too.
+const RULE = "A town name can’t have parentheses (round brackets) or lookalike characters in it.";
+const STYLED_PAGE = (h) => h.includes('<div class="seal">Postmark · the town office</div>') && h.includes('<main class="card">');
+
+test("§ 7 every answer of the form (POS-1770): Save, Cancel, a named refusal and an unkept save wear the form's own look, say what happened and when the household's page shows it, and link back to that household; the name refusal says its hint's rule (POS-1773); statuses, escaping and the record as before", async () => {
+  const { base, ix, open, press, inFile, commits, expire, RESTART } = await bootNameForm({ db: "human_profile_outcomes", cloneDir: "town-clone-7", oauthFile: "oauth-7.db", own: true });
+  // the real website route for the household (the Site's town/pages/households/[slug].astro), on THIS office's website: PUBLIC_BASE here
+  // is the office's own origin (the test's stand-in for the website), so the link is that origin's, never production's
+  const HOME = `${base}/households/lantern-row/`;
+  const homes = (h) => h.split(`<a href="${HOME}">Back to your household's page</a>`).length - 1;
+  const c0 = commits();
+
+  // CANCEL: the styled page, headed "Not saved", with its reason, and the way home
+  const cancel = await press(await open(), "cancel", FULL);
+  assert.equal(cancel.status, 200, cancel.html.slice(0, 300));
+  assert.match(cancel.html, /<title>Not saved<\/title>/);
+  assert.ok(STYLED_PAGE(cancel.html), "Cancel wears Save's look, not a plain page of another");
+  assert.match(cancel.html, /You pressed Cancel, so nothing was saved\./);
+  assert.match(cancel.html, /Nothing was changed\./);
+  assert.equal(homes(cancel.html), 1, "and leads back to the household's page");
+  assert.ok(!cancel.html.includes("Open the form again"), "Cancel is an answer, not a problem to fix");
+  assert.equal(inFile(), undefined, "a cancel keeps nothing");
+
+  // A NAMED REFUSAL, both examples of the name rule (round brackets, and a lookalike of them): the hint's rule in a person's words
+  for (const name of ["DARKO (Lantern Row)", "DARKO \u207DLantern Row\u207E"]) {
+    const refused = await press(await open(), "save", { ...FULL, town_name: name });
+    assert.equal(refused.status, 422, refused.html.slice(0, 300));
+    assert.match(refused.html, /<title>Not saved<\/title>/);
+    assert.ok(STYLED_PAGE(refused.html));
+    assert.ok(refused.html.includes(`<p><strong>${RULE}</strong></p>`), `${JSON.stringify(name)}: the rule as its hint says it`);
+    assert.ok(!refused.html.includes("town_name holds no brackets"), "the person's words, not the API's");
+    assert.ok(refused.html.includes(`<a href="${RESTART}">Open the form again</a>`), "and the form again, to fix it");
+    assert.equal(homes(refused.html), 1);
+    assert.equal(inFile(), undefined, `${JSON.stringify(name)} keeps nothing`);
+  }
+  assert.equal(commits(), c0, "no refusal and no cancel printed anything");
+
+  // HOSTILE TEXT that the rule keeps is saved as text and shown escaped
+  const hostile = await press(await open(), "save", { town_name: "<b>DARKO</b>", short_line: '"><script>alert(1)</script>', pronouns: "" });
+  assert.equal(hostile.status, 200, hostile.html.slice(0, 300));
+  assert.ok(!hostile.html.includes("<script>alert(1)</script>") && !hostile.html.includes("<b>DARKO</b>"), "nothing the person typed is markup");
+  assert.match(hostile.html, /&lt;b&gt;DARKO&lt;\/b&gt;/);
+  assert.match(hostile.html, /&quot;&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+
+  // SAVE: kept and printed now; the household's page shows it after the website's next rebuild, and the page links to it
+  const saveForm = await open();
+  const saved = await press(saveForm, "save", FULL);
+  assert.equal(saved.status, 200, saved.html.slice(0, 300));
+  assert.match(saved.html, /<title>Saved<\/title>/);
+  assert.ok(STYLED_PAGE(saved.html));
+  assert.match(saved.html, /It is on the town's record now\. Your household's page shows it after the website's next rebuild, so until then the page can still show what was there before\. The website rebuilds at :10 and :40 past each hour\./);
+  assert.equal(homes(saved.html), 1, "Saved leads home too");
+  assert.deepEqual(inFile(), FULL);
+  assert.equal(commits(), c0 + 2, "the hostile save and this one, one print each");
+
+  // THE SAME FORM AGAIN: the first press is what happened, and the page says so and leads home; it never claims the Save did not happen
+  const again = await press(saveForm, "save", { town_name: "SOMEONE-ELSE", short_line: "", pronouns: "" });
+  assert.equal(again.status, 400);
+  assert.match(again.html, /This form is no longer open/);
+  assert.match(again.html, /If you had already pressed Save or Cancel on it, the office answered that first press, and what it said then is what happened\./);
+  assert.equal(homes(again.html), 1);
+  assert.deepEqual(inFile(), FULL);
+  // AN EXPIRED FORM: told so, nothing kept, and home
+  const stale = await open();
+  expire(stale.hidden.pending_id);
+  const expired = await press(stale, "save", { town_name: "LATE", short_line: "", pronouns: "" });
+  assert.equal(expired.status, 400);
+  assert.match(expired.html, /<title>This form expired<\/title>/);
+  assert.equal(homes(expired.html), 1);
+  assert.deepEqual(inFile(), FULL);
+
+  // AN UNKEPT SAVE: the store goes down between the form and the press. A fault, in the office's fixed words, and nothing kept
+  const unkeptForm = await open();
+  await ix.store.pause();
+  let unkept;
+  try { unkept = await press(unkeptForm, "save", { ...FULL, town_name: "UNKEPT" }); }
+  finally { await ix.store.resume(); }
+  assert.equal(unkept.status, 502, unkept.html.slice(0, 300));
+  assert.match(unkept.html, /<title>Not saved<\/title>/);
+  assert.ok(STYLED_PAGE(unkept.html));
+  assert.ok(unkept.html.includes(`<p>The office couldn't keep that. ${FAULT_LOGGED}</p>`), "the fault's fixed words, never the store's");
+  assert.ok(unkept.html.includes(`<a href="${RESTART}">Open the form again</a>`));
+  assert.equal(homes(unkept.html), 1);
+  assert.deepEqual(inFile(), FULL, "nothing of the unkept press reached the record");
+});
+
+const REFUSED_PRINT_WORDS = "Your changes are saved on your household's record, but the town's printed record could not be updated. The office needs to resolve this before it can print your changes. You don't need to save them again. Your household's page may still show what was there before; it catches up after the printed record is updated and the website rebuilds.";
+
+test("§ 7b the Saved page says each stage of the town's record truly, the Not saved page carries what it is given, and the household link follows this office's website, not production's", () => {
+  const login = "lr-keeper-gh", slug = "lantern-row";
+  const home = '<a href="https://postmark.town/households/lantern-row/">Back to your household\'s page</a>';
+  // printed now / at the next crossing / not printed this time, and why: the profile is kept in every one, and a print's failure is said
+  const now = savedPage({ profile: FULL, registry: { rendered: true }, login, slug });
+  assert.match(now, /It is on the town's record now\. Your household's page shows it after the website's next rebuild/);
+  const next = savedPage({ profile: FULL, registry: { rendered: false }, login, slug });
+  assert.match(next, /It is kept, and reaches the town's printed record at the next crossing\. Your household's page shows it at the website's first rebuild after that/);
+  const failed = savedPage({ profile: FULL, registry: { rendered: false, failed: "the town's file <could not> be printed", kept: "…" }, login, slug });
+  assert.match(failed, /It is kept on your household's record, but the town's printed record did not take it this time: the town&#39;s file &lt;could not&gt; be printed\. It is printed from what is kept at the next crossing, so there is nothing to send again/);
+  // a REFUSED print, as the one producer of a refusal words it (tools/registry-drain.mjs § drainRegistry's shrink guard, MISSING_SENTENCE, for one
+  // household and one pin of the town's files the store does not hold; the names are invented): the operators' sentence, never the person's page's
+  const guard = readFileSync(join(ROOT, "tools", "registry-drain.mjs"), "utf8");
+  for (const part of ["so writing now would DELETE them", "Adopt them with: node tools/registry-drain.mjs --ingest-missing"])
+    assert.ok(guard.includes(part), `the shrink guard still says "${part}" (this fixture follows it)`);
+  const SHRINK = "the town's files hold 1 household(s) and 1 pin(s) this store does not: household `ghost-annex`, pin `ghostwright` — the drain renders the WHOLE registry, so writing now would DELETE them. Nothing was written and nothing was committed. Adopt them with: node tools/registry-drain.mjs --ingest-missing --reason \"<where they came from>\"";
+  const refused = savedPage({ profile: FULL, registry: { rendered: false, refused: SHRINK }, login, slug });
+  assert.doesNotMatch(refused, /ghost-annex|ghostwright|ingest-missing|registry-drain|DELETE|household\(s\)/, "nothing of the operators' sentence: no other house, no command");
+  assert.doesNotMatch(refused, /next crossing/, "and no next crossing: nothing prints until the office resolves the refusal");
+  assert.ok(refused.includes(REFUSED_PRINT_WORDS), "the person's words for a refused print");
+  for (const page of [now, next, failed, refused]) {
+    assert.match(page, /The website rebuilds at :10 and :40 past each hour\./, "the website's own rebuild times (declare.mjs § JOIN_CADENCE)");
+    assert.ok(page.includes(home), "and the way home");
+    assert.ok(!/rebuilt|is on your household's page now/.test(page), "never a promise that the page changed at once");
+  }
+  assert.ok(!savedPage({ profile: FULL, registry: { rendered: true }, login, slug: null }).includes("<a href"), "no household named, no link");
+  const cancel = notSavedPage({ reason: "<p>You pressed Cancel, so nothing was saved.</p>", slug });
+  assert.ok(cancel.includes(home) && !cancel.includes("Open the form again"));
+  assert.ok(staleFormPage({ expired: true, minutes: 10, restart: "https://postmark.town/api/oauth/human?household=lantern-row", slug }).includes(home));
+  assert.ok(!staleFormPage({ expired: false, minutes: 10, restart: null, slug: null }).includes("<a href"), "a stale page with no household named links nowhere");
+  // THIS office's website: PUBLIC_BASE less its /api, as JOIN_AGAIN. A Testing office links Testing's household page
+  const linked = (publicBase) => execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import { householdPageLink } from ${JSON.stringify(pathToFileURL(join(ROOT, "src", "human-profile.mjs")).href)}; console.log(householdPageLink("lantern-row"))`],
+    { env: { ...process.env, PUBLIC_BASE: publicBase }, encoding: "utf8" }).trim();
+  assert.equal(linked("https://testing.postmark.invalid/api"), "https://testing.postmark.invalid/households/lantern-row/");
+  assert.equal(linked("https://postmark.town/api/"), "https://postmark.town/households/lantern-row/");
+  assert.equal(linked("http://127.0.0.1:8123"), "http://127.0.0.1:8123/households/lantern-row/", "an office whose base has no /api is its own website");
+});
+
+// POS-1770's FIX (the independent review of #1929): a print the registry REFUSES is an answer, not a throw, and its one producer is the drain's
+// shrink guard, whose sentence names other houses, says "DELETE" and ends with an operator's command. Saved printed that sentence and promised the
+// next crossing, which the guard refuses too until the office adopts the rows. Here the real producer refuses, on a booted office.
+test("§ 7c a REFUSED print (the registry's own shrink guard): Saved keeps the profile and says so in a person's words, promises no crossing, and links home; the operators' whole sentence goes to the office's log, never the page; the town's file is as it was", async () => {
+  const GHOST = { households: { "ghost-annex": { name: "Ghost Annex", since: "2026-08-05", declared_by: "ghostwright", accounts: [{ login: "ghost-gh", id: 9299 }], residents: ["ghostwright"] } },
+    pins: { ghostwright: { login: "ghost-gh", id: 9299 } } };
+  const { base, ix, clone, log, open, press, inFile, commits } = await bootNameForm({ db: "human_profile_refused_print", cloneDir: "town-clone-7c", oauthFile: "oauth-7c.db", cloneOnly: GHOST });
+  const fileBefore = readFileSync(join(clone, "tools", "households.json"), "utf8");
+  const c0 = commits();
+  const saved = await press(await open(), "save", FULL);
+  assert.equal(saved.status, 200, saved.html.slice(0, 300));
+  assert.match(saved.html, /<title>Saved<\/title>/);
+  assert.match(saved.html, /Your town name: <strong>DARKO<\/strong>/, "what was saved is shown");
+  assert.doesNotMatch(saved.html, /ghost-annex|Ghost Annex|ghostwright|ingest-missing|registry-drain|DELETE|household\(s\)/, "THE FALSIFIER: nothing of the operators' sentence reaches the page");
+  assert.doesNotMatch(saved.html, /next crossing/, "and no next crossing is promised");
+  assert.ok(saved.html.includes(REFUSED_PRINT_WORDS), "the refused print, in the person's words");
+  assert.match(saved.html, /The website rebuilds at :10 and :40 past each hour\./);
+  assert.ok(saved.html.includes(`<a href="${base}/households/lantern-row/">Back to your household's page</a>`));
+  // kept in the store; the town's file, refused, is as it was
+  const c = await ix.store.connect("world2_owner");
+  let row;
+  try { row = (await c.query("SELECT human_profile FROM households WHERE slug = $1", ["lantern-row"])).rows[0]; } finally { await c.end(); }
+  assert.deepEqual(row.human_profile, FULL, "the profile is kept on the household's record");
+  assert.equal(readFileSync(join(clone, "tools", "households.json"), "utf8"), fileBefore, "the town's printed file is unchanged");
+  assert.equal(inFile(), undefined);
+  assert.equal(commits(), c0, "nothing was committed");
+  // the operators' sentence, whole, in the office's own log
+  for (const t0 = Date.now(); !/the print after it was refused/.test(log()) && Date.now() - t0 < 5000;) await new Promise((r) => setTimeout(r, 50));
+  const line = log().split("\n").find((l) => l.includes("the print after it was refused")) ?? "";
+  assert.match(line, /^human-profile: lantern-row's human profile is kept on its record, and the print after it was refused: the town's files hold 1 household\(s\) and 1 pin\(s\) this store does not: household `ghost-annex`, pin `ghostwright`/, line || log().slice(-600));
+  assert.match(line, /Adopt them with: node tools\/registry-drain\.mjs --ingest-missing/, "with the operators' command");
+});
+

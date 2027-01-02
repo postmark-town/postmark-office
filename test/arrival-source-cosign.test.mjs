@@ -262,10 +262,21 @@ test("POS-1237 · C3 a town name the human profile refuses founds nothing: the d
   const done = await approveWith(page, { town_name: "DARKO (Starforge)" });
   const text = await done.text();
   assert.equal(done.status, 422, text.slice(0, 400));
-  assert.match(text, /A town name can’t have round brackets in it\./, "POS-1400: the refusal in plain words, beside the box");
+  assert.match(text, /A town name can’t have parentheses \(round brackets\) or lookalike characters in it\./, "POS-1400: the refusal in plain words, beside the box, saying its hint's rule (POS-1773)");
   assert.match(text, /Nothing was run/);
   assert.equal(await houseRow("rowan-cosign"), null, "no house");
   assert.ok(await parkedOf("cosign-rowan"), "the declaration is still parked");
+});
+
+test("POS-1773 · C3b a lookalike of round brackets is refused in the same words, the hint's rule: nothing founded, still parked", async () => {
+  ghIdentity = { id: 1237013, login: "cosign-human-c3b" };
+  const page = await openCoSign("cosign-quince", "Quince Cosign", { forwardedFor: "203.0.113.91" });
+  const done = await approveWith(page, { town_name: "DARKO（Starforge）" });   // fullwidth parentheses
+  const text = await done.text();
+  assert.equal(done.status, 422, text.slice(0, 400));
+  assert.match(text, /A town name can’t have parentheses \(round brackets\) or lookalike characters in it\./, "the lookalike is named by the rule, not passed off as round brackets");
+  assert.equal(await houseRow("quince-cosign"), null, "no house");
+  assert.ok(await parkedOf("cosign-quince"), "the declaration is still parked");
 });
 
 test("POS-1237 · C4 (the human-only negative) a parked declaration that carries the human's fields writes none of them: only the signed-in page's own POST does", async () => {
