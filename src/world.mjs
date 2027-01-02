@@ -5756,7 +5756,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const stakeN = staking ? Number(clean.stamps) : 0;
     // A HELD THING'S NEW WORDS NEED NO STAMP (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held"): it stands on no ground,
     // so no walk is asked. Only the words (amend-carry.mjs § onlyTheWords). A hold record that can't be read says nothing, and the ground is asked.
-    const { inHands, lies } = amending ? await heldChange(id, amendRead?.settled, clean, canon) : {};
+    const { inHands, lies, kept } = amending ? await heldChange(id, amendRead, clean, canon) : {};
     const laid = lies ? { ...clean, at: lies } : clean; // in a chest: judged on the ground the chest stands on
     const ground = inHands === "words" ? { min: 0, ground: null, tier: "held", own: [] }
       : staking || amending ? await actSpan("m_ground", () => groundMinimumStake(laid, canon, { amending })) : null; // POS-1221
@@ -5791,7 +5791,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const verdict = eventOfferVerdict(putForwardVerdict({
       staking, stamps: stakeN, amending, escrowBehind, groundMin: resiting ? Math.max(1, ground?.min ?? 1) : ground?.min ?? 1, groundTier: groundRead.tier ?? null, refiling }), { offerDraft, staking, stamps: stakeN });
     const putForward = verdict.put_forward;
-    const heldMore = inHands === "more" && !putForward ? { _held_more: HELD_MORE_THAN_WORDS } : {}; // why it stayed a draft, said by § disclosePublishing
+    const heldMore = inHands === "more" && !putForward ? { _held_more: kept ? HELD_MORE_KEPT : HELD_MORE_THAN_WORDS } : {}; // why it stayed a draft, said by § disclosePublishing
     const { STILL_POSTED } = await import("./mark-receipt.mjs");
     const stillPosted = !putForward && live.some((m) => m.id === id && m.claim_status === "pending")
       ? { still_posted: `${STILL_POSTED}. Put this change forward and it replaces the posted one.` } : {};
@@ -6233,20 +6233,22 @@ async function placingOnBehalf(by, payload, key, bounce) {
 // the-town/one-per-resident, as it does for a parcel the resident files themself.
 
 /**
- * A change of a thing that is in somebody's hands now (CORE-340): `inHands` is "words" when it touches nothing else, "more" when it does. For new
+ * A change of a thing that is in somebody's hands now (CORE-340): `inHands` is "words" when it touches nothing else, "more" when it does, and `kept`
+ * when its maker sent only words and the rest is kept from their own change still waiting (an amend keeps what it doesn't send). For new
  * words of one that lies in a chest, `lies` is where the chest stands (held.mjs § inSomebodysHands: a chest is nobody's hands). `{}` when nobody
  * holds it, when the chest stands nowhere itself, or when either can't be read.
  */
-async function heldChange(id, settled, clean, canon) {
+async function heldChange(id, { settled, live = [] } = {}, clean, canon) {
   if (!settled) return {};
   const [{ onlyTheWords }, { placeOf, HELD_BY, inSomebodysHands }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
   const view = await heldView(), holder = placeOf(id, view, settled)?.[HELD_BY], words = holder != null && onlyTheWords(settled, clean);
   if (holder == null) return {};
-  if (inSomebodysHands(holder)) return { inHands: words ? "words" : "more" };
+  if (inSomebodysHands(holder)) return words ? { inHands: "words" } : { inHands: "more", kept: onlyTheWords(live?.[0], clean) };
   const chest = canon.byId.get(holder), now = placeOf(holder, view, chest);
   return words && now?.[HELD_BY] == null && (now?.at ?? chest?.at) ? { lies: now?.at ?? chest.at } : {};
 }
 const HELD_MORE_THAN_WORDS = "somebody holds it, and while they do its words alone may change with no stamp behind them. This change touches more than the words, so it is judged on the ground it last stood on, or where the change puts it, and it stays your draft until a stamp is behind it: world { do: \"stake\", args: { mark, stamps } }, or send the new words by themselves.";
+const HELD_MORE_KEPT = "somebody holds it, and while they do its words alone may change with no stamp behind them. You sent only words, but an earlier change of yours is still waiting and touches more than the words, and a change keeps what the one before it changed. So it is judged on the ground it last stood on, or where the change puts it, and it stays your draft until a stamp is behind it: world { do: \"stake\", args: { mark, stamps } }, or send the new words together with what that earlier change altered, as it stands in the world now.";
 
 /**
  * WHAT AN AMEND LEAVES OUT OF ITS KIND, PLACE, SIZE AND OUTLINE, READ OFF THE MARK AS IT STANDS (POS-1798; amend-carry.mjs §

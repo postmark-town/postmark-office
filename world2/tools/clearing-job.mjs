@@ -519,7 +519,8 @@ try {
   // was taken, unless the change itself says a place (then its maker's word stands, hold-through.mjs). Only the words (amend-carry.mjs § onlyTheWords): any other change of a held thing is judged as ever, where the change puts it.
   // One that lies in a chest isn't held (held.mjs § inSomebodysHands): it is judged on the ground the chest stands on; where the chest stands
   // nowhere itself, being in somebody's hands, where the thing last stood, as before.
-  // Asked once, and only when a claim changes a standing thing.
+  // Asked once, and only when a claim changes a standing thing. Step 6.2 reads the hold record again when it prints: a set-down in the seconds
+  // between lands its words unasked, on the ground it was set down on. Known and left so: it is rare, and only words.
   const wordsOf = new Map();   // claim id -> its thing's slug, for a claim that changes a standing thing's words and nothing else
   let hands = null;
   const readHands = async () => {

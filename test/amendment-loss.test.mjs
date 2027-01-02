@@ -763,8 +763,8 @@ const withHands = (store, { unread = false, holder = "beta" } = {}) => {
   };
   return store;
 };
-const amendHeld = (payload, { hands = {}, rows = HELD_ROWS } = {}) =>
-  amend({ kind: "thing", amend: true, body: "an old cup, mended", ...payload }, rows, {}, withHands(withStanding(guardStore(), rows), hands));
+const amendHeld = (payload, { hands = {}, rows = HELD_ROWS, claims } = {}) =>
+  amend({ kind: "thing", amend: true, body: "an old cup, mended", ...payload }, rows, {}, withHands(withStanding(guardStore(claims ? { claims } : {}), rows), hands));
 
 test("#5732 lastPlaceOfHeld: the kept place, the row's own while the take is not printed, and null for anything not in hands or with no place on record", () => {
   const view = viewOf({ record: { attachments: [{ target: "a/cup", policy: "cascade", entity: "b", act_id: 5 }, { target: "a/plate", policy: "detach", entity: "b", act_id: 6 }] }, from: 1, through: 9 });
@@ -847,6 +847,18 @@ test("CORE-340 only the words, and only while it is held: every other change of 
     assert[what === "unread hands" ? "doesNotMatch" : "match"](out.publishing?.heads_up ?? "", /somebody holds it, and while they do its words alone may change/, what);
     assert.equal(out._held_more, undefined, what);
   }
+});
+
+test("CORE-340 new words alone, over a change of the maker's still waiting that touches more: the answer says where the rest came from, and sending it as it stands gets the words through", { skip }, async () => {
+  const at = { x: 300, y: 250 }, one = { w: 1, h: 1 };
+  const claims = [draftClaim("the-far-cup", { class: "thing", body: "an old cup", geometry: { slug: "alpha/the-far-cup", at, extent: { w: 2, h: 1 } },
+    data: { by: "alpha", kind: "thing", date: "2026-10-22", image: "https://media.example/cup.png", _journal_seq: 4 } })];
+  const [words, size] = await walkedHeld("amendment_loss_core340_kept", async () => [
+    await amendHeld({ slug: "the-far-cup", preview: true }, { claims }), await amendHeld({ slug: "the-far-cup", preview: true, at, extent: one }, { claims })]);
+  assert.deepEqual([words.out.extent, words.out.put_forward], [{ w: 2, h: 1 }, false], "the waiting change's size is kept");
+  assert.match(words.out.publishing?.heads_up ?? "", /You sent only words, but an earlier change of yours is still waiting/);
+  assert.doesNotMatch(words.out.publishing?.heads_up ?? "", /send the new words by themselves/, "which is what they did");
+  assert.deepEqual([size.out.put_forward, size.out.ground_forecast?.standing], [true, "held"], "and the way out it names works");
 });
 
 test("CORE-340 in a chest isn't held: the new words are judged on the ground the chest stands on, not where the thing last stood", { skip }, async () => {
