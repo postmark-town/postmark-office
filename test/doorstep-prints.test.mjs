@@ -151,6 +151,9 @@ const ROWS = [
   ["somebody leaves a house", () => sql("UPDATE households SET residents = $1 WHERE slug = 'ember-lane'", [["wright"]]), { town: ["registry"], of: only("posts", HOUSE) }, { limenAlone: true }],
   ["and comes back", () => sql("UPDATE households SET residents = $1 WHERE slug = 'ember-lane'", [["wright", "limen"]]), { town: ["registry"], of: only("posts", HOUSE) }, { limenAlone: true }],
   ["a resident is renamed", () => sql("UPDATE household_pins SET renamed = '2026-11-18' WHERE handle = 'limen'"), { town: ["registry"] }],
+  ["the name they had before", () => sql("INSERT INTO household_pins (handle, login, gh_id, pinned, retired, renamed_to) VALUES ('limen-once', 'ember-gh', 9101, '2026-08-01', '2026-11-18', 'limen')"), { town: ["registry"] }],
+  ["a letter they wrote under it is delivered", () => delivery("limen-once", "nobody"), { of: only("mail", ["limen"]) }],
+  ["and one under it waits in the outbox", () => letter("prints-3", "limen-once", "nobody", "outbox"), { of: only("mail", ["limen"]) }],
 ];
 for (const [what, change, want, opts = {}] of ROWS) test(`1 · a row: ${what}`, async () => {
   const was = await take();
