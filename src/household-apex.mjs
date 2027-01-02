@@ -929,7 +929,7 @@ export async function paperGapRows(handle, { clone, worldBlock = worldBlockForHa
   // still owed. (The window check below already reads the checkout.) freshFor
   // never throws; an unreachable store index still throws from the read.
   // a caller that already built the context (nextStepsFor, POS-603) hands it over: one standing read, not two
-  const fresh = given ?? await freshFor(handle, { odb, clone, asOf });
+  const fresh = given ?? await freshFor(handle, { odb, clone, asOf, ix });
   try { home = await ix.home(handle, fresh); }
   catch (e) { if (e?.name === "TownIndexUnreachable") throw e; home = null; }
   if (!home || !home.description)
@@ -2398,9 +2398,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       if (house.refused) return bounce(...house.refused);
       // THE SAME QUESTION ONCE (POS-2168): what this Hearth's parts have in common is asked once and dies with this answer (ask-once.mjs). Made here, for
       // this call alone, and read with no key, as every part is. So the parts show one moment of the town where each used to show its own.
-      const { askOnce, indexAskedOnce } = await import("./ask-once.mjs");
+      const { ideaIdsAskedOnce, indexAskedOnce } = await import("./ask-once.mjs");
       const { storeIndexPooled } = await import("./town-index-store.mjs");
-      const once = { ix: indexAskedOnce(storeIndexPooled(clone)), ideaIdSet: askOnce(ideaIdSet, { answered: (r) => r.ids !== null }), readers };
+      const once = { ix: indexAskedOnce(storeIndexPooled(clone)), ideaIdSet: ideaIdsAskedOnce(ideaIdSet), readers };
       const { hearthBundle } = await import("./hearth-bundle.mjs");
       const { callTool } = await import("./mcp.mjs");
       const TOWN_TOOLS = { posts: "read_posts", feed: "read_feed", pair: "read_pair" };
@@ -2408,7 +2408,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       const call = async (via) => via.door === "household"
         ? householdApex({ read: via.read, args: via.args }, null, { ...ctx, once })
         : callTool(TOWN_TOOLS[via.read], via.args, { db, key: null, asOf, canWrite: false, clone, pen, odb, rdb: ctx.rdb, once });
-      return hearthBundle({ slug: house.slug, nowMs: ctx.nowMs ?? Date.now() }, call);
+      const { daysAhead } = await import("./resident-day.mjs");
+      const { pairsAhead } = await import("./pair-read.mjs");
+      return hearthBundle({ slug: house.slug, nowMs: ctx.nowMs ?? Date.now() }, call, { days: (handles, day) => daysAhead(handles, day, once), pairs: (list) => pairsAhead(list, once) });
     }
     // ── the house, and what waits on it (POS-276) · src/house-bundle.mjs ────
     //
@@ -2420,16 +2422,18 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       // POS-720: paged member rows by default. `full` arrives a string on GET
       // /household, whose query string is not judged (see THE READ VALIDATES).
       const full = f.full === true || f.full === "true";
+      // POS-2168: the house and its doorstep part are one answer, so what both ask of a resident is asked once (ask-once.mjs)
+      const whole = (await import("./ask-once.mjs")).indexAskedOnce(ix);
       const r = what === "needs-you"
         ? await needsYou({ household: f.household }, { key, clone, odb, asOf, ix, pageWait: ctx.pageWait, ...(ctx.readers ? { readers: ctx.readers } : {}) })
         : full
-          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix, readers: ctx.once?.readers })
+          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix: whole, readers: ctx.once?.readers })
           : await housePage({ household: f.household, limit: f.limit, offset: f.offset }, { key, asOf, clone, odb, ix });
       if (r?.refused) return bounce(...r.refused);
       if (what === "house" && (f.doorstep === true || f.doorstep === "true")) {
         // POS-1311: ONE house-wide doorstep projection for the Hearth's five parts, additive and opt-in; the public Hearth bundle never passes the flag (it reads with no key)
         const { houseDoorstep } = await import("./house-doorstep.mjs");
-        const d = await houseDoorstep({ household: f.household, key }, { clone, odb, asOf, ix, db, pen, rdb: ctx.rdb, ...(ctx.readers ? { readers: ctx.readers } : {}) });
+        const d = await houseDoorstep({ household: f.household, key }, { clone, odb, asOf, ix: whole, db, pen, rdb: ctx.rdb, ...(ctx.readers ? { readers: ctx.readers } : {}) });
         if (d?.refused) return bounce(...d.refused);
         return { ...r, doorstep: d };
       }

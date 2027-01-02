@@ -54,6 +54,8 @@ import { resolveHouse, VIA } from "./household-deriver.mjs";
 import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { stampRows, LAST_ACTIVE_MEANS } from "./last-active.mjs"; // last_active, once for the house (POS-481)
+import { isDoorHandle } from "./door-handle.mjs";
+import { indexAskedOnce } from "./ask-once.mjs"; // POS-2168: what is asked of every resident goes in one trip
 import { freshFor } from "./paper-fresh.mjs"; // POS-271: the pending paper rows, read before a composed read
 import { houseCompanions } from "./house-companions.mjs"; // POS-1070: each declared member's public outbox and quest board
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
@@ -285,9 +287,11 @@ export const ashoreVia = async (ix, handles) => {
 export async function houseBundle(ask = {}, ctx = {}) { return bundleSpan(() => houseBundleOf(ask, ctx)); }
 async function houseBundleOf({ household = null } = {}, ctx = {}) {
   const { key = null, clone, odb, nowMs = Date.now(), readers = {} } = ctx;
-  const ix = ctx.ix ?? (await import("./town-index-store.mjs")).storeIndexPooled(clone);
+  const ix = indexAskedOnce(ctx.ix ?? (await import("./town-index-store.mjs")).storeIndexPooled(clone));
   const house = await houseMembers({ household, key, clone, readers });
   if (house.refused) return house;
+  // WHAT IS ASKED OF EVERY MEMBER, IN ONE TRIP (POS-2168), and again below for every resident ashore; the reads themselves are where they always were
+  await ix.ahead?.(house.members.flatMap((h) => [["hasResident", h], ["recordStanding", h], ...(isDoorHandle(h) ? [["mailList", h, "outbox", {}], ["questBoard", h]] : [])]));
   // The house is dated by the store's head and every per-resident read goes through it.
   const asOf = await ix.asOf();
   const ashore = await ashoreVia(ix, house.members);
@@ -317,7 +321,7 @@ async function houseBundleOf({ household = null } = {}, ctx = {}) {
   // costly part of a doorstep (it parses every resident for the latest
   // arrivals and folds the PSA board and the pulse), so it is paid once here
   // where nine doorsteps paid it nine times.
-  const firstOpts = ashore.length ? { fresh: await freshFor(ashore[0], { odb, clone, asOf }), nowMs } : null;
+  const firstOpts = ashore.length ? { fresh: await freshFor(ashore[0], { odb, clone, asOf, ix }), nowMs } : null;
   const first = !ashore.length ? null : await ix.doorstep(ashore[0], asOf, firstOpts);
   const once = first ? Object.fromEntries(HOUSE_ONCE.filter((k) => k in first).map((k) => [k, first[k]])) : {};
 
@@ -331,15 +335,19 @@ async function houseBundleOf({ household = null } = {}, ctx = {}) {
   // POS-1084: each resident's own waiting count, one stance pass per world-household for the whole house
   const stanceCounts = await stanceCountsOf(ashore, { readers });
 
+  // the resident's standing letters, read once for their awaiting segment and
+  // their your_pending_letters, on a key that holds them (doorstep-bundle.mjs §
+  // THE SENDER'S STANDING LETTERS, POS-375)
+  const pendingMails = new Map();
+  for (const h of held) { try { pendingMails.set(h, { block: await hotMailBlock(odb, key, { handle: h }) }); } catch { pendingMails.set(h, null); } }
+  const standingOf = (h) => pendingMails.get(h)?.block?.standing ?? null;
+  await ix.ahead?.(ashore.flatMap((h) => [["residentSegments", h, null, standingOf(h)], ["standing", h]]));
+
   const residents = {};
   for (const h of ashore) {
-    const fresh = await freshFor(h, { odb, clone, asOf });
-    // the resident's standing letters, read once for their awaiting segment and
-    // their your_pending_letters, on a key that holds them (doorstep-bundle.mjs §
-    // THE SENDER'S STANDING LETTERS, POS-375)
-    let pendingMail;
-    if (held.includes(h)) { try { pendingMail = { block: await hotMailBlock(odb, key, { handle: h }) }; } catch { pendingMail = null; } }
-    const standing = pendingMail?.block?.standing ?? null;
+    const fresh = await freshFor(h, { odb, clone, asOf, ix });
+    const pendingMail = pendingMails.get(h);
+    const standing = standingOf(h);
     const d = { handle: h, ...(await ix.residentSegments(h, fresh, standing)) };
     await ownerGate(d, h, { clone, key, odb, asOf, unread, ix, pendingMail });
     d.stands = stands.byHandle[h] ?? null;
