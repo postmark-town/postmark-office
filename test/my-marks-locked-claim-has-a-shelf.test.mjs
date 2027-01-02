@@ -231,7 +231,7 @@ const RULED_LOCKED_LABEL = "PUBLIC — the candle ruled for these and no settlem
 // THE HARNESS IS LIVE, AND THE READER IS UNCHANGED
 // ═════════════════════════════════════════════════════════════════════════════
 
-test("CONTROL: a draft files under drafts and a pending claim under docket, the overlay still asks for draft and pending only, and `counts` names five lists", skipIfNoClone, async () => {
+test("CONTROL: a draft files under drafts and a pending claim under docket, the overlay still asks for draft and pending only, and `counts` names six lists", skipIfNoClone, async () => {
   const { answer, fake } = await door([
     claim({ id: SHED, status: "draft" }),
     claim({ id: STAKED, status: "pending", stake: 2 }),
@@ -240,7 +240,7 @@ test("CONTROL: a draft files under drafts and a pending claim under docket, the 
   assert.deepEqual(shelvesHolding(answer, STAKED), ["docket"], "a pending claim files under docket");
   assert.equal(answer.counts.drafts, 1);
   assert.equal(answer.counts.docket, 1);
-  assert.deepEqual(Object.keys(answer.counts).sort(), ["backed", "docket", "drafts", "locked", "published"], "`locked` joined counts (RULED)");
+  assert.deepEqual(Object.keys(answer.counts).sort(), ["backed", "docket", "drafts", "locked", "published", "received"], "`locked` joined counts (RULED), and `received` (POS-2239)");
   assert.ok(!("locked_unavailable" in answer), "and a docket that was read says nothing of being unread");
   // RULED: "LIVE_STATUSES and the overlay reader stay as they are" — the write-path guards read the same constant.
   assert.ok(fake.claimsAsked.length > 0, "the overlay never asked the store for claims — the harness read nothing, and every absence below would mean nothing");
@@ -297,7 +297,7 @@ test("KOGANE'S SHAPE (acceptance): a claim the candle locked, not yet carried, i
   assert.ok(fake.effectsAsked.length > 0, "the claim effects were never read — the harness proved nothing about the shelf");
   assert.deepEqual(shelvesHolding(answer, BOWL), ["locked"],
     `${BOWL} must stand on the \`locked\` shelf and on no other; shelves: ${JSON.stringify(shelvesOf(answer))}; counts: ${JSON.stringify(answer.counts)}`);
-  assert.deepEqual(answer.counts, { drafts: 1, docket: 0, locked: 1, published: 0, backed: 0 }, "the report's counts, and the bowl in them");
+  assert.deepEqual(answer.counts, { drafts: 1, docket: 0, locked: 1, published: 0, received: 0, backed: 0 }, "the report's counts, and the bowl in them");
   assert.equal(answer.refused.count, 0, "and `refused` is as the report had it");
   assert.equal(answer.shown.locked, 1);
   assert.equal(answer.complete, true);

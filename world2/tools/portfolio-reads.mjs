@@ -57,6 +57,16 @@ export const PORTFOLIO_MARKS_SQL = `
     FROM marks WHERE status = 'standing' AND owner = ANY($1) ORDER BY slug`;
 
 /**
+ * THE CANDIDATES FOR A HOUSEHOLD'S RECEIVED SHELF (POS-2239): standing marks another household made that the last printout says
+ * one of these handles owns (`data.owned_by`), or that the kept hold record says one of them owns now (`$2`, their ids). The door
+ * then keeps only those whose owner now (1.0's rule, ownership.mjs § ownerNowOf) is one of the household's, as 1.0's `received` does.
+ */
+export const RECEIVED_MARKS_SQL = `
+  SELECT slug, kind, owner, household, body, geometry, data, locked_window
+    FROM marks WHERE status = 'standing' AND NOT (owner = ANY($1))
+     AND (data->>'owned_by' = ANY($1) OR slug = ANY($2)) ORDER BY slug`;
+
+/**
  * Every handle the store's roster puts in one household.
  *
  * `= ANY($1)` — THE SPELLING SET, not the one current key (POS-160 RULING 4).
@@ -92,6 +102,8 @@ export const PORTFOLIO_LABELS = Object.freeze({
   // holds the two equal.
   locked: "PUBLIC — the candle ruled for these and no settlement has carried them to the world yet; they reach it at the settlement that carries their candle. `world { read: \"leave-mark\", args: { mark: \"<by>/<slug>\" } }` carries its receipt.",
   published: "ON THE WORLD — carried by a settlement; the record holds it.",
+  // POS-2239: 1.0's `RECEIVED_LABEL` (world.mjs), verbatim
+  received: "RECEIVED — yours now, made by another household: `by` is its maker, `owned_by` whose it is now, and its words and editing stay its maker's.",
   backed: "YOUR STAMPS ON SOMEBODY'S MARK — `yours` says whether the mark itself is one of your residents'.",
 });
 
@@ -166,13 +178,13 @@ export function splitLive(live = []) {
  * `src/` and the falsifier can hold the port to the ORIGINAL function rather
  * than to a copy of it.
  */
-export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], offset = 0, limit = null, pager }) {
+export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], received = [], backed = [], offset = 0, limit = null, pager }) {
   if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's portfolioTail as `pager` — a second pager is a second page bound");
   const { drafts, docket } = splitLive(live);
   // COUNT FIRST, SLICE AFTER — 1.0's own ordering, and its reason: "a bound and
   // its count are one change, never two" (the pager counts the whole lists before it cuts them).
-  return pager({ drafts, docket, locked, published, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
-    const { drafts: d, docket: k, locked: lk, published: p, backed: b, ...pages } = rest;
-    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
+  return pager({ drafts, docket, locked, published, received, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
+    const { drafts: d, docket: k, locked: lk, published: p, received: rc, backed: b, ...pages } = rest;
+    return { household, residents, drafts: d, docket: k, locked: lk, published: p, received: rc, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
   });
 }

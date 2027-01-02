@@ -204,7 +204,7 @@ test("ruling 9 scopes reads by household and every write lands off main", async 
   // `labels`"). Until then this asserted `{ drafts: 1, docket: 0, published: 1,
   // backed: 1 }`. This office keeps no docket store, so no claim was ever ruled
   // on and the shelf is empty: that is the assertion, not an accident either.
-  assert.deepEqual(portfolio.counts, { drafts: 1, docket: 0, locked: 0, published: 1, backed: 1 });
+  assert.deepEqual(portfolio.counts, { drafts: 1, docket: 0, locked: 0, published: 1, received: 0, backed: 1 });   // `received`: POS-2239, nothing given here
   assert.deepEqual(portfolio.drafts.map((mark) => mark.id), ["alpha/private-note"]);
   assert.deepEqual(portfolio.docket, [], "nothing here has been staked onto the public docket");
   assert.deepEqual(portfolio.locked, [], "and no candle has ruled for anything, so nothing is waiting for a settlement");
