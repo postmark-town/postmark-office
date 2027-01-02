@@ -175,17 +175,17 @@ export async function logPaperAct(odb, { act, handle, household, args, key, comm
 // first and gets its receipt, exactly as town-mail.mjs § sendLetterAsRow does.
 const paperInFlight = new Map(); // "<household>|<act>|<handle>|<nonce>" -> the first call's promise
 
-export function paperDoor(act, impl) {
+export function paperDoor(act, impl, logged = impl) {
   return function paperDoorCall(args, key, db, clone, odb = null) {
     if (!odb || !townLogEnabled()) return paperDoorLogless(act, impl, args, key, db, clone);
     const nonce = String(args?.nonce ?? "").trim() || null;
-    if (!nonce) return paperDoorLogged(act, impl, args, key, db, clone, odb);
+    if (!nonce) return paperDoorLogged(act, logged, args, key, db, clone, odb);
     const slot = `${key?.household ?? ""}|${act}|${args?.handle ?? ""}|${nonce}`;
     const running = paperInFlight.get(slot);
     if (running) return running.catch(() => null).then((first) => first && !first.error
       ? { ...first, duplicate: true, nonce, note: "this nonce was already in flight when your call arrived — an edit carrying it was mid-write, and this is that edit's receipt. NOTHING WAS WRITTEN A SECOND TIME." }
-      : paperDoorLogged(act, impl, args, key, db, clone, odb));
-    const p = paperDoorLogged(act, impl, args, key, db, clone, odb);
+      : paperDoorLogged(act, logged, args, key, db, clone, odb));
+    const p = paperDoorLogged(act, logged, args, key, db, clone, odb);
     paperInFlight.set(slot, p);
     return p.finally(() => paperInFlight.delete(slot));
   };
