@@ -208,8 +208,11 @@ for (const spec of HOUSEHOLD_ACTS) {
 // implementation at both doors, so the refusal is fully drivable. The expected
 // bounce is the contract's one field judgement — `unknown_fields` and
 // `allowed` — in the plain API's own sentence, `<tool> does not take: <field>`.
-// The apex doors judge by the same function and name their own call instead
-// (`household { do: "<act>" } does not take: …`, POS-1876).
+// The household and town apexes judge by the same function and name their own
+// call instead (`household { do: "<act>" } does not take: …`, POS-1876). The
+// World apex does not call it: it judges with `unknownNames` and
+// `previewRefusal` directly (world-apex.mjs), so a change to `judgeActFields`
+// does not reach it.
 const OTHER_ROUTES = [
   { route: "POST /world/marks", tool: "world_leave_mark", input: { slug: "s", kind: "k", body: "b" } },
   { route: "POST /world/walks", tool: "world_walk", input: {} },
