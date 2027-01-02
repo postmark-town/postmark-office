@@ -53,7 +53,7 @@ import { notLandedError, penTransaction, penCommit } from "../src/write.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { moveHousemate, planHousemate, describe, main, lineDiff, HOUSEMATE_REFUSALS, ATTESTED } from "../tools/move-housemate.mjs";
-import { LANDED_UNRECORDED, UNRECORDED_EXIT, landedNotRecorded, stampedCommit } from "../src/stamp-lines.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, landedNotRecorded, stampedCommit, verifyStampLinesVia } from "../src/stamp-lines.mjs";
 import { historyCounts, credentialImpact } from "../src/housemate-evidence.mjs";
 
 const TOWN = townClone();
@@ -509,6 +509,25 @@ test("H3b · a target housemate still off the house key gets its line in the sam
   assert.deepEqual(registryLines(t.dir), [KEYED[1], KEYED[2], `- ${D} · registry: mover = hh:harbor`, `- ${D} · registry: pilot = hh:harbor`]);
   assert.deepEqual(VERIFY.verifyStampLedger(t.dir).problems ?? [], []);
   assert.match(out.commit, /^[0-9a-f]{40}$/);
+});
+
+// POS-1568: THE REAL RUN WITH THE STAMP LINES IN THE STORE, as the box has it, and nothing stood in for the commit. Every test above it runs with the
+// switch off or hands the commit in, so a default that went back to the plain pen commit would have passed them all, and left the store behind its export.
+test("H3e · STAMP_LINES=store: the signed key line lands in the store's stamp_lines with the commit, by the tool's own default, and the store is its export", { skip: SKIP }, async () => {
+  const t = await town();
+  const env = { ...process.env, STAMP_LINES: "store" };
+  const c = await asOwner();
+  try {
+    await c.query("TRUNCATE stamp_lines");
+    const out = await withPen(t, () => moveHousemate({ ...ARGS, credentialReady: READY, clone: t.dir, date: D, owner: asOwner, env }));
+    assert.match(out.commit, /^[0-9a-f]{40}$/);
+    assert.equal(out.unrecorded, undefined, "landed and recorded");
+    const held = (await c.query("SELECT canonical FROM stamp_lines ORDER BY seq")).rows.map((r) => r.canonical);
+    assert.equal(held.at(-1), `- ${D} · registry: mover = hh:harbor`, "the store's last line is this move's");
+    const check = await withPen(t, () => verifyStampLinesVia(c, t.dir));
+    assert.deepEqual(check.problems, [], "the store holds exactly what the town's ledger shows");
+    assert.equal(check.held, check.exported);
+  } finally { await c.query("TRUNCATE stamp_lines"); await c.end(); }
 });
 
 // POS-1309 (as move-resident's M3b): the function's own `env` chooses the store and the switch for the stamped write, as it
