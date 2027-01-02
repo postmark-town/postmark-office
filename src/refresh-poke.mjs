@@ -32,6 +32,12 @@ const NAME = /^[a-z0-9-]{1,32}$/;
 
 let said = false;
 
+// A SAVE'S OWN PROCESS TELLS, AND THE OFFICE POKES (POS-2091; town-save-exec.mjs, town-saves.mjs). That process ends as soon as it has answered, before a file call
+// nobody waits for is made, and it would have a window (below) of its own: a burst of saves, a poke each.
+let told = null;
+/** Hand every poke's name to `fn` and leave none here; null leaves them here again. */
+export const onPoke = (fn) => { told = fn; };
+
 // COALESCED (the review's M3). Inside the refresh's gap every poke costs one held start, and a burst of baked acts could reach the
 // service's start limit. So at most one poke per name every POKE_WINDOW_MS in this process: a later call inside the window is
 // held back, and ONE trailing poke per name is left at the window's end for all of them (the second pass's P1): the poke asked
@@ -52,6 +58,7 @@ export const refreshPokeDir = (env = process.env) => String(env[POKE_DIR_ENV] ??
  * the office passes it.
  */
 export function pokeRefresh(name, { env = process.env, done = null, now = Date.now() } = {}) {
+  if (told) { told(String(name)); done?.(false); return true; }
   const dir = refreshPokeDir(env);
   if (!dir || !NAME.test(String(name))) { done?.(false); return false; }
   const last = lastPoke.get(String(name));

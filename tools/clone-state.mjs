@@ -107,6 +107,8 @@ export function readCloneState(path, { remoteTip = null, git = defaultGit, stat 
       try { mtimeMs = stat(join(path, e.path)).mtimeMs; } catch { /* deleted: no mtime to read */ }
       return { ...e, mtime_ms: mtimeMs };
     });
+    // a stopped save's undo is still owed (src/town-saves.mjs, POS-2091): no office write goes over this copy, however clean its files are
+    try { state.dirty.push({ xy: "!!", path: ".git/save-owed", mtime_ms: stat(join(path, ".git", "save-owed")).mtimeMs }); } catch { /* no such mark */ }
     state.head = git(path, ["rev-parse", "HEAD"]).trim();
   } catch (e) {
     return { ...state, error: firstLine(e) };

@@ -356,6 +356,16 @@ export async function questIndexRows(q, handle) {
   return rows;
 }
 
+/** `questIndexRows` for several residents: what is the town's is read once, and each resident's two rows with everyone's. A failure is the whole read's. */
+async function questIndexRowsOf(q, handles) {
+  const meta = await questMeta(q);
+  const progress = new Map((await q.query(PROGRESS_SQL.replace("handle = $1", "handle = ANY($1::text[])"), [handles])).rows.map((r) => [r.handle, r]));
+  const standing = new Map((await q.query("SELECT handle, json FROM town_quest_standing WHERE handle = ANY($1::text[])", [handles])).rows.map((r) => [r.handle, r.json ?? null]));
+  const potIds = { v: (await q.query("SELECT id FROM town_pots")).rows.map((r) => r.id) };
+  const potRows = { v: await potBoardRows(q) };
+  return handles.map((handle) => ({ handle, meta, progress: { v: progress.get(handle) }, standing: { v: standing.get(handle) ?? null }, potIds, potRows }));
+}
+
 /** questBoardWith's reads, answered from rows already read. A handle the rows were not read for is a programming error, named. */
 function heldQuestSource(rows, clone) {
   const take = (r) => { if (r.e) throw r.e; return r.v; };
@@ -419,12 +429,13 @@ export class TownIndexUnreachable extends Error {
 export function storeIndexPooled(clone, { env = process.env } = {}) {
   // `then` is the half of a read that is not the index: it runs after the
   // connection is back (storeAnswer § then), with the same arguments.
-  const via = (fn, then = null) => async (...args) => {
+  // `rows` and `compose` are those two halves, and `many` the rows of several calls at once, for `together` below (POS-2168).
+  const via = (fn, then = null, many = null) => Object.assign(async (...args) => {
     const r = await storeAnswer((c) => fn(c, ...args), { env, then: then && ((out) => then(out, ...args)) });
     if (r.refused) throw new TownIndexUnreachable(r.refused);
     return r.out;
-  };
-  return {
+  }, { rows: fn, compose: then, many });
+  const ix = {
     // one box, newest first, paged: the public outbox the full house read carries for each declared member (house-companions.mjs, POS-1070)
     mailList: via((c, handle, box, opts) => mailList(c, handle, box, opts)),
     stampsDetail: via((c, handle) => stampsDetail(c, handle)),
@@ -432,7 +443,7 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     potStakes: via((c, handles) => potStakes(c, handles)),
     // and each resident's open lots, the stake's own choice (POS-1305, 107)
     potLots: via((c, handles) => potLots(c, handles)),
-    questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts)),
+    questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts), (c, calls) => questIndexRowsOf(c, calls.map(([handle]) => handle))),
     // the givers' households after the connection is back (queries.mjs § withGivers)
     potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, boardFacts(clone)), (board) => withGivers(board)),
     // the doorstep's and the house's reads (group 3)
@@ -444,7 +455,9 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     doorstepPage: (handle, _asOf, opts) => doorstepPagePooled(handle, opts, { clone, env }),
     // the house read's per-resident segments: their rows under the connection, their composition after it is back (POS-1081; storeAnswer § then)
     residentSegments: via((c, handle, _fresh, standing) => residentSegmentsRows(c, handle, standing), (rows, handle, fresh, standing) => residentSegmentsFromRows(rows, handle, fresh, standing)),
-    hasResident: via((c, handle) => hasResident(c, handle)),
+    // a resident's standing in the town's record (060), which decides whether their newer papers may be shown (paper-fresh.mjs § freshFor)
+    recordStanding: via(async (c, handle) => (await standingsOf(c, [handle]))[0], null, (c, calls) => standingsOf(c, calls.map(([handle]) => handle))),
+    hasResident: via((c, handle) => hasResident(c, handle), null, (c, calls) => haveResidents(c, calls.map(([handle]) => handle))),
     // the house's last_active, every resident in one statement (POS-481)
     lastActiveFor: via((c, handles) => lastActiveFor(c, handles)),
     // the household read v2's deep reads (POS-633 part 2): the house's acts, its letters, its ledger lines
@@ -452,11 +465,14 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     lettersAround: via((c, handles, sinceDay, opts) => lettersAround(c, handles, sinceDay, opts)),
     // the Hearth's public reads (POS-1027): a pair's letters, bodies by id, the town's newest deliveries, a resident's day, an actor's acts, the roster
     letterBounceState: via((c, id) => letterBounceState(c, id)),
-    lettersBetween: via((c, a, b) => lettersBetween(c, a, b)),
-    letterBodies: via((c, ids) => letterBodies(c, ids)),
+    lettersBetween: via((c, a, b) => lettersBetween(c, a, b), null, (c, calls) => lettersBetweenPairs(c, calls)),
+    letterBodies: via((c, ids) => letterBodies(c, ids), null, async (c, calls) => {
+      const all = await letterBodies(c, calls.flatMap(([ids]) => ids));
+      return calls.map(([ids]) => new Map(ids.filter((id) => all.has(id)).map((id) => [id, all.get(id)])));
+    }),
     lettersDeliveredFeed: via((c, opts) => lettersDeliveredFeed(c, opts)),
-    lettersOfDay: via((c, handle, day) => lettersOfDay(c, handle, day)),
-    actsOfActor: via((c, actor, opts) => actsOfActor(c, actor, opts)),
+    lettersOfDay: via((c, handle, day) => lettersOfDay(c, handle, day), null, (c, calls) => inTurn(calls, ([handle, day], kept) => lettersOfDay(c, handle, day, kept))),
+    actsOfActor: via((c, actor, opts) => actsOfActor(c, actor, opts), null, (c, calls) => inTurn(calls, ([actor, opts], kept) => actsOfActor(c, actor, opts, kept))),
     roster: via((c) => roster(c)),
     stampLinesSince: via((c, sinceIso, opts) => stampLinesSince(c, sinceIso, opts)),
     // the household glance's mail window (POS-633): letters in, and the house's letters out
@@ -470,6 +486,35 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     resident: via((c, handle, fresh) => resident(c, handle, fresh)),
     windowRead: via((c, handle, fresh) => windowRead(c, handle, fresh)),
   };
+  /**
+   * THE ROWS OF SEVERAL OF THESE READS, IN ONE SHORT READ ONLY TRANSACTION (POS-2168). `calls` is `[name, ...args]` each; the answer is their rows, in that
+   * order, for each read's own `compose`. A house asks the same few things of every resident, and a transaction for each cost more than the asking. All or
+   * nothing: one statement that fails fails them all, so a caller falls back to the reads themselves (ask-once.mjs § ahead).
+   */
+  const together = via(async (c, calls) => {
+    const out = new Array(calls.length);
+    for (const name of new Set(calls.map(([n]) => n))) {
+      const at = calls.flatMap(([n], i) => (n === name ? [i] : []));
+      const args = at.map((i) => calls[i].slice(1));
+      const rows = ix[name].many ? await ix[name].many(c, args) : await inTurn(args, (a) => ix[name].rows(c, ...a));
+      at.forEach((i, k) => { out[i] = rows[k]; });
+    }
+    return out;
+  });
+  return { ...ix, together };
+}
+
+/** `read` for each of `calls`, one after another; `kept` is a Map they share, for what does not turn on the call. */
+async function inTurn(calls, read) {
+  const kept = new Map(), out = [];
+  for (const call of calls) out.push(await read(call, kept));
+  return out;
+}
+/** `read()`, or what it answered before under `name` in `kept`; with no `kept` it is simply read. */
+async function keptIn(kept, name, read) {
+  if (!kept) return read();
+  if (!kept.has(name)) kept.set(name, await read());
+  return kept.get(name);
 }
 
 // ── letters and mail (group 2) ───────────────────────────────────────────────
@@ -979,6 +1024,22 @@ export async function lettersBetween(q, a, b) {
     WHERE ${SAILED} AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
 }
 
+/**
+ * `lettersBetween` for several pairs, in their order, in one statement: every delivered letter either side wrote to anyone on the other, with whom it was for by the
+ * same rule (§ recipientsSql), then sorted to its pair here.
+ */
+async function lettersBetweenPairs(q, pairs) {
+  const a = [...new Set(pairs.map(([x]) => x))], b = [...new Set(pairs.map(([, y]) => y))];
+  const rows = (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread, ${recipientsSql("$3")} AS recipients FROM town_letters
+    WHERE ${SAILED} AND ((from_h = ANY($1::text[]) AND ${writtenTo("$2::text[]", "$3")}) OR (from_h = ANY($2::text[]) AND ${writtenTo("$1::text[]", "$3")}))`, [a, b, TRIM_SET])).rows;
+  const by = new Map();
+  for (const { recipients, ...row } of rows) for (const to of new Set(recipients)) {
+    const k = JSON.stringify([row.from_h, to]);
+    if (by.has(k)) by.get(k).push(row); else by.set(k, [row]);
+  }
+  return pairs.map(([x, y]) => [...(by.get(JSON.stringify([x, y])) ?? []), ...(by.get(JSON.stringify([y, x])) ?? [])]);
+}
+
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */
 export async function letterBodies(q, ids) {
   const list = [...new Set((ids ?? []).map(String))];
@@ -1015,14 +1076,14 @@ export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = nul
  * One resident's letters written on `day` (the letter's own date), delivered or not, and the delivered ones that arrived in the 14 days before and were delivered on it.
  * Both ride the (from_h, date) and (to_h, date) indexes.
  */
-export async function lettersOfDay(q, handle, day) {
+export async function lettersOfDay(q, handle, day, kept = null) {
   const cols = "id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '\"toList\"') > 0 THEN json ELSE NULL END AS multi";
   const sent = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = $1 AND date = $2`, [handle, day])).rows;
   const before = new Date(Date.parse(`${day}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10);
   // the column holds the letter's FIRST recipient (town-index.mjs § letterRows: `l.to`); the rest of a letter to several ride only in its json toList, which no index
   // reaches, so that half is a scan of the same 15-day window (as lettersAround's multi scan), kept to the letters that really name this resident
   const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND ${SAILED}`, [handle, before, day])).rows;
-  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows
+  const several = (await keptIn(kept, `several ${day}`, async () => (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows))
     .filter((r) => recipientsOf(r).includes(handle));
   const seen = new Set(first.map((r) => r.id));
   const got = [...first, ...several.filter((r) => !seen.has(r.id))].filter((r) => String(r.delivered_at).startsWith(day));
@@ -1033,11 +1094,11 @@ export async function lettersOfDay(q, handle, day) {
  * One actor's acts inside [fromIso, toIso), the public verbs only (`verbs`), oldest first. The window becomes an id window first (actsIdSince, point lookups on the
  * primary key), then an index range on (actor, id); `at` filters the few that were filed a little out of order. `cut` says more than `limit` rows stand.
  */
-export async function actsOfActor(q, actor, { fromIso, toIso, verbs, limit = 500 } = {}) {
+export async function actsOfActor(q, actor, { fromIso, toIso, verbs, limit = 500 } = {}, kept = null) {
   const n = Math.min(Math.max(Number(limit) || 500, 1), 2000);
-  const lo = await actsIdSince(q, fromIso);
+  const lo = await keptIn(kept, `since ${fromIso}`, () => actsIdSince(q, fromIso));
   if (lo == null) return { rows: [], cut: false };
-  const hiRaw = await actsIdSince(q, toIso);
+  const hiRaw = await keptIn(kept, `since ${toIso}`, () => actsIdSince(q, toIso));
   const params = [actor, lo, fromIso, toIso, verbs.map(String)];
   let hiSql = "";
   if (hiRaw != null) { params.push(String(BigInt(hiRaw) + 50n)); hiSql = " AND id < $6::bigint"; }   // the few acts filed late sit a little past the bound; `at` decides
@@ -1134,6 +1195,18 @@ export async function residentSegmentsFromRows(rows, handle, fresh, standing = n
 /** Is there a resident row for this handle? (house-bundle's ashore test) */
 export async function hasResident(q, handle) {
   return (await q.query("SELECT 1 FROM town_residents WHERE handle = $1", [handle])).rows.length > 0;
+}
+
+/** Each one's standing in the record, or null, in their order. */
+async function standingsOf(q, handles) {
+  const of = await (await import("./standing-store.mjs")).standingForHandlesVia(q, handles);
+  return handles.map((h) => of.get(h) ?? null);
+}
+
+/** `hasResident` for several, in their order. */
+async function haveResidents(q, handles) {
+  const here = new Set((await q.query("SELECT handle FROM town_residents WHERE handle = ANY($1::text[])", [handles])).rows.map((r) => r.handle));
+  return handles.map((h) => here.has(h));
 }
 
 /** The ferry's delivery rows to `handle`, newest first (the ledger's own order), each with the letter's `delivered_at` where the index has it. */
