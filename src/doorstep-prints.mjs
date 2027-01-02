@@ -62,9 +62,29 @@ export const RESIDENT_PARTS = Object.freeze({
   votes: "the household their stake counts in (votes)",
 });
 
+/**
+ * WHICH PARTS STAND FOR WHICH KEY OF THE PAGE. A mark filed by anybody moves the `claims` part for everybody, so "something in the print moved" explains
+ * nearly every page on a busy day. What a page's own key needs is that one of ITS parts moved; where none did, the key is `unexplained` (§ countPrints):
+ * something on that part of the page comes from a source on no list. The keys with no part are made of the office's own words: only a release moves them,
+ * and a release starts a fresh memory.
+ */
+export const PAGE_KEYS = Object.freeze({
+  mail: ["mail", "registry"], awaiting: ["index", "registry"], counts: ["mail"], pending_outbox: ["mail"], pending_outbox_freshness: ["mail"],
+  stamps: ["index", "funding", "registry"], window: ["index", "pane", "paper"],
+  stances: ["world", "claims", "stance_acts", "owners", "things", "law", "registry"],
+  outcomes: ["crossing", "world", "claims", "marks", "windows", "stance_acts", "owners", "law", "registry"],
+  stakes: ["settlement", "world", "stakes", "escrow_copy", "law"],
+  alerts: ["alerts"], posts: ["posts", "world", "law", "registry"], holds: ["holds", "world", "law"],
+  votes: ["ballots", "votes", "registry", "day"], next_steps: ["quests", "day", "index", "posts", "world", "law", "registry"],
+  handle: [], the_bundle: [], segments: [], clocks: [], moved: [], doorstep_version: [], civic: [], rulings: [],
+});
+
+/** How long the prints may hold an answer up, all of them together. Past it the count gives up for this request and the pages go on. */
+export const PRINTS_WITHIN_MS = 1_000;
+
 const short = (v) => createHash("sha256").update(typeof v === "string" ? v : JSON.stringify(v) ?? "null").digest("hex").slice(0, 16);
 /** `fn`'s answer, or null when it throws: a part that cannot be read is unknown, never "the same". */
-const orNull = async (fn) => { try { return await fn(); } catch { return null; } };
+const tried = async (fn) => { try { return await fn(); } catch { return null; } };
 
 // ── the store's side ────────────────────────────────────────────────────────
 
@@ -163,8 +183,12 @@ const READERS = Object.freeze({
 /**
  * The fingerprint of each of `handles`, at `nowMs`: `{ town: { part: text | null }, of: Map(handle → { part: text | null }) }`. Read in short turns, one
  * connection at a time. Never throws: what could not be read is null. `readers` stands in for § READERS, each by name, in a test.
+ * `until` is the moment (read-timing.mjs § nowMs) after which no further read is begun.
  */
-export async function doorstepPrints(handles, { nowMs = Date.now(), clone, odb = null, env = process.env, readers = {} } = {}) {
+export async function doorstepPrints(handles, { nowMs = Date.now(), clone, odb = null, env = process.env, readers = {}, until = Infinity } = {}) {
+  // nothing new is begun past `until`: what is left is null, and no connection is asked for once nobody waits for the answer
+  const left = () => until - clockMs();
+  const orNull = (fn) => (left() > 0 ? tried(fn) : null);
   const read = { ...READERS, ...readers };
   const list = [...new Set(handles)];
   const [crossings, forecast, branches, world, townPosts, events, registryStore, registryRows, deriver, rename, ownership] = await Promise.all([
@@ -196,7 +220,7 @@ export async function doorstepPrints(handles, { nowMs = Date.now(), clone, odb =
       posts: (await c.query(POSTS_SQL, [classes])).rows,
       responses: (await c.query(RESPONSES_SQL, [classes])).rows,
     };
-  }, { env, by: "doorstepPrints", statementTimeoutMs: 2_000 }));
+  }, { env, by: "doorstepPrints", statementTimeoutMs: Math.min(2_000, Math.max(1, left())) }));
 
   const published = await orNull(async () => branches.publishedState(world.WORLD_CLONE));
   const state = published ? await orNull(async () => published.state) : null;
@@ -319,14 +343,18 @@ const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
  *   same        neither moved: what a later stage could have left uncomposed
  *   moved       both moved
  *   wasted      the print moved and the page did not; `only` names the part when it was the only one that moved
- *   missed      THE PAGE MOVED AND THE PRINT DID NOT; `page` names the page's own keys that moved
+ *   missed      THE PAGE MOVED AND THE PRINT DID NOT
+ *   unexplained A KEY OF THE PAGE MOVED AND NONE OF ITS OWN PARTS DID (§ PAGE_KEYS), by key: `missed` can only see a page under a print that stood whole still
+ *   raced       it looked like one of those two, and the print, taken once more, had moved by now: the row landed while the pages were composed
  *   overlap     another request remembered this resident after this one took its prints: one print can then stand over two pages, so nothing is concluded
  *   unknown     a part could not be read; `unread` names it
  *   not_kept    the page says something could not be read; `said` names the page's key that says it
- * `parts` counts how often each part moved. The thread is let go between two pages: hashing one is a few milliseconds, and a request holds 25.
+ * `parts` counts how often each part moved, and `keys` how often each key of the page did: a key that never moved has proved nothing.
+ * The thread is let go between two pages: hashing one is a few milliseconds, and a request holds 25. `again(handles)` takes the prints once more.
  */
-export async function countPrints(rows, prints, { began = ++clock } = {}) {
-  const out = { asked: 0, first: 0, same: 0, moved: 0, wasted: 0, missed: 0, overlap: 0, unknown: 0, not_kept: 0, parts: {}, only: {}, page: {}, unread: {}, said: {} };
+export async function countPrints(rows, prints, { began = ++clock, again = null } = {}) {
+  const out = { asked: 0, first: 0, same: 0, moved: 0, wasted: 0, missed: 0, raced: 0, overlap: 0, unknown: 0, not_kept: 0, parts: {}, only: {}, keys: {}, unexplained: {}, unread: {}, said: {} };
+  const doubted = [];   // { handle, print, keys, whole }: what would count against the lists, until the print has been taken once more
   for (const { handle, doorstep } of rows) {
     if (!doorstep) continue;
     if (out.asked) await new Promise((r) => setImmediate(r));
@@ -341,34 +369,55 @@ export async function countPrints(rows, prints, { began = ++clock } = {}) {
     kept.set(handle, { print, rev, parts, at: ++clock });
     if (!was) { out.first += 1; continue; }
     if (was.at > began) { out.overlap += 1; continue; }
-    const moved = Object.keys(print).filter((k) => print[k] !== was.print[k]);
+    const moved = new Set(Object.keys(print).filter((k) => print[k] !== was.print[k]));
     for (const k of moved) bump(out.parts, k);
     if (was.rev === rev) {
-      if (!moved.length) out.same += 1;
-      else { out.wasted += 1; if (moved.length === 1) bump(out.only, moved[0]); }
-    } else if (moved.length) out.moved += 1;
-    else {
-      out.missed += 1;
-      for (const k of new Set([...Object.keys(parts), ...Object.keys(was.parts)])) if (parts[k] !== was.parts[k]) bump(out.page, named(k));
+      if (!moved.size) out.same += 1;
+      else { out.wasted += 1; if (moved.size === 1) bump(out.only, [...moved][0]); }
+      continue;
     }
+    const keys = [...new Set([...Object.keys(parts), ...Object.keys(was.parts)])].filter((k) => parts[k] !== was.parts[k]);
+    for (const k of keys) bump(out.keys, named(k));
+    const alone = keys.filter((k) => !(PAGE_KEYS[k] ?? []).some((p) => moved.has(p)));
+    if (moved.size && !alone.length) out.moved += 1;
+    else doubted.push({ handle, print, keys: alone, whole: moved.size > 0 });
+  }
+  if (!doubted.length) return out;
+  const now = again ? await again(doubted.map((d) => d.handle)).catch(() => null) : null;
+  for (const { handle, print, keys, whole } of doubted) {
+    const later = now ? { ...now.town, ...now.of.get(handle) } : null;
+    if (later && Object.values(later).some((v) => v === null || v === undefined) || (again && !later)) { out.unknown += 1; bump(out.unread, "again"); continue; }
+    const since = new Set(later ? Object.keys(later).filter((k) => later[k] !== print[k]) : []);
+    const left = keys.filter((k) => !(PAGE_KEYS[k] ?? []).some((p) => since.has(p)));
+    if (since.size && !left.length) { out.raced += 1; continue; }
+    for (const k of left) bump(out.unexplained, named(k));
+    if (whole) out.moved += 1; else if (since.size) out.raced += 1; else out.missed += 1;
   }
   return out;
 }
 
+/** `fn(until)`'s answer, or null once PRINTS_WITHIN_MS is over. What was under way ends by itself and begins nothing new. */
+async function within(ms, fn) {
+  let timer;
+  const over = new Promise((ok) => { timer = setTimeout(ok, ms, null); });
+  try { return await Promise.race([fn(clockMs() + ms).catch(() => null), over]); } finally { clearTimeout(timer); }
+}
+
 /**
- * The bulk door's two calls: `take` before the pages are composed, and the answer's `count` after. Neither ever throws or changes an answer; what they
- * found rides the access line (`timing.prints`, read-timing.mjs). `take` answers null when the count is switched off.
+ * The bulk door's two calls: `take` before the pages are composed, and the answer's `count` after. Neither ever throws or changes an answer, and neither
+ * holds one up for longer than PRINTS_WITHIN_MS beside the hashing; what they found rides the access line (`timing.prints`, read-timing.mjs). `take`
+ * answers null when the count is switched off. `gave_up`: the prints were not there in time, so nothing was compared, and nothing is forgotten either.
  */
-export async function takePrints(handles, opts = {}) {
+export async function takePrints(handles, { withinMs = PRINTS_WITHIN_MS, ...opts } = {}) {
   if (!printsOn(opts.env)) return null;
   const t = clockMs(), began = ++clock;
-  let prints = null;
-  try { prints = await doorstepPrints(handles, opts); } catch { /* counted below */ }
+  const take = (list) => within(withinMs, (until) => doorstepPrints(list, { ...opts, until }));
+  const prints = await take(handles);
   const ms = clockMs() - t;
   return { async count(rows) {
     const at = clockMs();
     let out;
-    try { out = prints ? await countPrints(rows, prints, { began }) : { failed: 1 }; } catch { out = { failed: 1 }; }
+    try { out = prints ? await countPrints(rows, prints, { began, again: take }) : { gave_up: rows.filter((r) => r.doorstep).length }; } catch { out = { failed: 1 }; }
     const tm = currentTiming();
     if (tm) tm.prints = { ms: Math.round(ms), count_ms: Math.round(clockMs() - at), ...out };
     return out;

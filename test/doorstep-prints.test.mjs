@@ -6,7 +6,8 @@
 //
 //   1. EVERY INPUT ON THE LISTS moves the part it belongs to, for everybody it touches and for nobody else: one row, one clock at a time.
 //   2. THE CLOCK alone: the two crossings, the settlements, the town's midnight, an event's doors, start, end and last day on the list.
-//   3. THE COUNT: a page that moved under a print that did not is `missed`, and says which of the page's keys moved.
+//   3. THE COUNT: a page that moved under a print that did not is `missed`; a key of the page that moved without one of its own parts is `unexplained`,
+//      even while the print moved for another reason; a row that landed meanwhile is `raced`, and neither. One second is all the prints may cost an answer.
 //   4. What could not be read is unknown, never the same; a page that says so is not remembered.
 //   5. AT THE DOOR: the answer is byte for byte the answer without the count; the numbers are on the access line and name no resident; the switch.
 //
@@ -22,6 +23,7 @@ import { fixtureTown, put, setMeta } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
 import { OFFICE_ROOT, townClone, worldClone } from "./fixture-paths.mjs";
+import { TOWN_WIDE_BLOCKS } from "../src/doorstep-rev.mjs";
 import { rowsEnv } from "./helpers/world-rows.mjs";
 import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
@@ -80,7 +82,7 @@ async function post(id, cls, { state, starts = null, ends = null, fields = {} })
 
 before(async () => {
   const t = fixtureTown();
-  setMeta(t, "quest_registry", JSON.stringify({ version: 1, quests: [] }));
+  setMeta(t, "quest_registry", JSON.stringify({ version: 1, quests: [{ id: "correspond-send", title: "Reach out", cadence: "daily", validation: "automatic", source: "Send a letter to 5 different residents.", target: 5, reward: "1 stamp each" }] }));
   put(t, "quest_standing", { handle: "wright", json: JSON.stringify({ card: true }) });
   IX = await indexStore(t, { db: "pos1445_prints" });
   await seedRegistry(IX.store, REGISTRY, PINS);
@@ -232,10 +234,65 @@ test("3 · the count: first, same, moved, wasted, and missed by name", async () 
   r = await count(page({ mail: { total: 2 } }), p3);
   assert.deepEqual([r.moved, r.wasted, r.parts, r.only], [1, 0, { day: 1, mail: 1 }, {}]);
   r = await count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3);
-  assert.deepEqual([r.missed, r.page], [1, { mail: 1, posts: 1 }], "THE ONE THAT MATTERS: the page moved and its print did not");
+  assert.deepEqual([r.missed, r.unexplained, r.keys], [1, { mail: 1, posts: 1 }, { mail: 1, posts: 1 }], "THE ONE THAT MATTERS: the page moved and its print did not");
   assert.doesNotMatch(JSON.stringify(r), /secret|wright/, "names of parts, never a resident or a word of theirs");
   assert.equal((await count(page({ mail: { total: 3 }, posts: { rows: ["a secret of somebody's"] } }), p3)).same, 1, "and it is measured from the page it last saw");
   assert.equal((await count(null, p3)).asked, 0, "no such resident: nothing to compare");
+});
+
+test("3 · the count: a mark filed by anybody moves every print, and does not hide that something on no list moved the page", async () => {
+  mod.__forgetPrintsForTest();
+  const was = P({ claims: "1" }, { wright: { mail: "a", posts: "p" } }), filed = P({ claims: "2" }, { wright: { mail: "a", posts: "p" } });
+  await count(page({ stances: { n: 1 } }), was);
+  let r = await count(page({ stances: { n: 2 } }), filed);
+  assert.deepEqual([r.moved, r.missed, r.unexplained], [1, 0, {}], "a mark over their ground: the stances moved, and the claims part stands for them");
+  r = await count(page({ stances: { n: 2 }, mail: { total: 9 } }), P({ claims: "3" }, { wright: { mail: "a", posts: "p" } }));
+  assert.deepEqual([r.moved, r.missed, r.unexplained], [1, 0, { mail: 1 }], "the mail moved and no mail part did: somebody's claim explains nothing about it");
+  r = await count(page({ stances: { n: 2 }, mail: { total: 9 }, a_new_part: 1 }), P({ claims: "4" }, { wright: { mail: "a", posts: "p" } }));
+  assert.deepEqual(r.unexplained, { a_new_part: 1 }, "a key of the page that is on no list explains itself by nothing");
+});
+
+test("3 · the count: a row that lands while the pages are composed is raced, not missed and not unexplained", async () => {
+  mod.__forgetPrintsForTest();
+  const one = (d, p, now) => mod.countPrints([{ handle: "wright", doorstep: d }], p, { again: async (list) => { assert.deepEqual(list, ["wright"], "only the resident in doubt is asked for again"); return now; } });
+  const p = P({ claims: "1" }, { wright: { mail: "a" } }), landed = P({ claims: "1" }, { wright: { mail: "b" } });
+  await count(page(), p);
+  let r = await one(page({ mail: { total: 2 } }), p, landed);
+  assert.deepEqual([r.raced, r.missed, r.unexplained], [1, 0, {}]);
+  r = await one(page({ mail: { total: 3 } }), P({ claims: "2" }, { wright: { mail: "a" } }), P({ claims: "2" }, { wright: { mail: "b" } }));
+  assert.deepEqual([r.raced, r.moved, r.unexplained], [1, 0, {}], "nor is it a fault while the print moved for somebody's claim");
+  r = await one(page({ mail: { total: 4 } }), P({ claims: "2" }, { wright: { mail: "a" } }), P({ claims: "3" }, { wright: { mail: "a" } }));
+  assert.deepEqual([r.missed, r.raced, r.unexplained], [0, 1, { mail: 1 }], "another part moved meanwhile: the mail is still explained by nothing");
+  r = await one(page({ mail: { total: 5 } }), P({ claims: "2" }, { wright: { mail: "a" } }), P({ claims: "2" }, { wright: { mail: "a" } }));
+  assert.deepEqual([r.missed, r.raced, r.unexplained], [1, 0, { mail: 1 }], "and where nothing has moved by now, it is a miss");
+  r = await one(page({ mail: { total: 6 } }), P({ claims: "2" }, { wright: { mail: "a" } }), null);
+  assert.deepEqual([r.missed, r.unknown, r.unread], [0, 1, { again: 1 }], "the second look could not be had: nothing is concluded");
+});
+
+test("3 · every key of a real page is on the list, and every part stands for some key", async () => {
+  const keyed = new Set(Object.values(mod.PAGE_KEYS).flat());
+  assert.deepEqual([...Object.keys(mod.TOWN_PARTS), ...Object.keys(mod.RESIDENT_PARTS)].filter((p) => !keyed.has(p)), [], "a part that stands for nothing is read for nothing");
+  assert.deepEqual([...keyed].filter((p) => !(p in mod.TOWN_PARTS) && !(p in mod.RESIDENT_PARTS)), [], "and no key leans on a part there isn't");
+});
+
+test("3 · one second is all: a store that hangs, slow statements and no connection each give up in time, and the pages go on", async () => {
+  const pen = await import("../src/world2-pen.mjs"), rows = [{ handle: "wright", doorstep: page() }];
+  const never = { connect: () => new Promise(() => {}), query: () => new Promise(() => {}) };
+  for (const [what, more, pool2] of [["no connection to be had", {}, never], ["a reader that never answers", { readers: { ...readers, ledger: () => new Promise(() => {}) } }, null]]) {
+    if (pool2) pen.__setPoolForTest(pool2);
+    try {
+      const t = performance.now(), took = await mod.takePrints(WHO, { nowMs: NOW, clone, readers, withinMs: 150, ...more });
+      assert.ok(performance.now() - t < 1_500, `${what}: ${Math.round(performance.now() - t)} ms`);
+      assert.deepEqual(await took.count(rows), { gave_up: 1 }, what);
+    } finally { pen.__setPoolForTest(pool); }
+  }
+  let asked = 0;   // each reader slow, none of them too slow alone: what is left when the time is over is not begun
+  const slow = Object.fromEntries(Object.entries({ ...readers, ballots: async () => [], claims: async () => "1|1" }).map(([k, f]) => [k, async (...a) => { asked += 1; await new Promise((r) => setTimeout(r, 120)); return f(...a); }]));
+  const t = performance.now(), took = await mod.takePrints(WHO, { nowMs: NOW, clone, readers: slow, withinMs: 200 });
+  assert.ok(performance.now() - t < 1_500); assert.deepEqual(await took.count(rows), { gave_up: 1 });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(asked < Object.keys(slow).length, `nothing new is begun once nobody waits (${asked} of ${Object.keys(slow).length})`);
+  assert.equal(mod.PRINTS_WITHIN_MS, 1_000);
 });
 
 test("3 · two bulk reads at once: the later one concludes nothing from the earlier, and the next one on its own does again", async () => {
@@ -309,17 +366,20 @@ test("5 · at the door: the same answer with and without it, the numbers on the 
   const a = await on.ask(q), b = await on.ask(q), c = await off.ask(q);
   const rest = (x) => JSON.parse(x.text).doorsteps.map((r) => [r.handle, r.doorstep?.rev ?? null]);
   assert.deepEqual(rest(a), rest(c), "every doorstep is what it is without the count");
+  const onPage = Object.keys(JSON.parse(a.text).doorsteps[0].doorstep), everybodys = new Set([...TOWN_WIDE_BLOCKS, "as_of", "rev"]);
+  assert.deepEqual(onPage.filter((k) => !everybodys.has(k) && !(k in mod.PAGE_KEYS)), [], "every key of a real page is on the list of what stands for it");
+  if (TOWN) assert.ok(onPage.includes("next_steps"), "and the day's quests are on it");
   const p = a.line.timing.prints, p2 = b.line.timing.prints;
   assert.ok(p && Number.isInteger(p.ms), "the line says what the prints cost");
   assert.equal(p.asked, 3, "the three who live here");
   assert.equal(p2.missed, 0);
   if (TOWN) assert.deepEqual([p.first, p2.same, p2.unread], [3, 3, {}], "asked twice of a town that stood still, every page and every print is the same: " + JSON.stringify([p, p2]));
-  assert.equal(p2.first + p2.same + p2.moved + p2.wasted + p2.missed + p2.overlap + p2.unknown + p2.not_kept, 3, "each page is counted once: " + JSON.stringify(p2));
+  assert.equal(p2.first + p2.same + p2.moved + p2.wasted + p2.missed + p2.raced + p2.overlap + p2.unknown + p2.not_kept, 3, "each page is counted once: " + JSON.stringify(p2));
   assert.doesNotMatch(JSON.stringify(a.line.timing) + JSON.stringify(b.line.timing), /wright|limen|postmaster|ember/, "no resident and no house on the line");
   assert.equal(c.line.timing.prints, undefined, "switched off, nothing is counted");
   // and when the town does move: a housemate's post and a delivery, both on the page, both in the print
   await sql("UPDATE posts SET title = 'The gate sticks at dusk' WHERE id = 'wright/the-gate-sticks'"); await delivery("limen", "postmaster");
   const d = (await on.ask(q)).line.timing.prints;
   assert.equal(d.missed, 0);
-  if (TOWN) assert.deepEqual([d.moved, d.wasted, d.parts], [3, 0, { posts: 2, mail: 2 }], "three pages moved, and the prints say why: " + JSON.stringify(d));
+  if (TOWN) assert.deepEqual([d.moved, d.wasted, d.parts, d.unexplained], [3, 0, { posts: 2, mail: 2 }, {}], "three pages moved, and the prints say why: " + JSON.stringify(d));
 });
