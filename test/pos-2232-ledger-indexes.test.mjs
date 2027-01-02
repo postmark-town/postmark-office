@@ -5,7 +5,8 @@
 //   111_town_ledger_by_resident.sql   the two counts and the ledger's newest day are answered from an index
 //
 // Held: (1) the doorstep's OWN statements, taken from the real read and bound as it binds them, scan the ledger without the file's indexes and name them
-// with it; (2) every answer is the same with and without; (3) the file can be applied twice, and its probe tells.
+// with it; (2) every answer is the same with and without; (3) the file can be applied twice, and its probe tells; (4) the way
+// back in the file's head gives up behind a reader, changes nothing, lets the readers behind it go, and works when tried again.
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/pos-2232-ledger-indexes.test.mjs
 
@@ -79,4 +80,28 @@ test("the file can be applied twice, and its probe says whether it landed, each 
   await owner.query(SQL); await owner.query(SQL);
   assert.equal(await landed(), true);
   for (const i of INDEXES) { await owner.query(`DROP INDEX ${i}`); assert.equal(await landed(), false, `without ${i}`); await owner.query(SQL); }
+});
+
+/** The way back, as the file's own head spells it. */
+const wayBack = () => { const i = SQL.indexOf("--   BEGIN;"), j = SQL.indexOf("--   COMMIT;", i); assert.ok(i > 0 && j > i, "the head spells the way back as one turn"); return SQL.slice(i, j + "--   COMMIT;".length).replace(/^--   /gm, ""); };
+
+test("the way back, and the file: behind somebody who is in the way each gives up, changes nothing, and can be tried again", async () => {
+  await owner.query(SQL);
+  const back = wayBack();
+  for (const [what, text] of [["the way back", back], ["the file", SQL.slice(SQL.lastIndexOf("\nBEGIN;"))]]) assert.match(text, /BEGIN;\s*SET LOCAL lock_timeout = '5s';/, `${what} has its limit, as its first statement`);
+  const quick = back.replace("'5s'", "'300ms'");   // the same turn, so that the test needn't wait five seconds
+  await api.query("BEGIN READ ONLY"); await api.query("SELECT count(*) FROM town_ledger");   // one reader, whose turn stays open
+  const other = await IX.store.connect("office_api");
+  try {
+    const dropping = owner.query(quick).then(() => "dropped", (e) => e.code);
+    await new Promise((r) => setTimeout(r, 100));
+    const t = Date.now(), behind = other.query("SELECT count(*) FROM town_ledger");           // and one who comes after the DROP
+    assert.equal(await dropping, "55P03", "it gives up (lock_not_available)");
+    await behind; assert.ok(Date.now() - t < 5_000, "the reader behind it is let go");
+    await owner.query("ROLLBACK");
+    assert.equal(await landed(), true, "nothing was changed");
+  } finally { await api.query("ROLLBACK"); await other.end(); }
+  await owner.query(back);
+  assert.equal(await landed(), false, "with nobody in the way it works");
+  await owner.query(SQL);
 });
