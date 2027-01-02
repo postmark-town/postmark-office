@@ -80,12 +80,12 @@ import { townDate } from "../../src/town-return.mjs";
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
-import { carryPlan, carrySentence } from "./carry.mjs";
-import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
+import { carryPlan, carrySentence, settledAt } from "./carry.mjs";
+import { carryWaiting, riderStuck, fileRiders, changesAlong, asItStandsNow, changesFollow } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting, ownerHousesVia } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
 
@@ -510,6 +510,7 @@ try {
   const commonsSeen = new Set(), uncheckedSeen = new Set();
   const claimById = new Map(pending.map((c) => [String(c.id), c]));
   const carriedOver = [];   // claims this gate carries, pending, into window N+1
+  const along = new Map();   // slug -> a maker's waiting change of a thing a move takes along (CORE-442): the move decides its place
   async function escrowGate(judge, { carried = new Map() } = {}) {
     const laid = pending.filter((c) => !outcomes.has(c.id) && slugOf(c));
     const toJudge = laid.filter(judge);
@@ -533,7 +534,7 @@ try {
     //   leaves `recomputeStanding` at step 7 as the crossing's single all-marks
     //   walk (standing.mjs § `only`; the export's default answer set).
     const candidates = [];
-    for (const c of laid) candidates.push(await candidateRowOf(q, c, { continues: amends.get(String(c.id)) ?? null }));
+    for (const c of laid) candidates.push(await candidateRowOf(q, along.has(slugOf(c)) && carried.has(slugOf(c)) ? { ...c, geometry: carried.get(slugOf(c)) } : c, { continues: amends.get(String(c.id)) ?? null }));
     const tiers = await prospectiveTiers(q, { candidates, carried, classes });
     const escrowByMark = await escrowPresenceAt(q, { townSha });
     const verdict = escrowAbsentAmong(
@@ -563,7 +564,10 @@ try {
   // The claims 5.7 reads as movers, by the same test it reads them with.
   // Positioned ground by the class chain: a moved `kind: thing` is a mover exactly as a moved `kind: sited` is.
   const isMover = (c) => amends.has(String(c.id)) && isGround({ kind: c.class, at: c.geometry?.at }, classes);
-  await escrowGate(isMover);   // 5.5a
+  // A change its maker made to a thing somebody else owns waits for 5.5b: if the owner's move takes the thing along, the place it asks for
+  // falls away, and it is not judged there (CORE-442).
+  const ownerHouse = pending.some(isMover) ? await ownerHousesVia(q, { houseOrRefusal }) : () => null;
+  await escrowGate((c) => isMover(c) && ownerHouse(slugOf(c)) == null);   // 5.5a
 
   // 5.7 · THE CARRY (POS-441, ruled by Darko 2026-10-07: "That should just always
   //     be the default rule"). An amend that MOVES a standing mark carries the
@@ -573,6 +577,9 @@ try {
   //     rider moves only if this transaction writes it (carry.mjs § why the
   //     store has to write it). It replaces the move guard, which refused every
   //     such move outright.
+  //
+  //     WHOSE A THING IS, NOW (CORE-442): its owner's, read off the record here as
+  //     step 6.2 reads it, so what was given away in this same window counts.
   //
   //     LAST OF THE GATES, deliberately, for 5.6's reason: a mover refused above
   //     carries nothing, and its riders must not be judged on its behalf.
@@ -588,22 +595,36 @@ try {
     const movers = pending
       .filter((c) => !outcomes.has(c.id) && isMover(c))
       .map((c) => ({ claimId: String(c.id), slug: slugOf(c), next: c.geometry }));
-    if (movers.length) {
+    // A change that goes along with somebody's move moves nothing of its own, so the moves are planned again without it. Where that
+    // somebody's move is then refused, it does move as it asked, and they are planned again with it and without the refused one.
+    const out = new Set();
+    for (let again = movers.length > 0; again;) {
+      again = false;
       const { rows: standingRows } = await q(
         `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body
            FROM marks WHERE status = 'standing'`);
       const waiting = carryWaiting(pending);   // carry-file.mjs: the one answer the ruling asks too
-      const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes });
+      const plans = carryPlan({ rows: standingRows, movers: movers.filter((m) => !along.has(m.slug) && !out.has(m.slug)), waiting, houseOf: await liveHouseOfVia(q), classes, ownerHouse });
+      for (const plan of plans.values()) for (const [slug, c] of changesAlong(plan, pending)) {
+        if (!along.has(slug) && movers.some((m) => m.slug === slug)) again = true;
+        along.set(slug, c);
+      }
+      if (again) continue;
       const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
       const notLocking = [...outcomes.keys()].map(String);
+      const passed = new Map();
       for (const [claimId, plan] of plans) {
         const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId, moving, except: [claimId, ...notLocking] })];
         if (stuck.length) {
           decide(claimId, "refused", `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`);
+          const freed = plan.riders.filter((r) => along.has(r.slug) && movers.some((m) => m.slug === r.slug));
+          for (const r of plan.riders) along.delete(r.slug);
+          if (freed.length) { out.add(plan.slug); again = true; }
           continue;
         }
-        carries.set(claimId, plan);
+        passed.set(claimId, plan);
       }
+      if (!again) for (const [claimId, plan] of passed) carries.set(claimId, plan);
     }
   }
 
@@ -614,9 +635,18 @@ try {
   //     happen are named on the crossing's log.
   {
     const carried = new Map();
-    for (const plan of carries.values()) for (const r of plan.riders) carried.set(r.slug, r.geometry);
+    for (const plan of carries.values()) for (const r of plan.riders) carried.set(r.slug, along.has(r.slug) ? settledAt(along.get(r.slug).geometry, r.to) : r.geometry);
     await escrowGate(() => true, { carried });
     for (const claimId of [...carries.keys()]) if (["refused", "carried"].includes(outcomes.get(claimId)?.status)) carries.delete(claimId);
+    // the move it was to go along with is refused here after all: nothing was planned for a move of its own, so it counts where the thing stands
+    const still = new Set([...carries.values()].flatMap((p) => p.riders.map((r) => r.slug)));
+    const alone = new Map([...along].filter(([slug]) => !still.has(slug)));
+    for (const [slug, c] of alone) {
+      const { rows: [row] } = await q("SELECT geometry->'at' AS at FROM marks WHERE slug = $1 AND status = 'standing'", [slug]);
+      if (row?.at) c.geometry = settledAt(c.geometry, row.at);
+      along.delete(slug);
+    }
+    if (alone.size) await escrowGate((c) => alone.has(slugOf(c)));
     for (const plan of carries.values()) console.log(`  ⚑ carry: ${carrySentence(plan)}`);
   }
 
@@ -687,7 +717,10 @@ try {
     const fail = (x, check) => { failed ??= { x, check }; };
     await q("SAVEPOINT file_one_move");
     await materializeClaims(q, { claims: [c], amends, revives, windowId, label: `window ${windowId}`, refuseEach: fail });
+    if (!failed) await asItStandsNow(q, plan);
     if (!failed) await fileRiders(q, { mover: c, plan, windowId, leftBefore, fail, label: `window ${windowId} carry of ${plan.slug}` });   // carry-file.mjs
+    // a change that goes on to the next window (its stamp came late) waits for the new place from now on
+    if (!failed) await changesFollow(q, plan, new Map([...along].filter(([, x]) => outcomes.get(x.id)?.status === "carried")), { mover: c });
     if (failed) {
       await q("ROLLBACK TO SAVEPOINT file_one_move");
       await q("RELEASE SAVEPOINT file_one_move");
@@ -700,7 +733,7 @@ try {
     carriedMoves.push({
       claim: String(c.id), slug: plan.slug, dx: plan.dx, dy: plan.dy,
       carried: plan.riders.map((r) => ({ slug: r.slug, from: r.from, to: r.to })),
-      stayed: plan.stayed,
+      stayed: plan.stayed, ...(plan.left ? { left: plan.left } : {}), ...(plan.asked ? { asked_elsewhere: plan.asked } : {}),
       sentence: carrySentence(plan),
     });
   }

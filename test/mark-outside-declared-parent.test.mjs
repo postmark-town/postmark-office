@@ -623,12 +623,12 @@ test("amendMovedGround: the move guard's own answer, plus the ring it cannot see
     "an amend carrying no points says nothing about the ring, exactly as with extent");
 });
 
-// ── ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT (POS-2044) ─────────────────
+// ── ITS FRAME MOVED AWAY UNDER IT (POS-2044) ─────────────────
 //
 // The door admits an amend against the ground its parent stands on. If, in the same crossing, the parent's own household moves the
 // parent, the write-down asks again against the parent's NEW ground, which the amend's owner never saw. That one case is admitted, and
 // only it: every other arm refuses exactly as before. Invented numbers, and a plain box for "inside", since the narrowing is the question.
-test("ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT: admitted only where the parent moved, is another household's, and the place is inside its old ground", () => {
+test("ITS FRAME MOVED AWAY UNDER IT: admitted only where the parent moved and the place is inside its old ground, whoever's either is", () => {
   const inBox = (p, m) => Math.abs(p.x - m.at.x) <= m.extent.w / 2 && Math.abs(p.y - m.at.y) <= m.extent.h / 2;
   const was = { at: { x: 7200.25, y: -310.5 }, extent: { w: 30, h: 30 }, household: "hh:kestrel" };
   const now = { ...was, at: { x: 7290.25, y: -310.5 } };   // moved 90 m east by its own household
@@ -639,11 +639,11 @@ test("ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT: admitted only where the par
   assert.equal(ask(), null, "an amend admitted on the ground it stood on is not refused because another household moved that ground away");
   // the arms that refuse as before
   assert.ok(ask({ next: { at: { x: 7150, y: -305.25 }, extent: { w: 2, h: 2 } } }), "outside the old ground too: the owner's own displacement");
-  assert.ok(ask({ household: "hh:kestrel" }), "the parent's own household: it carries its marks, and an amend of its own is asked as before");
   assert.ok(ask({ parentPrior: now }), "a parent that didn't move: asked as before");
   assert.ok(ask({ parentPrior: null }), "the door, which knows no prior: asked as before");
-  assert.ok(ask({ household: null }), "a mark whose household isn't known: asked as before");
-  assert.ok(ask({ parent: { ...now, household: null } }), "a parent whose household this crossing doesn't name: asked as before");
+  // WHOSE EITHER IS DECIDES NOTHING HERE (CORE-442): the settlement took along what the parent's household owns, and left this behind. A thing its
+  // household made and gave away is such a one, and its maker's household is the parent's own. Asked again here by the maker, it stopped the settlement
+  for (const [mine, theirs] of [["hh:kestrel", "hh:kestrel"], [null, "hh:kestrel"], ["hh:wren", null]]) assert.equal(ask({ household: mine, parent: { ...now, household: theirs } }), null, `${mine} in ${theirs}'s`);
   // and the carry stays the carry: a mark of the parent's own household moved by the same offset is admitted, by its own arm
   assert.equal(ask({ household: "hh:kestrel", next: { at: { x: 7293.5, y: -308.75 }, extent: { w: 2, h: 2 } } }), null, "carried together");
 });

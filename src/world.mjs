@@ -44,6 +44,7 @@ import {
   resolvedWorldHousehold,
 } from "./world-branches.mjs";
 import { WORLD_MODULES, isWorldPinStop, worldCommitOf } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
+import { moveOf } from "../world2/tools/carry.mjs";
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
 import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, doorNoteRule, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
@@ -95,7 +96,7 @@ import { worldGraphSnapshot } from "./world-graph-snapshot.mjs"; // the world gr
 import { emissionsEnabled } from "./dynamic-store.mjs"; // stage 2: the dynamic layer's flag
 import { world2Enabled } from "./world2-acts.mjs"; // the write-path closure: is the shadow mirror on at all
 import { ownerOfMark, makerOf as makerOfId } from "./ownership.mjs"; // POS-1783: whose a mark is now, one way (pure)
-import { ownersSnapshot } from "./ownership-read.mjs"; // POS-1783: the kept fold, read once per answer (never throws)
+import { ownersSnapshot, OWNERS_UNREAD } from "./ownership-read.mjs"; // POS-1783: the kept fold, read once per answer (never throws)
 import { VESSEL_HANDLE, ridesTheVessel } from "./dynamic-entities.mjs"; // the aboard test, one home for two readers
 import { heardFromV2, movementStandpoint, leavingWhileOccupying, walkFenceRefusal, movementV2Enabled, roadTerms, storedDepartures, storedGoverningDepartures, vehicleStandpoint, vesselPositionAt as vesselFromTimetable, vesselServiceFrom, worldHasVehicle } from "./world-movement.mjs"; // stage D: carriers carry, frames compose; #2986: aboard is occupancy
 import { arrivedNotice, doorstepTransport, rideStateFrom, stopAnnotationFor, stopUnderfoot, transportAt } from "./world-ride.mjs"; // #2986 § 11: the derived visibility of a vehicle, off the same timetable
@@ -5583,8 +5584,11 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     if (amending) {
       const frozen = idOfMarkFileFrom(frozenFilingAt(WORLD_CLONE, String(mainRef(WORLD_CLONE))));
       const filedOf = new Map([...frozen].map(([file, mid]) => [mid, file]));
+      // whose each thing is now, as the settlement will read it (CORE-442): an office with no such record goes by the print
+      const title = moveOf(priorLive ?? priorCanon, clean) ? await ownersSnapshot({ requireStore: true, waits: true }) : {};
       carries = carryForecast({
         id, prior: priorLive ?? priorCanon, next: clean, marks: canon.marks,
+        owners: title.owners ?? (title.unreadable === OWNERS_UNREAD ? "unread" : null), houseKey: (h) => title.houses?.look?.(h)?.key ?? `solo:${h}`,
         filedParentOf: (mid) => (filedOf.has(mid) ? declaredParentIdOf(filedOf.get(mid), frozen) : null),
       });
 

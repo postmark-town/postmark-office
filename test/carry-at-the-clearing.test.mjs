@@ -226,7 +226,7 @@ function jobWithout57() {
   const tools = pathToFileURL(join(ROOT, "world2", "tools")).href, root = pathToFileURL(ROOT).href;
   const rewire = (src) => src.replaceAll('from "./', `from "${tools}/`).replaceAll('from "../../', `from "${root}/`);
   const shared = readFileSync(join(ROOT, "world2", "tools", "carry-file.mjs"), "utf8");
-  const check = "    try { await ownerHouseholdFor(q, r.owner); }\n    catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }\n";
+  const check = "      stuck.push({ slug: r.slug, why: `its maker ${r.owner} is not on the town's roll` });\n";
   assert.equal(shared.split(check).length, 2, "5.7's roll check is where this test expects it");
   const src = readFileSync(JOB, "utf8");
   assert.equal(src.split('from "./carry-file.mjs"').length, 2, "and the job asks it of carry-file.mjs");
