@@ -19,7 +19,8 @@ runs the other way — it is the only one that reads the DB and writes the repo.
 | `falsifier-pen-flip.mjs` | the FLIPPED pen's two laws (ruled 2026-08-29): reverse parity — every journal_seq-NULL act on a flipped lane has its reverse-mirror journal twin (iterates ACTS, the direction acts-parity is blind in) — and `--prove-refusal`, which points the pen at an unreachable Postgres on a throwaway sqlite and proves the refusal fires with the ruled sentence AND writes nothing anywhere (the R2 ordering, demonstrated not asserted). Lanes via `--lanes`; a vacuous green says so out loud. |
 | `roll-ingest.mjs` | the town repo → `town_roll` (the roster the read tier asks; derives only — `stamp-ingest.mjs` writes it, one town head) |
 | `materialize.mjs` | how a claim becomes a mark, and how standing is re-walked after — the clearing job's steps 6 and 7, shared with the REVIEW lane |
-| `review-rule.mjs` | the operator's ruling on a `held_review` contest (census D2, "a mind rules") |
+| `review-rule.mjs` | the operator's ruling on a `held_review` contest (census D2, "a mind rules"), for one held before POS-1803 |
+| `parcel-contest.mjs` | two parcels claimed on one empty ground before one settlement: the first stands, the later one is refused (POS-1803) |
 | `spire-forward-reconcile.mjs` | POS-1179, once: removes the Spire's 22 `rooms` from the store row AND WLD-253's re-kind door claim, as `clearing_job`, in one transaction (dry run, digest, `--expect`). Git publication is separate (POS-1179): on the w48 release's deployed frame the S198 receipt matched (`fa2fc329`), docket crossings select through `fold-input-cli.mjs` → `foldDelta` by the row's lock, and this tool does not re-date it; `train/2026-w49`'s `settlement-auto.sh` publishes through `settlement-printout.mjs`, whose selection is not judged here. Verify the Git witness after the separately agreed publication route. |
 | `falsifier-review-closure.mjs` | a ruled claim ends in exactly one lawful state, with a receipt naming who ruled |
 | `canon-register.mjs` | does canon carry this slug, and at which state — ONE predicate, two backends (`git` today, `fold` after G1), asked by the nightly read and by the review door's naming line so they cannot disagree. NOT asked at the candle: the lock-time refusal was ruled and WITHDRAWN the same day (2026-09-08), because the crossing's settlement pushes its mark files to origin three to four minutes AFTER the candle clears — seven crossings measured, never once before — so no checkout the candle can hold carries the marks its own crossing is locking (the header carries the table). There is no grace: `graceVerdict` / `GRACE_CROSSINGS` were dropped unpushed, dead by construction once every settlement is "late". It reads the WORLD CHECKOUT's own head, deliberately not `projection_heads['world-law']`: that pin is frozen by the 2026-08-31 parking ruling, and on 2026-09-08 twenty-six of the twenty-seven standing marks absent from it were on world main. |
@@ -2636,8 +2637,12 @@ handed to both.
 
 ## The REVIEW lane's verb
 
+Since POS-1803 (Darko, 2026-12-23) the clearing puts nothing into `held_review`: of two
+parcels claimed on one ground the first stands and the later one is refused
+(`parcel-contest.mjs`). This verb stays for a contest held before then.
+
 `claims.status` has carried `held_review` since 001 and `clearing-job.mjs` step 5
-puts claims into it (census D2: *"neither locks; both held for REVIEW (a mind
+put claims into it (census D2: *"neither locks; both held for REVIEW (a mind
 rules)"*). Nothing took them out. **A state a system can enter and never leave is
 not a lifecycle stage, it is a hole with a name** — a contested parcel would have
 sat on a closed window's docket forever wearing a status that promised a decision

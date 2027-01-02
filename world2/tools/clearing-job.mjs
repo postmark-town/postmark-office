@@ -7,9 +7,10 @@
 // withdrawn → retracted · left_drafted → stays pending · rebased → ceases to
 // exist (git mechanics, not a decision)."
 //
-// LAW (census.md Decision 2, verbatim): "Competing claims on the same ground in
-// one window: neither locks; both held for REVIEW (a mind rules). Stake-weight
-// is advisory context, never an auto-win."
+// LAW (POS-1803, Darko 2026-12-23): of two parcels claimed on the same empty
+// ground in one window the first stands, and the later one is refused. It
+// replaces census.md's Decision 2 ("neither locks; both held for REVIEW (a mind
+// rules)"). Stake-weight is advisory context, never an auto-win.
 //
 // LAW (census.md seams amendment): stamp ingest runs "again as clearing_job's
 // first step" at window close, then the window pins law_sha + town_sha —
@@ -81,7 +82,7 @@ import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
 import { carryPlan, carrySentence } from "./carry.mjs";
-import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
+import { carryWaiting, riderStuck, movesStuck, carryRefusal, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
@@ -91,6 +92,7 @@ import { PLACE_FROM } from "../../src/held.mjs";
 import { pgAmendmentBefore } from "./guard-reads.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
+import { settleContests } from "./parcel-contest.mjs"; // POS-1803: of two parcels claimed on one empty ground, the first stands
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -275,7 +277,7 @@ try {
   //     AHEAD OF THE GEOMETRY, which is the point of the ruling, and AFTER
   //     steps 1-2 (a duplicate or a superseded claim is not a claim on ground).
   //     The cost, named: a sibling claim refused LATER (step 3's escrow, step
-  //     4's overlap, step 5's counterclaim, step 5.4's house, step 5.5's commons
+  //     4's overlap, step 5's earlier claim, step 5.4's house, step 5.5's commons
   //     stake, step 6's unfileable) has already counted against its household's
   //     headroom, so a claim judged after it can be opposed that would have fit.
   //     A refused claim can be filed again; ground held by an over-limit parcel
@@ -389,20 +391,26 @@ try {
     if (rows.length) decide(c.id, "refused", `parcel-overlap: standing parcel "${rows[0].slug}"`);
   }
 
-  // 5 · geometry vs THE WINDOW'S OTHER CLAIMS: the counterclaim rule (D2).
-  //     "neither locks; both held for REVIEW".
-  const survivors = pending.filter((c) => !outcomes.has(c.id));
-  for (let i = 0; i < survivors.length; i++) {
-    for (let j = i + 1; j < survivors.length; j++) {
-      const a = survivors[i], b = survivors[j];
-      if (a.class !== "parcel" || b.class !== "parcel" || !a.bbox || !b.bbox) continue;
-      const { rows } = await q(
-        `SELECT 1 FROM (SELECT bbox FROM claims WHERE id = $1) a,
-                      (SELECT bbox FROM claims WHERE id = $2) b WHERE ${OVERLAP}`, [a.id, b.id]);
-      if (rows.length) {
-        decide(a.id, "held_review", `counterclaim: collides with ${b.id} — a mind rules (census D2)`);
-        decide(b.id, "held_review", `counterclaim: collides with ${a.id} — a mind rules (census D2)`);
-      }
+  // 5 · geometry vs THE WINDOW'S OTHER CLAIMS: the first parcel claimed on empty ground stands, and the later one is refused
+  //     (POS-1803; parcel-contest.mjs carries the rule, its order, and how it ends). One that can't stand holds no ground, so when two
+  //     meet, 5.4's question and 5.7's are asked here too. 5.7's is asked against the parcels that will
+  //     really move, in the order the store files them (carry-file.mjs § movesStuck): a move that only works if its refused rival leaves
+  //     is refused here, in 5.7's own sentence, and the rival stands. Only parcels' own moves are weighed. A thing's or a sited mark's
+  //     isn't, since 5.5 may still refuse it, so a parcel that one of those would carry away, or onto the same spot, isn't seen here.
+  {
+    const parcels = pending.filter((c) => !outcomes.has(c.id) && c.class === "parcel" && c.bbox && slugOf(c));
+    let plans = null;
+    const stuckAmong = async (locking) => {
+      plans ??= carryPlan({ rows: (await q("SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'")).rows,
+        movers: parcels.filter((c) => amends.has(String(c.id))).map((c) => ({ claimId: String(c.id), slug: slugOf(c), next: c.geometry })), waiting: carryWaiting(pending), houseOf: await liveHouseOfVia(q), classes });
+      const ids = new Set(locking.map((c) => String(c.id)));
+      return movesStuck(q, new Map([...plans].filter(([id]) => ids.has(id))), { windowId, notLocking: pending.map((c) => String(c.id)).filter((id) => !ids.has(id)) });
+    };
+    const { later, stuck } = await settleContests(q, { claims: parcels, windowId, housed: async (c) => !(await houseOrRefusal(q, c.claimant)).check, stuckAmong });
+    for (const r of stuck) decide(r.id, "refused", carryRefusal(r.stuck));
+    for (const r of later) {
+      decide(r.id, "refused", r.check);
+      console.log(`  ⚑ parcels: ${r.slug} refused, ${r.first} was claimed on that ground first`);
     }
   }
 
@@ -628,7 +636,7 @@ try {
       for (const [claimId, plan] of plans) {
         const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId, moving, except: [claimId, ...notLocking] })];
         if (stuck.length) {
-          decide(claimId, "refused", `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`);
+          decide(claimId, "refused", carryRefusal(stuck));
           continue;
         }
         carries.set(claimId, plan);

@@ -4,7 +4,11 @@
 // one window: neither locks; both held for REVIEW (a mind rules). Stake-weight
 // is advisory context, never an auto-win."
 //
-// `clearing-job.mjs` step 5 puts claims into `held_review`. Until this file
+// SINCE POS-1803 (Darko, 2026-12-23) THE CLEARING HOLDS NO TWO PARCELS FOR A PERSON: the
+// first claim stands and the later one is refused (parcel-contest.mjs). This
+// stays for a contest held before then.
+//
+// `clearing-job.mjs` step 5 put claims into `held_review`. Until this file
 // nothing took them out: the one state in the six-count that no pen could move,
 // so a contested parcel sat on a closed window's docket forever wearing a status
 // that promised a decision nobody could record. A state a system can enter and

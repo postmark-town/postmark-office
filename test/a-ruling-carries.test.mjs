@@ -159,6 +159,8 @@ async function contested({ benchSolo = false } = {}) {
   __clearHouseCache();
   await amend(M.home, "sbx-ann", { at: MOVED, body: M.home.body });
   await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug) VALUES ($1,'parcel','sbx-dee','hh:sbx-dee','pending','rival.',$2,$3::box,0,'{}','sbx-dee/rival')`, [WIN, JSON.stringify({ slug: "sbx-dee/rival", at: { x: 1115, y: 10 }, extent: P }), box({ x: 1115, y: 10 }, P)]));
+  // both held for a person, as the clearing left two such claims until POS-1803; a contest held before then is still a person's to rule on
+  const job = await store.connect("clearing_job"); try { await job.query("UPDATE claims SET status = 'held_review', decided_at = now(), refusal_check = 'counterclaim: a mind rules (census D2)' WHERE window_id = $1 AND status = 'pending' AND slug = ANY($2)", [WIN, [M.home.id, "sbx-dee/rival"]]); } finally { await job.end(); }
   settled(clear());
   const [h] = await read("SELECT id::text FROM claims WHERE slug=$1 AND status='held_review'", [M.home.id]);
   assert.ok(h, "the move is held for a ruling");

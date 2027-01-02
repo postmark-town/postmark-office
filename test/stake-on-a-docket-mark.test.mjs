@@ -137,7 +137,7 @@ test("MARIGOLD · retired + pending on window 211 + stake 1 → the ledger runs 
   assert.ok(!("put_forward" in out), "this act put nothing forward; it must not say it did");
 });
 
-const RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+const RULING = "when its candle closes, the candle's clearing locks it or refuses it by name, and only a locked mark reaches the world, at the settlement that carries that candle";
 test("POS-1947 · MARIGOLD, NOTHING MORE · a balance that carries none: the claim stands on the docket as it was, and is ruled as every claim is", async () => {
   marigold();
   const { deps } = door();

@@ -147,9 +147,11 @@ const ask = async (body, at, amending = true) => {
     await claimsMod.promoteDraftOnStake({ actor: "sbx-ann", householdName: "sbx-cy", key: ANN, slug: LAND, stamps: 1 });
     await owner((c) => c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1,$2,'sbx-ann','hh:sbx-cy','hh:sbx-cy',1,1)", [TOWN_SHA, LAND])); }
 };
-const rivalFor = (at, slug = RIVAL) => { const near = { x: at.x + 5, y: at.y }; return owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
-  VALUES ($1,'parcel','sbx-dee','hh:sbx-dee','pending','A rival.',$2,$3::box,0,'{}',$4)`, [w, JSON.stringify({ slug, at: near, extent: P }), box(near, P), slug])); };
-/** Ann asks to move her land where Dee is claiming too, and the settlement holds both. */
+// both are held for a person here, as the clearing left two such claims until POS-1803; a contest held before then is still a person's to rule on
+const heldForAPerson = async (slug) => { const c = await store.connect("clearing_job"); try { await c.query("UPDATE claims SET status = 'held_review', decided_at = now(), refusal_check = 'counterclaim: a mind rules (census D2)' WHERE window_id = $1 AND status = 'pending' AND slug = ANY($2)", [w, [LAND, slug]]); } finally { await c.end(); } };
+const rivalFor = async (at, slug = RIVAL) => { const near = { x: at.x + 5, y: at.y }; await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+  VALUES ($1,'parcel','sbx-dee','hh:sbx-dee','pending','A rival.',$2,$3::box,0,'{}',$4)`, [w, JSON.stringify({ slug, at: near, extent: P }), box(near, P), slug])); await heldForAPerson(slug); };
+/** Ann asks to move her land where Dee is claiming too, and both are held. */
 const asksAndIsHeld = async (body = "ASKED FIRST.") => { await ask(body, THERE); await rivalFor(THERE); settle(); assert.equal((await held()).length, 1, "the rig: held for a ruling"); };
 /** The World as it is printed once her land has left it, so the door will take it as new. */
 const printedWithout = () => { rmSync(join(repo, "WORLD/marks", LAND), { recursive: true, force: true }); const f = join(repo, "WORLD/world-state.json");

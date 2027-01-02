@@ -91,7 +91,7 @@ test("HOME · a forecast, said as one: by the crossing's walk its ground reads a
   assert.equal(a.warning, undefined);
   assert.match(a.effect, /by the crossing's own walk, its ground reads as home to it \(your household's ground, or ground that has welcomed it\) as things stand now/);
   // POS-1947 (FIX 2): the candle's three rulings and the carriage, not the two-way "locks, or is refused by name, at the next settlement"
-  assert.match(a.effect, /It is on the public docket now: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\./, "the door cannot see steps 1–5.4, the carry, or later claims");
+  assert.match(a.effect, /It is on the public docket now: when its candle closes, the candle's clearing locks it or refuses it by name, and only a locked mark reaches the world, at the settlement that carries that candle\./, "the door cannot see steps 1–5.4, the carry, or later claims");
   assert.doesNotMatch(a.effect, /locks,? or is refused by name/);
   assert.doesNotMatch(a.effect, /the crossing's own walk reads its ground/, "#756 review: the old sentence asserted the crossing's verdict");
 });
@@ -104,7 +104,7 @@ test("COULD NOT TELL · the answer says the office could not read the ground and
   // POS-1947 (FIX 3): no home-ground lock is promised; the true commons-at-zero forecast stays, and the docket says the candle's three
   // rulings and the carriage. FLIP: the old "on home ground it locks, and on the commons it is refused by name" reds here.
   assert.doesNotMatch(a.effect, /on home ground it locks|it locks,? and/);
-  assert.match(a.effect, /so the crossing judges it: on the commons it is refused by name\. It is on the public docket now: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\.$/);
+  assert.match(a.effect, /so the crossing judges it: on the commons it is refused by name\. It is on the public docket now: when its candle closes, the candle's clearing locks it or refuses it by name, and only a locked mark reaches the world, at the settlement that carries that candle\.$/);
 });
 
 test("THE PREVIEW'S REASON · names the ground the walk found; the two-case sentence only when it could not tell", () => {
@@ -244,7 +244,7 @@ test("EMPTY PURSE AT HOME (the walk says home, e.g. welcomed ground) · nothing 
 // stands behind it, the candle a late one files into, and the clip. FLIP: world-stake.mjs's promoted effect back to "… and locks
 // or is refused by name at the next settlement" → these red.
 test("POS-1947 · a stake that put a draft forward: the docket, then lock, refuse by name or hold, and only a lock is carried", async () => {
-  const RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+  const RULING = "when its candle closes, the candle's clearing locks it or refuses it by name, and only a locked mark reaches the world, at the settlement that carries that candle";
   const { DOCKET_RULING } = await import("../src/world-stake.mjs");
   assert.equal(DOCKET_RULING, RULING);
   const plain = door({ ground: COMMONS, applied: 2 });

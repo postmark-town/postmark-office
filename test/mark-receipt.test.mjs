@@ -48,7 +48,7 @@ test("#2526's shape: staked, on the docket, canon does not hold it — PENDING, 
 test("POS-1947/7 · pending says when its candle closes, from the candle's own row, and that the ruling may refuse it", () => {
   const open = receiptFrom({ id: ID, canon: null, claims: [claim()], settlement: S59, candle: { id: 174, closes_at: "2026-09-06T18:00:00.000Z", status: "open" } });
   assert.equal(open.says, "pending at candle 174 — staked and on the public docket since 2026-09-05T19:13:13Z; candle 174 closes at 2026-09-06T18:00:00Z; "
-    + "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle");
+    + "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …); only a locked mark reaches the world, at the settlement that carries that candle");
   assert.doesNotMatch(open.says, /it rides when/);
   const clearing = receiptFrom({ id: ID, canon: null, claims: [claim()], candle: { id: 174, closes_at: new Date("2026-09-06T18:00:00Z"), status: "clearing" } });
   assert.match(clearing.says, /candle 174 closed at 2026-09-06T18:00:00Z and its clearing has not ruled on this claim yet/);
