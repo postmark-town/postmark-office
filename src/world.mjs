@@ -4603,6 +4603,7 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
   const owned = ownedByHousehold({ marks: main.marks ?? [], made: madeMarks, owners: title.owners ?? null, belongs: stake.belongs, exclude: draftIds })
     .map((o) => ownedRowOf(o, { madeIds: new Set(madeMarks.map((m) => String(m.id))) }));
 
+  const [inside, { pageOfInside }] = [await (await import("./held-view.mjs")).yoursInBoxesThatLeft(key), await import("./left-the-world.mjs")];
   const lists = { drafts, docket, locked, published, backed: stake.backed, owned };
   return portfolioTail(lists, { offset, limit }, ({ drafts: dPage, docket: kPage, locked: lkPage, published: pPage, backed: bPage, owned: oPage, counts, shown, ...pager }) => ({
     household: delta.household,
@@ -4629,6 +4630,7 @@ export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}
     // WHAT YOUR HOUSEHOLD OWNS AND DID NOT MAKE (POS-1783), beside the maker's lists, never instead of them
     owned: oPage,
     ...(title.owners && heldNow ? {} : { owned_unavailable: OWNED_UNREAD }),
+    ...(inside ? { in_a_box_that_left: pageOfInside(inside, pager) } : {}), // CORE-414: what is yours and in a box that has left, whoever made it
     // WHAT THE CANDLE REFUSED (POS-241 part 5): your own claims refused in the
     // last two crossings, each with its window and the check that refused it.
     // Before this a refused amend simply left the docket and the page fell

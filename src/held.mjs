@@ -212,6 +212,25 @@ export const leftTheWorld = (id, holder, { standing, made, kept = null, sameHous
   String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id))
     && (kept?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
 
+/**
+ * THE BOX THAT LEFT, AROUND A THING (CORE-414; LOGOS/classes.md § You can always take your own thing back out). Outward from the box `thing` is
+ * in, box by box: the first that has left the World, or is no longer a holder, answers `{ box, left }`, `box` being the one the thing itself
+ * is in. Null, and the ordinary rules hold, when there is none: the way ends on the ground or in a resident's hands, which are no box; a box on the way still
+ * stands and keeps what goes in; or one of them has never stood in the World, which is not to have left it. PURE. `last` is § latestRows;
+ * `stateOf(box)` answers "stands", "keeps", "left", "no holder", or null for one the World never had.
+ */
+export function boxLeftAround(thing, last, stateOf) {
+  const boxOf = (id) => { const r = last.get(String(id)); return r?.policy === "cascade" && String(r.entity).includes("/") ? String(r.entity) : null; };
+  const box = boxOf(thing), seen = new Set();
+  for (let b = box; b != null && !seen.has(b); b = boxOf(b)) {
+    seen.add(b);
+    const state = stateOf(b);
+    if (state === "left" || state === "no holder") return { box, left: b, ...(state === "left" ? {} : { stands: true }) };
+    if (state !== "stands") return null;
+  }
+  return null;
+}
+
 /** Of the things the World has had (§ LAST_WORLD_SQL's rows), the ones whose hold now was on them when it last did. PURE. `last` is § latestRows. */
 export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
   const since = Date.parse(last.get(String(r.slug))?.born_at);

@@ -1821,6 +1821,8 @@ export async function householdMarks(f, key, ctx) {
   const { currentCrossing: crossingAt } = await import("./crossings.mjs");
   const nowCrossing = crossingAt(nowMs);
   const effects = ashore.length ? await (ctx.readers?.claimEffects ?? readClaimEffects)({ key, handles: ashore, sinceCrossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), nowCrossing }) : { events: [] };
+  const inside = ashore.length ? await (ctx.readers?.inBoxesThatLeft ?? (await import("./held-view.mjs")).yoursInBoxesThatLeft)(key) : null;
+  const { pageOfInside } = await import("./left-the-world.mjs");
   const { stakesFor, SNAPSHOT_LIMIT } = await import("./doorstep-stakes.mjs");
   const stakes = ashore.length ? await (ctx.readers?.stakesFor ?? stakesFor)(ashore, { now: new Date(nowMs) }) : { rows: [] };
   return holdByLimit((n) => ({
@@ -1831,6 +1833,7 @@ export async function householdMarks(f, key, ctx) {
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
+    ...(inside ? { in_a_box_that_left: pageOfInside(inside, { offset, limit: n }) } : {}), // CORE-414
     note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { mark: \"<id>\" }, and a pending one by its row's `mark`. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }

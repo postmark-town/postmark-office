@@ -229,6 +229,9 @@ export async function liveUnitDeps() {
     made: async () => (await (await import("./world-kinds.mjs")).holdRecordNow())?.made ?? new Map(),
     // which held things have left the World, and so fill no slot (town #5753; held-view.mjs § leftTheWorldNow)
     leftTheWorld: async () => (await import("./held-view.mjs")).leftTheWorldNow(),
+    // which things are in a box that has left the World, and whether a box itself has (CORE-414)
+    inBoxesThatLeft: async (things) => (await import("./held-view.mjs")).inBoxesThatLeft(things, { decides: true }),
+    boxHasLeft: async (id) => (await import("./held-view.mjs")).boxHasLeft(id),
     // who owns a mark now, off the same record (POS-688), and the household map it was folded by: { owner, householdOf }. A record that
     // cannot answer throws, and the door that asked says so
     ownerOf: (id) => hold.ownerAndHouses(String(id)),

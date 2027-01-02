@@ -854,6 +854,13 @@ test("read: \"marks\": a posted mark is pending and no draft, and its row names 
   const m = await householdApex({ read: "marks" }, { household: "fixture", handles: new Set(["r000", "r001"]) }, { clone: scratch, asOf: AS_OF, odb: null, readers });
   assert.deepEqual(m.drafts.rows.map((r) => r.id), ["r000/a-note"], JSON.stringify(m).slice(0, 300));
   assert.deepEqual(m.pending.rows.map((r) => [r.mark, r.body]), [["r000/a-bench", "A bench."]]);
+  // CORE-414: what is yours and in a box that has left rides this read too, asked with the caller's own key, and is absent when there is none
+  const block = { count: 1, rows: [{ thing: "r000/a-spoon", box: "x/a-box", box_name: "A Box", left_the_world: true }], note: "This is yours." }, asked = []; // one page of one
+  const key = { household: "fixture", handles: new Set(["r000", "r001"]) };
+  const boxed = await householdApex({ read: "marks" }, key, { clone: scratch, asOf: AS_OF, odb: null, readers: { ...readers, inBoxesThatLeft: async (k) => { asked.push(k); return block; } } });
+  assert.deepEqual(boxed.in_a_box_that_left, block);
+  assert.ok(!("in_a_box_that_left" in await householdApex({ read: "marks" }, key, { clone: scratch, asOf: AS_OF, odb: null, readers: { ...readers, inBoxesThatLeft: async () => null } })));
+  assert.deepEqual(asked, [key]);
 });
 
 // POS-1311 (the office piece of UI-55): `doorstep: true` adds ONE `doorstep` field to the house read, from MCP args and from a GET's query string, on the page and on the whole

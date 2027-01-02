@@ -62,7 +62,8 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *            such a holder; and your own household's thing, by its name, inside
  *            one that is shut or in the hands of someone beside you, unless it
  *            keeps what goes in — and only while you have a slot to carry it in
- *            (`apart`: whoever a dungeon room's wall stands between; no take goes through it)
+ *            (`apart`: whoever a dungeon room's wall stands between; no take goes through it);
+ *            and your own household's thing in a box that has left the World, from anywhere
  *   give     you carry something, to a resident beside you with a slot, or into
  *            a holder in reach (or in your hands, or beside you in another's
  *            hands) that lets you and has room
@@ -70,7 +71,7 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *   consume  a consumable kind in your hands
  *   refill   a holder whose class affords it, its maker you, within reach, with room
  */
-export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null, apart = null, leftTheWorld = null }) {
+export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null, apart = null, leftTheWorld = null, outOfLeft = null }) {
   const me = String(actor);
   // THE HOLD ROWS, READ ONCE: the last row per thing decides who holds it
   // (world-hold.mjs § liveHolder)
@@ -124,6 +125,8 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
   // is a thing inside a holder my household's NOW, asked as the holder's own owner is below; with no record handed in, only a mark
   // in view prints its owner
   const isOwn = (t) => (owners || byId.has(t)) && sameHousehold(String(owners ? ownerIn(owners, t).owner : printedOwnerOf(byId.get(t), t)), me, householdOf).same;
+  // your own things in a box that has left the World (`outOfLeft`, CORE-414): each carries its take, wherever you stand
+  if (slots(me) > 0) for (const t of outOfLeft ?? []) if (takeable(t) && movable(t)) add("take", t);
   const seen = new Set();
   for (const m of marks) {
     if (!m?.id || seen.has(m.id)) continue;

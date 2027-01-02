@@ -19,6 +19,7 @@ const deep = (what, f, ctx) => householdDeep(what, f, {}, KEY, ctx);
 import { DEEP_ROWS } from "../src/town-index-store.mjs";
 import { poolFromClone, RECORD_ON } from "./registry-pool-stub.mjs";
 import { __setPoolForTest } from "../src/world2-acts.mjs";
+import { yoursInside } from "../src/left-the-world.mjs";
 
 // ── the house: Starforge's ten residents, in a registry store stubbed from a scratch households.json ─────────────────────────────
 const MEMBERS = Array.from({ length: 10 }, (_, i) => `starforge-resident-${String(i).padStart(2, "0")}`);
@@ -184,6 +185,8 @@ const marksReaders = ({ drafts, pending, standing, made_in_hand: made }) => ({
   },
   claimEffects: async () => ({ readable: true, events: [] }),
   stakesFor: async () => ({ next_settlement: { at: "2026-12-11T18:00:00.000Z" }, rows: [] }),
+  // CORE-414's block at its widest: as many things as it lists, each in a box inside the one that left
+  inBoxesThatLeft: async () => yoursInside(new Map(Array.from({ length: 40 }, (_, i) => [markRow(member(i), i, "boxed").id, { box: markRow(member(i), i, "basket").id, left: markRow(member(i), i, "chest").id, name: "The Chest On The Long Terrace" }]))),
 });
 for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
   const expect = { drafts: 30 * k, pending: 20 * k, standing: 300 * k, made_in_hand: 280 * k };
@@ -193,6 +196,14 @@ for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
     const read = (f) => householdMarks(f, KEY, ctx);
     const first = await read({});
     assert.equal(first.read, "marks", JSON.stringify(first).slice(0, 300));
+    // the same block on GET /world2/my-marks, beside 25 marks waiting: measured with its page, and its rows by that page's limit
+    const [{ portfolioAnswerFrom }, { portfolioTail }, { pageOfInside }] = await Promise.all([import("../world2/tools/portfolio-reads.mjs"), import("../src/world.mjs"), import("../src/left-the-world.mjs")]);
+    const block = await ctx.readers.inBoxesThatLeft(), twin = portfolioAnswerFrom({ household: "x", live: Array.from({ length: 25 }, (_, i) => ({ ...markRow(member(i), i, "docket"), claim_status: "pending" })), pager: portfolioTail,
+      beside: (pages) => ({ in_a_box_that_left: pageOfInside(block, pages) }) });
+    assert.ok(textBytes(twin) <= PAGE_BYTES, `${textBytes(twin)} bytes`); assert.deepEqual([twin.in_a_box_that_left.rows.length, twin.in_a_box_that_left.next_offset], [twin.limit, twin.limit]);
+    // it pages in step with the lists, and walking it by its own next_offset gives every one of them, once
+    const boxed = []; for (let offset = 0; offset != null;) { const b = (await read({ offset })).in_a_box_that_left; assert.equal(b.count, 40); boxed.push(...b.rows.map((r) => r.thing)); offset = b.next_offset ?? null; }
+    assert.deepEqual([boxed.length, new Set(boxed).size], [40, 40]);
     t.diagnostic(`first page: ${textBytes(first)} bytes`);
     const largest = await walkLists('household { read: "marks" }', read, ["drafts", "pending", "standing", "made_in_hand"], (r) => r.id, expect);
     t.diagnostic(`the largest page walking each list: ${JSON.stringify(largest)}`);

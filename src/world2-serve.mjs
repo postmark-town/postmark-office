@@ -361,8 +361,11 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const owned = ownedByHousehold({ marks: ownedCanon, made: madeMarks, owners: title, belongs, exclude: draftIds })
     .map((o) => ownedRowOf(o, { stampsOf, madeIds: new Set(madeMarks.map((m) => String(m.id))) }));
 
+  const [inside, { pageOfInside }] = [await (await import("./held-view.mjs")).yoursInBoxesThatLeft(key), await import("./left-the-world.mjs")];
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, owned, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the lists in step
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, owned, offset, limit, pager: portfolioTail,
+    beside: (pages) => (inside ? { in_a_box_that_left: pageOfInside(inside, pages) } : {}), // CORE-414, 1.0's own block from the same one derivation
+      // POS-732: 1.0's pager, the lists in step
   });
 
   return {

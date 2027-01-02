@@ -93,3 +93,35 @@ export function goneRefusal(what, id, gone, holder = null) {
 /** The act's own sentence when a holder lets one go, and the receipt's note after it. */
 export const letGoWords = (actor, id, gone) => `${actor} let go of ${id}, which ${gone?.left_the_world ? "had already left the World" : "is not in the World"}`;
 export const letGoNote = (words, id, gone) => `${words}. It was let go, not set down: it stands nowhere now, and no stamp was asked. It is out of your hands${gone?.yours_to_bring_back ? `. ${comesBack(id, gone)}` : " for good."}`;
+
+// ── A THING OF YOURS IN A BOX THAT HAS LEFT (CORE-414) ───────────────────────
+//
+// RULED (Darko, 2026-12-29, CORE-414/the-owner-may-always-take-it-back): a thing in a box that has left can always be taken back by whoever owns it now,
+// from anywhere, and looking at their things tells them where it is. Which boxes those are is held.mjs § boxLeftAround, whose answer `l` is here.
+
+/** What became of the box: "<box> has left the World", or that it holds nothing any more; of a box further out, that the first is inside it. */
+export const boxLeft = (l) => `${l.box === l.left ? "" : `${l.box} is inside ${l.left}, and `}${l.left} ${l.stands ? "is no longer a holder" : "has left the World"}`;
+export const takeCall = (thing) => `world { do: "take", args: { thing: "${thing}" } }`;
+/** Anybody else's take of it: whose right it is, and why the one who carries the box has none. */
+export const notYours = (thing, l) => ({ code: 403, defect: `${thing} is not yours to take`,
+  hint: `${boxLeft(l)}. What was in it still belongs to whoever owns it, and only the owner's household may take it back out, whoever carries the box. Nothing was changed.` });
+/** A take out of such a box that names nothing: there is no draw from it. */
+export const noDraw = (box) => ({ code: 409, defect: `${box} has left the World`,
+  hint: `nothing is drawn out of it, or taken by count. A thing of your own in it you can take back by its name, from wherever you stand: ${takeCall("<the thing's id>")}. Nothing was changed.` });
+/** It came back to the World while the take waited. */
+export const backInTheWorld = (thing, box) => ({ code: 409, defect: `${box} is in the World again`, hint: `its ordinary rules hold again: ask for ${thing} once more, and they answer. Nothing was changed.` });
+
+export const YOURS_INSIDE_UNREAD = "whether anything of yours is in a box that has left the World could not be read just now: this is not an answer that nothing is";
+/** The block: each thing of the household's, the box it is in, the box that left where that is another, and the one line that says what can be done. `found` is held-view.mjs § inBoxesThatLeft's. Null for none. */
+export function yoursInside(found = new Map()) {
+  if (!found.size) return null;
+  const rows = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([thing, l]) => ({ thing, box: l.box, ...(l.box === l.left ? {} : { inside: l.left }), box_name: l.name, [l.stands ? "no_longer_a_holder" : "left_the_world"]: true }));
+  return { count: rows.length, rows,
+    note: `${rows.length === 1 ? "This is yours, and it is" : "These are yours, and each is"} in a box that ${rows.every((r) => r.left_the_world) ? "has left the World" : rows.some((r) => r.left_the_world) ? "has left the World or is no longer a holder" : "is no longer a holder"}. You can take ${rows.length === 1 ? "it" : "each"} back from wherever you stand, also while somebody carries the box: ${takeCall(rows[0].thing)}` };
+}
+/** The block on a read that pages its lists: the same window as theirs, `count` whole, and where the next ones start. */
+export function pageOfInside(block, { offset = 0, limit = 20 } = {}) {
+  if (!block?.rows) return block;
+  const start = Math.max(0, Number(offset) || 0), end = start + limit;
+  return { count: block.count, rows: block.rows.slice(start, end), ...(end < block.count ? { next_offset: end, more_note: `${block.count - end} further — call again with offset: ${end}` } : {}), note: block.note };
+}
