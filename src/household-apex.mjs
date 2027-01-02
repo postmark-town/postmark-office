@@ -2662,14 +2662,16 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // too. An act that declares `preview` keeps its dry run. The bare-Origin preview above keeps its own refusal.
   const doorWords = Object.keys(HOUSEHOLD_TOOL.inputSchema.properties);
   const actTakes = [...Object.keys(declared ?? {}), ...(DOOR_FIELDS[spec.tool ?? act] ?? []), "handle"]; // what may be offered for a slip: `args` too, beside do
-  const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords,
+  // the refusal names the call the reader made, household { do: "<act>" } (POS-1876); the flat verb still picks the aliases and door fields
+  const publicCall = `household { do: "${act}" }`;
+  const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords, call: publicCall,
     fields: Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !["do", "read", "args"].includes(k))) });
   if (beside.bounce) return unknownWords(beside.bounce, [...actTakes, "args"]);
   args = { ...beside.fields, do: args.do, args: args.args };
   // THE JUDGEMENT IS THE CONTRACT'S NOW (POS-70, src/one-contract.mjs) — the
   // same function POST /letters and every other plain-API route call, so the
-  // two doors cannot come to refuse differently. Its sentence is the one this
-  // branch always spoke. `nonce` is still THE DOOR'S OWN FIELD, not the
+  // two doors cannot come to judge differently; the sentence names this door's
+  // call (POS-1876). `nonce` is still THE DOOR'S OWN FIELD, not the
   // letter's (town-mail.mjs § THE IDEMPOTENCY SEAM), exempt for `send`, the
   // five paper acts (POS-70 §5), buy-parcel-room (POS-939) and begin (POS-1533) — declared once
   // in the contract's DOOR_FIELDS rather than inline here, so the plain API
@@ -2679,8 +2681,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   let judgedEnvelope = envelope;
   if (envelope && declared) {
     // `stake` and `fund-verify` dispatch to no flat tool, so their refusal
-    // used to read "null does not take: …" — the act's own name stands in.
-    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"] });
+    // used to read "null does not take: …" — the act's own name stands in
+    // as the tool. The sentence names the reader's own call (POS-1876).
+    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"], call: publicCall });
     if (judged.bounce) return unknownWords(judged.bounce, actTakes);
     judgedEnvelope = judged.fields;
     renamed = [...renamed, ...judged.renamed];

@@ -257,7 +257,7 @@ test("POS-1533 · an unlisted act refuses a word beside do that it doesn't know,
   pulls = [penPR()];
   asked = [];
   const r = await householdApex({ do: "settle-join", dry_run: true, args: { handle: "wildcat" } }, REGISTRAR, { strictFields: true });
-  assert.deepEqual([r.code, r.defect, r.hint, r.unknown_fields], [422, "settle-join does not take: dry_run", "the fields it takes: handle", ["dry_run"]]);
+  assert.deepEqual([r.code, r.defect, r.hint, r.unknown_fields], [422, 'household { do: "settle-join" } does not take: dry_run', "the fields it takes: handle", ["dry_run"]]);
   assert.deepEqual(asked, []);
 });
 

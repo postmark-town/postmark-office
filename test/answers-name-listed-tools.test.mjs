@@ -265,4 +265,9 @@ test("a creature act refused a field it doesn't take, and a walk that stops at a
   assert.deepEqual(namesIn(note), []);
   assert.match(note, /world \{ do: "enter", args: \{ mark: "finn\/the-far-post" \} \}/);
   assert.match(note, /world \{ do: "walk", args: \{ mark_id: "finn\/the-far-post", enter_on_arrival: true \} \}/);
+  // the quoted calls are callable, not merely spelled: each field is one the act's own card takes at the world door
+  const { fieldsFor } = await import("../src/world-apex.mjs");
+  assert.ok(Object.hasOwn(fieldsFor("enter"), "mark"), `enter does not take mark: ${Object.keys(fieldsFor("enter"))}`);
+  for (const field of ["mark_id", "enter_on_arrival"])
+    assert.ok(Object.hasOwn(fieldsFor("walk"), field), `walk does not take ${field}: ${Object.keys(fieldsFor("walk"))}`);
 });
