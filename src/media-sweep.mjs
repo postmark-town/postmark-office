@@ -42,6 +42,9 @@
 //             has read)
 //   town      the town clone's tree at HEAD and origin/main: letters,
 //             PROFILE.md, WINDOW, HOME, households.json, MEEPS, everything.
+//             A household's delete fetches origin/main from GitHub again
+//             before its last read, when the office pushes (§ fetchTownMain);
+//             the daily sweep reads the refs as they stand, behind the clock.
 //             `git grep` on the commit, so a sparse checkout cannot hide a file
 //   extra     any further clone the operator names (MEDIA_SWEEP_EXTRA_CLONES),
 //             every branch it holds: work that hangs a picture before it is
@@ -96,6 +99,8 @@ import { readdir, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 import { asPaper } from "./paperwork.mjs";
+import { fetchMainArgs } from "./clone-line.mjs"; // the branch a clone calls GitHub's main
+import { gitNet } from "./git-net.mjs"; // a call to GitHub, bounded
 import { blessed, freshestMainRef } from "./world-branches.mjs";
 import {
   MEDIA_BASE, MEDIA_GRACE_DAYS, ensureMediaTable, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete,
@@ -187,6 +192,22 @@ export async function townRefs(repo) {
   const refs = ["HEAD"];
   if ((await refsLike(repo, "refs/remotes/origin/main")).length) refs.push("refs/remotes/origin/main");
   return refs;
+}
+
+/**
+ * BRING THE TOWN'S origin/main TO GITHUB'S OWN TIP (POS-737, the delete's last read), off the serving thread: the line's
+ * own fetch (clone-line.mjs § fetchMainArgs) under the bounded network wait (git-net.mjs § gitNet), asynchronously. A push
+ * GitHub took whose answer was lost leaves both HEAD and the tracking ref without it (write.mjs § landCommit answers
+ * unconfirmed; an undo reasons from the local ref), so a clean clone is no proof GitHub lacks a text. Throws when the fetch
+ * fails, times out, or leaves no origin/main to read: what GitHub holds is then unknown.
+ */
+export async function fetchTownMain(repo) {
+  await new Promise((resolve, reject) => {
+    let call;
+    try { call = gitNet(["-C", repo, ...fetchMainArgs(repo)], { encoding: "utf8", windowsHide: true }); } catch (e) { return reject(e); }
+    execFile(...call, (e) => (e ? reject(e) : resolve()));
+  });
+  if (!(await refsLike(repo, "refs/remotes/origin/main")).length) throw new Error(`${repo} has no origin/main after its fetch`);
 }
 
 /** The commits the town's refs stand at, in order: what moved since a read is what differs (POS-737, the delete's lane). */

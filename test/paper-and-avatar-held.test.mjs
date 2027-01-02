@@ -37,7 +37,7 @@ const { runSweep } = await import("../src/media-sweep.mjs");
 const { paperOnPool, paperworkPoolTypes } = await import("../src/paperwork.mjs");
 const acts = await import("../src/world2-acts.mjs");
 const { updateProfileAtDoor, updateProfileAvatar } = await import("../src/edit.mjs");
-const { townSave } = await import("../src/town-saves.mjs");
+const { townSave, copyFree } = await import("../src/town-saves.mjs");
 const { endSession, inSession } = await import("../src/own-session.mjs");
 
 const pools = [];
@@ -47,7 +47,7 @@ const owner = await store.connect("world2_owner");
 after(() => owner.end());
 
 const keyOf = (h) => ({ household: h, handles: new Set([h]) });
-for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy", "limen", "wright", "pia", "quin"].entries())
+for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy", "limen", "wright", "pia", "quin", "ria", "tor"].entries())
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1)", [h, i]);
 acts.__setPoolForTest(fresh(2));
 const LEDGER = paperOnPool(fresh());
@@ -285,4 +285,85 @@ test("A SAVE STOPPED WITHOUT AN ANSWER, ITS GIT NOT KNOWN TO END: the gate stays
     assert.deepEqual([r.refused?.code, r.refused?.unread, asked], [503, ["town"], []], JSON.stringify(r));
     assert.deepEqual(await stored("quin"), before, "nothing claimed, the quota as it was");
   } finally { await s.done(); }
+});
+
+// ── a push GitHub took, its answer lost (finding 6): the clone's refs can lack a text GitHub holds ─────────────────
+// GitHub (helpers/held-town.mjs's bare origin) takes the bio's push, then holds its answer and the fetch after it, so the
+// save cannot learn that it landed. The pen answers unconfirmed and puts its commit back; a stopped save's undo reasons
+// from the tracking ref the same way. Either way the checkout and origin/main lack the bio, and GitHub holds it. The
+// delete fetches origin/main again before its last read: a fetch that fails claims nothing; one that answers finds the bio.
+const takenPush = (t, { pids = false } = {}) => {
+  const { clone, dir, origin } = t;
+  t.hold("fetch"); // GitHub in a session of its own; the fetch after a taken push waits for go
+  const wait = `i=0; while [ ! -f "${dir}/go" ] && [ -d "${dir}" ] && [ $i -lt 240 ]; do sleep 0.25; i=$((i+1)); done`;
+  writeFileSync(join(origin, "hooks", "post-receive"), `#!/bin/sh\n: > "${dir}/pushed"\n${wait}\n`); // the ref is taken; its answer waits
+  chmodSync(join(origin, "hooks", "post-receive"), 0o755);
+  if (pids) {
+    // the save's push is the hook's parent; the network wait's timeout is its parent, and the save's own process above that
+    const hook = join(clone, ".git", "hooks", "pre-push");
+    writeFileSync(hook, `#!/bin/sh\ng=$PPID; w=$(awk '{print $4}' /proc/$g/stat); n=$(awk '{print $4}' /proc/$w/stat)\necho "$g $w $n" > "${dir}/pids.new" && mv "${dir}/pids.new" "${dir}/pids"\ncat > /dev/null\n`);
+    chmodSync(hook, 0o755);
+  }
+};
+const seedTown = (t, h, url) => {
+  writeFileSync(join(t.clone, "WHITE_PAGES", "wright", "NOTE.md"), `${url.split("/").slice(0, -1).join("/")}/${"b".repeat(64)}.png\n`);
+  mkdirSync(join(t.clone, "WHITE_PAGES", h), { recursive: true });
+  writeFileSync(join(t.clone, "WHITE_PAGES", h, "ADDRESS.md"), `---\nhandle: ${h}\ngithub: ${h}\nsince: 2026-01-01\n---\n\n# ${h}\n`);
+  sh(t.clone, "add", "-A"); sh(t.clone, "commit", "-qm", "another picture, and the resident"); sh(t.clone, "push", "-q");
+};
+const shaOf = (url) => url.split("/").pop().split(".")[0];
+const grepped = (repo, refs, sha) => { try { return execFileSync("git", ["-C", repo, "grep", "-l", "-I", sha, ...refs, "--", "."], { encoding: "utf8" }).trim() !== ""; } catch { return false; } };
+const withEnv = async (vars, go) => {
+  const was = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try { return await go(); } finally { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+};
+
+test("A PUSH GITHUB TOOK, ITS ANSWER AND ITS FETCH LOST (the pen answers unconfirmed): the delete's own fetch fails and it claims nothing; once GitHub answers, the fetch finds the bio and the file is kept", async () => {
+  const up = await upload("ria"), t = heldTown(), sha = shaOf(up.url), asked = [], before = await stored("ria");
+  try {
+    seedTown(t, "ria", up.url);
+    takenPush(t);
+    await withEnv({ TOWN_PUSH: "1", OFFICE_GIT_NET_WAIT_SEC: "2" }, async () => {
+      const saved = await updateProfileAtDoor({ handle: "ria", bio: `the lamp I painted: ${up.url}` }, keyOf("ria"), null, t.clone, paperOnPool(fresh()))
+        .then((v) => ({ v }), (e) => ({ e }));
+      assert.ok(saved.e, `the save could not learn that its push landed: ${JSON.stringify(saved.v)}`);
+      assert.equal(grepped(t.origin, ["main"], sha), true, "CONTROL: GitHub holds the bio");
+      assert.equal(grepped(t.clone, ["HEAD", "refs/remotes/origin/main"], sha), false, "CONTROL: neither the checkout nor the tracking ref holds it");
+      // GitHub still holds its answers: the delete's fetch cannot be answered
+      const r1 = await deleting("ria", up.url, { townClone: t.clone, del: async (k) => { asked.push(k); } });
+      assert.equal(r1.deleted === true && grepped(t.origin, ["main"], sha), false, `the file was claimed while GitHub holds a text naming it: ${JSON.stringify(r1)}`);
+      assert.deepEqual([r1.refused?.code, r1.refused?.unread, asked], [503, ["town"], []], JSON.stringify(r1));
+      assert.deepEqual(await stored("ria"), before, "nothing claimed, the quota as it was");
+      // GitHub answers again: the fetch brings the bio, and the file is kept
+      t.letGo();
+      const r2 = await deleting("ria", up.url, { townClone: t.clone, del: async (k) => { asked.push(k); } });
+      assert.deepEqual([r2.refused?.code, r2.refused?.in_use, asked], [409, ["town"], []], JSON.stringify(r2));
+    });
+  } finally { await t.end(); }
+});
+
+test("A PUSH GITHUB TOOK AS ITS SAVE WAS STOPPED (the undo reasons from the tracking ref): once the gate opens, the delete's fetch finds the bio GitHub holds and the file is kept", async () => {
+  const up = await upload("tor"), t = heldTown(), sha = shaOf(up.url), asked = [];
+  const lock = process.env.TOWN_LOCK;
+  process.env.TOWN_LOCK = join(t.dir, "town.lock"); // the undo takes the town lock
+  try {
+    seedTown(t, "tor", up.url);
+    takenPush(t, { pids: true });
+    await withEnv({ TOWN_PUSH: "1", OFFICE_GIT_NET_WAIT_SEC: "30" }, async () => {
+      const saved = updateProfileAtDoor({ handle: "tor", bio: `the lamp I painted: ${up.url}` }, keyOf("tor"), null, t.clone, paperOnPool(fresh()))
+        .then((v) => ({ v }), (e) => ({ e }));
+      await until(() => existsSync(join(t.dir, "pushed")) && existsSync(join(t.dir, "pids")), "GitHub took the push");
+      const node = Number(readFileSync(join(t.dir, "pids"), "utf8").trim().split(" ")[2]);
+      process.kill(node, "SIGKILL"); // the save's process gives no answer: its push's answer is never heard
+      assert.ok((await saved).e, "the save gave no answer");
+      t.letGo(); // GitHub finishes what reached it, and answers fetches again
+      assert.equal(await (copyFree(t.clone) ?? null), null, "the stopped save's processes are over and its undo is done: the gate is open");
+      assert.equal(grepped(t.clone, ["HEAD", "refs/remotes/origin/main"], sha), false, "CONTROL: the undo took the bio out of the checkout, as its push was never confirmed here, and the tracking ref never had it");
+      assert.equal(grepped(t.origin, ["main"], sha), true, "CONTROL: GitHub holds the bio");
+      const r = await deleting("tor", up.url, { townClone: t.clone, del: async (k) => { asked.push(k); } });
+      assert.equal(r.deleted === true && grepped(t.origin, ["main"], sha), false, `the file was claimed while GitHub holds a text naming it: ${JSON.stringify(r)}`);
+      assert.deepEqual([r.refused?.code, r.refused?.in_use, asked], [409, ["town"], []], JSON.stringify(r));
+    });
+  } finally { if (lock === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = lock; await t.end(); }
 });

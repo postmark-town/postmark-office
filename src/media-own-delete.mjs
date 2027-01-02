@@ -31,7 +31,7 @@
 import { asPaper } from "./paperwork.mjs";
 import { faultLogged } from "./fault-words.mjs"; // a storage refusal's own words go to the log; the resident reads the office's (POS-578)
 import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, inMediaLane, inTownLane, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
-import { KEY_WHERE, deleteObjects, gitKeys, keyArgs, referenceSet, rowKey, storeReferences, townRefs, townTips } from "./media-sweep.mjs";
+import { KEY_WHERE, deleteObjects, fetchTownMain, gitKeys, keyArgs, referenceSet, rowKey, storeReferences, townRefs, townTips } from "./media-sweep.mjs";
 import { copyFree } from "./town-saves.mjs"; // POS-2091: no claim while a stopped save may still be writing the town's copy
 
 // ── the household's own delete ──────────────────────────────────────────────
@@ -164,6 +164,14 @@ export async function deleteOwnUpload({
       // be done) claims nothing, as a place that could not be read.
       const gate = copyFree(townClone);
       if (gate && await gate) return { unread: [{ name: "town", error: "a stopped save's processes are not known to be over" }] };
+      // AND AGAINST WHAT GITHUB HOLDS, when the office pushes its town (TOWN_PUSH=1; with no push there is no remote): a
+      // push GitHub took, its answer lost, can be missing from both the checkout and the tracking ref (media-sweep.mjs §
+      // fetchTownMain). Fetched here, after the gate and before the read below, so an unchanged checkout is never taken
+      // for an unchanged town. A fetch that fails claims nothing, as a place that could not be read.
+      if (townClone && process.env.TOWN_PUSH === "1") {
+        try { await fetchTownMain(townClone); }
+        catch { return { unread: [{ name: "town", error: "what the town's GitHub holds could not be read" }] }; }
+      }
       const moved = await townMovedHolds(townClone, townBefore, key);
       if (moved) return moved;
       return claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
