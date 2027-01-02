@@ -43,7 +43,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { copyTownTools } from "./helpers/town-tools.mjs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 import { OFFICE_ROOT } from "./fixture-paths.mjs";
@@ -275,6 +275,53 @@ test("5 · after --apply the ledger holds exactly one signed post:<id>/confirmed
       assert.equal(stageLinesOf(repo).length, 1, "a second --apply wrote a line");
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
+
+// POS-2258: the pass a hand runs, with --land: once with the stamp lines in the store and nothing stood in for the landing, and once with relative paths,
+// which the town's own verb used to resolve a second time inside the town.
+/** One stage owed to carol, and a town that is a git repository pinned to itself; `go` runs the pass over it. */
+async function landing() {
+  setup();
+  const id = await confirmed("carol", "The map drifts");
+  const facts = await storeFacts();
+  uninstallActsPen();
+  const { repo, keyFile } = syntheticTown(), was = process.env.TOWN_PINS_DIR, g = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main"); g("config", "core.autocrlf", "false"); writeFileSync(join(repo, ".git", "info", "exclude"), "stamp-key.pem\n");
+  g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "founded");
+  process.env.TOWN_PINS_DIR = pinTown(repo);
+  const go = async (argv, env = {}) => { const out = []; const code = await main([...argv, "--apply", "--land", "--date", "2026-09-29"],
+    { facts, env: { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "t", BOT_EMAIL: "t@t", ...env }, log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`) }); return { code, text: out.join("\n") }; };
+  return { id, repo, keyFile, g, go, done: () => { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; rmSync(repo, { recursive: true, force: true }); } };
+}
+const NEEDS_VERB = TOWN_HAS_VERB ? false : `the town at ${TOWN_SRC} has no --stage-mint yet; set STAGE_MINT_TOWN to a town tree that carries it`;
+
+test("10 · --land, STAMP_LINES=store: the stage's line lands in the store's stamp_lines with the commit, and the store is its export", { skip: NEEDS_VERB }, async (t) => {
+  const { startStore } = await import("./helpers/embedded-store.mjs");
+  const { syncStampLinesVia, verifyStampLinesVia } = await import("../src/stamp-lines.mjs");
+  const { __setPoolForTest } = await import("../src/world2-pen.mjs");
+  const { default: pg } = await import("pg");
+  const L = await landing();
+  const db = await startStore({ db: "pos2258_bug_stage_test" }), pool = new pg.Pool({ connectionString: db.url("office_api"), max: 2 });
+  pool.on("error", () => {}); __setPoolForTest(pool);
+  const c = await db.connect("world2_owner");
+  t.after(async () => { __setPoolForTest(null); await pool.end(); await c.end(); await db.stop(); L.done(); });
+  await syncStampLinesVia(c, L.repo); // the store as the box has it: every line the ledger shows
+  const r = await L.go(["--town", L.repo, "--key", L.keyFile], { STAMP_LINES: "store", WORLD2_PG: "1", WORLD2_PG_URL: db.url("office_api") });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.text, /landed 1 line\(s\) as [0-9a-f]{40}, through the store/);
+  assert.equal((await c.query("SELECT canonical FROM stamp_lines ORDER BY seq DESC LIMIT 1")).rows[0].canonical, `- 2026-09-29 · MINT → carol · 2 · for: post:${L.id}/confirmed · by: the-town`);
+  assert.deepEqual((await verifyStampLinesVia(c, L.repo)).problems, [], "the store holds exactly what the town's ledger shows");
+});
+
+test("10b · --town and --key given relative: the pass mints, verifies and lands", { skip: NEEDS_VERB }, async () => {
+  const L = await landing(), was = process.cwd(), head = L.g("rev-parse", "HEAD");
+  try {
+    process.chdir(dirname(L.repo));
+    const r = await L.go(["--town", basename(L.repo), "--key", join(basename(L.repo), "stamp-key.pem")]);
+    assert.equal(r.code, 0, r.text);
+    assert.equal(stageLinesOf(L.repo).length, 1, r.text);
+    assert.equal(L.g("rev-parse", "HEAD^"), head, "one commit, landed");
+  } finally { process.chdir(was); L.done(); }
+});
 
 test("7 · --quiet (the tick's): a run that pays prints the header and the owed rows only; a run with nothing owed prints nothing",
   { skip: TOWN_HAS_VERB ? false : `the town at ${TOWN_SRC} has no --stage-mint yet; set STAGE_MINT_TOWN to a town tree that carries it` },

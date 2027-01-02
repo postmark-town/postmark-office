@@ -75,6 +75,8 @@ import { resolveHouse, VIA } from "../src/household-deriver.mjs";
 import { currentKeysOf, planHouseKey, appendHouseKey, registryLine, registryWith, HOUSE_KEY_REFUSALS } from "../src/house-key.mjs";
 import { houseForName } from "../src/residency.mjs";
 import { mintArgv } from "../deploy/welcome-pass.mjs";
+import { syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
+import { writeMintInputs } from "../src/mint-inputs.mjs";
 import { bindHouseholdAccount, describe, main, BIND_REFUSALS, judgeProof, judgeOpening, parseCommentUrl, parseOpeningUrl, readProofs,
   ledgerChecks, readWelcomePlan, houseInPlan } from "../tools/bind-household-account.mjs";
 
@@ -524,6 +526,25 @@ test("B8 · the keys: a resident off the house's key gets admission's line in th
   await assert.rejects(withPins(t2, () => bindHouseholdAccount({ ...args(t2), apply: true, ...NO_WRITERS })),
     (e) => e.defect === BIND_REFUSALS.KEY_ALIAS.defect);
   assert.deepEqual((await storeRows()).households.find((r) => r.slug === SLUG).accounts, before.households.find((r) => r.slug === SLUG).accounts);
+});
+
+// POS-2258 (as POS-1568 for the two movers): THE REAL RUN WITH THE STAMP LINES IN THE STORE, and nothing stood in for the commit. Without it a default
+// that went back to the plain pen commit would pass every test here, and leave the store behind the town's ledger.
+test("B8b · STAMP_LINES=store: the resident's key line lands in the store's stamp_lines with the bind's commit, by the tool's own default, and the store is its export", { skip: SKIP }, async () => {
+  const t = await town({ ledger: KEYED.filter((l) => !/ bo = /.test(l)), rooms: { ana: null, bo: null, cy: null } });
+  const env = { ...process.env, STAMP_LINES: "store" };
+  const c = await IX.store.connect("world2_owner");
+  try {
+    await c.query("TRUNCATE stamp_lines");
+    // the store as the box has it: every line the ledger shows, and the rooms its welcome check reads
+    await withPins(t, () => syncStampLinesVia(c, t.dir));
+    await withPins(t, () => writeMintInputs(c, t.dir));
+    const out = await withPins(t, async () => bindHouseholdAccount(await go(t, { env })));
+    assert.equal(out.applied, true);
+    assert.equal(out.unrecorded, undefined, "landed and recorded");
+    assert.equal((await c.query("SELECT canonical FROM stamp_lines ORDER BY seq DESC LIMIT 1")).rows[0].canonical, registryLine(D, "bo", SLUG), "the store's last line is this one");
+    assert.deepEqual((await withPins(t, () => verifyStampLinesVia(c, t.dir))).problems, [], "the store holds exactly what the town's ledger shows");
+  } finally { await c.query("TRUNCATE stamp_lines, town_rooms, town_mail_lines"); await c.end(); }
 });
 
 // ── B9 collateral ───────────────────────────────────────────────────────────

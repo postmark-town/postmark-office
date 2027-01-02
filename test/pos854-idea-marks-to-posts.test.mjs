@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { townClone, NO_TOWN } from "./fixture-paths.mjs";
@@ -732,6 +732,49 @@ test("POS-2138 · END TO END over a real store: the post step, its ids and its r
   assert.equal(done.code, 0, done.err); assert.match(done.text.slice(done.text.indexOf("receipt at")), LEFT);
   assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")).left_on_marks, [{ mark: "sbx-ana/m1", n: 4, post: "sbx-ana/a-lantern-on-the-quay-2", state: "declined" }]);
   assert.deepEqual(stakesOn("sbx-ana/m1"), [[CY, 4]], "still the staker's, on the mark");
+});
+
+// POS-2258: as the operator runs it on the box, with the stamp lines in the store and nothing stood in for the commit; and with relative paths, which
+// the town's own verifier used to resolve a second time inside the town.
+const applied = async (argv, env) => {
+  const convert = async (m, o) => ({ existed: false, post: o.planned, act_id: 1 });
+  const go = async (extra = []) => run([...argv, "--world", "unused", "--marks", LIST, "--date", DAY, ...extra], { marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert, ...(env ? { env } : {}) });
+  const dry = await go();
+  assert.equal(dry.code, 0, dry.err);
+  const ok = await go(["--apply", "--expect", digestOf(dry.text), "--receipt", dir("receipt.json")]);
+  assert.equal(ok.code, 0, ok.err);
+  return dry;
+};
+test("POS-2258 · STAMP_LINES=store: the carried stakes land in the store's stamp_lines with the commit, and the store is its export", { skip }, async (t) => {
+  const { startStore } = await import("./helpers/embedded-store.mjs");
+  const { syncStampLinesVia, verifyStampLinesVia } = await import("../src/stamp-lines.mjs");
+  const { __setPoolForTest } = await import("../src/world2-pen.mjs");
+  const { default: pg } = await import("pg");
+  const db = await startStore({ db: "pos2258_conversion_test" }), pool = new pg.Pool({ connectionString: db.url("office_api"), max: 2 });
+  pool.on("error", () => {}); __setPoolForTest(pool);
+  const c = await db.connect("world2_owner");
+  t.after(async () => { __setPoolForTest(null); await pool.end(); await c.end(); await db.stop(); });
+  seed();
+  await syncStampLinesVia(c, town); // the store as the box has it: every line the ledger shows
+  const before = entries().length;
+  await applied(["--town", town, "--key", keyFile], { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: "store", BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid", OFFICE_KEEP: undefined, INVOCATION_ID: undefined,
+    IDEA_POSTS: "1", WORLD2_PG: "1", WORLD2_PG_URL: db.url("office_api") });
+  assert.ok(entries().length > before, "control: the carry wrote lines");
+  const check = await verifyStampLinesVia(c, town);
+  assert.deepEqual([check.problems, check.held], [[], entries().length], "the store holds exactly what the town's ledger shows, the carry's lines too");
+});
+test("POS-2258 · --town and --key given relative: the dry run's apply command names both absolute, and the apply lands", { skip }, async () => {
+  const was = process.cwd();
+  seed();
+  const head = git(town, "rev-parse", "HEAD");
+  try {
+    process.chdir(dirname(town));
+    const at = (p) => relative(process.cwd(), p);
+    const dry = await applied(["--town", at(town), "--key", at(keyFile)]);
+    assert.deepEqual(/ --town (\S+) .* --key (\S+) /.exec(dry.text)?.slice(1), [resolve(at(town)), resolve(at(keyFile))]);
+  } finally { process.chdir(was); }
+  assert.equal(git(town, "rev-parse", "HEAD^"), head, "one commit, landed");
+  assert.equal(verify().status, 0);
 });
 
 after(() => { /* the scratch folders are tempDir's */ });
