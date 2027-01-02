@@ -164,6 +164,8 @@ const CAUSE_OF_CHECK = Object.freeze({
   // `canon-absent` on the nightly read — land on different words on purpose,
   // because they ask a resident for different things.
   "escrow-absent": "unbacked",
+  // the same, for a thing's new words when somebody held it and set it down before the settlement (CORE-340)
+  "set-down-unbacked": "unbacked",
   // A claim the store would not file (the roll does not name its claimant, or
   // Postgres refused its one row), refused alone so the rest of the window
   // locks (POS-356). RULED 2026-10-08 by Darko: `quarantined`, set aside by the
@@ -292,6 +294,7 @@ export function opposedLawOf(refusalCheck) {
  */
 export const CAUSE_NEXT = Object.freeze({
   "dropped-unit-unproven": 'a candy is made by its kind, not placed: explain: "candy" lists the kinds, and leave-mark { kind, count, to: <you or a bowl> } makes some',
+  "set-down-unbacked": "it was set down before the settlement, and on that ground a change asks for a stamp behind it: stake on it and send the change again, or send the new words while somebody holds it",
 });
 
 export function causeOf(refusalCheck) {

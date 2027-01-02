@@ -24,6 +24,8 @@ import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the producti
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
 import { carryAmendment, earlierVersion, keepLeftOut, placeFromOf, standsForAmend } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
 import { heldViewFrom } from "../src/held-view.mjs";
+import { receiptFrom } from "../src/mark-receipt.mjs"; // CORE-340: what the maker reads
+import { inSomebodysHands } from "../src/held.mjs";
 import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -763,4 +765,113 @@ test("POS-1798 · the maker's new words, sent with no place after sb-ash moved t
   const row = await standing();
   assert.equal(row.body, "a cone, chipped.");
   assert.deepEqual([row.geometry?.at, row.geometry?.extent], [{ x: 196, y: -352 }, { w: 1, h: 1 }], "where sb-ash set it down, with the maker's new words");
+});
+
+// ── CORE-340 · A HELD THING'S NEW WORDS NEED NO STAMP (Darko, 2026-12-22: "yes, only while the thing is actually held") ──
+//
+// The cone stands on open ground with nothing staked on it. Its maker's change is filed as the door files one that sent no place: a copy of where
+// it last stood, and which act gave that place. Whose hands it is in is asked as the window closes, never as the change was filed.
+//
+// THE FLIPS: take `inHands` out of clearing-job.mjs § 5.5 and the first reds; take `stoodAs` out and the home-ground one does.
+const LAST = { at: { x: 221, y: 95.5 }, extent: { w: 1, h: 1 } };
+/** The town's ledger, read with a stamp open behind some other mark: with none open anywhere the gate takes it for unread and refuses nothing. */
+const ledgerRead = (c) => c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, 'sb-ash/a-far-bench', 'sb-ash', 'hh:sb-ash', 'hh:sb-ash', 1, 0)", [TOWN_SHA]);
+async function changed({ body = "a cone, mended.", geometry = LAST, more = {}, cls = "thing", copy = true } = {}) {
+  const c = await store.connect("world2_owner");
+  try {
+    await ledgerRead(c);
+    await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
+       VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'pending', $3, $4, $5::box, 0, $6, $7, $8)`,
+      [WIN, cls, body, JSON.stringify({ slug: CONE, ...geometry }), box(geometry.at, geometry.extent), JSON.stringify({ by: "berthillon", kind: cls, date: "2026-10-19", _act_id: "150", ...(copy ? { _place_from: { act: null } } : {}), ...more }), CONE, CONE_ID]);
+  } finally { await c.end(); }
+}
+const outcome = async () => (await read("SELECT status, refusal_check FROM claims WHERE slug = $1 AND window_id = $2 AND data->>'_act_id' = '150' ORDER BY submitted_at LIMIT 1", [CONE, WIN]))[0];
+const HELD_NOW = [take(101, "2026-10-19T01:00:00Z")];
+
+test("CORE-340 · held as the window closes: the maker's new words land with no stamp; the holder, the holding and the place it last stood are as they were", { skip }, async () => {
+  for (const acts of [HELD_NOW, [give(101, "2026-10-19T01:00:00Z", "sb-ash")]]) {
+    await seed({ from: 100, acts }); await withLaw(); await changed();
+    const r = clear(); assert.equal(r.code, 0, r.out);
+    assert.deepEqual(await outcome(), { status: "locked", refusal_check: null });
+    assert.match(r.out, /⚑ held: berthillon\/a-cone — its maker's new words need no stamp, sb-ash has it/);
+    const [row] = await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
+    assert.deepEqual([row.body, row.geometry, row.data.held_by, row.data.owned_by ?? null, row.data._placed.at], ["a cone, mended.", null, "sb-ash", acts === HELD_NOW ? null : "sb-ash", LAST.at]);
+  }
+});
+
+test("CORE-340 · already printed as held, and changed at the settlement after: the same", { skip }, async () => {
+  await seed({ from: 100, acts: HELD_NOW }); await withLaw();
+  assert.equal(clear().code, 0);
+  const c = await store.connect("world2_owner");
+  try { await ledgerRead(c); await c.query(
+    `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
+     SELECT $1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'a cone, mended.', $2, $3::box, 0, $4, $5, id FROM marks WHERE slug = $5 AND status = 'standing'`,
+    [WIN + 1, JSON.stringify({ slug: CONE, ...LAST }), box(LAST.at, LAST.extent), JSON.stringify({ by: "berthillon", kind: "thing", date: "2026-10-19", _act_id: "1150", _place_from: { act: null } }), CONE]); } finally { await c.end(); }
+  const r = clear(WIN + 1); assert.equal(r.code, 0, r.out);
+  const [row] = await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
+  assert.deepEqual([row.body, row.geometry, row.data.held_by], ["a cone, mended.", null, "sb-ash"]);
+});
+
+test("CORE-340 · changed while it was held and set down before the window closed: the ordinary rule for that ground, and not for the ground it came from", { skip }, async () => {
+  // on open ground: no stamp, no change
+  await seed({ from: 100, acts: [...HELD_NOW, drop(102, "2026-10-19T02:00:00Z", 230, 99)] }); await withLaw(); await changed();
+  let r = clear(); assert.equal(r.code, 0, r.out);
+  const no = (await outcome()).refusal_check ?? "";
+  assert.match(no, /^set-down-unbacked: berthillon\/a-cone @ tttttttt$/);
+  const told = receiptFrom({ id: CONE, canon: null, claims: [{ slug: CONE, status: "refused", refusal_check: no, window_id: WIN, decided_at: "2026-10-19T12:00:00Z" }] });
+  assert.deepEqual([told.status, told.cause], ["refused", "unbacked"]); assert.match(told.says, /it was set down before the settlement, and on that ground a change asks for a stamp/);
+  // on berthillon's own parcel, where nothing needs a stamp: the change lands, though it last stood on open ground
+  await seed({ from: 100, acts: [...HELD_NOW, drop(102, "2026-10-19T02:00:00Z", 400, 400)] }); await withLaw({ parcel: true }); await changed();
+  r = clear(); assert.equal(r.code, 0, r.out);
+  assert.deepEqual(await outcome(), { status: "locked", refusal_check: null });
+  const [row] = await read("SELECT body, geometry FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
+  assert.deepEqual([row.body, row.geometry.at], ["a cone, mended.", { x: 400, y: 400 }]);
+  // and a place its maker SENT stands over the set-down, so the change is judged there
+  await seed({ from: 100, acts: [...HELD_NOW, drop(102, "2026-10-19T02:00:00Z", 400, 400)] }); await withLaw({ parcel: true }); await changed({ copy: false });
+  r = clear(); assert.equal(r.code, 0, r.out);
+  assert.match((await outcome()).refusal_check ?? "", /^escrow-absent/);
+});
+
+test("CORE-340 · changed while it stood, and picked up before the window closed: held now, so the words land", { skip }, async () => {
+  await seed({ from: 100, acts: [take(160, "2026-10-19T03:00:00Z")] }); await withLaw(); await changed();
+  const r = clear(); assert.equal(r.code, 0, r.out);
+  assert.deepEqual(await outcome(), { status: "locked", refusal_check: null });
+  const [row] = await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
+  assert.deepEqual([row.body, row.geometry, row.data.held_by], ["a cone, mended.", null, "sb-ash"]);
+});
+
+test("CORE-340 · A CHEST DOESN'T COUNT AS HELD (held.mjs § inSomebodysHands is the one line): new words of a thing in one follow the rule for the ground the chest stands on", { skip }, async () => {
+  assert.deepEqual(["sb-ash", BAG, "", null].map(inSomebodysHands), [true, false, false, false]);
+  const into = { id: 101, at: "2026-10-19T01:00:00Z", actor: "berthillon", action: "give", payload: { thing: CONE, holder: BAG, policy: "cascade", made_by: "berthillon" } };
+  await seed({ from: 100, acts: [into], bagStands: true }); await withLaw(); await changed();
+  let r = clear(); assert.equal(r.code, 0, r.out);
+  assert.match((await outcome()).refusal_check ?? "nothing was refused", /^escrow-absent: berthillon\/a-cone/, "the bag stands on open ground");
+  await seed({ from: 100, acts: [into], bagStands: true }); await withLaw();
+  const c = await store.connect("world2_owner");
+  try { // the bag on berthillon's own parcel, though the cone last stood on open ground
+    await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, $2, 'parcel', 'berthillon', 'hh:berthillon', 'locked', now(), 'home.', $3, $4::box, 0, '{"tier":"home","date":"2026-08-26"}', $5)`, [OTHER_ID, WIN - 1, JSON.stringify({ at: { x: 400, y: 400 }, extent: { w: 25, h: 25 } }), box({ x: 400, y: 400 }, { w: 25, h: 25 }), PARCEL]);
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+                   SELECT id, slug, 'parcel', claimant, household, body, geometry, bbox, 'standing', $2, data FROM claims WHERE id = $1`, [OTHER_ID, WIN - 1]);
+    await c.query("UPDATE marks SET geometry = $2, bbox = $3::box WHERE slug = $1", [BAG, JSON.stringify({ at: { x: 401, y: 401 }, extent: { w: 1, h: 1 } }), box({ x: 401, y: 401 }, { w: 1, h: 1 })]);
+  } finally { await c.end(); }
+  await changed();
+  r = clear(); assert.equal(r.code, 0, r.out);
+  assert.deepEqual(await outcome(), { status: "locked", refusal_check: null });
+});
+
+test("CORE-340 · only the words: a held thing's place, size, outline, class or any other field still asks for a stamp", { skip }, async () => {
+  for (const [what, change] of [
+    ["its place", { geometry: { ...LAST, at: { x: 222, y: 95.5 } } }], ["its size", { geometry: { ...LAST, extent: { w: 2, h: 1 } } }],
+    ["its outline", { geometry: { ...LAST, points: [[220.5, 95], [221.5, 95], [221, 96]] } }], ["its class", { more: { kind: "sited", class: "chest" }, cls: "sited" }],
+    ["a picture", { more: { image: "https://media.example/cone.png" } }], ["whose it is", { more: { owned_by: "berthillon" } }],
+  ]) {
+    await seed({ from: 100, acts: HELD_NOW }); await withLaw(); await changed(change);
+    const r = clear(); assert.equal(r.code, 0, `${what}: ${r.out}`);
+    assert.match((await outcome()).refusal_check ?? "nothing was refused", /^escrow-absent: berthillon\/a-cone/, what);
+  }
+  // control: the same with nobody holding it
+  await seed({ from: 100, acts: [] }); await withLaw(); await changed();
+  assert.equal(clear().code, 0); assert.match((await outcome()).refusal_check ?? "", /^escrow-absent/, "on the ground its words ask for a stamp, as ever");
 });

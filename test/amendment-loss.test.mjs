@@ -746,15 +746,16 @@ const HELD_ROWS = [CUP, FAR_CUP, SAUCER];
 const ofOne = (rows, args) => (typeof args[1] === "string" && args[1].includes("/") ? rows.filter((r) => r.object === args[1]) : rows);
 
 /** The hold record's own reads, answered: beta took both cups (acts 500 and 501). `unread` is a hold record the store cannot give. */
-const withHands = (store, { unread = false } = {}) => {
+const withHands = (store, { unread = false, holder = "beta" } = {}) => {
   const ask = store.client.query.bind(store.client);
-  const rows = ["alpha/the-cup", "alpha/the-far-cup"].map((thing, i) => ({ id: String(500 + i), at: new Date("2026-10-22T00:00:00Z"), crossing: 260, actor: "beta", action: "take",
+  const first = holder === "beta" ? 500 : 500 + holder.length;   // each holder's acts have ids of their own: the office keeps what it read until a newer act
+  const rows = ["alpha/the-cup", "alpha/the-far-cup"].map((thing, i) => ({ id: String(first + i), at: new Date("2026-10-22T00:00:00Z"), crossing: 260, actor: "beta", action: "take",
     object: thing, at_anchor: null, at_dx: null, at_dy: null, witnesses: null, class: "holding", effect: null, household: null,
-    payload: { thing, holder: "beta", previous_holder: null, made_by: "alpha", policy: "cascade" } }));
+    payload: { thing, holder, previous_holder: null, made_by: "alpha", policy: "cascade" } }));
   store.client.query = async (sql, args = []) => {
     const hands = /GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql) || /FROM acts WHERE (action = ANY\(\$1\)|class = \$1|class = 'stance')/.test(sql.replace(/\s+/g, " "));
     if (hands && unread) throw new Error("the hold record could not be read");
-    if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: "501" }] };
+    if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: String(first + 1) }] };
     if (/class = 'stance'/.test(sql)) return { rows: [] };
     if (hands) return { rows: ofOne(rows, args) };
     if (/hold_through/.test(sql)) return { rows: [{ from: "400", through: "600" }] };
@@ -791,7 +792,7 @@ async function walkedHeld(db, act, ground = HELD_GROUND) {
 
 test("#5732 PREVIEW: the maker changes a held thing's words with no place, and is not told they are deleting who holds it or whose it is", { skip }, async () => {
   const { out, store } = await walkedHeld("amendment_loss_5732_walk", () => amendHeld({ slug: "the-cup", preview: true }));
-  assert.deepEqual(out.ground_forecast, { standing: "home", stake_needed: 0 }, "the walk read the cup's last place as alpha's own ground");
+  assert.deepEqual(out.ground_forecast, { standing: "held", stake_needed: 0 }, "it stands on no ground while beta holds it (CORE-340; until then the walk read its last place as alpha's own ground)");
   assert.equal(out.would, "amend");
   assert.deepEqual(out.at, { x: 114, y: 110 }, "filed with where it last stood");
   assert.deepEqual(out.extent, { w: 1, h: 1 });
@@ -800,7 +801,7 @@ test("#5732 PREVIEW: the maker changes a held thing's words with no place, and i
   assert.ok(out.fields_kept?.includes("image"), `the picture is named in fields_kept, so it is kept and not silently lost (fields_kept: ${JSON.stringify(out.fields_kept)})`);
   assert.deepEqual(out.fields_dropped, [], "the picture is kept under Carry, and the settlement's two are not named");
   assert.equal(/held_by|owned_by/.test(JSON.stringify(out)), false);
-  assert.equal(out.put_forward, true, "it last stood on alpha's own parcel, where nothing needs buying");
+  assert.equal(out.put_forward, true, "only its words change, so nothing needs buying");
   assert.equal(store.acts.length, 0);
 });
 
@@ -816,16 +817,45 @@ test("#5732 WRITTEN: the change carries the last place and nothing the settlemen
   for (const k of [HELD_BY, OWNED_BY, PLACED]) assert.equal(k in payload, false, `${k} is the settlement's to write`);
 });
 
-test("#5732 a held thing that last stood on common ground with no stamp behind it stays the maker's draft, as a made-up place there does today", { skip }, async () => {
-  // Both arms are walked over the same ground: unwalked, each would read UNREAD and stay a draft on any ground at all.
-  const [bare, sent] = await walkedHeld("amendment_loss_5732_far_walk", async () => [
+// until CORE-340 (Darko, 2026-12-22: "yes, only while the thing is actually held") this stayed the maker's draft
+test("CORE-340 a held thing that last stood on common ground: its maker's new words go forward with no stamp, and the answer says it stands on no ground", { skip }, async () => {
+  const [bare, sent, written] = await walkedHeld("amendment_loss_core340_words", async () => [
     await amendHeld({ slug: "the-far-cup", preview: true }),
     await amendHeld({ slug: "the-far-cup", preview: true, at: { x: 300, y: 250 }, extent: { w: 1, h: 1 } }),
+    await amendHeld({ slug: "the-far-cup" }),
   ]);
-  assert.equal(bare.out.ground_forecast?.standing, "market", `the walk read the far cup's last place as the commons (ground_forecast: ${JSON.stringify(bare.out.ground_forecast)})`);
-  assert.equal(sent.out.ground_forecast?.standing, "market", `and the same place sent by hand too (ground_forecast: ${JSON.stringify(sent.out.ground_forecast)})`);
-  assert.equal(bare.out.put_forward, false);
-  assert.equal(sent.out.put_forward, false, "the same verdict as the place sent by hand");
+  for (const { out } of [bare, sent, written]) {
+    assert.deepEqual([out.put_forward, out.ground_forecast], [true, { standing: "held", stake_needed: 0 }]);
+    assert.equal(out.your_ground, undefined, "no note about anybody's ground");
+    assert.match(out.publishing?.note ?? "", /goes forward if somebody still holds it at the next settlement\. If it has been set down by then, the ordinary rule for that ground applies/);
+  }
+  assert.equal(written.store.acts.length, 1);
+});
+
+test("CORE-340 only the words, and only while it is held: every other change of it, and a hold record that can't be read, asks the ground as before", { skip }, async () => {
+  const at = { x: 300, y: 250 }, extent = { w: 1, h: 1 };
+  const outs = await walkedHeld("amendment_loss_core340_rest", async () => {
+    const all = {};
+    for (const [what, change, more] of [
+      ["size", { at, extent: { w: 2, h: 1 } }], ["place", { at: { x: 301, y: 250 }, extent }], ["a cleared picture", { clear: ["image"] }],
+      ["unread hands", {}, { hands: { unread: true } }],
+    ]) all[what] = (await amendHeld({ slug: "the-far-cup", preview: true, at, extent, ...change }, more)).out;
+    return all;
+  });
+  for (const [what, out] of Object.entries(outs)) {
+    assert.deepEqual([out.put_forward, out.ground_forecast?.standing], [false, "market"], `${what}: ${JSON.stringify(out.ground_forecast)}`);
+    assert[what === "unread hands" ? "doesNotMatch" : "match"](out.publishing?.heads_up ?? "", /somebody holds it, and while they do its words alone may change/, what);
+    assert.equal(out._held_more, undefined, what);
+  }
+});
+
+test("CORE-340 in a chest isn't held: the new words are judged on the ground the chest stands on, not where the thing last stood", { skip }, async () => {
+  const [home, open] = await walkedHeld("amendment_loss_core340_chest", async () => [
+    await amendHeld({ slug: "the-far-cup", preview: true }, { hands: { holder: "alpha/alpha-parcel" } }),   // the far cup last stood on common ground
+    await amendHeld({ slug: "the-cup", preview: true }, { hands: { holder: "the-town/let-there-be-light" } }),   // stands at 0, 0, on nobody's parcel; the cup last stood on alpha's own
+  ]);
+  assert.deepEqual([home.out.put_forward, home.out.ground_forecast], [true, { standing: "home", stake_needed: 0 }]);
+  assert.deepEqual([open.out.put_forward, open.out.ground_forecast?.standing], [false, "market"]);
 });
 
 test("#5732 CONTROLS: a place the maker sends is taken as before; a thing in nobody's hands keeps its own (POS-1798), and one with no last place on record is still asked for it", { skip }, async () => {

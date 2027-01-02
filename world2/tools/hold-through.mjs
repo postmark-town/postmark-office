@@ -222,6 +222,11 @@ export async function setDownsWaiting(q, { windowId }) {
   const client = { query: (text, params) => q(text, params) };
   const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
   if (!Number.isFinite(through)) return new Set();
+  return new Set((await placementPrints(q, { windowId, through, client })).filter((p) => p.geometry != null).map((p) => p.slug));
+}
+
+/** The printout's answer for places alone, off the placement rows: no owners and no words (§ setDownsWaiting, § handsAtTheClose). */
+async function placementPrints(q, { windowId, through, client }) {
   const { rows } = await q(PLACEMENT_ROWS_SQL, []);
   const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
   const from = fromRow?.from == null ? null : Number(fromRow.from);
@@ -230,8 +235,22 @@ export async function setDownsWaiting(q, { windowId }) {
   const drops = new Map();
   for (const r of holding) if (r.action === "drop" && Number(r.seq) <= through) drops.set(String(r.object ?? r.payload?.thing), r);
   const setDowns = new Set(holding.filter((r) => r.action === "set-down").map((r) => String(r.seq)));
-  const { prints } = holdPrintout({ attachments: atts, drops, rows, from, setDowns });   // no owners: only where things stand
-  return new Set(prints.filter((p) => p.geometry != null).map((p) => p.slug));
+  return holdPrintout({ attachments: atts, drops, rows, from, setDowns }).prints;   // no owners: only where things stand
+}
+
+/**
+ * WHOSE HANDS EACH THING IS IN AS THIS WINDOW CLOSES, AND WHERE THE OTHERS WERE SET DOWN (CORE-340): `{ held: Map(thing → holder), setDown:
+ * Map(thing → geometry) }`, off the hold record step 6.2 prints from and not off the standing rows, which still say what the last settlement
+ * printed. `setDown` holds only the set-downs that aren't printed yet. A holder may be a thing, a chest (held.mjs § inSomebodysHands).
+ */
+export async function handsAtTheClose(q, { windowId }) {
+  const client = { query: (text, params) => q(text, params) }, none = { held: new Map(), setDown: new Map() };
+  const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
+  if (!Number.isFinite(through)) return none;
+  const last = latestRows((await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through));
+  const prints = await placementPrints(q, { windowId, through, client });
+  return { held: new Map([...last].filter(([, a]) => a.policy === "cascade" && a.entity != null).map(([t, a]) => [t, String(a.entity)])),
+    setDown: new Map(prints.filter((p) => p.geometry != null).map((p) => [p.slug, p.geometry])) };
 }
 
 /**
