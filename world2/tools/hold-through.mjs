@@ -361,11 +361,14 @@ export async function writeHoldThrough(q, { windowId, judged = new Map(), materi
 
   // ── THE PRINTOUT, of the record as the returns left it ──
   const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
-  const back = new Set(returned.map((r) => r.slug)), later = new Set();
-  const asJudged = (thing, act) => { const ok = !judged.has(thing) || back.has(thing) || !(act > judged.get(thing)); if (!ok) later.add(thing); return ok; };
-  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through && asJudged(String(r.target), actIdOf(r)));
-  const holding = (await pgHoldingRows(client, {})).filter((r) => asJudged(String(r.object ?? r.payload?.thing), Number(r.seq)));
-  for (const t of later) notes.push(`${t}: it changed hands or was set down after its maker's new words were judged, and that is printed at the next settlement`);
+  const back = new Set(returned.map((r) => r.slug)), later = new Map();   // act id -> the thing it moved after that thing was judged
+  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => {
+    const thing = String(r.target), act = actIdOf(r);
+    if (judged.has(thing) && !back.has(thing) && act > judged.get(thing)) { later.set(act, thing); return false; }
+    return act <= through;
+  });
+  const holding = (await pgHoldingRows(client, {})).filter((r) => !later.has(Number(r.seq)));
+  for (const t of new Set(later.values())) notes.push(`${t}: it changed hands or was set down after its maker's new words were judged, and that is printed at the next settlement`);
   const drops = new Map();
   for (const r of holding) if (r.action === "drop" && Number(r.seq) <= through) drops.set(String(r.object ?? r.payload?.thing), r);
   const setDowns = new Set(holding.filter((r) => r.action === "set-down").map((r) => String(r.seq)));

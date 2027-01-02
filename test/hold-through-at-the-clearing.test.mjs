@@ -790,13 +790,16 @@ const outcome = async () => (await read("SELECT status, refusal_check FROM claim
 const HELD_NOW = [take(101, "2026-10-19T01:00:00Z")];
 
 test("CORE-340 · held as the window closes: the maker's new words land with no stamp; the holder, the holding and the place it last stood are as they were", { skip }, async () => {
-  for (const acts of [HELD_NOW, [give(101, "2026-10-19T01:00:00Z", "sb-ash")]]) {
+  // the last of an act on what is IN the thing, which names it too and moves it nowhere
+  const inside = { id: 102, at: "2026-10-19T01:30:00Z", actor: "sb-ash", action: "units:take", payload: { kind: "berthillon/candy", count: 1, from: CONE, to: "sb-ash" } };
+  for (const acts of [HELD_NOW, [give(101, "2026-10-19T01:00:00Z", "sb-ash")], [...HELD_NOW, inside]]) {
     await seed({ from: 100, acts }); await withLaw(); await changed();
     const r = clear(); assert.equal(r.code, 0, r.out);
     assert.deepEqual(await outcome(), { status: "locked", refusal_check: null });
     assert.match(r.out, /⚑ held: berthillon\/a-cone — its maker's new words need no stamp, sb-ash has it/);
+    assert.doesNotMatch(r.out, /after its maker's new words were judged/);
     const [row] = await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
-    assert.deepEqual([row.body, row.geometry, row.data.held_by, row.data.owned_by ?? null, row.data._placed.at], ["a cone, mended.", null, "sb-ash", acts === HELD_NOW ? null : "sb-ash", LAST.at]);
+    assert.deepEqual([row.body, row.geometry, row.data.held_by, row.data.owned_by ?? null, row.data._placed.at], ["a cone, mended.", null, "sb-ash", acts[0].action === "take" ? null : "sb-ash", LAST.at]);
   }
 });
 
