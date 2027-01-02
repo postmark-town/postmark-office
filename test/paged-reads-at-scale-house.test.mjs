@@ -171,7 +171,9 @@ async function walkLists(name, read, lists, idOf, expect) {
 // make's own 150 characters. Rows in town-marks.mjs § publicRow's shape (drafts and published) and the docket's claim rows.
 const markRow = (h, i, tag) => ({ id: `${h}/the-${tag}-mark-on-the-long-terrace-number-${String(i).padStart(5, "0")}`, kind: "mark", tier: "market",
   body: body(i, 400), date: new Date(NOW - i * 3_600_000).toISOString().slice(0, 10), at: { x: -1234.5 + i, y: 678.9 }, stamps: i % 7, weight: i % 5 });
-const marksReaders = ({ drafts, pending, standing, made_in_hand: made }) => ({
+// POS-2229: what its makers took out themselves, as many as are published, each with its words; the default read carries one line for it, and no row.
+const marksReaders = ({ drafts, pending, standing, made_in_hand: made, taken_out: taken }) => ({
+  takenOut: async (makers, key, { some }) => (some ? true : Array.from({ length: taken }, (_, i) => ({ id: markRow(member(i), i, "gone").id, by: member(i), name: "The Mark on the Long Terrace", body: body(i, 400), left_at: new Date(NOW - i * 3_600_000).toISOString() }))),
   marks: {
     liveDocket: async () => ({ readable: true, rows: Array.from({ length: pending }, (_, i) => ({ ...markRow(member(i), i, "docket"), claimant: member(i), submitted_at: new Date(NOW - i * 60_000).toISOString() })) }),
     liveDocketFor: async (h, { docket }) => ({ readable: true, rows: docket.rows.filter((c) => c.claimant === h) }),
@@ -186,7 +188,7 @@ const marksReaders = ({ drafts, pending, standing, made_in_hand: made }) => ({
   stakesFor: async () => ({ next_settlement: { at: "2026-12-11T18:00:00.000Z" }, rows: [] }),
 });
 for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
-  const expect = { drafts: 30 * k, pending: 20 * k, standing: 300 * k, made_in_hand: 280 * k };
+  const expect = { drafts: 30 * k, pending: 20 * k, standing: 300 * k, made_in_hand: 280 * k, taken_out: 300 * k };
   test(`household { read: "marks" } at ${label} (${JSON.stringify(expect)}): the default page fits ${PAGE_BYTES} bytes, and walking each list ends complete`, async (t) => {
     const ctx = { ...ctxOf(indexOf({})), readers: marksReaders(expect) };
     const { householdMarks } = await import("../src/household-apex.mjs");
@@ -194,6 +196,9 @@ for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
     const first = await read({});
     assert.equal(first.read, "marks", JSON.stringify(first).slice(0, 300));
     t.diagnostic(`first page: ${textBytes(first)} bytes`);
+    assert.ok(textBytes(first) <= PAGE_BYTES && /state: "taken_out"/.test(first.taken_out_note) && !("taken_out" in first), "the one line rides inside the cap, and the list does not come unasked");
+    const out = await walkLists('household { read: "marks", args: { state: "taken_out" } }', (f) => read({ ...f, state: "taken_out" }), ["taken_out"], (r) => r.id, expect);
+    t.diagnostic(`the largest page of what was taken out: ${JSON.stringify(out)}`);
     const largest = await walkLists('household { read: "marks" }', read, ["drafts", "pending", "standing", "made_in_hand"], (r) => r.id, expect);
     t.diagnostic(`the largest page walking each list: ${JSON.stringify(largest)}`);
   });
