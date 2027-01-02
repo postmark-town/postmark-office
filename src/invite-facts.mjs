@@ -67,7 +67,8 @@ export async function inviteStoreFacts(q) {
   return {
     rows: rows.map((r) => ({ slug: r.slug, name: r.name, residents: r.residents ?? [], since: r.since ?? null, invited_by: r.invited_by })),
     houses: houses.map((h) => ({ slug: h.slug, residents: h.residents ?? [], formerly: h.formerly ?? [] })),
-    facts: { letters, homes, ashore },
+    // the named inviter's name of today (invite-pay.mjs § inviterRecipient)
+    facts: { letters, homes, ashore, nameNow: (h) => lens?.current(h) ?? h },
     holds,
   };
 }

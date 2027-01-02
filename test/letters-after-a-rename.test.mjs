@@ -6,6 +6,9 @@
 //   2  the invitation facts (src/invite-facts.mjs): an invited house's first delivered letter, which its inviter's 10 stamps wait for, came out later
 //      than it was, and past the 30 days it counted as too late
 //
+// And one asked who an inviter is: the invitation keeps the name its inviter had that day, and the 10 went to the house's first resident after a rename
+//   3  who is paid (src/invite-pay.mjs § inviterRecipient): the person who was named, under the name they have now
+//
 // A real Postgres, and the rename's own store transaction (registry-store.mjs § renameResidentInStore), twice. Every household, resident and letter is invented.
 
 import test, { after } from "node:test";
@@ -34,9 +37,9 @@ if (!skip) {
   ({ planInvitePay } = await import("../src/invite-pay.mjs")); ({ renameResidentInStore } = await import("../src/registry-store.mjs"));
 }
 /** The operator's own store transaction, as tools/rename-resident.mjs runs it. */
-const rename = (from, to, residents) => owner(async (c) => {
+const rename = (from, to, residents, slug = "keep") => owner(async (c) => {
   const { rows: [pin] } = await c.query("SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = $1", [from]);
-  await renameResidentInStore(c, { from, to, date: "2026-11-28", pin, household: { slug: "keep", residents }, lock: [] });
+  await renameResidentInStore(c, { from, to, date: "2026-11-28", pin, household: { slug, residents }, lock: [] });
 });
 const active = (...handles) => owner(async (c) => Object.fromEntries([...(await lastActiveFor(c, handles))].map(([h, v]) => [h, [v.at, v.what]])));
 const facts = () => owner((c) => inviteStoreFacts(async (sql, params) => (await c.query(sql, params)).rows));
@@ -67,4 +70,22 @@ test("an invited house's first letter keeps its date through a rename, and its i
   assert.deepEqual((await inviterSide("2026-12-03T12:00:00Z")).slice(0, 2), ["owed", FIRST], "a letter under the name of today doesn't move it");
   await q("DELETE FROM town_letters WHERE from_h = $1", WANDERER); await letter(WANDERER, "sid", "2026-12-28");
   assert.deepEqual((await inviterSide("2027-01-10T12:00:00Z")).slice(0, 2), ["owed", FIRST], "nor one past the 30 days, which alone would have come too late");
+});
+
+test("the inviter's 10 go to the person who was named, under the name they have now; to the house's first resident only when they have left it", { skip }, async () => {
+  // the tower, a house of three: bea brought the mill in, and the mill has sent its first letter
+  await q(`INSERT INTO households (slug, ord, name, residents, accounts, since, declared_by, invited_by) VALUES
+    ('mill', 2, 'The Mill', ARRAY['moss'], '[{"login":"cc-gh","id":7303}]', '2026-11-20', 'moss', $1::jsonb), ('tower', 3, 'The Tower', ARRAY['ada','bea','cy'], '[{"login":"dd-gh","id":7404}]', '2026-10-01', 'ada', NULL)`,
+    JSON.stringify({ by: "tower", named: "bea", at: INVITED }));
+  await q("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('moss', 'cc-gh', 7303, '2026-11-20'), ('ada', 'dd-gh', 7404, '2026-10-01'), ('bea', 'dd-gh', 7404, '2026-10-01'), ('cy', 'dd-gh', 7404, '2026-10-01')");
+  await letter("moss", "ada", "2026-11-21");
+  const paid = async () => { const f = await facts(); const row = planInvitePay({ rows: f.rows, houses: f.houses, facts: f.facts, ledger: LEDGER(), now: new Date("2026-12-03T12:00:00Z") }).invitations.find((i) => i.household === "mill");
+    return [row.inviter_side.status, row.inviter_side.to, row.inviter_side.line?.handle, row.named]; };
+  assert.deepEqual(await paid(), ["owed", "bea", "bea", "bea"], "control: before any rename");
+  await rename("bea", "beatrix", ["ada", "bea", "cy"], "tower");
+  assert.deepEqual(await paid(), ["owed", "beatrix", "beatrix", "bea"], "the same person; the record keeps the name of its day");
+  await rename("beatrix", "trixie", ["ada", "beatrix", "cy"], "tower");
+  assert.deepEqual(await paid(), ["owed", "trixie", "trixie", "bea"], "and through the next name");
+  await q("UPDATE households SET residents = ARRAY['ada','cy'] WHERE slug = 'tower'"); await q("UPDATE households SET residents = residents || 'trixie'::text WHERE slug = 'castle'");
+  assert.deepEqual(await paid(), ["owed", "ada", "ada", "bea"], "moved to another house: the tower's first resident, as before");
 });

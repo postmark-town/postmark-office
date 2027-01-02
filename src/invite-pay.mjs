@@ -211,9 +211,15 @@ export function ledgerFacts(entries, { engine, canon = (k) => k }) {
  * resident who is not one. `isMeep(handle)` is the town's meep law as the plan's
  * ledger carries it (invite-facts.mjs § townInviteLedger); absent, nobody is one
  * here, and the town's judge still holds the law again at the verb.
+ *
+ * THE PERSON, NOT THE SPELLING (POS-2257): the join's record keeps the name of
+ * its day. A named resident who was renamed since is paid under the name they
+ * have now; the house's first resident is paid only when the one named is no
+ * longer of the house. `nameNow(handle)` is a name's resident today, from the
+ * rename lens (invite-facts.mjs).
  */
-export function inviterRecipient(named, residents = [], isMeep = () => false) {
-  const n = String(named ?? "").replace(/^hh:/, "");
+export function inviterRecipient(named, residents = [], isMeep = () => false, nameNow = (h) => h) {
+  const n = nameNow(String(named ?? "").replace(/^hh:/, ""));
   const payable = residents.filter((h) => !isMeep(h));
   return payable.includes(n) ? n : (payable[0] ?? null);
 }
@@ -226,7 +232,8 @@ export function inviterRecipient(named, residents = [], isMeep = () => false) {
  *   houses  every household: [{ slug, residents, formerly }] (the inviter's
  *           residents, and renamed houses)
  *   facts   { letters, homes, ashore }: maps of the invited slug to its first
- *           delivered letter, its first home, and when it came ashore
+ *           delivered letter, its first home, and when it came ashore; and
+ *           nameNow(handle), a name's resident today (absent: nobody was renamed)
  *   ledger  ledgerFacts(...)
  *   holds   invited slug -> { state, moves } (invite-hold-store.mjs)
  *   now     the instant the plan is for; the line's date is its town day
@@ -317,7 +324,7 @@ export function planInvitePay({ rows = [], houses = [], facts = {}, ledger, hold
     if (before >= INVITE_CAP_PER_MONTH) { row.inviter_side = { status: "over-cap", due: row.inviter_side.due, month, paid_this_month: before }; continue; }
     placed.set(k, (placed.get(k) ?? 0) + 1);
     if (row.backfill) placedLate.set(row.invited_by, (placedLate.get(row.invited_by) ?? 0) + 1);
-    const to = inviterRecipient(row.named, residentsOf.get(row.invited_by) ?? [], isMeep);
+    const to = inviterRecipient(row.named, residentsOf.get(row.invited_by) ?? [], isMeep, facts.nameNow);
     row.inviter_side = to
       ? { status: "owed", due: row.inviter_side.due, to, amount: 10, nth_this_month: before + 1,
         line: { side: "inviter", handle: to, invited: `hh:${row.household}`, inviter: `hh:${row.invited_by}`, activated: townDay(row.activation.at) } }
