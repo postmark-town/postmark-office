@@ -141,6 +141,16 @@ test("an office that missed two settlements, twelve hours apart: a say goes out 
   assert.deepEqual(readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l).place_world), [C(1), C(3)]);
 });
 
+test("a say in the open while the record of rooms can't be read keeps the World its words came from too (POS-2146 with POS-2231)", { skip }, async (t) => {
+  const { createVoices } = await import("../src/voices.mjs"), log = join(mkdtempSync(join(tmpdir(), "quiet-unread-")), "voices.jsonl"), p = { x: FAR.x + 100, y: 0 };
+  world.__setWorldForTest({ marks: [FRAME, ...place("gael/the-porch", FAR, 20, "the Porch", "gaels-house")], _raw: { sha: C(1) } }); installActsPen({ households: HOUSES });
+  t.after(() => { uninstallActsPen(); world.__setWorldForTest(null); });
+  const voices = createVoices({ standpoint: async () => ({ placed: true, ...p, aboard: false, moving: false }), place: world.placeWordsAndWorld, logPath: log, now: () => S3, roomOfStrict: async () => { throw new Error("no record"); }, outsideEveryRoom: async () => true });
+  const said = await voices.say("gael", "Is anybody about?"); assert.ok(!said.error, JSON.stringify(said));
+  const line = JSON.parse(readFileSync(log, "utf8").trim());
+  assert.deepEqual([line.place, line.place_world], ["near the Porch", C(1)]);
+});
+
 test("the words this office remembers for a spot keep the World they came from: a newer one published since never signs them", { skip }, async (t) => {
   const p = { x: 70_000.5, y: 12.25 }, q = { x: 70_001.5, y: 12.25 }, at = (house) => [FRAME, ...place("gael/the-far-porch", { x: 70_000, y: 12 }, 20, "the Porch", house)];
   t.after(() => world.__setWorldForTest(null));
