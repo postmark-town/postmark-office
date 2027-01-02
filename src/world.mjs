@@ -3983,12 +3983,32 @@ async function porchLightOn(id, w, args) {
   return houseFocus(mark, await readHouseholdActivity({ current: readsNow(args) }));
 }
 
-export async function worldInvestigate(args = {}, key = null) {
+// ── HOW MANY THINGS A ROOM'S READ MAY ASK FOR (POS-2191) ─────────────────────
+//
+// "The read for a room may say how many things it wants, up to the page's existing 40. Without that word, everything stays as it
+// is. Who may see what does not change." The page opens a room with `investigate(..., { budget: INTERIOR_BUDGET })` (the World's
+// spectator/viewer.mjs, 40), and a room read through this door was cut at the engine's own default, twelve, so a room holding more
+// told the thirteenth onward to nobody. The word is GET /world/investigate's `budget`: a whole number from 1, at most 40. Anything
+// else, or no word, is no word: the engine's own budget stands, as before. It is a cut on what the seen World already holds, asked
+// after `sightFor`, so it shows nothing a reader could not see; and the engine's descent shares the same one cap, so no depth
+// multiplies it.
+export const INVESTIGATE_BUDGET_MAX = 40;
+/** A GET's `budget` word, bounded: an integer from 1 to INVESTIGATE_BUDGET_MAX (larger asks get the most), or null for no word. */
+export function investigateBudget(raw) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return null;
+  return Math.min(n, INVESTIGATE_BUDGET_MAX);
+}
+
+export async function worldInvestigate(args = {}, key = null, { budget = null } = {}) {
   if (!args.mark) return { error: "bounce", defect: "which mark?", hint: "pass mark: '<by>/<slug>' (ids in /world/state; the telling's [id] tags)" };
   const w = await sightFor(await world(), chooseStandpoint(args, key).handle ?? null, key, { lens: args.lens });
   const { verbs } = await mods();
   const depth = Number.isFinite(Number(args.depth)) ? Number(args.depth) : 1;
-  const r = (await import("./held.mjs")).withHolder(verbs.investigate(String(args.mark), w, { depth }), w, args.mark); // POS-688: whose hands it is in
+  // POS-2191: only a bounded word reaches the engine (investigateBudget); without one the engine's own default answers, as before
+  const asked = investigateBudget(budget);
+  const r = (await import("./held.mjs")).withHolder(verbs.investigate(String(args.mark), w, { depth, ...(asked ? { budget: asked } : {}) }), w, args.mark); // POS-688: whose hands it is in
 
   // ── THE CANON RECEIPT (2026-09-07, #2526) ───────────────────────────────
   //

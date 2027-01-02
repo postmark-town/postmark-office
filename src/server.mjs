@@ -1740,7 +1740,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       if (path === "/world/orient" || path === "/world/eyes" || path === "/world/investigate") {
         const p = url.searchParams;
         const args = { x: p.get("x") ?? undefined, y: p.get("y") ?? undefined, crossing: p.get("crossing") ?? undefined, mark: p.get("mark") ?? undefined, depth: p.get("depth") ?? undefined, name: p.get("name") ?? undefined, handle: p.get("handle") ?? undefined, diagnostic: p.get("diagnostic") === "true" };
-        const fn = path === "/world/orient" ? worldOrient(args, key, { roll: townRoll() }) : path === "/world/eyes" ? worldEyes(args, key, { roll: townRoll() }) : worldInvestigate(args, key);
+        // POS-2191: a room's read may ask for up to the page's 40 things (`budget`); only this GET carries the word, bounded in worldInvestigate
+        const fn = path === "/world/orient" ? worldOrient(args, key, { roll: townRoll() }) : path === "/world/eyes" ? worldEyes(args, key, { roll: townRoll() }) : worldInvestigate(args, key, { budget: p.get("budget") });
         return fn.then((r) => j(res, r?.error === "bounce" ? 422 : 200, r)).catch((e) => bounceFault(res, "the world door tripped", e));
       }
       // GET /world/dials and GET /world/lights — THE PAGE'S TWO SOURCES (WLD-29,
