@@ -6,7 +6,9 @@
 //   households   slug, name, residents, formerly, and 085's `invited_by` (read
 //                through to_jsonb, so a store without 085 reads none);
 //   ashore       when each invited house's first resident came ashore (071);
-//   town_letters each invited house's first DELIVERED letter, any resident's;
+//   town_letters each invited house's first DELIVERED letter, any resident's,
+//                under every name they have held (POS-2257: a letter keeps the
+//                name it was sent under, and so does the row that came ashore);
 //   marks        each invited house's first parcel, at the close of the window
 //                that locked it (its home), under either spelling of its key;
 //   invite_holds the hands' holds (087). A store without 087 answers
@@ -24,6 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ledgerFacts } from "./invite-pay.mjs";
 import { meepLawOf } from "./fund-holder.mjs";
+import { residentLensVia } from "./resident-rename.mjs";
 
 const iso = (v) => { const t = v == null ? NaN : new Date(v).getTime(); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
 const missing = (e) => e?.code === "42P01"; // undefined_table: a migration that has not landed
@@ -34,12 +37,16 @@ export async function inviteStoreFacts(q) {
   const houses = await q(`SELECT slug, name, residents, formerly, since, to_jsonb(households) -> 'invited_by' AS invited_by FROM households`, []);
   if (houses === null) return null;
   const rows = houses.filter((r) => r.invited_by != null && typeof r.invited_by === "object");
-  const firsts = rows.map((r) => (r.residents ?? [])[0]).filter(Boolean);
-  const houseOf = new Map(rows.flatMap((r) => (r.residents ?? []).map((h) => [h, r.slug])));
+  // the lens asks for a client; this read is handed a function
+  const lens = rows.length ? await residentLensVia({ query: async (sql, params = []) => ({ rows: (await q(sql, params)) ?? [] }) }) : null;
+  const firsts = rows.map((r) => (r.residents ?? [])[0]).filter(Boolean).flatMap((h) => lens.spellingsOf(h));
+  const houseOf = new Map(rows.flatMap((r) => (r.residents ?? []).flatMap((h) => lens.spellingsOf(h).map((name) => [name, r.slug]))));
   const handles = [...houseOf.keys()];
   const ashore = new Map();
-  for (const s of firsts.length ? (await q("SELECT handle, at FROM ashore WHERE handle = ANY($1)", [firsts])) ?? [] : [])
-    ashore.set(houseOf.get(s.handle), iso(s.at));
+  for (const s of firsts.length ? (await q("SELECT handle, at FROM ashore WHERE handle = ANY($1)", [firsts])) ?? [] : []) {
+    const slug = houseOf.get(s.handle), at = iso(s.at);
+    if (!ashore.get(slug) || (at && at < ashore.get(slug))) ashore.set(slug, at);
+  }
   const letters = new Map();
   for (const s of handles.length ? (await q("SELECT from_h, min(delivered_at) AS at FROM town_letters WHERE from_h = ANY($1) AND delivered_at IS NOT NULL GROUP BY from_h", [handles])) ?? [] : []) {
     const slug = houseOf.get(s.from_h), at = iso(s.at);
