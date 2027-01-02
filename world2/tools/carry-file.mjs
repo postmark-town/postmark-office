@@ -59,6 +59,34 @@ export async function riderStuck(q, plan, { windowId, except = [], moving = new 
 }
 
 /**
+ * WHICH OF THESE MOVES CAN'T BE MADE, AS THE STORE WILL FILE THEM (POS-1803): a Map from claim id to what holds it, empty when all can.
+ * `plans` is carryPlan's Map of the moves that would lock, in the order they are filed (the docket's); `notLocking` the claim ids that
+ * would not. The store files one move after another and its constraint (`parcels_do_not_overlap`) looks at each row as it is written. So a
+ * carried parcel may land where another stood only if that one has been filed away before it, and never where an earlier one was carried.
+ */
+export async function movesStuck(q, plans, { windowId, notLocking = [] }) {
+  const stuck = new Map();
+  let gone = new Set(), landed = [];   // the parcels' old places that are free by now, and the places carried parcels hold by now
+  for (const [id, plan] of plans) {
+    const why = [...plan.stuck], left = new Set([...gone, plan.slug]), put = [...landed];
+    for (const r of plan.riders) {
+      why.push(...await riderStuck(q, { slug: plan.slug, riders: [r] }, { windowId, moving: new Set([...left, r.slug]), except: [id, ...notLocking] }));
+      left.add(r.slug);
+      if (r.row.kind !== "parcel" || !r.geometry.extent) continue;
+      const box = boxOf(r.geometry.at, r.geometry.extent);
+      const { rows: [on] } = await q("SELECT p.slug FROM unnest($1::text[], $2::text[]) AS p(slug, place) WHERE p.place::box && $3::box LIMIT 1", [put.map((p) => p.slug), put.map((p) => p.box), box]);
+      if (on) why.push({ slug: r.slug, why: `carried, it would overlap the parcel "${on.slug}", carried there before it` });
+      put.push({ slug: r.slug, box });
+    }
+    if (why.length) stuck.set(id, why); else { gone = left; landed = put; }   // one that can't be made moves nothing
+  }
+  return stuck;
+}
+
+/** Why a move that can't take its riders along is refused, in the one sentence its maker reads. PURE. */
+export const carryRefusal = (stuck) => `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`;
+
+/**
  * File the plan's riders of `mover`, already filed, in the caller's transaction: their claim rows, then their materialization.
  * `leftBefore` is the set of slugs with a set-down waiting (hold-through.mjs § setDownsWaiting). With `fail(x, check)`, a rider that
  * cannot be filed is reported there and the filing stops (the candle rolls its savepoint back); without it, the first one THROWS.

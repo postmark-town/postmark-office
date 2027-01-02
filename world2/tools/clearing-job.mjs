@@ -82,14 +82,14 @@ import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
 import { carryPlan, carrySentence } from "./carry.mjs";
-import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
+import { carryWaiting, riderStuck, movesStuck, carryRefusal, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
 import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
-import { laterClaims } from "./parcel-contest.mjs"; // POS-1803: of two parcels claimed on one empty ground, the first stands
+import { settleContests } from "./parcel-contest.mjs"; // POS-1803: of two parcels claimed on one empty ground, the first stands
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -391,21 +391,23 @@ try {
   }
 
   // 5 · geometry vs THE WINDOW'S OTHER CLAIMS: the first parcel claimed on empty ground stands, and the later one is refused
-  //     (POS-1803; parcel-contest.mjs carries the rule and its order). One that a later step refuses holds no ground, so those steps'
-  //     questions, 5.4's and 5.7's, are asked here of a claim in a contest. They are only asked: each step still refuses in its own words.
+  //     (POS-1803; parcel-contest.mjs carries the rule, its order, and how it ends). One that can't stand holds no ground, so when two
+  //     meet, 5.4's question and 5.7's are asked here too. 5.7's is asked against the parcels that will
+  //     really move, in the order the store files them (carry-file.mjs § movesStuck): a move that only works if its refused rival leaves
+  //     is refused here, in 5.7's own sentence, and the rival stands. Only parcels' own moves are weighed. A thing's or a sited mark's
+  //     isn't, since 5.5 may still refuse it, so a parcel that one of those would carry away, or onto the same spot, isn't seen here.
   {
-    const undecided = () => pending.filter((c) => !outcomes.has(c.id));
-    const moves = (c) => amends.has(String(c.id)) && isGround({ kind: c.class, at: c.geometry?.at }, classes);
-    const cannotStand = async (c) => {
-      if ((await houseOrRefusal(q, c.claimant)).check) return true;
-      if (!moves(c)) return false;
-      const { rows } = await q("SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'");
-      const plans = carryPlan({ rows, movers: undecided().filter(moves).map((m) => ({ claimId: String(m.id), slug: slugOf(m), next: m.geometry })), waiting: carryWaiting(pending), houseOf: await liveHouseOfVia(q), classes });
-      const plan = plans.get(String(c.id)); if (!plan) return false;
-      const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
-      return plan.stuck.length > 0 || (await riderStuck(q, plan, { windowId, moving, except: [String(c.id), ...[...outcomes.keys()].map(String)] })).length > 0;
+    const parcels = pending.filter((c) => !outcomes.has(c.id) && c.class === "parcel" && c.bbox && slugOf(c));
+    let plans = null;
+    const stuckAmong = async (locking) => {
+      plans ??= carryPlan({ rows: (await q("SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'")).rows,
+        movers: parcels.filter((c) => amends.has(String(c.id))).map((c) => ({ claimId: String(c.id), slug: slugOf(c), next: c.geometry })), waiting: carryWaiting(pending), houseOf: await liveHouseOfVia(q), classes });
+      const ids = new Set(locking.map((c) => String(c.id)));
+      return movesStuck(q, new Map([...plans].filter(([id]) => ids.has(id))), { windowId, notLocking: pending.map((c) => String(c.id)).filter((id) => !ids.has(id)) });
     };
-    for (const r of await laterClaims(q, { claims: undecided().filter((c) => c.class === "parcel" && c.bbox && slugOf(c)), windowId, cannotStand })) {
+    const { later, stuck } = await settleContests(q, { claims: parcels, windowId, housed: async (c) => !(await houseOrRefusal(q, c.claimant)).check, stuckAmong });
+    for (const r of stuck) decide(r.id, "refused", carryRefusal(r.stuck));
+    for (const r of later) {
       decide(r.id, "refused", r.check);
       console.log(`  ⚑ parcels: ${r.slug} refused, ${r.first} was claimed on that ground first`);
     }
@@ -605,7 +607,7 @@ try {
       for (const [claimId, plan] of plans) {
         const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId, moving, except: [claimId, ...notLocking] })];
         if (stuck.length) {
-          decide(claimId, "refused", `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`);
+          decide(claimId, "refused", carryRefusal(stuck));
           continue;
         }
         carries.set(claimId, plan);
