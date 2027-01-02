@@ -736,6 +736,16 @@ async function lockedPrint(env) {
   return `${row.n}|${newest}|${row.writes ?? ""}`;
 }
 
+/**
+ * EVERY CLAIM THE STORE HOLDS, AS ONE PRINT (POS-1445): how many, and the sum of their row versions, so it moves when anybody files, changes, withdraws or
+ * is ruled on, drafts included. Numbers only, and none of them says whose: it is read with this read's own credential because the office's may not see
+ * another household's draft. Null when it cannot be read, which is never "nothing moved".
+ */
+export async function claimsPrint(env = process.env) {
+  const r = await stanceQuery("SELECT count(*)::int AS n, coalesce(sum(xmin::text::bigint), 0)::text AS writes FROM claims", [], env);
+  return r?.rows?.length === 1 ? `${r.rows[0].n}|${r.rows[0].writes}` : null;
+}
+
 const KEPT = new Map(); // repo → { built, loading }, each { state, liveKey, print, … }
 const RECTS = new WeakMap(); // the engine's geometry module → (a mark object → its rectangle); read in stanceInbox
 /** Tests only: forget the kept stance world. */
