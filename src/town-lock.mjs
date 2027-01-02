@@ -28,6 +28,7 @@ import { existsSync } from "node:fs";
 import { basename, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trippedError } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { copyFree } from "./town-saves.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -66,7 +67,19 @@ export function lockArgv(exec, payload, { shared = false, alsoLock = null } = {}
 // `lease=<ms> slot=wt-<n>` through `note`, so the fourth term — how long this
 // write waited for a worktree — is readable on the same line. These lines ARE
 // the write-path instrumentation.
+//
+// An act that writes the TOWN's copy first waits for the household saves asked for before it (POS-2091, town-saves.mjs), which run
+// outside the lock: the office never could start one in the middle of a save. While a stopped save's undo is still owed the act is not started at all,
+// and answers what every such exec answers over a changed copy: its one JSON line with the typed 503. The acts that write the World's copy do not wait.
+export const WORLD_COPY_EXECS = new Set(["walk-exec.mjs", "crossing-exec.mjs", "leave-exec.mjs"]);
+
 export function execUnderTownLock(exec, payload, env, { note = "", ...lock } = {}) {
+  const free = WORLD_COPY_EXECS.has(basename(exec)) ? null : copyFree(env?.TOWN_CLONE);
+  const run = () => runLocked(exec, payload, env, note, lock);
+  return free ? free.then((shut) => (shut ? `${JSON.stringify({ error: { code: shut.code, defect: shut.defect, hint: shut.hint } })}\n` : run())) : run();
+}
+
+function runLocked(exec, payload, env, note, lock) {
   const [file, args] = lockArgv(exec, payload, lock);
   const t0 = performance.now();
   return new Promise((res, rej) => {

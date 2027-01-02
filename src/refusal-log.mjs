@@ -59,6 +59,8 @@ import { keyHouseholdOf } from "./world2-claims.mjs";
 import { isHttpStatus } from "./fault-words.mjs";
 import { refuse } from "./events.mjs";
 import { pageWindow, keepOrder } from "./page-rows.mjs"; // POS-732: the refusals page
+import { ROUTE_ACTS, routeOf } from "./one-contract.mjs";
+import { sayRefused503 } from "./refused-503.mjs"; // POS-2209: a 503 is not kept here, and its reason goes to the office's log
 
 /** How long a refusal is kept (Darko, 2026-11-13): migration 098 and the read both say it. */
 export const RETENTION_DAYS = 90;
@@ -226,9 +228,10 @@ export const refusalLogSkipped = () => skipped;
 
 /**
  * The MCP door's side: given the call and the answer about to be sent, keep the
- * refusal when it is an act's. `msg` is the JSON-RPC message, `reply` its answer.
+ * refusal when it is an act's. `msg` is the JSON-RPC message, `reply` its answer. `shapeOf(name, args)` is call-shape.mjs's reading of
+ * the call, which names an act only by a name the office itself declares (a 503's log line, refused-503.mjs).
  */
-export function noteMcpRefusal(msg, ctx, reply, { writeShaped }) {
+export function noteMcpRefusal(msg, ctx, reply, { writeShaped, shapeOf = () => null }) {
   // TOTAL: this runs on the only place an MCP answer leaves, so it never throws (a call is a caller's JSON).
   try {
     if (msg?.method !== "tools/call" || !ctx?.key) return;
@@ -237,6 +240,7 @@ export function noteMcpRefusal(msg, ctx, reply, { writeShaped }) {
     if (!writeShaped(name, args)) return;
     const refused = refusalInReply(reply);
     if (!refused) return;
+    if (refused.code === 503) { const s = shapeOf(name, args); sayRefused503({ act: s?.do ? `${s.tool}:${s.do}` : s?.tool, door: "mcp", defect: refused.defect }); }
     noteRefusal({ key: ctx.key, door: "mcp", act: actOf(name, args), target: targetOf(args), handle: actorHandle(ctx.key, args), ...refused });
   } catch (e) { saidAtMost("the MCP hook could not read a call", e ?? "unknown"); }
 }
@@ -256,9 +260,19 @@ export function noteRestRefusal(req, code, body) {
     const staged = req.tel.act;
     if (!staged && req.tel.call) return; // an apex route's read (no `do:`) is not an act
     const act = staged ? actOf(staged.name, staged.args) : `${method} ${nameOf(req.tel.path) ?? ""}`.slice(0, ACT_MAX);
+    if (code === 503) say503OfRoute(method, req.tel, body.defect);
     noteRefusal({ key, door: "rest", act, target: targetOf(staged?.args), handle: actorHandle(key, staged?.args),
       code: isHttpStatus(code) ? code : null, defect: cut(body.defect, DEFECT_MAX), hint: cut(body.hint, HINT_MAX) });
   } catch (e) { saidAtMost("the REST hook could not read a call", e ?? "unknown"); }
+}
+
+/** The 503's line for a plain route: its door by the route's own pattern and its act by that route's, so a handle in a path is never copied. */
+const APEX_PATH = Object.freeze({ world: "/world/apex", household: "/household", town: "/town/apex" });
+function say503OfRoute(method, tel, defect) {
+  const apex = tel.act && Object.hasOwn(APEX_PATH, tel.act.name) ? tel.act.name : null;
+  const route = apex ? `POST ${APEX_PATH[apex]}` : routeOf(method, nameOf(tel.path) ?? "") ?? null;
+  const its = route ? ROUTE_ACTS[route] : null;
+  sayRefused503({ act: apex ? `${apex}:${tel.call?.do ?? "other"}` : its?.act ? `${its.door}:${its.act}` : null, door: route, defect });
 }
 
 // ── the household's read: its own refusals, and nobody else's ───────────────

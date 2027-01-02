@@ -52,6 +52,19 @@ test("reachableBy: the hall's lamp is reachable only by one whose stack holds th
   });
 });
 
+test("reachableBy: rooms that could not be read once are asked again, never kept as no rooms at all (POS-2219)", { skip: NO_WORLD || false }, async () => {
+  const world = await import("../src/world.mjs");
+  let unread = true, refused = 0;
+  const one = { get marks() { if (unread && new Error().stack.includes("interiorIdsNow")) { refused += 1; throw new Error("unread"); } return MARKS; } }; // one World object, asked twice
+  world.__setWorldForTest(one); __setOccupancyForTest(() => stackOf(KEEP)); // in the keep, in none of its rooms
+  try {
+    await world.reachableBy("ann");
+    assert.ok(refused >= 1, "the rooms were asked for, and could not be read");
+    unread = false;
+    assert.equal((await world.reachableBy("ann"))(HALL_LAMP), false, "one who entered no room still can't reach into the hall");
+  } finally { world.__setWorldForTest(null); __setOccupancyForTest(null); }
+});
+
 test("reachableBy: a world with no dungeon hides nothing and reads no ledger", { skip: NO_WORLD || false }, async () => {
   const world = await import("../src/world.mjs");
   world.__setWorldForTest({ marks: MARKS.filter((m) => m.id === BENCH) });

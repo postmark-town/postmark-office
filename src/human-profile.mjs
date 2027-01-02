@@ -52,11 +52,10 @@
 // writes (the Hearth's test, household-hearth.mjs). Any of the house's bound
 // accounts may set them.
 
-import { penTransaction } from "./write.mjs";
 import { loadRegistryRows, setHouseholdHumanProfile } from "./registry-store.mjs";
 import { registryFromRows, HUMAN_PROFILE_KEYS } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
-import { drainRegistry } from "../tools/registry-drain.mjs";
+import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
 
 export const HUMAN_PROFILE_CAPS = Object.freeze({ town_name: 72, short_line: 240, pronouns: 56 });
@@ -148,7 +147,7 @@ export function profileShown(p) {
  * @returns {Promise<{ household, human_profile, registry, commit }>}
  */
 export async function setHumanProfile({ slug, body, ghId } = {},
-  { clone = null, env = process.env, loadRows = loadRegistryRows, write = setHouseholdHumanProfile, drain = drainRegistry, browserSignIn = false } = {}) {
+  { clone = null, env = process.env, loadRows = loadRegistryRows, write = setHouseholdHumanProfile, drain = null, browserSignIn = false } = {}) {
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "the human's profile belongs to one household: open its form at /oauth/human?household=<slug>");
   if (browserSignIn !== true) throw notByKey(s);
@@ -176,7 +175,7 @@ export async function setHumanProfile({ slug, body, ghId } = {},
   let drained = null;
   let failed = null;
   try {
-    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+    drained = await printRegistry({ clone, env, drain, note: `${s}: the human's profile (${what}) (POS-721)` });
   } catch (e) {
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${errorSaid(e)}`);

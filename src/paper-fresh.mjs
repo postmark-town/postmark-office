@@ -208,11 +208,12 @@ const same = (a, b) => {
 // store answers with a promise, so the door asks it once, before the read, and
 // the context carries the answer. An unreadable standing composes no overlay
 // (the garnish rule: every failure answers "no overlay"), so a suspended
-// resident's live files are never shown because a read failed.
-export async function freshFor(handle, { odb = null, clone = null, asOf = null } = {}) {
+// resident's live files are never shown because a read failed. A caller that holds
+// the door's index hands it as `ix`, so a house asks it for everyone in one trip (POS-2168).
+export async function freshFor(handle, { odb = null, clone = null, asOf = null, ix = null } = {}) {
   const pendingRows = await pendingRowsFor(odb, handle);
   let standing = { v: null };
-  if (handle) { try { standing = { v: await standingForRead(handle) }; } catch (e) { standing = { e }; } }
+  if (handle) { try { standing = { v: await (ix?.recordStanding ?? standingForRead)(handle) }; } catch (e) { standing = { e }; } }
   return freshOf(handle, { clone, asOf, pendingRows, standing });
 }
 

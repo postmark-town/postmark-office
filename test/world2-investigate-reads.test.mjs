@@ -408,11 +408,28 @@ test("POS-1947/7 · RECEIPT · pending: the candle's own close, read by id, and 
   assert.match(unread.receipt.says, /it is decided when candle 212 closes \(the candle's close time was not read here\)/);
 });
 
-test("RECEIPT · never seen: 404 with the receipt that says so", async (t) => {
+test("RECEIPT · no mark stands under the name: 404 with the receipt that says so", async (t) => {
   if (!ENGINE) return t.skip(`no world engine: ${ENGINE_WHY}`);
   const { code, body } = await investigate("mark=nobody/never-was", fixturePool());
   assert.equal(code, 404);
-  assert.equal(body.receipt.status, "never-was");
+  assert.equal(body.receipt.status, "none-stands");
+});
+
+// This door takes no key, so nobody here may know of a mark that has left (POS-1927; Wright, 2027-01-01). Its maker and its holder are told by the
+// keyed one which settlement carried it (the-holder-keeps-it.test.mjs § POS-1927).
+test("RECEIPT · a mark that has left the World, by whichever door: word for word what a name that never was gets", async (t) => {
+  if (!ENGINE) return t.skip(`no world engine: ${ENGINE_WHY}`);
+  const gone = "nobody/a-mark-that-left", never = "nobody/never-was";
+  const claims = [{ id: "c1", slug: gone, status: "locked", window_id: 190, submitted_at: new Date("2026-09-01T00:00:00Z"), decided_at: new Date("2026-09-01T06:00:00Z"), stake: 1 }];
+  const pool = (row) => { const p = fixturePool({ claims }); return { ...p, query: async (sql, params) => (/by_own_hand/.test(String(sql)) ? { rows: params[0] === gone ? [row] : [] } : p.query(sql, params)) }; };
+  const nobody = await investigate(`mark=${never}`, pool({}));
+  for (const row of [{ status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", by_own_hand: true }, { status: "retired", retired_cause: "settlement-withdraw", body: "Its words.", by_own_hand: false }, { status: "retired", retired_cause: "settlement-unpublish", body: "Its words.", by_own_hand: null }]) {
+    const r = await investigate(`mark=${gone}`, pool(row));
+    assert.equal(r.code, 404);
+    assert.deepEqual(JSON.parse(JSON.stringify(r).replaceAll(gone, never)), JSON.parse(JSON.stringify(nobody)));
+  }
+  // the control: a claim locked for a settlement still to come, whose mark has not left, is answered with its receipt as before
+  assert.equal((await investigate(`mark=${gone}`, pool(null))).code, 200);
 });
 
 test("RECEIPT · read_at is named by the settlement whose tag the world-marks head IS, and absent when none is", async (t) => {
@@ -526,6 +543,6 @@ test("a missing mark is 404 and CARRIES THE ENGINE'S OWN SENTENCE", async (t) =>
   // which the office's wording does not.
   const { code, body } = await investigate("mark=nobody/never-was", fixturePool());
   assert.equal(code, 404);
-  assert.equal(body.defect, 'no mark "nobody/never-was"');
+  assert.equal(body.defect, 'no mark stands under "nobody/never-was"');
   assert.ok(body.engine, "the engine's sentence was swallowed — the office's bounce cannot say 'terrain'");
 });

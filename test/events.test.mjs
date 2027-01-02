@@ -259,7 +259,7 @@ test("falsifier · a draft mark as the place is refused — and in the words a m
 
 test("refusals · a retired mark, a mark with no extent, a naming mark with no where — each by name, nothing written", async () => {
   const { pen } = setup();
-  await refusedWith(hostAtOffice(HOST(Date.now(), { mark: "wright/an-old-porch" }), WRIGHT), 422, /is retired/);
+  await refusedWith(hostAtOffice(HOST(Date.now(), { mark: "wright/an-old-porch" }), WRIGHT), 422, /^no standing mark "wright\/an-old-porch"$/); // the words of a name nobody left (POS-1927)
   await refusedWith(hostAtOffice(HOST(Date.now(), { mark: "wright/a-pin" }), WRIGHT), 422, /has no extent/);
   await refusedWith(hostAtOffice(HOST(Date.now(), { mark: "wright/a-naming" }), WRIGHT), 422, /has no extent/);
   assert.equal(pen.rows().length, 0);
