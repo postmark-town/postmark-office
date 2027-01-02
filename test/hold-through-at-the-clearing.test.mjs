@@ -822,7 +822,9 @@ test("CORE-340 · changed while it was held and set down before the window close
   const no = (await outcome()).refusal_check ?? "";
   assert.match(no, /^set-down-unbacked: berthillon\/a-cone @ tttttttt$/);
   const told = receiptFrom({ id: CONE, canon: null, claims: [{ slug: CONE, status: "refused", refusal_check: no, window_id: WIN, decided_at: "2026-10-19T12:00:00Z" }] });
-  assert.deepEqual([told.status, told.cause], ["refused", "unbacked"]); assert.match(told.says, /it was set down before the settlement, and on that ground a change asks for a stamp/);
+  assert.deepEqual([told.status, told.cause], ["refused", "unbacked"]);
+  const WHY = "It was set down before the settlement. On that ground, this change needs a stamp behind it. Stake on it and send the change again, or send only the words while it is held. It must still be held and stand on no ground when the next settlement judges the change.";   // Facet's words, whole
+  assert.equal(told.next, WHY); assert.equal(told.says, `refused at candle ${WIN} — unbacked (2026-10-19T12:00:00Z): ${WHY}`);
   // on berthillon's own parcel, where nothing needs a stamp: the change lands, though it last stood on open ground
   await seed({ from: 100, acts: [...HELD_NOW, drop(102, "2026-10-19T02:00:00Z", 400, 400)] }); await withLaw({ parcel: true }); await changed();
   r = clear(); assert.equal(r.code, 0, r.out);

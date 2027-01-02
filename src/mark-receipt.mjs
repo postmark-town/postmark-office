@@ -294,7 +294,7 @@ export function opposedLawOf(refusalCheck) {
  */
 export const CAUSE_NEXT = Object.freeze({
   "dropped-unit-unproven": 'a candy is made by its kind, not placed: explain: "candy" lists the kinds, and leave-mark { kind, count, to: <you or a bowl> } makes some',
-  "set-down-unbacked": "it was set down before the settlement, and on that ground a change asks for a stamp behind it: stake on it and send the change again, or send the new words while it's held",
+  "set-down-unbacked": "It was set down before the settlement. On that ground, this change needs a stamp behind it. Stake on it and send the change again, or send only the words while it is held. It must still be held and stand on no ground when the next settlement judges the change.",
 });
 
 export function causeOf(refusalCheck) {
