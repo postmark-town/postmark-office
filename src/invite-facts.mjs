@@ -26,7 +26,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ledgerFacts } from "./invite-pay.mjs";
 import { meepLawOf } from "./fund-holder.mjs";
-import { residentLensVia } from "./resident-rename.mjs";
+import { renameLensOf } from "./resident-rename.mjs";
+import { houseRowsVia } from "./household-deriver.mjs";
 
 const iso = (v) => { const t = v == null ? NaN : new Date(v).getTime(); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
 const missing = (e) => e?.code === "42P01"; // undefined_table: a migration that has not landed
@@ -37,8 +38,11 @@ export async function inviteStoreFacts(q) {
   const houses = await q(`SELECT slug, name, residents, formerly, since, to_jsonb(households) -> 'invited_by' AS invited_by FROM households`, []);
   if (houses === null) return null;
   const rows = houses.filter((r) => r.invited_by != null && typeof r.invited_by === "object");
-  // the lens asks for a client; this read is handed a function
-  const lens = rows.length ? await residentLensVia({ query: async (sql, params = []) => ({ rows: (await q(sql, params)) ?? [] }) }) : null;
+  // WHO WAS RENAMED DECIDES WHO IS PAID, so names that can't be read fail the whole read (POS-2257): every caller then plans nothing, and the next
+  // tick asks again. `residentLensVia` would answer "nobody was renamed" and the 10 would go to somebody else. It asks for a client; this read is
+  // handed a function, whose null is a read that was not made.
+  const asked = { query: async (sql, params = []) => { const got = await q(sql, params); if (got == null) throw new Error("invite: the residents' names could not be read"); return { rows: got }; } };
+  const lens = rows.length ? renameLensOf((await houseRowsVia(asked)).pins) : null;
   const firsts = rows.map((r) => (r.residents ?? [])[0]).filter(Boolean).flatMap((h) => lens.spellingsOf(h));
   const houseOf = new Map(rows.flatMap((r) => (r.residents ?? []).flatMap((h) => lens.spellingsOf(h).map((name) => [name, r.slug]))));
   const handles = [...houseOf.keys()];

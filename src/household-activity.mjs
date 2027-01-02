@@ -58,7 +58,8 @@ import { currentCrossing } from "./crossings.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { lastActiveFor, LAST_ACTIVE_MEANS } from "./last-active.mjs";
 import { registryRowsVia } from "./registry-store.mjs";
-import { registryFromRows } from "./registry-rows.mjs";
+import { pinsFromRows, registryFromRows } from "./registry-rows.mjs";
+import { renameLensOf } from "./resident-rename.mjs";
 
 /**
  * THE EMERITUS SEAM (POS-453, not built). Whether a resident is emeritus — and
@@ -144,10 +145,10 @@ export function housesOf(registry, roll = []) {
 export async function householdActivity(q, { current = true, now = Date.now(), isEmeritus: emeritus = isEmeritus } = {}) {
   if (!current) return { clock: null, households: null, house_of: null, historical: true, note: ACTIVITY_HISTORICAL };
   const clock = currentCrossing(now);
-  const registry = registryFromRows(await registryRowsVia(q));
+  const rows = await registryRowsVia(q), registry = registryFromRows(rows);
   const roll = (await q.query(ROLL_SQL)).rows.map((r) => r.handle);
   const houses = housesOf(registry, roll);
-  const found = await lastActiveFor(q, [...houses.values()].flat());
+  const found = await lastActiveFor(q, [...houses.values()].flat(), { lens: renameLensOf(pinsFromRows(rows)) });
   return { clock, ...foldHouseholds({ houses, found, isEmeritus: emeritus }) };
 }
 

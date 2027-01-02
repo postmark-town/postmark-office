@@ -42,7 +42,8 @@ const rename = (from, to, residents, slug = "keep") => owner(async (c) => {
   await renameResidentInStore(c, { from, to, date: "2026-11-28", pin, household: { slug, residents }, lock: [] });
 });
 const active = (...handles) => owner(async (c) => Object.fromEntries([...(await lastActiveFor(c, handles))].map(([h, v]) => [h, [v.at, v.what]])));
-const facts = () => owner((c) => inviteStoreFacts(async (sql, params) => (await c.query(sql, params)).rows));
+/** The facts the pay pass reads; `names`: what a read of the residents' names answers instead, when it can't be made. */
+const facts = (names = null) => owner((c) => inviteStoreFacts(async (sql, params) => (names && /FROM household_pins\b/.test(sql) ? names() : (await c.query(sql, params)).rows)));
 const LEDGER = () => ({ welcomes: new Map(), invitedPaid: new Map(), inviterPaid: new Map(), paidInMonth: new Map(), isMeep: () => false });
 /** What the inviter is owed at `now`, by the plan the pay pass makes of these facts. */
 const inviterSide = async (now) => { const f = await facts(); const row = planInvitePay({ rows: f.rows, houses: f.houses, facts: f.facts, ledger: LEDGER(), holds: f.holds ?? new Map(), now: new Date(now) }).invitations[0]; return [row.inviter_side.status, row.activation.first_letter, row.ashore]; };
@@ -86,6 +87,9 @@ test("the inviter's 10 go to the person who was named, under the name they have 
   assert.deepEqual(await paid(), ["owed", "beatrix", "beatrix", "bea"], "the same person; the record keeps the name of its day");
   await rename("beatrix", "trixie", ["ada", "beatrix", "cy"], "tower");
   assert.deepEqual(await paid(), ["owed", "trixie", "trixie", "bea"], "and through the next name");
+  // the names can't be read for a moment: no facts, so nothing is planned and nobody is paid in her place (deploy/invite-pass.mjs § FAILS CLOSED)
+  await assert.rejects(facts(() => { throw new Error("timeout exceeded when trying to connect"); }), /timeout exceeded/, "the read fails");
+  await assert.rejects(facts(() => null), /the residents' names could not be read/, "or isn't made");
   await q("UPDATE households SET residents = ARRAY['ada','cy'] WHERE slug = 'tower'"); await q("UPDATE households SET residents = residents || 'trixie'::text WHERE slug = 'castle'");
   assert.deepEqual(await paid(), ["owed", "ada", "ada", "bea"], "moved to another house: the tower's first resident, as before");
 });
