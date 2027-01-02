@@ -135,6 +135,18 @@ export function classViewOf(snap, { restored = restoredClass } = {}) {
   };
 }
 
+/**
+ * Are these two residents in one dungeon room, or both outside every one (WLD-74)? "Reach follows sight" (LOGOS § A dungeon): what is
+ * in a room you have not entered is out of reach, and so is what is outside the one you are in. Rejects when it can't be told, so a
+ * take never goes through a wall on a guess (world.mjs § roomOfNowStrict, § insidersHiddenFrom: the town's own two answers).
+ */
+export async function inOneRoom(a, b) {
+  const world = await import("./world.mjs");
+  if (await world.roomOfNowStrict(a) !== await world.roomOfNowStrict(b)) return false;
+  const [fromA, fromB] = await Promise.all([world.insidersHiddenFrom(String(a)), world.insidersHiddenFrom(String(b))]);
+  return !fromA.has(String(b)) && !fromB.has(String(a));
+}
+
 /** The live collaborators. Every one is injectable; a falsifier hands in its own. */
 export async function liveUnitDeps() {
   const [{ lawSnapshot }, world, guards, journal, penModule, hold, stake, branches, crossings] = await Promise.all([
@@ -167,6 +179,7 @@ export async function liveUnitDeps() {
       return { holder: null, at: mark?.at ?? null, moved: false };
     },
     reachable: async (id, actor) => { const r = await world.reachableBy(String(actor)); return !r || r(id); }, // WLD-74: a room inside a dungeon is out of reach of one who has not entered it
+    pastTheWall: async (id, actor) => (await world.reachableBy(String(actor), null, { strict: true }).catch((e) => { throw e?.room_unread ? hold.roomUnread() : e; }))?.pastTheWall(id) === true, // ...and what is outside the room one is in, until one steps out (POS-1992)
     standpoint: async (actor) => { const s = await world.residentStandpoint(String(actor)).catch(() => null); return s?.placed ? { x: s.x, y: s.y } : null; },
     householdOf: await (await import("./world-kinds.mjs")).housesNow().catch(() => null),
     // `also`: further acts that commit in the SAME transaction as this one, or none of them do (O2; review-610 S4)

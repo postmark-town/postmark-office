@@ -419,14 +419,22 @@ async function sightFor(w, handle, key = null, { lens = null } = {}) {
  * WHO MAY REACH A MARK (WLD-74): a thing inside a dungeon room is reachable, as ground and by a take, only by a resident whose occupancy
  * stack holds that room. Not a second containment test: the marks `sightFor` leaves in a resident's world (the one function every read asks).
  * A predicate over a mark id, or null when the world hides nothing from anyone (no dungeon), so the common case reads no ledger.
+ *
+ * AND THE OTHER WAY (POS-1992; Darko, 2027-01-01: "it shouldn't be allowed"; LOGOS/classes.md § Law reach follows sight): inside a room of a
+ * dungeon, or the dungeon itself, what stands outside it is out of reach until you step out. Told by where the mark stands NOW, so a thing set
+ * down in the room is in it. `pastTheWall(id)` says that this is why: the mark is no secret, so its refusal can name it and the way to it.
+ *
+ * `strict`: for a door that writes. An enter record that can't be read is nobody entered anywhere to every read, which hides a room's things and
+ * would let somebody inside take what is outside; with `strict` it rejects (`room_unread`), and the act waits as a give does.
  */
-export async function reachableBy(handle, key = null) {
+export async function reachableBy(handle, key = null, { strict = false } = {}) {
   const w = await heldPlaced(await world()); // a held thing is in hands, not in the room it was picked up in (POS-688)
   const { verbs } = await mods();
   if (typeof verbs?.standpointSight !== "function" || verbs.standpointSight(w, {}) === w) return null;
-  const { occupancyAll } = await import("./creature-sight.mjs"); // the shared enter-ledger fold (an unreadable ledger is nobody entered anywhere)
+  const { occupancyAll, occupancyAllStrict } = await import("./creature-sight.mjs"); // the shared enter-ledger fold (an unreadable ledger is nobody entered anywhere)
   const who = String(handle ?? "").trim();
-  const stack = who ? [...((await occupancyAll()).get(who) ?? [])] : [];
+  const entered = strict ? () => occupancyAllStrict().catch((cause) => { throw Object.assign(new Error("the enter record could not be read", { cause }), { room_unread: true }); }) : occupancyAll;
+  const stack = who ? [...((await entered()).get(who) ?? [])] : [];
   const held = new Set(stack);
   const sighted = sightedWorld(w, { verbs, handle: who, stack, key }).marks ?? [];
   // THE ENGINE'S SIGHT WALKS ONE LEVEL FROM THE INNERMOST MARK A STACK HOLDS (portals.mjs § hiddenFrom), so a stack holding only the dungeon is shown
@@ -435,8 +443,13 @@ export async function reachableBy(handle, key = null) {
   // (creature-sight.mjs § enteredBy). The dungeon itself as the room, no room, and a room mark
   // (its own outside) pass.
   const roomOf = await roomsOfInterior(w);
+  const inner = stack.length ? new Set([...((await interiorIdsNow()) ?? []), ...(await dungeonIdsNow())]) : new Set();
+  const mine = [...stack].reverse().find((id) => inner.has(id));
+  const walls = mine ? (w.marks ?? []).find((m) => m.id === mine) ?? null : null;
+  const { pointInMark } = walls ? await engineImport("portals.mjs") : {};
+  const outside = new Set(walls?.at ? (w.marks ?? []).filter((m) => m.at && !held.has(m.id) && !pointInMark(m.at, walls)).map((m) => m.id) : []);
   const seen = new Set(sighted.filter((m) => { const room = roomOf.get(m.id); return !room || room === m.id || held.has(room); }).map((m) => m.id));
-  return (id) => seen.has(String(id));
+  return Object.assign((id) => seen.has(String(id)) && !outside.has(String(id)), { pastTheWall: (id) => seen.has(String(id)) && outside.has(String(id)) });
 }
 const _roomsOf = new WeakMap(); // the published world object -> Map(interior mark id -> the id of the room it stands in), once per fold
 async function roomsOfInterior(w) {

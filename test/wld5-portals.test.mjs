@@ -117,6 +117,36 @@ test("THROUGH THE GILDED DOORS: one passage, written once, and the body set down
   assert.deepEqual(a.portals.map((p) => p.id), ["spire/doors-inside", "spire/hall-door"]);
 });
 
+// A PASSAGE IS WRITTEN LONG BEFORE ITS ACT IS OVER: the landing comes after it, against the same store. While it is under way, and after it, the
+// enter record's last good answer (creature-sight.mjs § aPassage) is where somebody stood BEFORE it, so nobody is told it (truey-1533, POS-1992).
+test("POS-1992 · while a passage is under way, in or out, a record that fails is unread, whatever it last said; and an answer read meanwhile is not kept", { skip: SKIP }, async () => {
+  const { occupancyAllStrict, forgetOccupancy, __setOccupancyReaderForTest } = await import("../src/creature-sight.mjs");
+  let failing = false;
+  const clock = Date.now; let late = 0; Date.now = () => clock() + late;
+  const ask = () => { late += 1_500; return occupancyAllStrict().then(() => "told", () => "unread"); }; // each past the second an answer is shared for
+  let slow = null; // a read that began while the passage was under way, and comes back once it is over
+  __setOccupancyReaderForTest(() => { if (slow) return slow.p; if (failing) throw new Error("no answer (test)"); return new Map([["ann", []]]); });
+  try {
+    for (const [way, rig, run] of [["in", await officeWith({ standing: { x: 845, y: 1000 } }), (d) => enterViaOffice(CLONE, { mark: "spire/doors-outside" }, key("ann"), d)],
+      ["out", await officeWith({ standing: { x: 880, y: 1000 }, ledger: inTheVestibule, acts: [ENTERED_BY_THE_DOORS] }), (d) => exitViaOffice(CLONE, { mark: "spire/vestibule", confirm: true }, key("ann"), d)]]) {
+      forgetOccupancy(); failing = false;
+      assert.equal(await ask(), "told"); failing = true;
+      assert.equal(await ask(), "told", `${way}: before it, the last answer stands in`);
+      const during = [];
+      let late1 = null;
+      const land = async (...a) => { during.push(await ask()); failing = false; during.push(await ask()); failing = true; during.push(await ask());
+        slow = {}; slow.p = new Promise((ok) => { slow.ok = ok; }); late1 = ask(); await new Promise((r) => setTimeout(r, 5)); return rig.deps.land(...a); };
+      await run({ ...rig.deps, land });
+      slow.ok(new Map([["ann", []]])); await late1; slow = null;
+      assert.equal(rig.records.length, 1, `${way}: the passage was written`);
+      assert.deepEqual(during, ["unread", "told", "unread"], `${way}: at the landing`);
+      assert.equal(await ask(), "unread", `${way}: after it`);
+      failing = false; await ask(); failing = true;
+      assert.equal(await ask(), "told", `${way}: and once it has answered again, that answer stands in`);
+    }
+  } finally { Date.now = clock; __setOccupancyReaderForTest(null); forgetOccupancy(); }
+});
+
 test("a portal is entered from within its extent: from outside it, refused with the walk, nothing written", { skip: SKIP }, async () => {
   const o = await officeWith({ standing: { x: 780, y: 1000 } });
   await assert.rejects(() => enterViaOffice(CLONE, { mark: "spire/doors-outside" }, key("ann"), o.deps),
