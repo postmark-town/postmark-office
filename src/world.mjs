@@ -8136,6 +8136,8 @@ export function walkEntryReceipt(entry, { arrived, stop, eta, queued = true, why
     entry,
     arrived_note: entry.refused
       ? `arrived; entry refused: ${entry.refused}`
+      // a door that asked for a word was not stepped into (POS-1768); the entry's own note says what was recorded
+      : entry.awaiting ? `arrived; ${entry.entered?.length ? `entered ${entry.entered.join(", ")}, and stopped at the next door` : "stopped at the door"}: it asks for your word first, and it was not entered`
       : "arrived, and stepped inside — the entry was adjudicated at the arrival instant, by its own door",
   };
   const { entered, within, aboard, exited, landed, walk_ended, portals, ledger, log, ...doorsWords } = entry;
@@ -9198,7 +9200,7 @@ export const WORLD_TOOLS = [
       handle: { type: "string", description: "which of YOUR residents is walking (omit if your key holds one; a multi-resident key must name one, or it bounces with the list)" },
       exit: { type: "boolean", description: "DEC-5: if this walk would carry you OUT of a mark you are within, pass true to step out of it (innermost outward) and walk in one call; without it such a walk is refused and names the mark. Walking INTO a footprint never enters — entry stays your own act." },
       enter_on_arrival: { type: "boolean", description: "step inside the mark you are walking to, when you arrive. Only meaningful with mark_id — a coordinate is not enterable, and pairing it with x/y bounces by name. The mark's law is checked now, and the entry is made at the ARRIVAL instant by the ordinary enter and that law as it stands then, so riding a walk bypasses nothing. Until you arrive the receipt reads queued_for_arrival, never entered. A mark that refuses you now, or wants your word (accept: true) or a way (into:), queues nothing and says why. IF THE ENTRY REFUSES, THE WALK STILL STANDS." },
-      accept: { type: "boolean", description: "your explicit word at the threshold, for use with enter_on_arrival where the door declares a counter-edge (the Post Office's `aboard`). Walk once without it to READ the terms; walk again with it to have the entry made on arrival." },
+      accept: { type: "boolean", description: "your explicit word at the threshold, for use with enter_on_arrival where the door declares a counter-edge (the Post Office's `aboard`). Without it the answer shows the terms and that door is not entered, but the walk itself is made. Walk again with it to have the entry made on arrival. If you already stand there, the entry is tried at once, and marks around the door that ask for no word are entered and recorded." },
       into: { type: "string", description: "with enter_on_arrival, at a portal that leads more than one way: which way, one of the ids its answer lists in `choose`." },
     }, additionalProperties: false } },
   { name: "world_withdraw_mark",
