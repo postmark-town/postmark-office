@@ -183,6 +183,10 @@ export async function setHumanProfile({ slug, body, ghId } = {},
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${errorSaid(e)}`);
   }
+  // A REFUSED print is an answer, not a throw (registry-drain.mjs § drainRegistry's shrink guard): its sentence is for the operators, who must
+  // resolve it before anything prints, so it goes to the log whole, and the person's page says it in its own words (POS-1770)
+  if (drained?.refused)
+    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it was refused: ${drained.refused}`);
   return {
     household: written.slug,
     human_profile: profileShown(written.human_profile),

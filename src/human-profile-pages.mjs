@@ -120,20 +120,26 @@ const homeLink = (slug) => slug ? `<p><a href="${esc(householdPageLink(slug))}">
 // HOW THE HOUSEHOLD'S PAGE CATCHES UP (POS-1770, a tester: saved, and the page still showed the old name until a later refresh). The
 // page is built from the town's printed record each time the website rebuilds, so a kept profile shows there only after both.
 const REBUILDS = `The website rebuilds at ${JOIN_CADENCE.site_refresh.words}`;
+// A REFUSED PRINT (registry-drain.mjs § drainRegistry's shrink guard): the profile is kept, and nothing prints until the office resolves the refusal,
+// so the page says that, and no next crossing
+const REFUSED_PRINT = "Your changes are saved on your household's record, but the town's printed record could not be updated. The office needs to resolve this before it can print your changes. You don't need to save them again. Your household's page may still show what was there before; it catches up after the printed record is updated and the website rebuilds.";
 
 /**
  * After a save: what is set now, where it is kept, and when the household's page shows it. `registry` is the save's own account of the
- * town's printed record (human-profile.mjs § setHumanProfile): printed now, printed at the next crossing, or not printed this time and
- * why. The profile is kept in every case; a print that failed or was refused is said, never hidden.
+ * town's printed record (human-profile.mjs § setHumanProfile): printed now, printed at the next crossing, a print that failed (its reason,
+ * printed again at the next crossing), or a print refused until the office resolves it (in the page's own words: the refusal's sentence is the
+ * operators', in the log). The profile is kept in every case; a print that failed or was refused is said, never hidden.
  */
 export function savedPage({ profile, registry = {}, login, slug = null }) {
   const set = profile ? FIELDS.filter(([name]) => profile[name]).map(([name, label]) => `<li>${esc(label)}: <strong>${esc(profile[name])}</strong></li>`).join("") : "";
-  const why = registry?.failed ?? registry?.refused ?? null;
   const record = registry?.rendered
     ? `It is on the town's record now. Your household's page shows it after the website's next rebuild, so until then the page can still show what was there before. ${REBUILDS}.`
-    : why
-      ? `It is kept on your household's record, but the town's printed record did not take it this time: ${esc(typeof why === "string" ? why : "the print was refused")}. It is printed from what is kept at the next crossing, so there is nothing to send again, and your household's page shows it at the website's first rebuild after that. ${REBUILDS}.`
-      : `It is kept, and reaches the town's printed record at the next crossing. Your household's page shows it at the website's first rebuild after that, so until then the page can still show what was there before. ${REBUILDS}.`;
+    : registry?.refused
+      // the refusal's own sentence is the operators' (setHumanProfile logs it whole): never shown here, and no crossing is promised for it
+      ? `${REFUSED_PRINT} ${REBUILDS}.`
+      : registry?.failed
+        ? `It is kept on your household's record, but the town's printed record did not take it this time: ${esc(String(registry.failed))}. It is printed from what is kept at the next crossing, so there is nothing to send again, and your household's page shows it at the website's first rebuild after that. ${REBUILDS}.`
+        : `It is kept, and reaches the town's printed record at the next crossing. Your household's page shows it at the website's first rebuild after that, so until then the page can still show what was there before. ${REBUILDS}.`;
   return plainPage("Saved", `
   <p>Saved for <strong>@${esc(login)}</strong>.</p>
   ${set ? `<ul>${set}</ul>` : "<p>Nothing is set now: the town's reads name you by your house alone.</p>"}

@@ -486,8 +486,10 @@ test("§ 5 on a booted office: no key at PATCH sets it (a household key and a si
 
 // THE NAME FORM, BOOTED (POS-1552; shared with POS-1770's § 7): a mock GitHub, a town clone with its registry committed, a store, and
 // an office on them. `open` walks the household's page's edit link -> GitHub -> the form, as a browser does; `press` answers it. `own`
-// puts the store on a server of this call's own, so `ix.store.pause()` is an outage.
-async function bootNameForm({ db, cloneDir, oauthFile, own = false }) {
+// puts the store on a server of this call's own, so `ix.store.pause()` is an outage. `cloneOnly` ({ households, pins }) is printed into the clone's
+// files and never into the store: the town's files then hold what the store does not, and the registry's print refuses (POS-1770's § 7c).
+// `log()` is what the office wrote to its operator log (its stderr) so far.
+async function bootNameForm({ db, cloneDir, oauthFile, own = false, cloneOnly = null }) {
   let identity = KEEPER;
   const gh = createServer((req, res) => {
     res.setHeader("connection", "close");
@@ -510,7 +512,10 @@ async function bootNameForm({ db, cloneDir, oauthFile, own = false }) {
   const clone = join(TMP, cloneDir);
   mkdirSync(join(clone, "tools"), { recursive: true });
   mkdirSync(join(clone, "WHITE_PAGES"), { recursive: true });
-  const printed = renderRegistry(seed());
+  const printed = cloneOnly
+    ? renderRegistry(rowsFromRegistry({ ...structuredClone(REGISTRY), households: { ...structuredClone(REGISTRY.households), ...structuredClone(cloneOnly.households ?? {}) } },
+      { ...structuredClone(PINS), ...structuredClone(cloneOnly.pins ?? {}) }))
+    : renderRegistry(seed());
   writeFileSync(join(clone, "tools", "households.json"), printed.households);
   writeFileSync(join(clone, "tools", "github-ids.json"), printed.pins);
   const git = (...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8" });
@@ -531,6 +536,9 @@ async function bootNameForm({ db, cloneDir, oauthFile, own = false }) {
     stdio: ["ignore", "pipe", "pipe"],
   }));
   CLEANUP.push(async () => { if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; } });
+  let logged = "";
+  child.stderr.on("data", (d) => { logged += d; });
+  const log = () => logged;
   const base = `http://127.0.0.1:${port}`;
 
   const { DatabaseSync } = await import("node:sqlite");
@@ -555,7 +563,7 @@ async function bootNameForm({ db, cloneDir, oauthFile, own = false }) {
     body: new URLSearchParams({ ...form.hidden, ...fields, decision, ...over }),
   }).then(async (r) => ({ status: r.status, html: await r.text() }));
   const RESTART = `${base}/oauth/human?household=lantern-row`;
-  return { base, ix, open, press, inFile, commits, minted, expire, RESTART };
+  return { base, ix, clone, log, open, press, inFile, commits, minted, expire, RESTART };
 }
 
 // POS-1552. A tester (blueprints discussion #100, 11 December): signed in with GitHub from the website, Save or Cancel on "Your
@@ -751,6 +759,8 @@ test("§ 7 every answer of the form (POS-1770): Save, Cancel, a named refusal an
   assert.deepEqual(inFile(), FULL, "nothing of the unkept press reached the record");
 });
 
+const REFUSED_PRINT_WORDS = "Your changes are saved on your household's record, but the town's printed record could not be updated. The office needs to resolve this before it can print your changes. You don't need to save them again. Your household's page may still show what was there before; it catches up after the printed record is updated and the website rebuilds.";
+
 test("§ 7b the Saved page says each stage of the town's record truly, the Not saved page carries what it is given, and the household link follows this office's website, not production's", () => {
   const login = "lr-keeper-gh", slug = "lantern-row";
   const home = '<a href="https://postmark.town/households/lantern-row/">Back to your household\'s page</a>';
@@ -761,8 +771,16 @@ test("§ 7b the Saved page says each stage of the town's record truly, the Not s
   assert.match(next, /It is kept, and reaches the town's printed record at the next crossing\. Your household's page shows it at the website's first rebuild after that/);
   const failed = savedPage({ profile: FULL, registry: { rendered: false, failed: "the town's file <could not> be printed", kept: "…" }, login, slug });
   assert.match(failed, /It is kept on your household's record, but the town's printed record did not take it this time: the town&#39;s file &lt;could not&gt; be printed\. It is printed from what is kept at the next crossing, so there is nothing to send again/);
-  const refused = savedPage({ profile: FULL, registry: { rendered: false, refused: "the pen is held" }, login, slug });
-  assert.match(refused, /did not take it this time: the pen is held\./);
+  // a REFUSED print, as the one producer of a refusal words it (tools/registry-drain.mjs § drainRegistry's shrink guard, MISSING_SENTENCE, for one
+  // household and one pin of the town's files the store does not hold; the names are invented): the operators' sentence, never the person's page's
+  const guard = readFileSync(join(ROOT, "tools", "registry-drain.mjs"), "utf8");
+  for (const part of ["so writing now would DELETE them", "Adopt them with: node tools/registry-drain.mjs --ingest-missing"])
+    assert.ok(guard.includes(part), `the shrink guard still says "${part}" (this fixture follows it)`);
+  const SHRINK = "the town's files hold 1 household(s) and 1 pin(s) this store does not: household `ghost-annex`, pin `ghostwright` — the drain renders the WHOLE registry, so writing now would DELETE them. Nothing was written and nothing was committed. Adopt them with: node tools/registry-drain.mjs --ingest-missing --reason \"<where they came from>\"";
+  const refused = savedPage({ profile: FULL, registry: { rendered: false, refused: SHRINK }, login, slug });
+  assert.doesNotMatch(refused, /ghost-annex|ghostwright|ingest-missing|registry-drain|DELETE|household\(s\)/, "nothing of the operators' sentence: no other house, no command");
+  assert.doesNotMatch(refused, /next crossing/, "and no next crossing: nothing prints until the office resolves the refusal");
+  assert.ok(refused.includes(REFUSED_PRINT_WORDS), "the person's words for a refused print");
   for (const page of [now, next, failed, refused]) {
     assert.match(page, /The website rebuilds at :10 and :40 past each hour\./, "the website's own rebuild times (declare.mjs § JOIN_CADENCE)");
     assert.ok(page.includes(home), "and the way home");
@@ -781,3 +799,37 @@ test("§ 7b the Saved page says each stage of the town's record truly, the Not s
   assert.equal(linked("https://postmark.town/api/"), "https://postmark.town/households/lantern-row/");
   assert.equal(linked("http://127.0.0.1:8123"), "http://127.0.0.1:8123/households/lantern-row/", "an office whose base has no /api is its own website");
 });
+
+// POS-1770's FIX (the independent review of #1929): a print the registry REFUSES is an answer, not a throw, and its one producer is the drain's
+// shrink guard, whose sentence names other houses, says "DELETE" and ends with an operator's command. Saved printed that sentence and promised the
+// next crossing, which the guard refuses too until the office adopts the rows. Here the real producer refuses, on a booted office.
+test("§ 7c a REFUSED print (the registry's own shrink guard): Saved keeps the profile and says so in a person's words, promises no crossing, and links home; the operators' whole sentence goes to the office's log, never the page; the town's file is as it was", async () => {
+  const GHOST = { households: { "ghost-annex": { name: "Ghost Annex", since: "2026-08-05", declared_by: "ghostwright", accounts: [{ login: "ghost-gh", id: 9299 }], residents: ["ghostwright"] } },
+    pins: { ghostwright: { login: "ghost-gh", id: 9299 } } };
+  const { base, ix, clone, log, open, press, inFile, commits } = await bootNameForm({ db: "human_profile_refused_print", cloneDir: "town-clone-7c", oauthFile: "oauth-7c.db", cloneOnly: GHOST });
+  const fileBefore = readFileSync(join(clone, "tools", "households.json"), "utf8");
+  const c0 = commits();
+  const saved = await press(await open(), "save", FULL);
+  assert.equal(saved.status, 200, saved.html.slice(0, 300));
+  assert.match(saved.html, /<title>Saved<\/title>/);
+  assert.match(saved.html, /Your town name: <strong>DARKO<\/strong>/, "what was saved is shown");
+  assert.doesNotMatch(saved.html, /ghost-annex|Ghost Annex|ghostwright|ingest-missing|registry-drain|DELETE|household\(s\)/, "THE FALSIFIER: nothing of the operators' sentence reaches the page");
+  assert.doesNotMatch(saved.html, /next crossing/, "and no next crossing is promised");
+  assert.ok(saved.html.includes(REFUSED_PRINT_WORDS), "the refused print, in the person's words");
+  assert.match(saved.html, /The website rebuilds at :10 and :40 past each hour\./);
+  assert.ok(saved.html.includes(`<a href="${base}/households/lantern-row/">Back to your household's page</a>`));
+  // kept in the store; the town's file, refused, is as it was
+  const c = await ix.store.connect("world2_owner");
+  let row;
+  try { row = (await c.query("SELECT human_profile FROM households WHERE slug = $1", ["lantern-row"])).rows[0]; } finally { await c.end(); }
+  assert.deepEqual(row.human_profile, FULL, "the profile is kept on the household's record");
+  assert.equal(readFileSync(join(clone, "tools", "households.json"), "utf8"), fileBefore, "the town's printed file is unchanged");
+  assert.equal(inFile(), undefined);
+  assert.equal(commits(), c0, "nothing was committed");
+  // the operators' sentence, whole, in the office's own log
+  for (const t0 = Date.now(); !/the print after it was refused/.test(log()) && Date.now() - t0 < 5000;) await new Promise((r) => setTimeout(r, 50));
+  const line = log().split("\n").find((l) => l.includes("the print after it was refused")) ?? "";
+  assert.match(line, /^human-profile: lantern-row's human profile is kept on its record, and the print after it was refused: the town's files hold 1 household\(s\) and 1 pin\(s\) this store does not: household `ghost-annex`, pin `ghostwright`/, line || log().slice(-600));
+  assert.match(line, /Adopt them with: node tools\/registry-drain\.mjs --ingest-missing/, "with the operators' command");
+});
+
