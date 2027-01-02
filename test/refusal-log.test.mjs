@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
@@ -359,6 +359,7 @@ test("noteRestRefusal: a refused write is kept by its method and path, an apex a
   noteRestRefusal({ method: "POST", tel: { key: keyA, path: "/letters" } }, 422, bounce);
   await refusalLogSettled();   // INFLIGHT_MAX is 1: one record at a time
   noteRestRefusal({ method: "POST", tel: { key: keyA, path: "/world/apex", call: {}, act: { name: "world", args: { do: "give", args: { to: "a2", text: SECRET } } } } }, 409, bounce);
+  await refusalLogSettled();   // or a control that was kept would only be skipped, and not seen
   // controls: each of these must keep nothing
   noteRestRefusal({ method: "GET", tel: { key: keyA, path: "/world" } }, 404, bounce);
   noteRestRefusal({ method: "POST", tel: { key: keyA, path: "/world/apex", call: {} } }, 422, bounce);   // an apex read
@@ -373,13 +374,28 @@ test("noteRestRefusal: a refused write is kept by its method and path, an apex a
   assert.ok(!JSON.stringify(rows).includes(SECRET));
 });
 
+/**
+ * Asked over the office's own process channel, it answers once its log is free. A row in the store isn't that sign: the log keeps
+ * one refusal at a time and skips any other meanwhile, and it is busy until the office has heard that its write is through, the
+ * first time until the 90-day prune is done too. A second refusal sent at the sight of the row fell into that gap (POS-2248).
+ */
+const SAYS_WHEN_FREE = `data:text/javascript,${encodeURIComponent(`process.on("message", async () => {
+  await (await import(${JSON.stringify(pathToFileURL(join(ROOT, "src", "refusal-log.mjs")).href)})).refusalLogSettled();
+  process.send("free");
+});`)}`;
+const logFree = (child) => new Promise((ok, no) => {
+  const t = setTimeout(() => no(new Error("never happened: the office's refusal log free")), 8000);
+  child.once("message", () => { clearTimeout(t); ok(); });
+  child.send("is the log free?");
+});
+
 async function startOffice() {
   writeFileSync(join(tmp, "roles.db"), "");
-  const child = spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", "0",
+  const child = spawn(process.execPath, ["--import", SAYS_WHEN_FREE, join(ROOT, "src", "server.mjs"), "--port", "0",
     "--oauth-db", seedStaticKeys(join(tmp, "oauth.db"), `${KEY}=fixture-house:wright`), "--roles-db", join(tmp, "roles.db")], {
     env: { ...process.env, TOWN_CLONE: join(tmp, "no-clone-here"), WORLD_CLONE: join(tmp, "no-world-clone"), VOICES_LOG: join(tmp, "voices.jsonl"),
       TOWN_PUSH: "", WORLD_APEX: "1", WORLD_STORE_DB: join(tmp, "no-world.db"), ...ix.env },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   let stderr = "";
   child.stderr.on("data", (d) => { stderr += d; });
@@ -405,9 +421,11 @@ test("the real office's j keeps a refused write and its apex act, and not a refu
   const apex = await send("POST", "/world/apex", { do: "no-such-act", not_a_field: 1, args: { to: "someone", text: SECRET } });
   assert.ok(apex.status >= 400 && apex.status < 500, `a refused apex act: ${apex.status} ${JSON.stringify(apex.body)}`);
   await until(async () => (await rowsKept()).length >= 1, "the first refusal kept (one record at a time)");
+  await logFree(office.child);
   const letter = await send("POST", "/letters", { not_a_field: 1 });
   assert.ok(letter.status >= 400 && letter.status < 500, `a refused letter: ${letter.status} ${JSON.stringify(letter.body)}`);
   const rows = await until(async () => { const r = await rowsKept(); return r.length >= 2 ? r : null; }, "two refused writes kept");
+  await logFree(office.child);
   await new Promise((r) => setTimeout(r, 400));   // a late third row would show here
   const after2 = await rowsKept();
   assert.equal(after2.length, 2, `only the two writes: ${JSON.stringify(after2.map((r) => r.act))}`);
@@ -432,6 +450,7 @@ test("the real office's j keeps a refused write and its apex act, and not a refu
   assert.equal(odd.status, 422, `the door's own refusal, by type (postmark#5915): ${JSON.stringify(odd.body)}`);
   assert.match(odd.body.defect ?? JSON.stringify(odd.body), /do: is a name/);
   await until(async () => (await rowsKept()).length >= 3, "the hostile `do` kept, before the next is sent (one record at a time)");
+  await logFree(office.child);
   const oddHandle = await hostile(JSON.parse('{"do":"letter-note","args":{"letter":"no-such-letter","state":"no-reply","handle":{"toString":1}}}'));
   assert.equal(oddHandle.none, undefined, "a hostile `handle`: an answer arrives");
   const { callTool } = await import("../src/mcp.mjs");
