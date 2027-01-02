@@ -81,6 +81,8 @@ export const PAGE_KEYS = Object.freeze({
 
 /** How long the prints may hold an answer up, all of them together. Past it the count gives up for this request and the pages go on. */
 export const PRINTS_WITHIN_MS = 1_000;
+/** The limit, or a test's own (DOORSTEP_PRINTS_WITHIN_MS): a fresh office folds the stamp ledger once, 0.6 s on a quiet machine and over a second on a busy one. */
+export const printsWithin = (env = process.env) => (Number(env.DOORSTEP_PRINTS_WITHIN_MS) > 0 ? Number(env.DOORSTEP_PRINTS_WITHIN_MS) : PRINTS_WITHIN_MS);
 
 const short = (v) => createHash("sha256").update(typeof v === "string" ? v : JSON.stringify(v) ?? "null").digest("hex").slice(0, 16);
 /** `fn`'s answer, or null when it throws: a part that cannot be read is unknown, never "the same". */
@@ -408,16 +410,17 @@ async function within(ms, fn) {
  * holds one up for longer than PRINTS_WITHIN_MS, the look before and the second look together, beside the hashing; what they found rides the access line (`timing.prints`, read-timing.mjs). `take`
  * answers null when the count is switched off. `gave_up`: the prints were not there in time, so nothing was compared, and nothing is forgotten either.
  */
-export async function takePrints(handles, { withinMs = PRINTS_WITHIN_MS, ...opts } = {}) {
+export async function takePrints(handles, { withinMs, ...opts } = {}) {
   if (!printsOn(opts.env)) return null;
   const began = ++clock;
-  let left = withinMs;   // one allowance for both looks: the second has what the first left over, and with nothing left it concludes nothing
+  const all = withinMs ?? printsWithin(opts.env);
+  let left = all;   // one allowance for both looks: the second has what the first left over, and with nothing left it concludes nothing
   const take = async (list) => {
     const t = clockMs();
     try { return await within(left, (until) => doorstepPrints(list, { ...opts, until })); } finally { left = Math.max(0, left - (clockMs() - t)); }
   };
   const prints = await take(handles);
-  const ms = withinMs - left;
+  const ms = all - left;
   return { async count(rows) {
     const at = clockMs();
     let out;

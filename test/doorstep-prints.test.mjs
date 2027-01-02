@@ -293,6 +293,7 @@ test("3 · one second is all: a store that hangs, slow statements and no connect
   await new Promise((r) => setTimeout(r, 400));
   assert.ok(asked < Object.keys(slow).length, `nothing new is begun once nobody waits (${asked} of ${Object.keys(slow).length})`);
   assert.equal(mod.PRINTS_WITHIN_MS, 1_000);
+  for (const none of [{}, { DOORSTEP_PRINTS_WITHIN_MS: "" }, { DOORSTEP_PRINTS_WITHIN_MS: "0" }, { DOORSTEP_PRINTS_WITHIN_MS: "soon" }]) assert.equal(mod.printsWithin(none), 1_000, "the live limit, unless a test sets its own");
 });
 
 test("3 · one second is all, for both looks together: the second look has only what the first left over", async () => {
@@ -373,7 +374,8 @@ test("5 · at the door: the same answer with and without it, the numbers on the 
   const sha = "c".repeat(40);
   await sql("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('town', $1, now()) ON CONFLICT (repo) DO UPDATE SET sha = EXCLUDED.sha", [sha]);
   await sql("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, 'wright/a-bench', 'postmaster', 'p', 'e', 1, 1)", [sha]);
-  const on = await office(); t.after(on.stop);
+  // (a limit of this test's own: a fresh office's first fold of the stamp ledger can take longer than the live second on a busy machine, and this asks what is counted)
+  const on = await office({ DOORSTEP_PRINTS_WITHIN_MS: "30000" }); t.after(on.stop);
   const off = await office({ DOORSTEP_PRINTS: "0" }); t.after(off.stop);
   const q = `/doorsteps?handles=${WHO.join(",")},nobody-lives-here`;
   const a = await on.ask(q), b = await on.ask(q), c = await off.ask(q);
