@@ -759,3 +759,66 @@ test("E12 · A PRIVATE CHANGE BESIDE A POSTED CLAIM keeps its words when the thi
   assert.equal(out.did, "drop", JSON.stringify(out));
   assert.deepEqual(await words(), [["draft", "A kite, again."], ["pending", "A kite."]], "her private words are still hers, and the posted claim still stands");
 });
+
+// ── WHAT THE TERMS SAY WHEN THEIR READ FAILS, AND WHOSE CLAIM THEY READ (POS-1882) ──────────────────────────────────
+
+/** A resident's claim on `thing`, put straight into the store: whose house it is and where it stands on the docket are the test's to say. */
+const claimRow = (id, { thing, by, household, status, at }) => owner((c) => c.query(
+  `INSERT INTO claims (id, window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+   VALUES ($1, $2, 'sited', $3, $4, $5, 'A claim.', $6, $7::box, 0, $8, $9)`,
+  [id, WIN, by, household, status, JSON.stringify({ slug: thing, at, extent: T }), box(at, T), JSON.stringify({ by, kind: "sited" }), thing]));
+const SAID = { draft: /and that puts your draft forward/, posted: /in escrow behind the thing; if you take it back, the thing leaves the world/,
+  unread: /This door could not read whether (\S+) is still your draft: if it is, accepting puts it forward/ };
+/** Which of the three sets of words an asked drop answered with, by all three: exactly one may match. */
+const wordsOf = (asked) => Object.keys(SAID).filter((k) => SAID[k].test(asked.terms)).join("+");
+
+// FLIP (run, then restored): `draftOf` answering false where the status read hands back nothing → E13 red, the published thing's words for a draft (and E14, whose third case reads nothing of hers).
+test("E13 · THE TERMS' OWN READ FAILS: the author is told it could not be read, for a draft and for a posted claim alike, and nothing is recorded", { skip }, async () => {
+  await seed();
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const { useGuardReader } = await import("../src/world2-guards.mjs");
+  const { officeRead } = await import("../src/world2-pen.mjs");
+  const FLAG = "sbx-dee/a-flag", key = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-dee", slug: "a-flag", at: { x: 2500, y: 10 }, extent: T, body: "A flag." }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  for (const thing of [FLAG, DEE_THING]) await carry(thing, "sbx-dee");
+  // only the status read fails; every other read of the door answers
+  let failed = 0;
+  const failing = (client) => new Proxy(client, { get: (t, p) => p === "query"
+    ? async (...a) => { if (/^SELECT slug, status FROM claims/.test(String(a[0]?.text ?? a[0]))) { failed += 1; throw Object.assign(new Error("Connection terminated unexpectedly (synthetic, POS-1882)"), { code: "57P01" }); } return t.query(...a); }
+    : typeof t[p] === "function" ? t[p].bind(t) : t[p] });
+  const acts = async () => (await pool.query("SELECT count(*)::int AS n FROM acts")).rows[0].n;
+  const ask = (thing) => callHoldTool("world_hold", { thing }, key, { verb: "drop" });
+  const before = await acts();
+  const undo = useGuardReader((fn) => officeRead((client) => fn(failing(client))));
+  try {
+    for (const thing of [FLAG, DEE_THING]) {
+      const asked = await ask(thing);
+      assert.deepEqual([wordsOf(asked), asked.recorded, asked.stake], ["unread", false, 1], `${thing}: ${asked.terms}`);
+      assert.equal(SAID.unread.exec(asked.terms)[1], thing);
+    }
+  } finally { undo(); }
+  assert.equal(failed, 2, "the status read was asked each time, and failed each time");
+  assert.equal(await acts(), before, "nothing was recorded");
+  // CONTROL, the store back: each is told what it is
+  assert.deepEqual([wordsOf(await ask(FLAG)), wordsOf(await ask(DEE_THING))], ["draft", "posted"]);
+});
+
+// The same slug under another house's key: nobody's door files it today, so the rows are put in by hand. 007's row policy already hides another
+// house's DRAFT from this read; a POSTED claim is public, and only the read's own household filter keeps it out.
+// FLIP (run, then restored): `pgLiveClaimStatuses` without its household filter → E14 red, the published thing's words off the other house's claim.
+test("E14 · ANOTHER HOUSEHOLD'S CLAIM ON THE SAME SLUG never changes the terms", { skip }, async () => {
+  const KITE = "sbx-dee/a-kite", at = { x: 2600, y: 10 }, key = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  const OWN = "c0000000-0000-4000-8000-0000000001c0", OTHER = "c0000000-0000-4000-8000-0000000001c1";
+  for (const [own, other, said] of [["draft", "pending", "draft"], ["pending", "draft", "posted"], ["retracted", "pending", "unread"]]) {
+    await seed();
+    await claimRow(OWN, { thing: KITE, by: "sbx-dee", household: "hh:sbx-dee", status: own, at });
+    await carry(KITE, "sbx-dee");
+    const ask = () => callHoldTool("world_hold", { thing: KITE }, key, { verb: "drop" });
+    const alone = await ask();
+    assert.equal(wordsOf(alone), said, `hers alone, ${own}: ${alone.terms}`);
+    await claimRow(OTHER, { thing: KITE, by: "sbx-cy", household: "hh:sbx-cy", status: other, at });
+    const beside = await ask();
+    assert.deepEqual([beside.terms, beside.note, beside.stake], [alone.terms, alone.note, alone.stake], `hers ${own}, the other house's ${other}: the same words`);
+  }
+});
