@@ -35,6 +35,7 @@ import {
 } from "./events.mjs";
 import { POST_COLUMNS, rowOf, insertPost, updatePost, standpointHandle } from "./events-store.mjs";
 import { judgeHandleField } from "./bugs.mjs";
+import { standingMark } from "./standing-mark.mjs"; // POS-1927: the mark that stands under a name, or none
 import {
   IDEA_CLASS, IDEA_HANDS, AWARD_HANDS, IDEA_FINISHED, STATE_POSTED, STATE_DUPLICATE, ideaPostsOn, IDEAS_NOT_POSTS,
   ideaIdFromTitle, judgeIdeaText, judgeIdeaAdvance, judgeHand, judgeSignUp, judgeSignUpAnswer, judgeAward, awardLabelsOf,
@@ -214,9 +215,7 @@ export async function advanceIdea(fields, key, id, { now = Date.now(), env = pro
     const prev = await mustIdea(client, id);
     const j = judgeIdeaAdvance(fields, prev, roll);
     if (j.of) {
-      const isPost = Boolean(await ideaRow(client, j.of));
-      const { rows: mark } = isPost ? { rows: [true] } : await client.query("SELECT slug FROM marks WHERE slug = $1", [j.of]);
-      if (!mark.length) throw refuse(404, `no idea "${j.of}" to be a duplicate of`, "of: an idea post or a Think Tank mark — town { read: \"ideas\" } lists both", { field: "of" });
+      if (!(await ideaRow(client, j.of)) && !(await standingMark(client, j.of))) throw refuse(404, `no idea "${j.of}" to be a duplicate of`, "of: an idea post or a Think Tank mark — town { read: \"ideas\" } lists both", { field: "of" });
     }
     const set = { ...(j.link ? { links: { ...(prev.fields?.links ?? {}), [j.to]: j.link } } : {}), ...(j.of ? { of: j.of } : {}) };
     const payload = { post: id, from: prev.state, to: j.to, ...(j.credit ? { credit: j.credit } : {}), ...(j.link ? { link: j.link } : {}),

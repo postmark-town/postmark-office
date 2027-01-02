@@ -114,6 +114,10 @@ export function daySentences({ letters, received, acts, stamps }) {
   return { sentences, counts };
 }
 
+/** What `dayRead` will ask of `ix` about each of `handles`, asked beforehand in one trip (ask-once.mjs § ahead). */
+export const daysAhead = async (handles, day, { ix }) => ix.ahead?.(handles.flatMap((h) => [["hasResident", h], ["lettersOfDay", h, day], ["actsOfActor", h, actsAsked(day)]]));
+const actsAsked = (day) => ({ fromIso: `${day}T00:00:00.000Z`, toIso: new Date(Date.parse(`${day}T00:00:00.000Z`) + DAY_MS).toISOString(), verbs: PUBLIC_HOUSE_VERBS });
+
 /**
  * The read. `ix` is the door's pooled index. Returns the answer or `{ error: "bounce", ... }`; an index that cannot be reached throws (the door's 503).
  */
@@ -127,7 +131,6 @@ export async function dayRead({ handle, date } = {}, { ix, nowMs = Date.now(), i
   if (!(await ix.hasResident(h))) return bounce(404, `no resident "${h}"`, 'a resident is named by handle; town { read: "residents" } lists them');
 
   const from = `${day}T00:00:00.000Z`;
-  const to = new Date(Date.parse(from) + DAY_MS).toISOString();
   const unavailable = [];
   // each source reads on its own: one that fails is named and never counted as nothing; the index being unreachable at all is the door's 503
   const soft = async (name, fn, why) => {
@@ -142,7 +145,7 @@ export async function dayRead({ handle, date } = {}, { ix, nowMs = Date.now(), i
     };
   }, "the letters could not be read");
   const acts = await soft("acts", async () => {
-    const r = await ix.actsOfActor(h, { fromIso: from, toIso: to, verbs: PUBLIC_HOUSE_VERBS });
+    const r = await ix.actsOfActor(h, actsAsked(day));
     if (r.cut) throw new Error("cut");
     return { read: true, rows: r.rows.filter(isPublicAct) };   // the store filters too; a row a draft left behind is not the day's
   }, "the acts could not be read for the whole day");
