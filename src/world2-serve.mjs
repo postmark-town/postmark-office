@@ -43,7 +43,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { readDraftClaims, keyHouseholdOf, withHousehold, claimRowsForSlug, lastAmendedRow } from "./world2-claims.mjs";
-import { receiptFrom, candleOf } from "./mark-receipt.mjs";
+import { receiptFrom, candleOf, NONE_STANDS } from "./mark-receipt.mjs";
+import { departed } from "./makers-own-words.mjs"; // POS-1927: a name whose mark has left is told as any name no mark stands under
+import { standingMark } from "./standing-mark.mjs"; // POS-1927: the mark that stands under a name, or none
 import { sessionKeysVia, resolveHouse, houseRowsVia } from "./household-deriver.mjs";
 
 /**
@@ -108,7 +110,7 @@ import { HEARING_WINDOW } from "./voices.mjs";
 import { backedRow } from "./world-stake.mjs";
 // 1.0's own settlements rules — which tags count, the order, the cap — imported
 // rather than restated; see § THE SETTLEMENTS TWIN below.
-import { storeSettlements, lockedReceiptFacts, heldFiling } from "./locked-receipt-facts.mjs";
+import { storeSettlements, lockedReceiptFacts, heldFiling, leftOut } from "./locked-receipt-facts.mjs";
 import { settlementsFrom } from "./settlements.mjs";
 import { askedCrossing, CROSSING_DERIVATION, currentCrossing } from "./crossings.mjs";
 import { myMarksRefused, myMarksLocked } from "./claim-effects.mjs";
@@ -304,7 +306,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const uncarriedIds = new Set(markRows.filter(notYetCarried).map((r) => r.slug));
   const facts = await lockedReceiptFacts(p, settled);
   for (const row of markRows) {
-    if (heldFiling(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
+    if (heldFiling(facts, row.slug, row.locked_window) || leftOut(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
   }
   const carriedRows = canonRows.filter((m) => !uncarriedIds.has(m.id));
 
@@ -515,7 +517,7 @@ export const DOCKET_SELECT =
  * The head only moves at the clearing (stamp-ingest is its first step), so the
  * gap can be twelve hours.
  */
-export async function docketEscrow(p) {
+export async function docketEscrow(p, { holders = false } = {}) {
   let townSha = null;
   let ingestedAt = null;
   try {
@@ -529,10 +531,13 @@ export async function docketEscrow(p) {
   if (!townSha) return { townSha: null, byMark: null,
     reason: "no town sha is ingested, so the store cannot say what stands behind these marks — unknown, not zero" };
   try {
-    const byMark = await escrowPresenceAt((sql, params) => p.query(sql, params), { townSha });
+    const q = (sql, params) => p.query(sql, params);
+    // `holders` (POS-1545): each mark's open stamps by holder too, from the same statement, so a share is of the same copy as its total
+    const read = holders ? await escrowHoldersAt(q, { townSha }) : { byMark: await escrowPresenceAt(q, { townSha }) };
+    const byMark = read?.byMark ?? null;
     if (byMark == null) return { townSha, ingestedAt, byMark: null,
       reason: `escrow_projection cannot answer at town ${townSha.slice(0, 8)} (migration 014 not applied, or this sha not ingested) — what stands behind these marks is unknown, not zero` };
-    return { townSha, ingestedAt, byMark, reason: null };
+    return { townSha, ingestedAt, byMark, ...(holders ? { byHolder: read.byHolder } : {}), reason: null };
   } catch (e) {
     return { townSha, ingestedAt, byMark: null,
       reason: `the escrow projection could not be read at town ${townSha.slice(0, 8)} (${plainReason(e, "record", "the escrow projection")}) — unknown, not zero` };
@@ -544,8 +549,30 @@ export async function docketEscrow(p) {
  * of its own (the doorstep's `stakes` segment, postmark#2919). `p` is the test
  * seam, exactly as `docketEscrow`'s is; the office never passes one.
  */
-export async function escrowAtTownHead({ p: injected = null } = {}) {
-  return docketEscrow(injected ?? await pool());
+export async function escrowAtTownHead({ p: injected = null, holders = false } = {}) {
+  return docketEscrow(injected ?? await pool(), { holders });
+}
+
+/**
+ * THE SAME OPEN ESCROW, BY HOLDER (POS-1545): `{ byMark, byHolder }` from ONE statement over `escrow_projection` at `townSha`, or
+ * null exactly when `escrowPresenceAt` is null (no projection, or no row at this sha). `byMark` sums `n` per mark as that reader
+ * does, and `byHolder` is `Map(mark → Map(holder → n))` from the same rows, so a house's share and the mark's total are one copy.
+ */
+export async function escrowHoldersAt(q, { townSha } = {}) {
+  if (!townSha) throw new Error("escrowHoldersAt: no townSha — escrow is as-of a town commit and there is no 'latest'");
+  const { rows: present } = await q("SELECT to_regclass('public.escrow_projection') IS NOT NULL AS ok");
+  if (!present[0]?.ok) return null;
+  const { rows } = await q("SELECT mark, holder, sum(n)::int AS n FROM escrow_projection WHERE town_sha = $1 GROUP BY mark, holder", [townSha]);
+  if (!rows.length) return null;
+  const byMark = new Map(), byHolder = new Map();
+  for (const r of rows) {
+    const n = Number(r.n);
+    byMark.set(r.mark, (byMark.get(r.mark) ?? 0) + n);
+    const h = byHolder.get(r.mark) ?? new Map();
+    h.set(r.holder, (h.get(r.holder) ?? 0) + n);
+    byHolder.set(r.mark, h);
+  }
+  return { byMark, byHolder };
 }
 
 /**
@@ -614,10 +641,11 @@ export const RECEIPT_DISCLOSURE = "1.0's disclosure is about its OWN class layer
  * The receipt for one mark, from rows, or null when the store could not be read
  * at all. `standing` is whether the mark stands in the rows this answer folded.
  */
-export async function twinReceipt(p, id, { terrain = false, standing = false } = {}) {
+export async function twinReceipt(p, id, { terrain = false, standing = false, forgotten = false } = {}) {
   if (terrain) return receiptFrom({ id, terrain: true, site_pin: null });
   let claims = null;
-  try { claims = await claimRowsForSlug(id, { p }); } catch { claims = null; }
+  // `forgotten`: it has left the World, and this reader is told what they are told of any name no mark stands under (POS-1927)
+  try { claims = forgotten ? [] : await claimRowsForSlug(id, { p }); } catch { claims = null; }
   let settled = null;
   try { settled = await storeSettlements(p); } catch { settled = null; }
   const newest = Array.isArray(claims) ? (claims.find((c) => c?.slug === id) ?? null) : null;
@@ -633,7 +661,7 @@ export async function twinReceipt(p, id, { terrain = false, standing = false } =
   const facts = lockedNewest ? await lockedReceiptFacts(p, settled) : {};
   // POS-1947/7: a pending claim's candle, from its own windows row, the same read 1.0's receipt makes
   if (newest?.status === "pending") facts.candle = await candleOf(async (text, params) => (await p.query(text, params)).rows, newest.window_id);
-  const held = heldFiling(facts, id, newest?.window_id);
+  const held = heldFiling(facts, id, newest?.window_id) ?? leftOut(facts, id, newest?.window_id);
   const published = standing && !held && !notYetCarried && !carriedUndecidable;
   // RULED AND CARRIED, AND NO LONGER STANDING (Wright, on office #539): the
   // newest claim is locked at a candle a settlement has closed, and the mark is
@@ -1184,11 +1212,11 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     if (!e?.unknownVoiceEra) throw e;
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
-  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
-  // withCurrentPlaces, which qualifies only the live ones; a fixed room's recorded places stay history. Never part of the body.
+  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard, world }`, its own unrounded point), for world.mjs §
+  // withCurrentPlaces, which says whose place it is, a quiet one's only where it is still the same place (POS-2146). Never part of the body.
   if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
     const last = room.voices[room.voices.length - 1];
-    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard), world: last.place_world ?? null });
   }
   if (body.find?.refused) return { code: 422, body: { error: "bounce", ...body.find.refused } };
   // POS-1035 (CORE-82): a circle read carries the ACCEPTED sparks under it — standing marks only, by the spine (on it / below it)
@@ -1281,7 +1309,10 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
   if (path === "/world2/mark") {
     const slug = searchParams?.get("slug");
     if (!slug) return { code: 422, body: { error: "bounce", defect: "which mark?", hint: "?slug=<owner>/<name>" } };
-    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1", [slug]);
+    // STANDING ONLY (POS-2134), the register's own predicate: a mark that has left the World is answered as one that was
+    // never there, the same 404 and the same words. Its row stays in the store, and the holder's last words (POS-1805) keep
+    // their own keyed road (held-view.mjs § goneInHands); this keyless door is not it.
+    const mark = await standingMark(p, slug, "*");
     if (!mark) return { code: 404, body: { error: "bounce", defect: `no mark "${slug}"` } };
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
@@ -1513,7 +1544,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     if (typeof eng.verbs.standpointSight === "function") {
       const seen = eng.verbs.standpointSight(world, {});
       if (seen !== world && !seen.marks.some((m) => m.id === String(mark)) && world.marks.some((m) => m.id === String(mark)))
-        return { code: 404, body: { error: "bounce", defect: `no mark "${mark}"`, hint: "ids are <by>/<slug> — see /world2/marks" } };
+        return { code: 404, body: { error: "bounce", defect: `no mark stands under "${mark}"`, hint: "ids are <by>/<slug> — see /world2/marks" } };
       world = seen;
     }
     const r = (await import("./held.mjs")).withHolder(eng.verbs.investigate(String(mark), world, { depth }), world, mark); // POS-688: whose hands it is in
@@ -1523,18 +1554,22 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // mark stands in `marks` (the store's canon), and the newest settlement the
     // `settlements` table holds. See `twinReceipt` for the one fact it cannot
     // be handed.
-    const receipt = await twinReceipt(p, String(mark), { terrain: r?.kind === "terrain", standing: markRows.some((m) => m.slug === String(mark)) });
+    let receipt = await twinReceipt(p, String(mark), { terrain: r?.kind === "terrain", standing: markRows.some((m) => m.slug === String(mark)) });
 
     // THE MISS IS `r.error`, NOT `!r` — 1.0's own repair, 2026-09-07, found by
     // its door falsifier: the engine answers a missing mark with a TRUTHY
     // `{ error: … }`, so a `!r` test never fires. Carried here so the port does
     // not re-introduce the dead branch the original spent a lane removing.
     if (!r || r.error) {
+      // A MARK THAT HAS LEFT THE WORLD (POS-1927; Wright, 2027-01-01): this door takes no key, so nobody here may know of it. Its maker and its
+      // holder read it, and which settlement carried it, by the keyed one (world.mjs § worldInvestigate)
+      if (await departed(String(mark), null, receipt, { query: async (sql, params) => (await p.query(sql, params)).rows }).catch(() => null))
+        receipt = await twinReceipt(p, String(mark), { forgotten: true });
       // 1.0's own tense: a mark the RECORD has seen (on the docket, refused,
       // locked) is answered with its receipt, not bounced like a typo.
-      if (receipt && receipt.status !== "never-was")
+      if (receipt && receipt.status !== NONE_STANDS)
         return { code: 200, body: { mark: String(mark), standing: false, receipt, note: receipt.says, tree_only: receiptTreeOnly(receipt) } };
-      return { code: 404, body: { error: "bounce", defect: `no mark "${mark}"`,
+      return { code: 404, body: { error: "bounce", defect: `no mark stands under "${mark}"`,
         hint: "ids are <by>/<slug> — see /world2/marks",
         ...(r?.error ? { engine: String(r.error) } : {}),
         ...(receipt ? { receipt } : {}) } };

@@ -26,12 +26,13 @@
 
 import { createHash } from "node:crypto";
 import { explainAnswer, explainPath } from "./read-grammar.mjs";
-import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
+import { openTopics, cut } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
 import { townDay } from "./invite-pay.mjs"; // the town's day, for a quest's last day
+import { INTAKE_HINT } from "./votes.mjs"; // a ballot not taken in yet is no failed read (§ votesOf)
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
 export const DOORSTEP_BUDGET = 2600;
@@ -54,6 +55,10 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // A line that names a mark carries it whole (Darko 2026-10-14 22:33): `place` is { id, name, body };
 // the where-you-stand line carries `within` (the chain, root first) or `near`.
 const item = (what, from, place = null) => ({ what, from, ...(place ? { place } : {}) });
+// A line that says something could not be read. It is never one a reader has "seen": it stays out of the cursor and shows whatever the cursor
+// holds, or a second slow page would look as if nothing were new (POS-2055).
+const UNREAD = new WeakSet();
+const unreadItem = (what, from) => { const it = item(what, from); UNREAD.add(it); return it; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ── D3: the doorstep's own cursor ───────────────────────────────────────────
@@ -72,7 +77,12 @@ export function decodeDoorstepCursor(s) {
 
 // ── the three parts, each over its home door's own answer ───────────────────
 
-/** YOU: household { read: "needs-you" } (the house's), the resident's unread mail, the quests' progress (next_steps). */
+/** The needs-you read as § youPart takes it: null when it could not be read (which the page says); nothing when it was refused to this caller, as a resident not yet ashore is. */
+const needsOf = (r) => (r && !r.error ? r : r && r.code >= 400 && r.code < 500 ? undefined : null);
+/** The lists of the needs-you read that are under the page's wait (house-bundle.mjs § needsYou): one that did not come says `unavailable`, and a minute may bring it. */
+const NEEDS_WAITED_ON = ["recountings_awaiting", "sparks_to_choose"];
+
+/** YOU: household { read: "needs-you" } (the house's; null could not be read, and says so), the resident's unread mail, the quests' progress (next_steps). */
 export function youPart({ needs, unread, steps } = {}) {
   const out = [];
   const st = needs?.stances_awaiting?.total ?? 0;
@@ -106,6 +116,8 @@ export function youPart({ needs, unread, steps } = {}) {
   if (lk) out.push(item(typeof lk.link === "string" && lk.link
     ? `your human has not answered the likeness question: may Postmark and its community make pictures and video of your residents? Unanswered reads as no. Hand them this link: ${lk.link}`
     : "your human has not answered the likeness question (a link to hand them)", "household.needs-you"));
+  if (needs === null || NEEDS_WAITED_ON.some((k) => needs?.[k]?.unavailable))
+    out.push(unreadItem('Some of what needs you could not be read just now; ask again in a minute (household { read: "needs-you" })', "household.needs-you"));
   if (Number.isFinite(unread)) out.push(item(unread ? `${plural(unread, "unread letter")}` : "no unread letters", "household.mail"));
   // FIRST VISIT (POS-806, POS-822): while any step of arriving is left (the same `onboarding`
   // rows the doorstep's next steps carry), the doorstep says how many of the seven are left,
@@ -122,7 +134,7 @@ export function youPart({ needs, unread, steps } = {}) {
 
 /** HERE: world { read_shape: "v2" } — the place, who is active, what is happening. */
 export function herePart(w) {
-  if (!w || w.error) return [item(w?.defect ? `the world could not be read here (${w.defect})` : "the world could not be read here", "world")];
+  if (!w || w.error) return [unreadItem(w?.defect ? `the world could not be read here (${w.defect})` : "the world could not be read here", "world")];
   const out = [];
   // The place words name the chain you stand in (inner, outer) or the place you
   // are near: every mark they name rides as a row, as on v2's you (review-559
@@ -144,10 +156,13 @@ export function herePart(w) {
   return out;
 }
 
+/** The events on a calendar list that are not cancelled, in its order. */
+export const liveOnes = (events) => (Array.isArray(events) ? events.filter((e) => e && e.cancelled !== true) : []);
+
 /** The first event on a calendar list that is not cancelled. A cancelled event stays on
  * the calendar, marked (events.test.mjs § cancel); the doorstep never names it, as the
  * earpiece and the pins don't (earpiece.mjs § 130, event-pins.mjs § 58). Bugpost #4171. */
-export const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
+export const firstLive = (events) => liveOnes(events)[0] ?? null;
 
 /**
  * The quests still offered on a town day. A quest with an end (`terms.ends`, the registry's) is offered through that
@@ -157,16 +172,29 @@ export const firstLive = (events) => (Array.isArray(events) ? events.find((e) =>
 export const offeredQuests = (read, today) =>
   (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
 
-/** TOWN: open quest posts, the event on now or next, open votes, the bulletin's headline. */
+/**
+ * The votes read as § townPart takes it: null when it could not be read (which the page says), nothing when the read has nothing to give and is not
+ * at fault: an office with no ballot engine, or a ballot its next tick has yet to take in.
+ */
+export const votesOf = (r) => (r && !r.error ? r : r && (r.defect === "not-yet-open" || r.hint === INTAKE_HINT) ? undefined : null);
+
+/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. `quests`, `calendar` or `votes` of null could not be read, and says so. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
+  if (quests === null) out.push(unreadItem("the open quests could not be read just now", "town.posts"));
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
-  const on = firstLive(calendar?.now), next = firstLive(calendar?.coming);
-  if (on) out.push(item(`on now: ${on.title}${on.place?.name ? `, at ${on.place.name}` : ""}`, "town.calendar", on.place?.mark ? markOf(on.place.mark) : null));
+  if (calendar === null) out.push(unreadItem("the calendar could not be read just now", "town.calendar"));
+  const [on, ...others] = liveOnes(calendar?.now), next = firstLive(calendar?.coming);
+  if (on) {
+    const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
+    // the count rides the event's own line: a line of its own takes a newcomer's doorstep past DOORSTEP_BUDGET
+    out.push(item(`on now: ${cut(on.title, 60)}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
+  }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
+  if (votes === null) out.push(unreadItem("the open votes could not be read just now", "town.votes"));
   const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
   const head = bulletin?.entries?.[0];
@@ -223,7 +251,7 @@ async function doorstepAnswer(args, key, ctx) {
   const world = await safe(() => ctx.call("world", { handle, read_shape: "v2" }));
   // the town's four
   const quests = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
+  const calendar = await safe(() => (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"]))); // whole: the events on now are counted
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics")); // POS-732: open votes counted over every topic
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 
@@ -232,19 +260,19 @@ async function doorstepAnswer(args, key, ctx) {
   const placeRows = ev?.place?.mark ? await safe(() => ctx.marksOf?.([ev.place.mark])) : null;
   const markOf = (id) => (placeRows ?? []).find((r) => r.id === id) ?? null;
   const parts = {
-    you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
+    you: youPart({ needs: needsOf(needs), unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
-    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
+    town: townPart({ quests: quests?.error ? null : quests ?? null, calendar: calendar?.error ? null : calendar ?? null, votes: votesOf(votes), bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
-  const cursor = encodeDoorstepCursor(nowMs, all);
+  const cursor = encodeDoorstepCursor(nowMs, all.filter((it) => !UNREAD.has(it)));
 
-  // D3: since: "<cursor>" answers only the lines that changed
+  // D3: since: "<cursor>" answers only the lines that changed, and always the ones that say something could not be read
   let since = null;
   if (args.since != null && args.since !== "") {
     since = decodeDoorstepCursor(args.since);
     if (!since) return bounce(422, "since: takes the cursor your last doorstep handed you", 'it looks like "d1.1792022882579.aB3xQ1-…"');
-    for (const k of Object.keys(parts)) parts[k] = parts[k].filter((it) => !since.seen.has(digestOf(it)));
+    for (const k of Object.keys(parts)) parts[k] = parts[k].filter((it) => UNREAD.has(it) || !since.seen.has(digestOf(it)));
     if (!parts.you.length && !parts.here.length && !parts.town.length)
       return { doorstep: handle, ...(others ? { others } : {}), nothing_new: true, since: new Date(since.ms).toISOString(), cursor, reading_law: READING_LAW_DOORSTEP };
   }

@@ -78,7 +78,7 @@ read, or a departure from outside that commits under an id already passed.
 | `GET /world/dynamic` | `channel.mjs`: `acts_by_channel`, counted per act |
 | `GET /household` | the standing read's `world_writes`, the bouncer's live budget |
 | admission (every request) | `bouncer.mjs` buckets, `berthHits`, `claimHits`, `oauth.mjs regHits`. The main thread admits a read before a worker sees it, and a worker's handler skips the bucket checks. |
-| `GET /release`, `GET /ops/loop-lag`, `GET /`, the OAuth dance, `/keys/claim` | answered above the dispatch point, always on the main thread. `/ops/loop-lag` therefore measures the main thread only, and only the main thread writes `telemetry/loop-lag-<port>.json` (a worker's calm minute would otherwise overwrite the thread the roll call watches). |
+| `GET /release`, `GET /ops/loop-lag`, `GET /`, the OAuth dance, `/keys/claim` | answered above the dispatch point, always on the main thread. `/ops/loop-lag`'s own numbers are therefore the main thread's only; the workers tell theirs to it, and they stand in a part of their own, `read_workers`, with the reads a worker had open when it stood still (POS-2195, `src/standstill.mjs`). Only the main thread writes `telemetry/loop-lag-<port>.json` (a worker's calm minute would otherwise overwrite the thread the roll call watches). |
 
 ## STAMP
 
@@ -94,7 +94,7 @@ read, or a departure from outside that commits under an id already passed.
 | `households.mjs` | `cache` | mtimes of the stamp ledger, households.json, github-ids.json |
 | `world2-fold.mjs` | `cache` | the store fingerprint |
 | `world.mjs` | `_worlds` | ref + sha |
-| `world.mjs` | `_grid` | the projection's epoch (so it follows the MESSAGE row) |
+| `world.mjs` | `_grid`, `keptPlacement` | the projection's epoch, as the snapshot read names it (so they follow the MESSAGE row). Since POS-2158 a recorded walk updates each in place for who moved (`position-projection.mjs § changedSince`): the walker and those already on the road are placed again, and nobody else. A rebuild, an invalidate, a first record, a change log a reader has fallen behind, a clock that ran back, a new fold, roll or engine, a change in who rides, or (while a rename is known) a change in the names the departures answer to still makes them whole. `WORLD_PLACEMENT_DELTA=0` makes every epoch whole, as before |
 | `world.mjs` | `_grounds`, `_byIds`; `world-movement.mjs` `_services`, `_hasVehicle` | WeakMaps on a world object |
 | `world-stance.mjs` | `TEACH_CACHE`, `PHOTO_CACHE` | path, then the file's size and mtime |
 | `household-posts.mjs` | `backingCache` (the ideas' backing, POS-293) | the town clone's path, then the stamp ledger's mtime and size |

@@ -610,7 +610,7 @@ export const WITHDRAW_ACT_SELECT =
  * Returns the `{ marks, counts }` shape `replayDrafts` returns, so a caller can
  * union it with whatever else it holds exactly as `draftsForKey` does today.
  *
- * ── THE INJECTED THREE, AND WHY THEY ARE NOT WRITTEN HERE ──────────────────
+ * ── THE INJECTED FOUR, AND WHY THEY ARE NOT WRITTEN HERE ───────────────────
  *
  *   `pathFor`            world-journal.mjs's filing rule — gates A and B, the
  *                        parent chain, the root fallback. Sixty lines of a
@@ -618,6 +618,11 @@ export const WITHDRAW_ACT_SELECT =
  *   `publishedPathOf`    the frozen filing manifest + the tree index. It reads
  *                        GIT, at a sha. There is no 2.0 surface for it and there
  *                        will not be one.
+ *   `notePlace`          world-journal.mjs § doorNoteRule, the note-folder rule (POS-1874):
+ *                        a note on another household's mark files under its
+ *                        maker's name, then its title. The houses are the
+ *                        registry's, which this file does not read; absent,
+ *                        `pathFor` plans as before.
  *   `publishedMarkOf`    canon's copy of a mark, for a withdrawal to draw.
  *                        `marks` answers this one — `publishedMarkFrom` below
  *                        builds it — but it is still injected, so a caller
@@ -635,6 +640,7 @@ export async function pgDraftsForKey(client, {
   publishedPathOf = null,
   publishedMarkOf = null,
   pathFor = null,
+  notePlace = null,
   strict = true,
 } = {}) {
   if (household == null) throw new Error("pgDraftsForKey: a draft overlay is one household's own — pass household");
@@ -647,7 +653,7 @@ export async function pgDraftsForKey(client, {
 
   const pathOf = (record) => {
     if (typeof pathFor !== "function") return null;
-    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf) }); }
+    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf), notePlace }); }
     catch { return null; }
   };
 
@@ -1107,6 +1113,21 @@ export async function pgAttachmentRows(client, { target = null, afterId = null }
     sql += ` AND id > $${args.length}`;
   }
   return (await client.query(`${sql} ${ATTACHMENT_ORDER_SQL}`, args)).rows;
+}
+
+/**
+ * WHETHER THE HOLDING HISTORY IS STILL THE ONE LAST READ (POS-2167): the same words back mean the same rows. `acts` is append-only for every pen (002_grants.sql §
+ * forbid_mutation), so the rows above can only have changed by one being added, and then there is one more of them, whatever its id and however late it was saved.
+ * Counted over class `holding`, every live hold act's (§ ATTACHMENT_CLASS_SQL) and the units' beside them: more than is read, never less. The frozen era takes no
+ * more; its newest is asked for all the same. The table's own file is in the words too, so a table emptied or built again is never taken for this one.
+ */
+export const ATTACHMENT_STAMP_SQL = `SELECT concat_ws(':', current_database(), pg_relation_filenode('acts'),
+         (SELECT count(*) FROM acts WHERE class = 'holding'), (SELECT max(id) FROM acts WHERE class = 'holding'), (SELECT max(id) FROM acts WHERE class = 'legacy')) AS history_stamp`;
+
+/** The stamp's words, or null when the answer has none. */
+export async function pgAttachmentStamp(client) {
+  const stamp = (await client.query(ATTACHMENT_STAMP_SQL)).rows?.[0]?.history_stamp;
+  return typeof stamp === "string" && stamp ? stamp : null;
 }
 
 // ── THE HOLDING JOURNAL, over `acts` (POS-162) ──────────────────────────────

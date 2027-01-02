@@ -1,5 +1,7 @@
 // tick-and-ferry-whole-or-nothing.test.mjs — POS-295 A: the tick's mint
 // catch-up and the ferry's crossing either land whole or leave nothing.
+// suite-file-timeout: 600000
+// (real catch-ups and crossings over a full town each time: up to 167 s on GitHub, and the usual limit is 180)
 //
 //   node --test --test-timeout=180000 test/tick-and-ferry-whole-or-nothing.test.mjs
 //
@@ -213,9 +215,17 @@ if (process.env.STUB_WELCOME_MAKES) {
 process.exit(Number(process.env.STUB_WELCOME_EXIT || 0));
 `,
   // POS-1309: STUB_DRAIN_ROW leaves a ledger row in the shared clone that no landing carried (a writer outside the stamped seam)
+  // POS-2128: STUB_DRAIN_LETTER is a letter the drain commits, which the gate's push then lands
   "tools/town-drain-run.mjs": `
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+if (process.env.STUB_DRAIN_LETTER) {
+  mkdirSync(join(process.env.TOWN_CLONE, "WHITE_PAGES", "ada", "outbox"), { recursive: true });
+  writeFileSync(join(process.env.TOWN_CLONE, "WHITE_PAGES", "ada", "outbox", "letter.md"), process.env.STUB_DRAIN_LETTER + "\\n");
+  execFileSync("git", ["-C", process.env.TOWN_CLONE, "add", "WHITE_PAGES/ada"]);
+  execFileSync("git", ["-C", process.env.TOWN_CLONE, "commit", "-qm", "drain: 1 letter"]);
+}
 if (process.env.STUB_DRAIN_ROW) appendFileSync(join(process.env.TOWN_CLONE, "${LEDGER}"), process.env.STUB_DRAIN_ROW + "\\n");
 process.exit(Number(process.env.STUB_DRAIN_EXIT || 0));
 `,
@@ -954,7 +964,7 @@ test("ferry · POS-1320 barrier: town.lock is free while the crossing verifies; 
   assert.equal(readFileSync(join(fx.town, "WHITE_PAGES", "resident", "note.md"), "utf8"), "a resident note\n", "the writer's work stands");
   assert.equal(status(fx), "");
   assert.equal(head(fx), originHead(fx));
-  for (const hold of ["delivery", "landing 1\\.0", "landing 1\\.1", "quests-seal"]) assert.match(r.stderr, new RegExp(`\\[ferry\\] town lock held \\d+ ms \\(${hold}\\)`), `the ${hold} hold is measured`);
+  for (const hold of ["drain", "delivery", "landing 1\\.0", "landing 1\\.1", "quests", "seal"]) assert.match(r.stderr, new RegExp(`\\[ferry\\] town lock held \\d+ ms \\(${hold}\\)`), `the ${hold} hold is measured`);
 });
 
 test("ferry · POS-1320 barrier: a writer that only takes the lock mid-verify changes nothing, and the crossing lands whole on the same head", { skip: bskip }, async () => {
@@ -973,6 +983,175 @@ test("ferry · POS-1320 barrier: a writer that only takes the lock mid-verify ch
     ["seal: re-seal at the crossing", "quests: crossing leaderboard", "ballot: crossing pass", "mint: crossing pass", FERRY_SUBJECT]);
   assert.equal(status(fx), "");
   assert.equal(head(fx), originHead(fx));
+});
+
+// ── POS-2128: THE LOCK IS LET GO BETWEEN THE DRAIN AND THE DELIVERY, AND BETWEEN THE QUESTS AND THE SEAL ──
+// Each pair held it 30 to 42 s in one piece at every crossing, and a resident's write waits 30 s for it. Here a writer is ALREADY
+// WAITING for the real lock (flock -w, as the office's own acts wait) while the first of the pair holds it: the town's origin holds
+// back the answer to that hold's last push until the writer waits. It must land before the second of the pair begins, and stand.
+// THE CAN-FAIL FLIPS: join either pair into one hold again → that pair's test is red (the writer lands after both); drop
+// `let_waiters_in` → the same, but only now and then and on a busy machine: the lock keeps no queue (2 of 60 under load).
+
+/** The real crossing with the real lock; the origin answers the push whose newest commit says `subject` only after `open()`. */
+function crossingHeldAtPush(fx, subject, extra, change = (text) => text) {
+  rmSync(join(fx.bin, "flock"));
+  const at = fwd(join(fx.root, "push-held")), go = fwd(join(fx.root, "push-go"));
+  const hook = join(fx.origin, "hooks", "pre-receive");
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(hook, `#!/bin/sh
+read -r _ new _
+[ "$(git log -1 --format=%s "$new")" = ${JSON.stringify(subject)} ] || exit 0
+: > "${at}"; n=0; while [ ! -e "${go}" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done
+exit 0
+`);
+  chmodSync(hook, 0o755);
+  const script = ferryScript(fx);
+  writeFileSync(script, change(readFileSync(script, "utf8")));
+  sealOrders(fx, extra);
+  const child = spawn(SH, [script], { cwd: fx.office, env: envFor(fx, extra) });
+  let stderr = "";
+  child.stdout.resume();
+  child.stderr.on("data", (d) => { stderr += d; });
+  const done = new Promise((ok) => child.on("close", (code) => ok({ status: code, stderr })));
+  const held = (async () => {
+    for (let i = 0; i < 600 && !existsSync(at); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(existsSync(at), `the crossing never pushed "${subject}": ${stderr}`);
+  })();
+  return { held, done, open: () => writeFileSync(go, "go") };
+}
+/** Another writer that WAITS for town.lock, then runs `sh` in the shared clone under it. */
+function waitingWriter(fx, sh) {
+  const child = spawn("flock", ["-w", "60", envFor(fx).TOWN_LOCK, "sh", "-c", sh], { cwd: fx.town, env: envFor(fx), stdio: ["ignore", "ignore", "pipe"] });
+  const w = { over: false, stderr: "" };
+  child.stderr.on("data", (d) => { w.stderr += d; });
+  w.done = new Promise((ok) => child.on("close", (code) => { w.over = true; ok(code); }));
+  return w;
+}
+const RESIDENT_WRITE = "mkdir -p WHITE_PAGES/resident && printf 'a resident note\\n' > WHITE_PAGES/resident/note.md"
+  + " && git add WHITE_PAGES/resident/note.md && git commit -qm 'a resident write' && git push -q";
+const CROSSING = ["drain: 1 letter", FERRY_SUBJECT, "mint: crossing pass", "ballot: crossing pass", "quests: crossing leaderboard", "seal: re-seal at the crossing"];
+const LETTERED = { ...GREEN, STUB_DRAIN_LETTER: "a letter" };
+/** The town's commits since its founding, oldest first. */
+const crossingLog = (fx) => originLog(fx).reverse().slice(1);
+
+for (const [pair, subject, after] of [["the drain and the delivery", "drain: 1 letter", 1], ["the quests and the seal", "quests: crossing leaderboard", 5]])
+  test(`ferry · POS-2128: a writer already waiting gets the lock between ${pair}, and its commit stands`, { skip: bskip }, async () => {
+    const fx = fixture(["row 1"]);
+    const x = crossingHeldAtPush(fx, subject, LETTERED);
+    await x.held;
+    const w = waitingWriter(fx, RESIDENT_WRITE);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(w.over, false, "control: the hold keeps the writer waiting");
+    x.open();
+    assert.equal(await w.done, 0, `the writer landed: ${w.stderr}`);
+    const r = await x.done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(after, 0, "a resident write"), "it landed between the two, and the crossing went on from it");
+    assert.equal(readFileSync(join(fx.town, "WHITE_PAGES", "resident", "note.md"), "utf8"), "a resident note\n");
+    assert.equal(status(fx), "");
+    assert.equal(head(fx), originHead(fx));
+    assert.doesNotMatch(r.stderr, /a gate refused|the crossing stopped/);
+  });
+
+test("ferry · POS-2128: with nobody waiting the crossing makes the same commits in the same order", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, [ferryScript(fx)], LETTERED);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(crossingLog(fx), CROSSING);
+  assert.equal(status(fx), "");
+});
+
+test("ferry · POS-2128 STAMP_LINES=store: a ledger row left unlanded between the drain and the delivery stops the delivery before the ferry sweeps it", { skip: bskip }, async () => {
+  const fx = fixture(["row 1"]);
+  const x = crossingHeldAtPush(fx, "drain: 1 letter", { ...STORE, ...LETTERED });
+  await x.held;
+  const w = waitingWriter(fx, `printf 'a stray row\\n' >> ${LEDGER}`);
+  await new Promise((r) => setTimeout(r, 500));
+  x.open();
+  assert.equal(await w.done, 0, w.stderr);
+  const r = await x.done;
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /the stamp ledger holds lines a writer before the delivery did not land through the store/);
+  assert.ok(!calls(fx).includes("ferry"), `the ferry never ran on the unlanded row: ${calls(fx).join(", ")}`);
+  assert.match(r.stderr, /the crossing stopped \(exit 1\) at stage ferry/, "the stage is the delivery's, not the drain's");
+  assert.deepEqual(crossingLog(fx), ["drain: 1 letter"], "the drained letter stands for the next crossing");
+  assert.equal(ledgerAt(fx), "row 1\n", "the hold's undo put the ledger back");
+  assert.equal(status(fx), "");
+});
+
+test("ferry · POS-2128: a writer killed between its commit and its push, on a town that has moved on, does not stop the delivery", { skip: bskip }, async () => {
+  const fx = fixture(["row 1"]);
+  const x = crossingHeldAtPush(fx, "drain: 1 letter", LETTERED);
+  await x.held;
+  // its commit stays in the shared clone, unpushed; meanwhile another clone lands on the town's main
+  const w = waitingWriter(fx, "mkdir -p WHITE_PAGES/resident && printf 'half done\\n' > WHITE_PAGES/resident/note.md && git add WHITE_PAGES/resident/note.md"
+    + ` && git commit -qm 'a write never pushed' && git clone -q "${fwd(fx.origin)}" ../elsewhere && cd ../elsewhere`
+    + " && printf 'news\\n' > news.md && git add news.md && git commit -qm 'the town moved on' && git push -q");
+  await new Promise((r) => setTimeout(r, 500));
+  x.open();
+  assert.equal(await w.done, 0, w.stderr);
+  const r = await x.done;
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /the gate's push before the delivery: rebased once and pushed/);
+  assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(1, 0, "the town moved on", "a write never pushed"), "both stand, and the letters are delivered on top");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+// Nothing has to be broken for this one: a pen pushes, somebody else lands on the town, and the pen's own fetch (write.mjs § landCommit)
+// brings that in, so the shared clone is behind a town it has already fetched, and git refuses a push from it as "non-fast-forward".
+for (const [pair, subject, after] of [["the drain and the delivery", "drain: 1 letter", 1], ["the quests and the seal", "quests: crossing leaderboard", 5]])
+  test(`ferry · POS-2128: a clone left behind a town it has already fetched, between ${pair}, does not stop the crossing`, { skip: bskip }, async () => {
+    const fx = fixture(["row 1"]);
+    const x = crossingHeldAtPush(fx, subject, LETTERED);
+    await x.held;
+    const w = waitingWriter(fx, `git clone -q "${fwd(fx.origin)}" ../elsewhere && cd ../elsewhere && printf 'news\\n' > news.md && git add news.md`
+      + ` && git commit -qm 'the town moved on' && git push -q && git -C "${fwd(fx.town)}" fetch -q origin main`);
+    await new Promise((r) => setTimeout(r, 500));
+    x.open();
+    assert.equal(await w.done, 0, w.stderr);
+    const r = await x.done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(after, 0, "the town moved on"));
+    assert.equal(status(fx), "");
+    assert.equal(head(fx), originHead(fx));
+  });
+
+// POS-2132: the same between the landing and the quests, where the lock was always let go. The writer is written into the script's own
+// text there, so it has its turn every time: nothing makes the crossing step aside at that place, and a waiting writer could lose.
+// THE CAN-FAIL FLIP: drop the quests' `git merge --ff-only` → refused as "non-fast-forward", and the crossing stops at stage quests.
+test("ferry · POS-2132: a clone left behind a town it has already fetched, between the landing and the quests, does not stop the crossing", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const script = ferryScript(fx), text = readFileSync(script, "utf8"), at = "# ── the quests, then the seal";
+  assert.equal(text.split(at).length, 2, "the place between the two holds");
+  writeFileSync(script, text.replace(at, () => `( git clone -q "${fwd(fx.origin)}" "${fwd(join(fx.root, "elsewhere"))}" && cd "${fwd(join(fx.root, "elsewhere"))}"`
+    + ` && printf 'news\\n' > news.md && git add news.md && git commit -qm 'the town moved on' && git push -q && git -C "${fwd(fx.town)}" fetch -q origin main ) || exit 97\n${at}`));
+  const r = run(fx, [script], LETTERED);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(crossingLog(fx), CROSSING.toSpliced(4, 0, "the town moved on"), "the leaderboard and the seal land on top of it");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+test("ferry · POS-2128: a delivery that cannot get the lock has begun nothing: the drained letters stand, the stage says ferry, and the next crossing delivers them once", { skip: bskip }, async () => {
+  const fx = fixture(["row 1"]);
+  const text = ferryScript(fx), wait = readFileSync(text, "utf8");
+  assert.equal(wait.split("flock -w 900 9").length, 2, "the delivery's hold, and only that one, waits 900 s");
+  const x = crossingHeldAtPush(fx, "drain: 1 letter", LETTERED, (script) => script.replace("flock -w 900 9", "flock -w 1 9"));
+  await x.held;
+  const w = waitingWriter(fx, "sleep 5");
+  await new Promise((r) => setTimeout(r, 500));
+  x.open();
+  const r = await x.done;
+  assert.notEqual(r.status, 0);
+  assert.equal(await w.done, 0, w.stderr);
+  assert.match(r.stderr, /the crossing stopped \(exit 1\) at stage ferry/);
+  assert.ok(!calls(fx).includes("ferry"), calls(fx).join(", "));
+  assert.deepEqual(crossingLog(fx), ["drain: 1 letter"]);
+  assert.equal(status(fx), "");
+  const next = run(fx, [ferryScript(fx)], GREEN);
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(crossingLog(fx), CROSSING);
 });
 
 test("ferry · POS-1320 STAMP_LINES=store: a store chain that moved under the plan lands none of its signed rows, and the crossing verifies again and lands on the new head", { skip: fskip }, () => {
@@ -1141,7 +1320,7 @@ test("ferry · STAMP_LINES=store: a ballot row no landing carried stops the cros
   assert.equal(status(fx), "", "the hold's undo put the clone back");
 });
 
-// POS-1309: the drain's landings are its own, through the store, in the delivery hold; the ferry's `git add -A -- WHITE_PAGES`
+// POS-1309: the drain's landings are its own, through the store, in the drain's hold; the ferry's `git add -A -- WHITE_PAGES`
 // would sweep a row they left into a plain "ferry:" commit, so the hold stops first (Rivet: "Cut the mint snapshot only after
 // these landings, from their resulting clean HEAD").
 test("ferry · STAMP_LINES=store: a ledger row the drain left unlanded stops the delivery before the ferry sweeps it", { skip: fskip }, () => {

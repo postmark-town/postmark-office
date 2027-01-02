@@ -43,7 +43,7 @@ import { QUEST_CLASS, QUEST_AUTHOR, QUEST_HANDS } from "./quests.mjs";
 import { BUG_CLASS, BUG_HANDS, BUG_STAGES, SIDE_EXIT_FROM, STATE_DUPLICATE, STATE_NOT_A_BUG, orList, BUG_SIZES, BUG_GRADES, CRITTER_MAX, BODY_MAX, BUG_NO_STAKE, REVEAL_CANDIDATES, LINK_WHAT, LINK_MAX, OWN_POST_LINK, PAID_STAGES, SKIP_STAGES, SKIP_REASON_MAX } from "./bugs.mjs";
 import {
   IDEA_CLASS, IDEA_STAGES, IDEA_FINISHED, IDEA_HANDS, AWARD_HANDS, AWARD_MAX, NOTE_MAX, PIECE_MAX, SIGN_UP_ANSWERS, ideaPostsOn,
-  BODY_MAX as IDEA_BODY_MAX,
+  BODY_MAX as IDEA_BODY_MAX, IDEA_STAMPS,
 } from "./ideas.mjs";
 import { signUpAtTown, answerSignUpAtTown, awardAtTown } from "./idea-store.mjs";
 import { REPORT_CLASS } from "./reports.mjs"; // POS-757: the private post class; its pen is report-store.mjs
@@ -137,7 +137,7 @@ export async function townPostEvent(args = {}, key = null, { roll = null, env = 
     if (!ideaPostsOn(env)) return null;   // the switch off: the idea lane, exactly as before
     if (args.stamps !== undefined)
       return { error: "bounce", code: 422, field: "stamps", defect: "an idea post is not staked when it is posted",
-        hint: "post it with title and body; back it afterwards, by its post id, when stakes on posts open" };
+        hint: `post it with title and body. ${IDEA_STAMPS} That is town { do: "stake", args: { mark: "<by>/<slug>", stamps } }` };
     const place = IDEA_MARK_ONLY.filter((f) => args[f] !== undefined);
     if (place.length)
       return { error: "bounce", code: 422, field: place[0], defect: `an idea post does not take: ${place.join(", ")}`,

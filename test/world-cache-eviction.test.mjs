@@ -12,12 +12,17 @@
 //
 // THE FIXTURE is the one bless-tag-refreshes-the-header.test.mjs uses: a World clone whose engine at the blessed ref
 // is the smallest fold there is, and settlement tags cut by hand. Each commit's skeleton names its commit, so which
-// World a read was served is read off the object it returns. (Not for the read in flight: world() reads the skeleton
-// after its await, at whatever is blessed by then, so a blessing that lands mid-read pairs the old state with the new
-// skeleton. That is the selector's, outside this eviction; the in-flight read is judged by its settlement and sha.)
+// World a read was served is read off the object it returns.
+//
+// ONE SETTLEMENT PER WORLD (POS-1833). Until then world() read the skeleton after its await, at whatever was blessed by
+// then, so a blessing that landed mid-read paired the old state with the new skeleton under the old receipt, and this
+// file judged the read in flight by its settlement and sha alone. world() now assembles from one selection
+// (world-branches.mjs § publishedSnapshot): the last tests hold the read in flight to its state, skeleton and receipt
+// together, both when a new settlement is blessed and when the selected tag is re-cut, and hold the selection lazy.
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,7 +50,8 @@ const C1 = settle("S1", [{ id: "a/one", at: { x: 1, y: 1 } }]);
 bless(1, C1);
 
 process.env.WORLD_CLONE = repo;
-const { worldCanon, worldSkeletonRaw, __heldWorldsForTest } = await import("../src/world.mjs");
+const { worldCanon, worldSkeletonRaw, __heldWorldsForTest, __worldRawForTest } = await import("../src/world.mjs");
+const { publishedSnapshot } = await import("../src/world-branches.mjs");
 
 after(() => rmSync(repo, { recursive: true, force: true }));
 
@@ -98,4 +104,61 @@ test("THE COUNT ACROSS ANOTHER REF: S3 blessed and read, one World held; an old 
   assert.deepEqual(await worldSkeletonRaw(), { name: "S3" });
   assert.equal(__heldWorldsForTest(), 1, "three settlement refs read, and more than the live one is held");
   assert.deepEqual(s2Skeleton, { name: "S2" }, "dropping an old World from the cache changed the object a reader still holds");
+});
+
+// ── one settlement per World (POS-1833) ──────────────────────────────────────
+/** What a World assembled from settlement `name` at commit `c` was given: the skeleton and state that commit holds, and its receipt. */
+const coherent = (raw, name, c, marks) => {
+  assert.deepEqual(raw.skeleton, { name }, `the skeleton is ${name}'s`);
+  assert.deepEqual(raw.worldState.marks.map((m) => m.id), marks, `the state is ${name}'s`);
+  assert.deepEqual([raw.sha, raw.blessed?.sha], [c, c], `and the receipt names ${name}'s commit`);
+};
+
+test("POS-1833 · A BLESSING WHILE THE ASSEMBLY AWAITS ITS ENGINE: the read in flight is one settlement's state, skeleton and receipt, and so is the next", async () => {
+  const C5 = settle("S4", [{ id: "e/five", at: { x: 5, y: 5 } }]);
+  bless(4, C5);
+  // selected S4 synchronously, a miss, so it waits on the engine: S5 is blessed in that gap
+  const inFlight = __worldRawForTest();
+  const C6 = settle("S5", [{ id: "f/six", at: { x: 6, y: 6 } }, { id: "g/seven", at: { x: 7, y: 7 } }]);
+  bless(5, C6);
+  const newer = __worldRawForTest();
+  const [old, now] = await Promise.all([inFlight, newer]);
+  assert.equal(old.ref, "refs/tags/settlement/S4");
+  coherent(old, "S4", C5, ["e/five"]);
+  assert.equal(now.ref, "refs/tags/settlement/S5");
+  coherent(now, "S5", C6, ["f/six", "g/seven"]);
+  coherent(await __worldRawForTest(), "S5", C6, ["f/six", "g/seven"]);
+  assert.equal(__heldWorldsForTest(), 1, "and still one World held");
+});
+
+test("POS-1833 · THE SELECTED TAG RE-CUT IN THE GAP: the read in flight is still the commit it selected, never the re-cut one's files under its receipt", async () => {
+  const C7 = settle("S6", [{ id: "h/eight", at: { x: 8, y: 8 } }]);
+  bless(6, C7);
+  const inFlight = __worldRawForTest();
+  settle("S6 re-cut", [{ id: "i/nine", at: { x: 9, y: 9 } }]);
+  bless(6, "refs/heads/main", true);
+  coherent(await inFlight, "S6", C7, ["h/eight"]);
+  coherent(await __worldRawForTest(), "S6 re-cut", sha("refs/heads/main"), ["i/nine"]);
+});
+
+const cp = createRequire(import.meta.url)("node:child_process");
+/** The git children `fn` starts synchronously (world-refresher.test.mjs § countingSpawns): world-branches reads through this binding. */
+function shows(fn) {
+  const orig = cp.execFileSync, seen = [];
+  cp.execFileSync = function (file, args, ...rest) { if (args?.includes("show")) seen.push(args.slice(args[0] === "-C" ? 2 : 0).join(" ")); return orig.call(this, file, args, ...rest); };
+  syncBuiltinESMExports();
+  try { return { value: fn(), seen }; } finally { cp.execFileSync = orig; syncBuiltinESMExports(); }
+}
+
+test("POS-1833 · THE SELECTION IS LAZY: finding a World by ref and sha reads neither file; each is read once, at the selected commit, when first asked for", () => {
+  const C8 = settle("S7", [{ id: "j/ten", at: { x: 10, y: 10 } }]);
+  bless(7, C8);
+  const { value: snap, seen } = shows(() => publishedSnapshot(repo));
+  assert.deepEqual([snap.ref, snap.sha], ["refs/tags/settlement/S7", C8]);
+  assert.deepEqual(seen, [], "selecting the settlement read its state or skeleton");
+  const state = shows(() => [snap.state, snap.state]);
+  assert.deepEqual(state.seen, [`show ${C8}:WORLD/world-state.json`], "the state is read once, by the commit selected");
+  assert.equal(state.value[0], state.value[1]);
+  const skeleton = shows(() => snap.skeleton);
+  assert.deepEqual([skeleton.seen, skeleton.value], [[`show ${C8}:WORLD/skeleton.json`], { name: "S7" }]);
 });

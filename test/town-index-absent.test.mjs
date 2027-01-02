@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod, withoutPeople } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod, withoutPeople, withoutDeliveredState, withoutStakesClarity } from "./helpers/twin-golden.mjs";
 
 // POS-1946: a board's pots (`pots.list`) and a fund read's (`read: "fund"`, `pots`), reduced to the pots they name, on either side
 const potsByName = (text) => {
@@ -210,12 +210,19 @@ CHANGED["MCP household {}"].push(
   [`"closer":"who your house writes most, this fortnight"`, `"closer":"who a house writes most"`],
   [`"happened":"what your house did, newest first","waiting"`, `"happened":"what a house did, newest first","day":"a resident's day","hearth":"a house's Hearth","waiting"`],
   [`"stake_stamps":{}}},{"act":"stake-vote"`, `"stake_stamps":{},"resend":{}}},{"act":"stake-vote"`]);
+// AND A BOX NARROWS TO ONE CORRESPONDENT (letters with one resident): the mail read's own line names `with:`. Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  ["how many, and who spoke last)", `how many, and who spoke last); with: \\"<resident>\\" narrows the inbox or the outbox to one correspondent`]);
 // AND THE GLANCE'S TWO FIELDS (POS-633): the household tool takes read_shape and
 // since now, and the one recorded answer that lists the tool's fields says so.
 // POS-1100 / POS-1102: the stakes read now lists everything the house has stamps behind (`allocation`), and limit/offset page both of its parts.
 CHANGED["MCP household {}"].push(
   ["your published MARKS and the escrow behind each, the ones the next settlement would sweep (a commons mark holding ✦0) first, with the stake that fixes it. Not the pot stake nor your books; bare it is your whole house, handle: narrows to one resident",
     "everything your house has stamps behind (`allocation`: ideas, bounties, marks, pots, votes), and the escrow behind your own published marks, the ones the next settlement would sweep first; limit/offset page both, 20 a page, next_offset walks on; bare it is your whole house, handle: narrows"]);
+// AND THE STAKES READ SAYS WHICH LIST IS WHICH (POS-1545): its line names the marks list (given marks too), everybody's escrow beside your share, and why.
+CHANGED["MCP household {}"].push(
+  ["and the escrow behind your own published marks, the ones the next settlement would sweep first;",
+    "and your marks (made or given): everybody's escrow, your share, why the next settlement would sweep one or not;"]);
 CHANGED['MCP household {"read":"letter","id":"limen-2026-07-01-to-wright-the-gap"}'] = [["this tool takes: do, read, explain, args, handle, hide_bounces_older_than_days, view",
   "this tool takes: do, read, explain, args, handle, read_shape, since, hide_bounces_older_than_days, view"]];
 // AND THE GLANCE'S BLOCKS AS READS (POS-633 round 4, Darko 2026-10-20 15:46): the bare menu's
@@ -247,6 +254,10 @@ CHANGED["MCP household {}"].push(
 // AND THE MAIL VIEW'S GLOSS SAYS ORDER, NOT DEBT (POS-1544): awaiting is whose word came last, by person and by thread, never "what you owe".
 CHANGED["MCP household {}"].push(
   ["| awaiting (what you owe) | correspondents", "| awaiting (whose word came last, by person and by thread) | correspondents"]);
+// AND A POT STAKE CAN CARRY THE BALANCE IT WAS PREVIEWED AT (the Double-Dipping Damselfly, 2026-12-28): the stake card's fields gain the
+// optional `if_liquid`, last. Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  [`"stamps":{},"keep":{},"lot":{},"preview":{}}},{"act":"fund-verify"`, `"stamps":{},"keep":{},"lot":{},"preview":{},"if_liquid":{}}},{"act":"fund-verify"`]);
 // AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): the escrow note names post stakes beside ballots and world marks, an event's
 // hosting stake among them, and the books carry `settling` (they are the index's copy, which an act does not update itself), just before
 // `public_read`. The words are household-stamps.mjs's own; every other byte of the answer, and its arithmetic, stands.
@@ -341,6 +352,11 @@ const same = (what, label, answer, asked = null, { paged = false, entriesOnly = 
   got = withoutPeriod(label, got).out;
   // POS-1544: an awaiting answer's people, and its four re-worded sentences, set aside (twin-golden.mjs § withoutPeople)
   if (got.includes('"thread_field"')) { const p = withoutPeople(label, got); assert.ok(p.found, `${label}: no awaiting answer to strip, so this is stale`); got = p.out; }
+  // POS-1480: a by-id letter read of a delivered inbox copy now says `delivery: delivered`, which the record predates (twin-golden.mjs §
+  // withoutDeliveredState takes out exactly that value, on exactly those letters)
+  got = withoutDeliveredState(label, got).out;
+  // POS-1545: the stakes answer says which list is which, and each mark row why and whose stamps (twin-golden.mjs § withoutStakesClarity)
+  got = withoutStakesClarity(label, got).out;
   if (got === was) return;
   const d = firstDiff(was, got);
   assert.fail(`${what}: the answers part at ${d?.at}

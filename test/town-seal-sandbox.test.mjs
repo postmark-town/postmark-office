@@ -85,7 +85,8 @@ test("the socket: the box's path, one unit per connection, meepo's alone", () =>
 
 test("the ferry's seal stage calls the sandbox, and no longer runs the town's seal code itself", () => {
   const p = ferryPayload();
-  assert.match(p, /stage seal && \/usr\/bin\/node \/srv\/postmark-office\/tools\/town-seal-sandbox\.mjs --clone "\$TOWN_CLONE" &&\s/,
+  // POS-2128: the seal has a hold of its own, and names its stage before it asks for the lock
+  assert.match(p, /\nstage seal\n\(\n[^()]*HOLD=seal;[^]*?\n\s*\/usr\/bin\/node \/srv\/postmark-office\/tools\/town-seal-sandbox\.mjs --clone "\$TOWN_CLONE" &&\s/,
     "the stage is still named seal, so the witness records it, and its refusal still stops the chain");
   assert.doesNotMatch(p, /node[^&|;]*PROJECTS\/the-town-seal\/[a-z-]+\.mjs/, "no PROJECTS/the-town-seal script runs inside the ferry");
   assert.match(p, /git add PROJECTS\/the-town-seal\/seal\.json PROJECTS\/the-town-seal\/the-town-seal\.html/, "the ferry's own shell still commits the outputs");

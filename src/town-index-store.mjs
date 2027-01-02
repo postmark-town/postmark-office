@@ -44,7 +44,7 @@ import {
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
-import { treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress
+import { retiredPotsOf, treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress; CORE-307: which pots have retired
 import { lastActiveFor } from "./last-active.mjs"; // a resident's newest act, from acts and town_letters (POS-481)
 import { CROSSING_SEAL_SUBJECT, copyCrossing, notInCopyDefect } from "./crossings.mjs"; // the crossing's closing commit, and its words (POS-332)
 import { holdStoreProbe, UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
@@ -54,6 +54,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, holdByLimitAsync, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { TRIM_SET } from "./unknown-resident-note.mjs"; // what String.prototype.trim removes, for the database's btrim (read at call time: that module reads this one)
 import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
 /**
@@ -62,9 +63,8 @@ import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed 
  */
 export const SAY_REPLY_SQL = "CASE WHEN action = 'say' THEN payload->>'reply_to' END AS reply_to";
 
-const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", LOWER = "abcdefghijklmnopqrstuvwxyz";
-/** sqlite's LIKE: ASCII case folded on both sides, nothing else. */
-const likeAscii = (col, param, escape = "\\") => `translate(${col}, '${UPPER}', '${LOWER}') LIKE translate(${param}, '${UPPER}', '${LOWER}') ESCAPE '${escape}'`;
+/** sqlite's LIKE: ASCII case folded on both sides, nothing else. The fold is search's, and for its reason (`like` below, POS-1072): `translate` made a read of one file's log take seconds (POS-2114). */
+const likeAscii = (col, param, escape = "\\") => `lower(${col} COLLATE "C") LIKE lower(${param}::text COLLATE "C") ESCAPE '${escape}'`;
 
 /**
  * The town's mail ledger, every event in ledger order (POS-351: the site's
@@ -266,7 +266,30 @@ export async function potStakes(q, handles = []) {
   return out;
 }
 
-/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts.treasury` (POS-1946): the town's treasury handle, from the clone. */
+/**
+ * Each handle's open pot LOTS (POS-1305): Map(handle -> [{ pot, lot, staked, keep, changed }]), in pot and lot order.
+ * town_pot_lots is funding.mjs § foldPotLotIndex's open lots (107_pot_choices.sql), re-derived by the ingest with the
+ * rest of the funding fold. A store without 107 answers `null` (the projection is not installed there), never an
+ * empty map that would read as "no lots".
+ */
+export async function potLots(q, handles = []) {
+  const present = (await q.query("SELECT to_regclass('town_pot_lots') IS NOT NULL AS present")).rows[0]?.present === true;
+  if (!present) return null;
+  const rows = (await q.query(
+    `SELECT handle, pot, lot, staked, keep, changed FROM town_pot_lots WHERE handle = ANY($1::text[]) ORDER BY pot COLLATE "C", lot COLLATE "C"`,
+    [handles])).rows;
+  const out = new Map();
+  for (const r of rows) {
+    if (!out.has(r.handle)) out.set(r.handle, []);
+    out.get(r.handle).push({ pot: r.pot, lot: r.lot, staked: r.staked, keep: r.keep, changed: r.changed });
+  }
+  return out;
+}
+
+/** What every board reads from the clone beside its rows: the town's treasury handle (POS-1946) and the pots the ledger says have retired (CORE-307). */
+const boardFacts = (clone) => ({ treasury: treasuryOf(clone), retired: retiredPotsOf(clone) });
+
+/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts` is § boardFacts. */
 export async function potBoard(q, extraInvalid = [], opts = {}) {
   return potBoardOf(await potBoardRows(q), extraInvalid, opts);
 }
@@ -333,6 +356,16 @@ export async function questIndexRows(q, handle) {
   return rows;
 }
 
+/** `questIndexRows` for several residents: what is the town's is read once, and each resident's two rows with everyone's. A failure is the whole read's. */
+async function questIndexRowsOf(q, handles) {
+  const meta = await questMeta(q);
+  const progress = new Map((await q.query(PROGRESS_SQL.replace("handle = $1", "handle = ANY($1::text[])"), [handles])).rows.map((r) => [r.handle, r]));
+  const standing = new Map((await q.query("SELECT handle, json FROM town_quest_standing WHERE handle = ANY($1::text[])", [handles])).rows.map((r) => [r.handle, r.json ?? null]));
+  const potIds = { v: (await q.query("SELECT id FROM town_pots")).rows.map((r) => r.id) };
+  const potRows = { v: await potBoardRows(q) };
+  return handles.map((handle) => ({ handle, meta, progress: { v: progress.get(handle) }, standing: { v: standing.get(handle) ?? null }, potIds, potRows }));
+}
+
 /** questBoardWith's reads, answered from rows already read. A handle the rows were not read for is a programming error, named. */
 function heldQuestSource(rows, clone) {
   const take = (r) => { if (r.e) throw r.e; return r.v; };
@@ -342,7 +375,7 @@ function heldQuestSource(rows, clone) {
   return {
     progressRow: async (h) => { ours(h, "progress"); return take(rows.progress); },
     standing: async (h) => { ours(h, "standing"); return standingOfJson(take(rows.standing)); },
-    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, { treasury: treasuryOf(clone) }),
+    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, boardFacts(clone)),
     potIds: async () => take(rows.potIds),
   };
 }
@@ -365,6 +398,7 @@ export async function questBoardOfRows(rows, clone, opts = {}) {
 export const storeIndex = (q, clone) => ({
   stampsDetail: (handle) => stampsDetail(q, handle),
   potStakes: (handles) => potStakes(q, handles),
+  potLots: (handles) => potLots(q, handles),
   lastActiveFor: (handles) => lastActiveFor(q, handles),
   // rows first, then the board: a caller holding `q` inside a pen transaction
   // would still be holding it while the board asks the world (see above), and
@@ -373,7 +407,7 @@ export const storeIndex = (q, clone) => ({
   // the index's board only: the gifts' households (POS-550) are a second read,
   // and a caller holding `q` must not ask the pool for one. The door's
   // storeIndexPooled adds them once its connection is back.
-  potBoard: (extraInvalid) => potBoard(q, extraInvalid, { treasury: treasuryOf(clone) }),
+  potBoard: (extraInvalid) => potBoard(q, extraInvalid, boardFacts(clone)),
 });
 
 /** Thrown by a pooled index method when the store cannot be reached; a door turns it into its 503. */
@@ -395,20 +429,23 @@ export class TownIndexUnreachable extends Error {
 export function storeIndexPooled(clone, { env = process.env } = {}) {
   // `then` is the half of a read that is not the index: it runs after the
   // connection is back (storeAnswer § then), with the same arguments.
-  const via = (fn, then = null) => async (...args) => {
+  // `rows` and `compose` are those two halves, and `many` the rows of several calls at once, for `together` below (POS-2168).
+  const via = (fn, then = null, many = null) => Object.assign(async (...args) => {
     const r = await storeAnswer((c) => fn(c, ...args), { env, then: then && ((out) => then(out, ...args)) });
     if (r.refused) throw new TownIndexUnreachable(r.refused);
     return r.out;
-  };
-  return {
+  }, { rows: fn, compose: then, many });
+  const ix = {
     // one box, newest first, paged: the public outbox the full house read carries for each declared member (house-companions.mjs, POS-1070)
     mailList: via((c, handle, box, opts) => mailList(c, handle, box, opts)),
     stampsDetail: via((c, handle) => stampsDetail(c, handle)),
     // the estate's escrow split: each resident's open pot stakes (POS-718)
     potStakes: via((c, handles) => potStakes(c, handles)),
-    questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts)),
+    // and each resident's open lots, the stake's own choice (POS-1305, 107)
+    potLots: via((c, handles) => potLots(c, handles)),
+    questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts), (c, calls) => questIndexRowsOf(c, calls.map(([handle]) => handle))),
     // the givers' households after the connection is back (queries.mjs § withGivers)
-    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, { treasury: treasuryOf(clone) }), (board) => withGivers(board)),
+    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, boardFacts(clone)), (board) => withGivers(board)),
     // the doorstep's and the house's reads (group 3)
     asOf: via((c) => townIndexAsOf(c)),
     copy: via((c) => indexCopy(c)),
@@ -418,7 +455,9 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     doorstepPage: (handle, _asOf, opts) => doorstepPagePooled(handle, opts, { clone, env }),
     // the house read's per-resident segments: their rows under the connection, their composition after it is back (POS-1081; storeAnswer § then)
     residentSegments: via((c, handle, _fresh, standing) => residentSegmentsRows(c, handle, standing), (rows, handle, fresh, standing) => residentSegmentsFromRows(rows, handle, fresh, standing)),
-    hasResident: via((c, handle) => hasResident(c, handle)),
+    // a resident's standing in the town's record (060), which decides whether their newer papers may be shown (paper-fresh.mjs § freshFor)
+    recordStanding: via(async (c, handle) => (await standingsOf(c, [handle]))[0], null, (c, calls) => standingsOf(c, calls.map(([handle]) => handle))),
+    hasResident: via((c, handle) => hasResident(c, handle), null, (c, calls) => haveResidents(c, calls.map(([handle]) => handle))),
     // the house's last_active, every resident in one statement (POS-481)
     lastActiveFor: via((c, handles) => lastActiveFor(c, handles)),
     // the household read v2's deep reads (POS-633 part 2): the house's acts, its letters, its ledger lines
@@ -426,11 +465,14 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     lettersAround: via((c, handles, sinceDay, opts) => lettersAround(c, handles, sinceDay, opts)),
     // the Hearth's public reads (POS-1027): a pair's letters, bodies by id, the town's newest deliveries, a resident's day, an actor's acts, the roster
     letterBounceState: via((c, id) => letterBounceState(c, id)),
-    lettersBetween: via((c, a, b) => lettersBetween(c, a, b)),
-    letterBodies: via((c, ids) => letterBodies(c, ids)),
+    lettersBetween: via((c, a, b) => lettersBetween(c, a, b), null, (c, calls) => lettersBetweenPairs(c, calls)),
+    letterBodies: via((c, ids) => letterBodies(c, ids), null, async (c, calls) => {
+      const all = await letterBodies(c, calls.flatMap(([ids]) => ids));
+      return calls.map(([ids]) => new Map(ids.filter((id) => all.has(id)).map((id) => [id, all.get(id)])));
+    }),
     lettersDeliveredFeed: via((c, opts) => lettersDeliveredFeed(c, opts)),
-    lettersOfDay: via((c, handle, day) => lettersOfDay(c, handle, day)),
-    actsOfActor: via((c, actor, opts) => actsOfActor(c, actor, opts)),
+    lettersOfDay: via((c, handle, day) => lettersOfDay(c, handle, day), null, (c, calls) => inTurn(calls, ([handle, day], kept) => lettersOfDay(c, handle, day, kept))),
+    actsOfActor: via((c, actor, opts) => actsOfActor(c, actor, opts), null, (c, calls) => inTurn(calls, ([actor, opts], kept) => actsOfActor(c, actor, opts, kept))),
     roster: via((c) => roster(c)),
     stampLinesSince: via((c, sinceIso, opts) => stampLinesSince(c, sinceIso, opts)),
     // the household glance's mail window (POS-633): letters in, and the house's letters out
@@ -444,6 +486,35 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     resident: via((c, handle, fresh) => resident(c, handle, fresh)),
     windowRead: via((c, handle, fresh) => windowRead(c, handle, fresh)),
   };
+  /**
+   * THE ROWS OF SEVERAL OF THESE READS, IN ONE SHORT READ ONLY TRANSACTION (POS-2168). `calls` is `[name, ...args]` each; the answer is their rows, in that
+   * order, for each read's own `compose`. A house asks the same few things of every resident, and a transaction for each cost more than the asking. All or
+   * nothing: one statement that fails fails them all, so a caller falls back to the reads themselves (ask-once.mjs § ahead).
+   */
+  const together = via(async (c, calls) => {
+    const out = new Array(calls.length);
+    for (const name of new Set(calls.map(([n]) => n))) {
+      const at = calls.flatMap(([n], i) => (n === name ? [i] : []));
+      const args = at.map((i) => calls[i].slice(1));
+      const rows = ix[name].many ? await ix[name].many(c, args) : await inTurn(args, (a) => ix[name].rows(c, ...a));
+      at.forEach((i, k) => { out[i] = rows[k]; });
+    }
+    return out;
+  });
+  return { ...ix, together };
+}
+
+/** `read` for each of `calls`, one after another; `kept` is a Map they share, for what does not turn on the call. */
+async function inTurn(calls, read) {
+  const kept = new Map(), out = [];
+  for (const call of calls) out.push(await read(call, kept));
+  return out;
+}
+/** `read()`, or what it answered before under `name` in `kept`; with no `kept` it is simply read. */
+async function keptIn(kept, name, read) {
+  if (!kept) return read();
+  if (!kept.has(name)) kept.set(name, await read());
+  return kept.get(name);
 }
 
 // ── letters and mail (group 2) ───────────────────────────────────────────────
@@ -475,7 +546,16 @@ export async function letterAnswer(q, id) {
 
 /** One box, newest first, paged (the list shape is queries.mjs § mailListOf). */
 export async function mailList(q, handle, box = "inbox", opts = {}) {
-  return mailListOf(handle, box, await mailPage(q, handle, box, opts));
+  return mailListOf(handle, box, await mailPage(q, handle, box, opts), opts.with);
+}
+
+/**
+ * What is wrong with a `with:` before a box is read by it, or null: only an empty name, since dropping it would hand back everybody's mail. A name nobody has is
+ * not refused: the box answers empty and says so (POS-1860, unknown-resident-note.mjs), as the letter list does.
+ */
+export function withDefect(other) {
+  if (other == null || String(other).trim()) return null;
+  return { error: "bounce", code: 422, defect: "with whom?", hint: 'with: is one resident\'s handle: household { read: "mail", args: { view: "inbox", with: "<resident>" } }' };
 }
 
 /** One box's page: { total, limit, offset, letters }. */
@@ -489,14 +569,22 @@ export async function mailPage(q, handle, box, opts = {}) {
 // old mail still names the old handle. The box is asked under EVERY NAME THIS RESIDENT HAS HELD, the rename relationship read from the
 // same store (resident-rename.mjs § THE LENS): never the household's or the account's other residents, whose mail stays theirs. With no
 // rename it is the one handle, as before.
-async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}) {
+async function mailPageRows(q, handle, box, { since, until, with: other, limit, offset } = {}) {
   const where = [`${box === "outbox" ? "from_h" : "to_h"} = ANY($1::text[])`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
-  const params = [(await residentLensVia(q)).spellingsOf(handle)];
+  const lens = await residentLensVia(q);
+  const params = [lens.spellingsOf(handle)];
   // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
   const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
   if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }
   if (until) { params.push(box === "outbox" ? until : utcDayBound(until)); where.push(`${filterDay} COLLATE "C" <= $${params.length}`); }
+  // ONE CORRESPONDENT: who wrote it (inbox), or anyone it was written to (outbox), under every name THEY have held too, by the same lens.
+  if (other != null) {
+    params.push(lens.spellingsOf(String(other).trim()));
+    const names = `$${params.length}::text[]`;
+    if (box !== "outbox") where.push(`from_h = ANY(${names})`);
+    else { params.push(TRIM_SET); where.push(writtenTo(names, `$${params.length}`)); }
+  }
   const clause = `WHERE ${where.join(" AND ")}`;
   const n = Math.min(Math.max(wholeNumber(limit) || MAIL_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
@@ -540,8 +628,8 @@ export async function roster(q) {
 }
 
 /** The SQL half of roster: the kept entries when the store's head has not moved, else the cards' rows (POS-1064: parsed after the connection is back). */
-async function rosterRows(q) {
-  const asOf = await townIndexAsOf(q);
+async function rosterRows(q, known) {   // `known`: the head the caller has already read (a doorstep on kept rows, which checks that it still stands); omitted, it is read here
+  const asOf = known !== undefined ? known : await townIndexAsOf(q);
   if (_roster.entries && _roster.asOf === asOf) return { asOf, entries: _roster.entries };
   return { asOf, rows: (await q.query(`SELECT handle, json FROM town_residents ORDER BY handle COLLATE "C"`)).rows };
 }
@@ -859,6 +947,13 @@ export async function actsIdSince(q, sinceIso) {
 }
 
 /**
+ * A DELIVERED LETTER, as these reads count one (POS-1880). An outbox row's `delivered_at` is its writer's publication, not a ferry's delivery (queries.mjs §
+ * WRITTEN IS NOT DELIVERED), so a letter still in its writer's outbox has not sailed and is no letter that crossed. An inbox row and an older row with no box
+ * count by their stamp, as they always have. Said in the SQL, so a row that has not sailed is never selected, counted or opened.
+ */
+const SAILED = "delivered_at IS NOT NULL AND box IS DISTINCT FROM 'outbox'";
+
+/**
  * The letters between `handles` and anyone, DELIVERED (a letter that never
  * arrived is no correspondence), written since `sinceDay`. The indexes
  * (to_h, date) and (from_h, date) serve it: one range per side.
@@ -872,13 +967,13 @@ export async function actsIdSince(q, sinceIso) {
 export async function lettersAround(q, handles, sinceDay, { multi = false, multiSinceDay = sinceDay } = {}) {
   const cols = `id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi`;
   const list = [...handles];
-  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL
-    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL`, [list, sinceDay])).rows;
+  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}
+    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}`, [list, sinceDay])).rows;
   if (!multi) return byIndex;
   const seen = new Set(byIndex.map((r) => r.id));
   // the scan's window is its own (review of #678, item 3): read: "closer" caps it at MULTI_DAYS whatever `days` asks
   const many = (await q.query(`SELECT ${cols} FROM town_letters
-     WHERE date >= $1 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
+     WHERE date >= $1 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
   return [...byIndex, ...many.filter((r) => !seen.has(r.id))];
 }
 
@@ -891,15 +986,58 @@ export function recipientsOf(row) {
 }
 
 /**
+ * A letter's json, for a cast to jsonb. Two escapes stand in a json that JSON.parse reads and Postgres refuses to cast: a NUL (\u0000) and half of a surrogate
+ * pair (an emoji cut in two). One such letter would take the whole read with it, so those are read as a question mark (ASCII, so any database encoding takes it). An escaped backslash is spelled \u005c first, so
+ * a body that only QUOTES an escape (backslash, backslash, u0000) is left as it is, and the letter keeps every recipient. The replacing is done only where such an escape could stand.
+ */
+const castable = `CASE WHEN json ~ '\\\\u(0000|[dD][89a-fA-F])' THEN
+    regexp_replace(replace(json, '\\\\', '\\u005c'), '\\\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '?', 'g') ELSE json END::jsonb`;
+
+/**
+ * recipientsOf, asked of the database: a letter's recipients as a text[], so no letter's words cross to the office to learn whom it was for (every letter's json
+ * carries a toList, so choosing by the json's presence sent them all). The precedence and the trim are recipientsOf's own; `trim` is the placeholder TRIM_SET is
+ * bound to.
+ */
+const recipientsSql = (trim) => {
+  const column = `ARRAY(SELECT btrim(t, ${trim}) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)`;
+  return `(SELECT CASE WHEN jsonb_typeof(l.list) IS DISTINCT FROM 'array' THEN ${column}
+      WHEN jsonb_array_length(l.list) = 0 THEN ${column}
+      ELSE ARRAY(SELECT jsonb_array_elements_text(l.list)) END
+    FROM (SELECT CASE WHEN strpos(json, '"toList"') = 0 THEN NULL ELSE (${castable}) -> 'toList' END AS list) AS l)`;
+};
+
+/**
+ * Was this letter written to any of `names` (a text[], every name one resident has held)? Only a letter that could name them has its json opened; the CASE keeps
+ * that order, which a bare AND would not.
+ */
+export const writtenTo = (names, trim) =>
+  `CASE WHEN NOT EXISTS (SELECT 1 FROM unnest(${names}) AS w WHERE strpos(COALESCE(to_h, ''), w) > 0 OR strpos(json, '"' || w || '"') > 0) THEN false
+    ELSE ${names} && ${recipientsSql(trim)} END`;
+
+/**
  * Every DELIVERED letter between two residents, either way, as the public letter index holds them (a letter that never arrived is no correspondence). A letter has
  * one sender, so `from_h` alone finds both directions (the (from_h, date) index); a letter to several is read from its toList, which no index reaches but this
  * read does not need one for. Rows carry no body: letterBodies reads the one or two a caller wants.
  */
 export async function lettersBetween(q, a, b) {
-  const rows = (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread,
-      CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi
-    FROM town_letters WHERE from_h = ANY($1::text[]) AND delivered_at IS NOT NULL`, [[a, b]])).rows;
-  return rows.filter((r) => (r.from_h === a && recipientsOf(r).includes(b)) || (r.from_h === b && recipientsOf(r).includes(a)));
+  return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
+    WHERE ${SAILED} AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
+}
+
+/**
+ * `lettersBetween` for several pairs, in their order, in one statement: every delivered letter either side wrote to anyone on the other, with whom it was for by the
+ * same rule (§ recipientsSql), then sorted to its pair here.
+ */
+async function lettersBetweenPairs(q, pairs) {
+  const a = [...new Set(pairs.map(([x]) => x))], b = [...new Set(pairs.map(([, y]) => y))];
+  const rows = (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread, ${recipientsSql("$3")} AS recipients FROM town_letters
+    WHERE ${SAILED} AND ((from_h = ANY($1::text[]) AND ${writtenTo("$2::text[]", "$3")}) OR (from_h = ANY($2::text[]) AND ${writtenTo("$1::text[]", "$3")}))`, [a, b, TRIM_SET])).rows;
+  const by = new Map();
+  for (const { recipients, ...row } of rows) for (const to of new Set(recipients)) {
+    const k = JSON.stringify([row.from_h, to]);
+    if (by.has(k)) by.get(k).push(row); else by.set(k, [row]);
+  }
+  return pairs.map(([x, y]) => [...(by.get(JSON.stringify([x, y])) ?? []), ...(by.get(JSON.stringify([y, x])) ?? [])]);
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */
@@ -919,7 +1057,7 @@ export async function letterBodies(q, ids) {
 export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = null, resume = null, limit = 200 } = {}) {
   const n = Math.min(Math.max(Number(limit) || 200, 1), 1000);
   const params = [];
-  let where = "delivered_at IS NOT NULL";
+  let where = SAILED;
   if (sinceIso) { params.push(sinceIso); where += ` AND delivered_at COLLATE "C" >= $${params.length}`; }
   if (resume?.at) {
     // the feed's cursor, as a POSITION in its order (time newest first, then id ascending): older letters, and at that very instant only those after the cursor's id
@@ -938,14 +1076,14 @@ export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = nul
  * One resident's letters written on `day` (the letter's own date), delivered or not, and the delivered ones that arrived in the 14 days before and were delivered on it.
  * Both ride the (from_h, date) and (to_h, date) indexes.
  */
-export async function lettersOfDay(q, handle, day) {
+export async function lettersOfDay(q, handle, day, kept = null) {
   const cols = "id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '\"toList\"') > 0 THEN json ELSE NULL END AS multi";
   const sent = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = $1 AND date = $2`, [handle, day])).rows;
   const before = new Date(Date.parse(`${day}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10);
   // the column holds the letter's FIRST recipient (town-index.mjs § letterRows: `l.to`); the rest of a letter to several ride only in its json toList, which no index
   // reaches, so that half is a scan of the same 15-day window (as lettersAround's multi scan), kept to the letters that really name this resident
-  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND delivered_at IS NOT NULL`, [handle, before, day])).rows;
-  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [before, day])).rows
+  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND ${SAILED}`, [handle, before, day])).rows;
+  const several = (await keptIn(kept, `several ${day}`, async () => (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows))
     .filter((r) => recipientsOf(r).includes(handle));
   const seen = new Set(first.map((r) => r.id));
   const got = [...first, ...several.filter((r) => !seen.has(r.id))].filter((r) => String(r.delivered_at).startsWith(day));
@@ -956,11 +1094,11 @@ export async function lettersOfDay(q, handle, day) {
  * One actor's acts inside [fromIso, toIso), the public verbs only (`verbs`), oldest first. The window becomes an id window first (actsIdSince, point lookups on the
  * primary key), then an index range on (actor, id); `at` filters the few that were filed a little out of order. `cut` says more than `limit` rows stand.
  */
-export async function actsOfActor(q, actor, { fromIso, toIso, verbs, limit = 500 } = {}) {
+export async function actsOfActor(q, actor, { fromIso, toIso, verbs, limit = 500 } = {}, kept = null) {
   const n = Math.min(Math.max(Number(limit) || 500, 1), 2000);
-  const lo = await actsIdSince(q, fromIso);
+  const lo = await keptIn(kept, `since ${fromIso}`, () => actsIdSince(q, fromIso));
   if (lo == null) return { rows: [], cut: false };
-  const hiRaw = await actsIdSince(q, toIso);
+  const hiRaw = await keptIn(kept, `since ${toIso}`, () => actsIdSince(q, toIso));
   const params = [actor, lo, fromIso, toIso, verbs.map(String)];
   let hiSql = "";
   if (hiRaw != null) { params.push(String(BigInt(hiRaw) + 50n)); hiSql = " AND id < $6::bigint"; }   // the few acts filed late sit a little past the bound; `at` decides
@@ -1008,7 +1146,7 @@ export async function stampLinesSince(q, sinceIso, { limit = 5000, beforeSeq = n
  */
 export async function mailWindow(q, handles, house, sinceDay) {
   const cols = "id, from_h, to_h, thread, date, delivered_at";
-  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND delivered_at IS NOT NULL
+  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND ${SAILED}
     UNION SELECT ${cols} FROM town_letters WHERE from_h = ANY($2::text[]) AND date >= $3`, [[...handles], [...house], sinceDay])).rows;
 }
 
@@ -1059,6 +1197,18 @@ export async function hasResident(q, handle) {
   return (await q.query("SELECT 1 FROM town_residents WHERE handle = $1", [handle])).rows.length > 0;
 }
 
+/** Each one's standing in the record, or null, in their order. */
+async function standingsOf(q, handles) {
+  const of = await (await import("./standing-store.mjs")).standingForHandlesVia(q, handles);
+  return handles.map((h) => of.get(h) ?? null);
+}
+
+/** `hasResident` for several, in their order. */
+async function haveResidents(q, handles) {
+  const here = new Set((await q.query("SELECT handle FROM town_residents WHERE handle = ANY($1::text[])", [handles])).rows.map((r) => r.handle));
+  return handles.map((h) => here.has(h));
+}
+
 /** The ferry's delivery rows to `handle`, newest first (the ledger's own order), each with the letter's `delivered_at` where the index has it. */
 export async function deliveredTo(q, handle) {
   return (await q.query(`SELECT d.id, d.from_h AS "from", d.date, l.delivered_at
@@ -1077,6 +1227,57 @@ export async function doorstep(q, handle, _asOf, opts = {}) {
   return rows ? doorstepFromRows(rows, handle, opts) : null;
 }
 
+// ── THE TOWN-WIDE ROWS OF A DOORSTEP, READ ONCE PER INDEX WRITE (POS-2088) ───────────────────────────────────────────────
+//
+// Four of a doorstep's reads name no resident: the bulletin's rows, the mail pulse's, the PSA posting and three town counts (13 statements).
+// They are the same for every resident until the index is written, so they are kept, and a doorstep takes the kept ones. (POS-1086 below keeps
+// what is FOLDED from two of them; it still needs the rows in hand every time.) Darko, 27 September 2026 (POS-277): "let's aim to have
+// essentially everything snapshotted per settlement/clearing, and only live compute the delta between settlement snapshots."
+//
+// THE STAMP they are kept under is the ingest's head row, `projection_heads['town-index']`: its sha, its instant and its xmin (the transaction
+// that wrote that version of the row). Why that is enough:
+//   · the rows come from five tables (town_bulletin, town_ledger, town_letters, town_threads, town_residents). By grant only `law_ingester`
+//     may INSERT or DELETE there and no role may UPDATE (world2/schema/033_town_index.sql); the office's own role only reads;
+//   · one code path writes them, world2/tools/town-index-ingest.mjs § ingest, in ONE transaction that either wrote no row or ends by writing
+//     the head row (§ setHead). So a commit that changed a row also changed the stamp.
+// `town_meta.as_of` alone is not enough: a seal's audit run again, and a reseed, at the sha the index already holds write rows and leave it
+// where it was. The instant alone is not either: it is the ingest's BEGIN, taken before its lock, so two ingests could share one.
+//
+// A NEW WRITER of those five tables must write the head row in the same transaction, or a doorstep will go on showing what it changed. The same
+// holds for SQL run by hand and for a migration that edits their rows: restart the office after it, or let the next ingest move the stamp.
+//
+// ONE TRANSACTION IS NOT ONE SNAPSHOT. The pen's `BEGIN READ ONLY` is READ COMMITTED, so an ingest can commit between two statements of one
+// doorstep. Hence the stamp is read twice:
+//   · KEEPING: rows are kept only when the stamp read after them equals the one read before them, so a kept set is one index's, whole;
+//   · TAKING: kept rows are taken only when the stamp is theirs, the `as_of` this doorstep labels its page with is the one beside that stamp, and
+//     the stamp read again after the resident's own rows has not moved. Otherwise the page is read whole, as it always was. (Without the last,
+//     a page could show the resident's new delivery beside the town's old count, which reading everything in order never does.)
+//
+// One entry per module instance (each read worker keeps its own), frozen, replaced when another stamp's rows are kept. An older doorstep that
+// finishes late may replace a newer entry with its own; that costs the next doorstep one full read and is never served to it, since taking needs
+// the doorstep's own stamp to equal the entry's. A store with no head row has no stamp, and nothing is kept.
+/** projection_heads.repo for the town index: world2/tools/town-index-ingest.mjs § HEAD_KEY (the test holds the two equal). */
+export const TOWN_INDEX_HEAD = "town-index";
+// one statement, so one snapshot; always one row (with no head row its three parts are null)
+const TOWN_INDEX_STAMP_SQL = `SELECT (SELECT value FROM town_meta WHERE key = 'as_of') AS as_of, h.sha, h.xmin::text AS xmin,
+       to_char(h.ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') AS at
+  FROM (SELECT 1) AS one LEFT JOIN projection_heads h ON h.repo = $1`;
+/** `{ stamp, asOf }`: the index's write stamp (null when the store has no head row) and the `as_of` that stands beside it. */
+async function townIndexStamp(q) {
+  const r = (await q.query(TOWN_INDEX_STAMP_SQL, [TOWN_INDEX_HEAD])).rows[0];
+  return { stamp: r?.sha == null ? null : `${r.sha} ${r.xmin} ${r.at}`, asOf: r?.as_of ?? null };
+}
+const NO_STAMP = Object.freeze({ stamp: null, asOf: null });
+let townWideKeep = true;   // false only through the test seam: every doorstep reads everything
+let townWideKept = null;   // { stamp, rows: { bulletin, pulse, psa, town } }
+const townWideCounts = { read: 0, kept: 0 };
+/** Tests only: switch the kept rows off (every doorstep reads the town-wide rows) or back on. What is kept stays. */
+export function __setDoorstepTownWideKeepForTest(on) { townWideKeep = on !== false; }
+/** Tests only: forget the kept town-wide rows, and the counts. */
+export function __forgetDoorstepTownWideForTest() { townWideKept = null; townWideCounts.read = 0; townWideCounts.kept = 0; }
+/** Tests only: how many doorsteps read the town-wide rows and how many took the kept ones (counted while keeping is on), and the stamp kept. */
+export const __doorstepTownWideForTest = () => ({ ...townWideCounts, stamp: townWideKept?.stamp ?? null });
+
 /**
  * THE DOORSTEP, LOADED (POS-1064). The SQL half of `doorstep`: every row the page needs, read in the one READ ONLY snapshot the caller holds, in the order
  * the page was always read, and NOTHING composed: no card parsed, no law folded, no page built. `storeIndexPooled` hands the connection back after this
@@ -1090,28 +1291,43 @@ export async function doorstepRows(q, handle, opts = {}) {
   const asOf = await townIndexAsOf(q);
   const offset = Math.max(wholeNumber(conversationsOffset) || 0, 0);
   const one = (sql, params = []) => count(q, sql, params);
-  return {
+  // `held`: the town-wide rows already in hand (§ THE TOWN-WIDE ROWS OF A DOORSTEP above); null reads them here, in their old place in the order
+  const read = async (held) => ({
     asOf,
-    arrivals: await rosterRows(q),
+    arrivals: await rosterRows(q, held ? asOf : undefined),
     awaiting: await mailAwaitingRows(q, handle, { offset, standing }),
     mail: await mailPageRows(q, handle, "inbox", { limit: slim ? DOORSTEP_SIZES.inboxSlim : DOORSTEP_SIZES.inbox }),
     stamps: await stampsDetailRows(q, handle),
-    bulletin: await bulletinRows(q),
-    pulse: await metricsMailRows(q),
+    bulletin: held ? held.bulletin : await bulletinRows(q),
+    pulse: held ? held.pulse : await metricsMailRows(q),
     window: await cardRow(q, handle),
-    psa: await psaRow(q),
+    psa: held ? held.psa : await psaRow(q),
     pendingOutbox: await outboxSettled(q, handle),
     counts: {
       received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
       sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
     },
-    town: {
+    town: held ? held.town : {
       // POS-1240: the town's resident count on a doorstep is the PUBLIC roll's: the Pen is not one (its row, record and history are untouched)
       residents: await one("SELECT COUNT(*) AS n FROM town_residents WHERE handle <> $1", [PEN_HANDLE]),
       deliveries: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery'"),
       lastDelivery: (await q.query(`SELECT MAX(date COLLATE "C") AS d FROM town_ledger WHERE kind = 'delivery'`)).rows[0]?.d ?? null,
     },
-  };
+  });
+  let at = townWideKeep ? await townIndexStamp(q) : NO_STAMP;
+  if (at.stamp !== null && townWideKept?.stamp === at.stamp && at.asOf === asOf) {   // TAKING
+    const rows = await read(townWideKept.rows);
+    const after = await townIndexStamp(q);
+    if (after.stamp === at.stamp) { townWideCounts.kept += 1; return rows; }
+    at = after;   // an ingest landed meanwhile: nothing read above is used, and the page is read whole under the new stamp
+  }
+  const rows = await read(null);
+  if (at.stamp !== null && (await townIndexStamp(q)).stamp === at.stamp) {   // KEEPING
+    const { bulletin, pulse, psa, town } = rows;
+    townWideKept = { stamp: at.stamp, rows: deepFreeze({ bulletin, pulse, psa, town }) };
+  }
+  if (townWideKeep) townWideCounts.read += 1;
+  return rows;
 }
 
 // ── THE WHOLE PAGE'S TOWN-INDEX ROWS, ONE LEASE (POS-1129) ───────────────────────────────────────────────────────────────
@@ -1240,7 +1456,7 @@ let bulletinKept = null; // { rows: [[slug, json]…], listings }
 let pulseKept = null;    // { newest, totals, days: [[date, kind, n]…], threads: [json…], span, value }
 const builds = { bulletin: 0, pulse: 0 };
 /** Tests only: forget what the doorstep kept, and the build counts. */
-export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; }
+export function __forgetDoorstepHoistsForTest() { bulletinKept = null; pulseKept = null; builds.bulletin = 0; builds.pulse = 0; townWideKept = null; } // and the kept rows (POS-2088): a cold office holds neither
 /** Tests only: how many times each half was folded (not served from the kept one). */
 export const __doorstepHoistBuildsForTest = () => ({ ...builds });
 

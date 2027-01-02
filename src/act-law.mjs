@@ -40,7 +40,7 @@
 
 import { freshLaw, PIN_SQL as LAW_PIN_SQL, LAW_REFRESH_DEADLINE_MS } from "./law-snapshot.mjs";
 import { freshGraph, PIN_SQL as GRAPH_PIN_SQL } from "./world-graph-snapshot.mjs";
-import { startLoad, endLoad, timedSession, servePool, plainRefreshError, MAX_LOADS } from "./snapshot-loads.mjs";
+import { startLoad, endLoad, officeStarting, timedSession, servePool, plainRefreshError, MAX_LOADS } from "./snapshot-loads.mjs";
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act-law pin check, timed under the act's request (measurement only)
 
 /** The refusal, in one place for both doors. */
@@ -48,6 +48,17 @@ export const LAW_MOVED = Object.freeze({
   code: 503,
   defect: "the town's law just changed, and this office has not read the new law yet",
   hint: "nothing was done; ask again in a minute",
+});
+
+/**
+ * The refusal instead of LAW_MOVED while the loads the office's own start began still run (POS-2178): nothing changed, the office is
+ * waking up. The wait is short: the store ends any one statement of a load after 4 s (snapshot-loads.mjs).
+ */
+export const OFFICE_STARTING = Object.freeze({
+  code: 503,
+  defect: "the office has just started, and is still reading the town's law and the world",
+  hint: "nothing was done, and nothing is wrong with your request; send it again in 5 seconds",
+  retry_after: 5,
 });
 
 /** Why an act could not confirm what is in force: no slot for the pin question, or no answer in time. */
@@ -104,7 +115,7 @@ const unconfirmed = (told) => (told?.busy ? AT_THE_CAP : told?.late ? NO_ANSWER 
 
 /**
  * Ask both pins (one shared question) and load what moved. Resolves null when
- * the act may go on, or the refusal (`LAW_MOVED` plus `behind`, the sentence
+ * the act may go on, or the refusal (`LAW_MOVED`, or `OFFICE_STARTING`, plus `behind`, the sentence
  * saying which copy is behind, or why nothing could be confirmed). `pins`,
  * `law` and `graph` are the seams a test hands in.
  */
@@ -113,14 +124,15 @@ export async function lawForAnAct(seams = {}) {
 }
 async function lawForAnActOf({ pins = askPins, law = freshLaw, graph = freshGraph } = {}) {
   if (forTest && pins === askPins && law === freshLaw && graph === freshGraph) return forTest();
+  const refusal = officeStarting() ? OFFICE_STARTING : LAW_MOVED; // as it stood when the act came in
   const told = await pins();
   const none = unconfirmed(told);
-  if (none) return { ...LAW_MOVED, behind: none };
+  if (none) return { ...refusal, behind: none };
   // the law, then the graph: an act holds at most one slot at a time
   const l = await law({ told: told === null ? null : told.law });
   const g = await graph({ told: told === null ? null : told.graph });
   const behind = [l?.behind, g?.behind].filter(Boolean);
-  return behind.length ? { ...LAW_MOVED, behind: behind.join("; ") } : null;
+  return behind.length ? { ...refusal, behind: behind.join("; ") } : null;
 }
 
 /** For a read that answers what a class IS (explain:): the same shared ask and loads, and nothing refused. */

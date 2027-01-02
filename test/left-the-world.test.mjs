@@ -71,7 +71,7 @@ const CY = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
 const DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
 const LAMP = "sbx-dee/a-lamp", ROPE = "sbx-dee/a-rope";
 
-let pool, hold, kinds, world, resetLawSnapshot;
+let pool, hold, kinds, world, resetLawSnapshot, walk;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
   for (const f of readdirSync(join(WORLD, "tools")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs")))
@@ -92,12 +92,16 @@ if (!skip) {
   const snap = await import("../src/law-snapshot.mjs");
   resetLawSnapshot = snap.resetLawSnapshot;
   await snap.reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === snap.LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
+  // a set-down's ground is the settlement's own walk over the store (POS-625), and it waits when that can't be read (POS-1977): the
+  // walk gets this canon and these houses in a store of its own (test/helpers/walk-store.mjs)
+  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "left_the_world_walk", houses: { "sbx-cy": ["sbx-cy"], "sbx-dee": ["sbx-dee"] }, marks });
   [hold, kinds, world] = await Promise.all([import("../src/world-hold.mjs"), import("../src/world-kinds.mjs"), import("../src/world.mjs")]);
 }
 after(async () => {
   for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
   resetLawSnapshot?.();
   if (!skip) (await import("../src/world2-pen.mjs")).__setPoolForTest(null);
+  await walk?.stop();
   if (pool) await pool.end();
   await store.stop();
 });
@@ -114,6 +118,15 @@ const leaves = (id) => {
   writeFileSync(f, JSON.stringify({ ...s, tick: s.tick + 1, marks: s.marks.filter((m) => m.id !== id) }));
   git("add", "-A", "WORLD"); git("commit", "-qm", `${id} leaves the World`);
 };
+/** What the store keeps of it: the retired row every published mark that left has (POS-1805: the door reads its words, and "had already left", off this). */
+const retiredInTheStore = async (id) => {
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query("INSERT INTO windows (id, opens_at, closes_at) VALUES (700, now() - interval '101 days', now() - interval '100 days') ON CONFLICT DO NOTHING");
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, retired_window, retired_cause)
+                   VALUES (gen_random_uuid(), $1, 'thing', 'sbx-dee', 'sbx-dee', 'The a-lamp.', '{}', '((1,1),(0,0))'::box, 'retired', 700, 700, 'settlement-withdraw')`, [id]);
+  } finally { await c.end(); }
+};
 
 test("B · withdrawn while cy holds it: the lamp stays in cy's hands and gives its slot back; the rope beside it still fills one", { skip }, async () => {
   await act({ thing: LAMP }, CY);
@@ -122,18 +135,21 @@ test("B · withdrawn while cy holds it: the lamp stays in cy's hands and gives i
   await world.withdrawMarkViaOffice(repo, { mark: LAMP }, DEE);
   assert.equal(await hands("sbx-cy"), "2 of 24 slots · 2 things in all", "withdrawn, and in the World until the settlement carries it out");
   leaves(LAMP);
+  await retiredInTheStore(LAMP);
   assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");
   assert.deepEqual(await inHand("sbx-cy"), [LAMP, ROPE], "nothing was taken out of anybody's hands");
 });
 
-test("B · dee puts the lamp forward again: it's on its way back, so it fills its slot; retracted, it gives the slot back", { skip }, async () => {
+// Until 2026-12-28 this asserted that a thing on its way back fills its slot. The ruling says it fills none "until they let it go" (POS-1805; Rivet's
+// review), so it fills none until canon has it: the-holder-keeps-it.test.mjs, B4b, walks the way back.
+test("B · dee puts the lamp forward again: until the World has it, it still fills no slot", { skip }, async () => {
   const c = await store.connect("world2_owner");
   try {
     await c.query("INSERT INTO windows (id, opens_at, closes_at) VALUES (900, now() - interval '1 hour', now() + interval '11 hours') ON CONFLICT DO NOTHING");
     await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
                    VALUES (900, 'thing', 'sbx-dee', 'sbx-dee', 'pending', 'A lamp.', $1, '((1,1),(0,0))'::box, 1, '{}', $2)`,
       [JSON.stringify({ slug: LAMP, at: { x: 0, y: 0 }, extent: { w: 1, h: 1 } }), LAMP]);
-    assert.equal(await hands("sbx-cy"), "2 of 24 slots · 2 things in all");
+    assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");
     await c.query("UPDATE claims SET status = 'retracted' WHERE slug = $1", [LAMP]);
   } finally { await c.end(); }
   assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");

@@ -379,6 +379,12 @@ export async function guardedDraftsForKey(repo, key) {
     const publishedPathOf = journal.filedPathOfAt(repo, sha);
     const canonById = new Map((state.marks ?? []).map((m) => [m.id, m]));
     const publishedMarkOf = (id) => canonById.get(id) ?? null;
+    // POS-1874: the door's note-folder rule (world-journal.mjs § doorNoteRule), so a draft's path is the one its write and the settlement
+    // plan. A parent no copy carries is named by its id's maker (`<by>/<slug>`); one with no filing at all has no path before the rule asks.
+    const notePlace = journal.doorNoteRule(repo, sha, {
+      houseOf: await (await import("./households.mjs")).noteHouseLookup(),
+      parentMakerOf: (pid) => canonById.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null),
+    });
 
     replayed = await refusing("draft-overlay", async () =>
       scoped(key ? { key } : name, (client, key2) => port.pgDraftsForKey(client, {
@@ -389,7 +395,7 @@ export async function guardedDraftsForKey(repo, key) {
         // every added and modified mark and no deleted ones, silently.
         journalHousehold: name,
         publishedIds, publishedPathOf, publishedMarkOf,
-        pathFor: journal.pathFor,
+        pathFor: journal.pathFor, notePlace,
       })));
   } catch (e) {
     // 1.0's own answer to an unreadable live layer, kept verbatim in shape: the
@@ -432,6 +438,35 @@ export async function guardedDraftsForKey(repo, key) {
 // 1.0's `readAttachments(db)` is the whole record too — "narrowing it to one
 // target would change the answer, not just the cost."
 
+// ── THE HOLDING HISTORY, READ ONCE AND KEPT WHILE NOTHING IS ADDED TO IT (POS-2167) ──
+//
+// Every act and every look asks who holds what, and each read every take, give and set-down there has ever been: on the live office 0.17 s an act, on the thread
+// everybody waits for. Now each asks one small question first, whether any row was added (guard-reads.mjs § ATTACHMENT_STAMP_SQL), and takes the rows in hand if not.
+//
+// A TAKE STILL SHOWS AT ONCE, to a guard about to refuse as to a plain read: the question is put to the store after the caller asked, and it counts, so a row saved late
+// under an earlier id is seen as well. The words are read BEFORE the rows: a row saved between the two is in the rows and not in the words, and the next asker
+// reads again. An answer without words is read whole, as ever, and not kept. A question that FAILS fails the reading with it: both are in one transaction, and the
+// guard refuses as it does for any store that does not answer. The reason told is the question's own, since the rows after it could only say "aborted".
+//
+// The rows are the very ones a whole reading gives, in its order, and are shared: they are frozen. Each thread keeps its own.
+let kept = null; // { stamp, rows }
+async function holdingHistory() {
+  const got = await reading(async (client) => {
+    let why = null;
+    const stamp = await port.pgAttachmentStamp(client).catch((e) => { why = e; return null; });
+    if (stamp !== null && kept?.stamp === stamp) return { rows: kept.rows };
+    return { stamp, raw: await port.pgAttachmentRows(client, {}).catch((e) => { throw why ?? e; }) };
+  });
+  if (got.rows) return got.rows;
+  const { rows } = port.attachmentsFromRows(got.raw); // after the connection is back (POS-1098, POS-1362)
+  if (got.stamp === null) return rows;
+  for (const r of rows) Object.freeze(r);
+  kept = { stamp: got.stamp, rows: Object.freeze(rows) };
+  return kept.rows;
+}
+/** `readAttachments`' own `until`, over the whole history. */
+const upTo = (rows, until) => (until == null ? rows : rows.filter((a) => Date.parse(a.born_at) <= until));
+
 /**
  * 1.0's `readAttachments(db)`, answered from `acts` (both eras).
  *
@@ -448,10 +483,7 @@ export async function guardedAttachments({ until = null } = {}) {
   // recorded) inside the callback, so the pen's READ ONLY transaction sat idle between its one SELECT and its COMMIT for as long as the
   // thread worked, or waited for its turn. `storeAttachmentRows` below was split the same way in POS-1098, for the same sentence. The
   // refusal stays the guard's: a strict throw out of the hydration is still wrapped by `refusing`, only no longer under a held lease.
-  return refusing("holder", async () => {
-    const raw = await reading(async (client) => port.pgAttachmentRows(client, {}));
-    return port.attachmentsFromRows(raw, { until }).rows;
-  });
+  return refusing("holder", async () => upTo(await holdingHistory(), until));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -528,8 +560,9 @@ export async function storeHoldingRows({ thing = null, since = null, until = nul
 export async function storeAttachmentRows({ until = null, afterId = null } = {}) {
   const off = unconfigured("holder");
   if (off) throw off;
+  if (afterId == null) return upTo(await holdingHistory(), until);
   // POS-1098: the rows under the connection; the hydration, the strict refusal and `until` after it is back
-  const raw = await reading(async (client) => port.pgAttachmentRows(client, { ...(afterId != null ? { afterId } : {}) }));
+  const raw = await reading(async (client) => port.pgAttachmentRows(client, { afterId }));
   return port.attachmentsFromRows(raw, { until }).rows;
 }
 

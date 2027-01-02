@@ -313,6 +313,17 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   assert.ok(existsSync(GOLDEN), `the golden is the receipt; without it this test proves nothing (${GOLDEN})`);
   assert.deepEqual(shapeOf(full), JSON.parse(readFileSync(GOLDEN, "utf8")),
     "a pane in the wild reads named keys off this answer. A key REMOVED or RETYPED is the break the shape rule names. A key ADDED reddens this too, and is meant to: additive growth is lawful but 'shape changes ship with a PSA' (founder, 2026-08-31), so the golden is regenerated deliberately, with the PSA, rather than drifting quietly — which is exactly what the old byte golden let the profile act do");
+  // ⚑ REGENERATED 2026-12-18 FOR CORE-307 (POS-1305, Darko 2026-12-17: "at stake, let a household decide whether they want to keep the
+  // stamp in that pot month to month versus take it back at the month's close"; "Agreed on both."): the act `stake` gained the optional
+  // fields `keep` (stay | back, the stake's choice) and `lot` (with keep "back", the one change a staying stake may take). The golden
+  // gained exactly `/acts/8/fields/keep/{type,enum/0,description}` and `/acts/8/fields/lot/{type,description}` (5 leaves) and lost
+  // exactly ONE: `/acts/8/fields/stamps/required`, the card's unconditional marker, removed on Rivet's resolved card stop (CORE-307)
+  // because the change form forbids stamps. That marker was never a missing-field check at dispatch, and the provider still requires
+  // stamps of a new stake, refused by name (test/pot-consent.test.mjs); `stamps` keeps its field and type. Read off this assertion's
+  // own diff and applied here by hand, not re-captured. PSA for the release notes: "household { do: \"stake\" } takes keep: \"stay\" to
+  // keep the stamps in the pot from close to close, or keep: \"back\" (or no keep) to bring them home at the next close; a staying
+  // stake may be changed once with { from, pot, lot, keep: \"back\" }, which moves nothing now. The card no longer marks stamps
+  // required, since the change takes none; a new stake still needs it."
   // ⚑ REGENERATED 2026-12-23 FOR POS-1808 (Darko, 2026-12-23: the host picks; keep-all is opt-in): the act `host` gained the optional
   // field `keep_all_sparks`. ADDITIVE and proven so: captured to a scratch file and diffed, the golden gained exactly
   // `/acts/11/fields/keep_all_sparks/{type,description}` (2 leaves) and removed or retyped none; applied here by hand. PSA for the
@@ -611,6 +622,12 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   // lists your house's own."
   for (const act of ["amend-letter", "withdraw-letter", "block", "unblock"])
     assert.ok(full.acts.find((a) => a.act === act)?.fields, `the live REST answer carries ${act}'s card`);
+
+  // ⚑ REGENERATED 2026-12-27 FOR THE DOUBLE-DIPPING DAMSELFLY (a pot stake whose answer got lost, sent again, staked twice). What grew: one optional
+  // field on the stake act's card, `if_liquid`. ADDITIVE: exactly its two leaves (type, description) were added by hand, nothing removed or
+  // retyped. PSA for the release notes: "a pot stake's preview answers if_liquid; send it back with the stake, and it is made only while that is still the balance."
+  assert.equal(full.acts.find((a) => a.act === "stake")?.fields.if_liquid?.required, undefined, "the stake's condition is a caller's choice");
+  assert.ok(full.acts.find((a) => a.act === "stake")?.fields.if_liquid, "and the live REST answer carries it");
 });
 
 test(`F5c · and the answer stays BOUNDED — REST under ${REST_CEILING}B, the connector's bare answer under ${SLIM_CEILING}B`, async (t) => {
@@ -1494,6 +1511,35 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //
   //   full  31921 -> 32090 (+169) · slim  28616 (unchanged) · the file 60699 -> 60868 B,
   //   sha256 afefcbd92f15fd4b95b52b8394677556a0c7c986ce6d9e0316cd6a8ef6f95e5c
+  //
+  // ⚠ AND TWO TEACHING LEAVES CHANGED THEIR WORDS, 2026-12-28 (CORE-307; POS-1305/a, Darko 2026-12-17: "at stake, let a household decide
+  // whether they want to keep the stamp in that pot month to month versus take it back at the month's close"), NOT RE-CAPTURED: both
+  // said a keeping stake comes home at every close, which is no longer so for one its household keeps in the pot. Exactly
+  // `full.stamps.tenses.teach` and `full.stamps.keeping_mint.teach` moved, each to "at the close its household chose"; the slim skin
+  // drops both and is byte-identical. Applied by replacing those words in the file, and read back leaf by leaf: 1390 leaves before
+  // and after, 2 moved. The full page grows by 54 bytes.
+  //
+  // ⚠ AND PATCHED, NOT RE-CAPTURED, 2026-12-30 (POS-1545: the benchmark's agents could not tell what a null class meant, why a mark was or
+  // wasn't at risk, which of the stakes read's two lists they were reading, or whose stamps its escrow was). The lane's tree serves a newer
+  // settlement than the pinned World, so F7c5 is red there on base too, and a capture would have carried that tree's world. So the new
+  // leaves were inserted into the committed golden by a script, in the key order the producer writes, and the script was first checked
+  // to turn the tree's own base page into its own head page byte for byte. The leaf diff: 1392 -> 1419, NONE removed; added on both skins
+  // `stakes.judged_on`, `stakes.list`, and on every row `why` (each "escrow-unread": the fixture office has no store) and `registered`
+  // beside a null class (false: the registry was read), and on full `stakes.key`; changed `slim.stakes.abridged`, which now names the rows'
+  // `key` as cut with `later_stakes` (the same sentence on every page).
+  //
+  //   full  31513 -> 32121 (+608, +1.93%)
+  //   slim  28388 -> 28684 (+296, +1.04%)
+  //
+  // ⚠ AND MERGED, NOT RE-CAPTURED, 2027-01-02 (lane POS-1544 brought onto train/y1-w32): the three POS-1544 captures above and the
+  // two train patches above them met as a whole-file conflict. They touch different leaves: POS-1544 changed only `full.awaiting` and
+  // `slim.awaiting`, and the train changed neither. So the file is the train's golden with the branch's two awaiting segments set in,
+  // by a leaf-level three-way merge from the merge base. The script refused any leaf both sides changed (there was none), and was
+  // first checked to rebuild the branch's own golden from the base byte for byte. Against the train's golden, the only leaves that
+  // differ are the two awaiting segments, grown by exactly the branch's own delta (JSON characters):
+  //
+  //   full  32040 -> 32840 (+800) · slim  28612 -> 28916 (+304) · the file 60822 -> 61926 B,
+  //   sha256 620ce606ee079aa1002caeed522d81a6b18ca3d339872e56860b66851af5d649
   //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:

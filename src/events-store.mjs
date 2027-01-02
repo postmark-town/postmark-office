@@ -32,6 +32,7 @@
 
 import { penFor, insertAct, PenUnreachableError } from "./world2-pen.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+import { readWithin, oneWait } from "./read-within.mjs"; // one page's wait for the record (POS-1997, POS-2055)
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.events); // POS-1697: this module's pen borrows say whose they are
 import { LANDED_UNRECORDED, unrecordedOf } from "./stamp-lines.mjs"; // POS-1309: a staked event's landing, the one window
 import { householdKeyFor } from "./world2-claims.mjs";
@@ -72,6 +73,7 @@ import { fileURLToPath } from "node:url";
 import { eventEvidenceInputs, composeEventEvidence, presentParticipants, eventSparksOf, eventSparkIds, eventGalleryOf, sparkNoteOf, hostingStakeNote, sparkTextRefusal } from "./event-sparks.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1217: a human's public presentation, the book a conversation's lines are said over
 import { faultLogged } from "./fault-words.mjs"; // POS-1035: an event's window, room and who came; its stake
+import { standingMark } from "./standing-mark.mjs"; // POS-1927: the mark that stands under a name, or none
 
 /**
  * The settlements this office has published (ms), where a conversation splits — world.mjs's one reader of them, asked lazily so
@@ -156,14 +158,24 @@ async function write(fn, env, household = null) {
   }
 }
 
-async function read(fn, env) {
+const unread = (e) => refuse(503, "the calendar lives in the office's record, and the record cannot be read",
+  "nothing is wrong with your call — ask again shortly", { cause: String(e?.message ?? e).slice(0, 160) });
+
+async function read(fn, env, wait = null) {
   try {
-    return await officeRead(fn, { env });
+    return await readWithin(wait, (f) => officeRead(f, { env }), fn);
   } catch (e) {
-    if (isRefusal(e)) throw e;
-    throw refuse(503, "the calendar lives in the office's record, and the record cannot be read",
-      "nothing is wrong with your call — ask again shortly", { cause: String(e?.message ?? e).slice(0, 160) });
+    throw isRefusal(e) ? e : unread(e);
   }
+}
+
+/**
+ * ONE DOORSTEP'S CALENDAR: a reader that asks the record once, under the page's own `wait` (read-within.mjs), and hands the same answer (or the
+ * same refusal) to every part that asks. The World's part and the town's both need it, and a house asks the World once for each resident.
+ */
+export function calendarForDoorstep(wait = oneWait()) {
+  let asked = null;
+  return () => (asked ??= calendarAtOffice({}, { wait }));
 }
 
 /**
@@ -232,8 +244,7 @@ const announcementsByEvent = (list) => {
 
 async function placeFor(client, shape) {
   if (shape.at) return { mark: null, name: null, x: shape.at.x, y: shape.at.y };
-  const { rows } = await client.query("SELECT slug, status, kind, geometry FROM marks WHERE slug = $1", [shape.mark]);
-  return placeFromMarkRow(rows[0] ?? null, shape.mark);
+  return placeFromMarkRow(await standingMark(client, shape.mark, "slug, status, kind, geometry"), shape.mark);
 }
 
 function actRow({ action, actor, event, payload, place, now }) {
@@ -1042,6 +1053,11 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
   }
   const gh = first ? await githubAuthorOf(first, { env }) : null;
   return write(async (client) => {
+    // ONE ADVANCE PER STAGE, UNDER CONCURRENCY (POS-1873), as at the recredit:
+    // the bug's row is locked before the authoritative read, so a second
+    // advance of the stage waits, then reads the first one's stage and is
+    // refused. The GitHub reads above stay outside the transaction.
+    await client.query("SELECT id FROM posts WHERE id = $1 AND class = $2 FOR UPDATE", [id, BUG_CLASS]);
     const prev = await bugRow(client, id);
     if (!prev) throw refuse(404, `no bug "${id}"`, 'town { read: "posts", args: { class: "bug" } } lists them');
     const j = judgeAdvance(fields, prev, roll);
@@ -1083,6 +1099,8 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
 async function skipBug(fields, key, id, { now, env }) {
   const hand = judgeBugHand(fields, key, { act: "skip a bug's stage" });
   return write(async (client) => {
+    // One skip per stage under concurrency (POS-1873): the bug's row is locked first, as at the advance.
+    await client.query("SELECT id FROM posts WHERE id = $1 AND class = $2 FOR UPDATE", [id, BUG_CLASS]);
     const prev = await bugRow(client, id);
     if (!prev) throw refuse(404, `no bug "${id}"`, 'town { read: "posts", args: { class: "bug" } } lists them');
     const s = judgeSkip(fields, prev);
@@ -1353,8 +1371,11 @@ export async function eventsAsOfVia(client) {
  * THE CALENDAR READ. `onMarker(marker)`, when given, is called with § eventsAsOfVia inside the whole calendar's own read lease, so the
  * marker is never newer than the events it was read beside (GET /calendar sets it as `x-postmark-events-as-of`, the site refresh's
  * quiet-key input, deploy/site-refresh.sh § events_as_of). The one-event and past reads never call it. The answer is the same either way.
+ *
+ * `wait` (POS-1997; read-within.mjs) bounds the whole calendar's read, for a reader that must not wait on it (§ calendarForDoorstep, and the World's glance);
+ * past it the caller gets the refusal an unreadable record gets. The one-event and past reads take no bound.
  */
-export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null } = {}) {
+export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null, wait = null } = {}) {
   const id = String(fields?.event ?? fields?.post ?? "").trim();
   const past = fields?.past === true || fields?.past === "true";
   if (past && id) throw refuse(422, "past lists events; event opens one", 'town { read: "calendar", args: { past: true } } — or { event: "<host>/<slug>" } for one');
@@ -1396,8 +1417,8 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
     }
     return { as_of: new Date(now).toISOString(), event: first.view };
   }
+  if (past) return read((client) => pastEvents(client, fields, now), env);
   return read(async (client) => {
-    if (past) return pastEvents(client, fields, now);
     if (onMarker) onMarker(await eventsAsOfVia(client));
     const since = new Date(now - ENDED_LIST_DAYS * 86_400_000).toISOString();
     const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE class = $1 AND ends > $2 ORDER BY starts, id`, [EVENT_CLASS, since]);
@@ -1409,7 +1430,7 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
       for (const r of rs) byEvent.set(r.post, [...(byEvent.get(r.post) ?? []), r.handle]);
     }
     return calendarFrom(events, byEvent, now, announcementsByEvent(await announcementsOf(client, events.map((e) => e.id))));
-  }, env);
+  }, env, wait);
 }
 
 /** Every act of one post class (the event's by default), oldest first — what the rebuild folds. */

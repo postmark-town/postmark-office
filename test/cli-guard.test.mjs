@@ -117,6 +117,8 @@ const ROSTER = {
   "src/town-tool.mjs": { args: [], code: 2, needle: "usage: town-tool.mjs run <name> --clone <town clone>" }, // POS-994: the shell's door to a pinned town module
   "src/stamp-verify-pinned.mjs": { args: [], code: 2, needle: "usage: stamp-verify-pinned.mjs --pinned" }, // POS-994: the pinned verifier, with the pinned key
   "src/pot-stake-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
+  // POS-1305: the one change a staying pot stake may take, the stake exec's twin — no key, so it answers not-yet-open and touches nothing
+  "src/pot-keep-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
   "src/parcel-room-exec.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
   // POS-1035: the hosting stake's executor tail (event-sparks.mjs § execMain) — no key, so it answers not-yet-open and touches nothing
   "src/event-sparks.mjs": { args: ["{}"], env: { STAMP_KEY: NOWHERE, TOWN_CLONE: NOWHERE }, code: 0, needle: "not-yet-open" },
@@ -148,6 +150,7 @@ const ROSTER = {
   // POS-737: an unknown flag is a usage refusal before the paper or the store is opened
   "tools/media-sweep.mjs": { args: ["--nowhere"], code: 2, needle: "media-sweep: unknown --nowhere" },
   // POS-737: no --url is a usage refusal before the paper is opened
+  "tools/cover-word.mjs": { args: [], code: 2, needle: "cover-word: usage: node tools/cover-word.mjs --act <n>" },
   "tools/media-takedown.mjs": { args: [], code: 2, needle: "media-takedown: which file? --url" },
   // POS-722: with no telemetry dir it refuses by name before reading anything
   "tools/mcp-usage.mjs": { args: ["--since", "2026-10-20", "--dir", NOWHERE], code: 2, needle: "no telemetry at" },
@@ -214,6 +217,9 @@ const ROSTER = {
   "tools/ballot-pass-run.mjs": { args: [], env: NO_PG, code: 1, needle: "usage: ballot-pass-run.mjs --key FILE" },
   "tools/ballots-backfill.mjs": { args: [], env: NO_PG, code: 2, needle: "usage: ballots-backfill.mjs --town <clone>" },
   "tools/settle-anchored-berths.mjs": { args: ["--clone", NOWHERE], code: 1, needle: "not a town checkout" },
+  "tools/owners.mjs": { args: [], code: 2, needle: "owners: REPO, PR and HEAD_SHA are required" }, // bare, it refuses before any read
+  "tools/world-ship.mjs": { args: [], code: 2, needle: "usage: node tools/world-ship.mjs --world" }, // bare, it refuses before it asks GitHub
+  "deploy/world-bring-back.mjs": { args: [], code: 2, needle: "usage: node deploy/world-bring-back.mjs --world" }, // bare, it refuses before it reads a clone
   "tools/ship-guard.mjs": { args: [], code: 2, needle: "usage: node tools/ship-guard.mjs" },
   // POS-740: the hand set-down refuses with no --handle before it reads the world or the store.
   "tools/set-down-ashore.mjs": { args: [], code: 2, needle: "usage: node tools/set-down-ashore.mjs --handle" },

@@ -54,6 +54,7 @@ const ALLOWED = {
   "clone-fresh.mjs": [1, `${OWN}: a classifier (POS-382): it reads git's own refusal of a pull to tell dirt (the named 503) from any other pull failure, and never says the text`],
   "crossing-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "declare-exec.mjs": [1, `${OWN}: mintRefusal relays a refusal (an HTTP status) by its own defect; any other error, codeless or foreign, is FAULT_LOGGED above it`],
+  "clone-line.mjs": [1, `${OPERATOR} (why a World clone can't be read, thrown to the settlement's and the ship's tools; the pen that asks takes it as it takes git's own errors)`],
   "drop-recovery.mjs": [2, `${OPERATOR} (the drop-recovery pass's report)`],
   "dynamic-store.mjs": [1, `${OWN}: a status field`],
   "earpiece.mjs": [1, `${OWN_URL} (what the household's own webhook answered)`],
@@ -85,11 +86,13 @@ const ALLOWED = {
   "stamp-lines.mjs": [1, `${OWN}: StampTrustUnusable's own sentence (POS-1214, src/stamp-trust.mjs), as one of the store verifier's problems, which month-close's operator report and the stamp-lines tool print; the class carries no HTTP code, so a door that meets it thrown answers FAULT_LOGGED`],
   "store-pool.mjs": [2, `${OWN}: classifiers`],
   "store-txn-watch.mjs": [1, `${OWN}: a status row`],
+  "own-session.mjs": [3, `${OWN}: no error text (a child process's stderr PIPE, read and closed, POS-2091)`],
   "store-writedown.mjs": [1, `${OPERATOR} (the write-down pass's report)`],
   "town-bridge.mjs": [4, `${OPERATOR} (the bridge pass's report, the drain worktree's refusal, and the clone's refused fast-forward, POS-723)`],
   "town-drain.mjs": [1, `${OPERATOR} (the drain's stalled rows)`],
   "town-lock.mjs": [2, `${OWN}: plumbing (stderr onto the error; the busy test)`],
   "town-posts.mjs": [1, `${OWN}: a refusal's \`cause\` field, never sent`],
+  "town-saves.mjs": [3, `${OWN}: plumbing (the error a save's own process threw, thrown again whole in the office's; why a stopped save's mark could not be read, and why its undo failed, both for the log line that says the gate is shut, POS-2091)`],
   "usdc-witness.mjs": [3, `${OWN}: the RPC's own error, rethrown inside baseRpc; the same text read once to tell a range refusal from any other failure (POS-1080, rangeLimitOf); and EVERY attempted provider's, not only the last, onto "all RPCs failed" (POS-1080; Base unreachable answers BASE_BLIND and logs the RPC's words since POS-617)`],
   "walk-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "snapshot-loads.mjs": [1, `${OWN}: plainRefreshError hands back an ownWordsError's sentence (the office's own words); a store's own text goes to the log only (POS-680, /release is keyless)`],
@@ -111,7 +114,7 @@ const ALLOWED = {
   "world.mjs": [7, `${OWN}: PenUnreachableError's ruled sentence (x4); and ${OWN_URL} (the media host's answer about a picture's url, x3). A walk's entry refusal moved to arrival-entries.mjs § refusalOf, which relays a refusal by its defect and logs anything else (WLD-5)`],
   "world2-acts.mjs": [1, `${OWN}: a status field`],
   "world2-pen.mjs": [1, `${OWN}: a status field (penWrite's lastError)`],
-  "write.mjs": [2, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922)`],
+  "write.mjs": [3, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922); a push's own refusal is read for git's "[rejected]" line only, and never answered (POS-2046)`],
 };
 
 const walk = (d) => readdirSync(d).flatMap((n) => {

@@ -1,4 +1,4 @@
-import { heldFiling, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
+import { heldFiling, leftOut, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 // mark-receipt.mjs — THE CANON RECEIPT: what happened to your mark, and where.
 //
 // THE PROMISE THIS KEEPS, verbatim, from the town's own bulletin entry
@@ -318,6 +318,25 @@ export function refusalCheckOf(causeRow) {
 }
 
 /**
+ * WHAT A MARK THAT WAITS FOR ITS FILE IS TOLD, after "locked at candle N" (POS-2025), by the writer's reason (locked-receipt-facts.mjs
+ * § WAITS_FOR_ITS_FILE). The words are Wright's, and true because every settlement asks again. No sentence names whose mark is in the way.
+ */
+const KEPT = " and still kept, but not yet written into the world: the town couldn't tell where to file it. Every settlement tries again. Nothing of it is lost, and you don't need to send it again";
+export const WAITING_WORDS = Object.freeze({
+  "path-held-by-another-id": KEPT, "parent-held": KEPT, "parent-unresolved": KEPT, "no-maker": KEPT, "household-unresolved": KEPT,
+  "maker-folder-is-a-record": KEPT, "saved-place-unread": KEPT, "saved-place-unframed": KEPT,
+  "no-sealed-household": " and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",
+  // Each of these two ends with the way out POS-2054's door opened, a waiting mark taken back (Wright's words, POS-2060). Another title is
+  // another id, so it files elsewhere; a note left again after the next settlement finds its parent's new place.
+  // (The second is also what a parent moved by hand in the World's repository leads to; the same way out answers that one.)
+  "title-is-a-maker-folder": " and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost. If you'd rather not wait, take it back and leave it again under another title",
+  "parent-filed-elsewhere": " and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost. You can also take it back, and after the next settlement leave it again where you want it. On common ground that costs a stamp, as any new mark does",
+});
+
+/** A private draft replaces nothing on the docket (POS-241), so an answer about the draft says what is still posted. */
+export const STILL_POSTED = "the version you posted is still on the docket as it was, and the next settlement rules on that one";
+
+/**
  * THE DERIVATION, pure over the records.
  *
  * `records` is what the readers below found:
@@ -339,8 +358,8 @@ export function refusalCheckOf(causeRow) {
  *
  * ── THREE ABSENCES, THREE SENTENCES (walk #7 item 4) ──────────────────────
  *
- * "No mark" is only for a mark the record NEVER SAW. A withdrawn mark, an
- * unindexed-but-published mark, and a never-was are three states and they get
+ * "No mark" is for a name no mark stands under. A mark you withdrew, an
+ * unindexed-but-published mark, and a name nobody left are three states and they get
  * three sentences here. `unreadable` is a fourth and it is not an absence at
  * all: a store the office cannot reach must never be reported as an empty
  * docket, which is the `the-town/the-disclosure` law — "refuse or disclose
@@ -355,10 +374,11 @@ export function refusalCheckOf(causeRow) {
  * to be unread.
  */
 export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle";
+// an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)");
+// the pending sentence and both refusal sentences say their times through it (POS-1879)
+const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
 export function pendingSays(row = {}, candle = null) {
   const n = row?.window_id;
-  // an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)")
-  const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
   const head = `pending at candle ${n} — staked and on the public docket since ${iso(row?.submitted_at) ?? "its stake"}`;
   const at = candle?.closes_at ? new Date(candle.closes_at) : null;
   const closes = at && Number.isFinite(at.getTime()) ? at.toISOString().replace(/\.000Z$/, "Z") : null;
@@ -378,6 +398,9 @@ export async function candleOf(q, windowId) {
     return rows?.[0] ?? null;
   } catch { return null; }
 }
+
+/** The receipt's word for a name no mark stands under (§ 6). */
+export const NONE_STANDS = "none-stands";
 
 export function receiptFrom(records = {}) {
   const {
@@ -462,7 +485,9 @@ export function receiptFrom(records = {}) {
   // sentence names both and stays short: "published at S65, last amended at
   // S104". The shas, the dates and the candle are in the fields. A mark never
   // amended reads exactly as before.
-  if (canon) {
+  // A change the newest settlement could not place is not on the world, whatever stands there: its row below says it waits.
+  const left = leftOut(records, id, row?.window_id);
+  if (canon && !left) {
     // An amend carried by the first carriage itself (the claim and its amend in
     // one candle) is the version that was first published, not a later one.
     const amended = last_amended && Number.isInteger(Number(last_amended.s))
@@ -496,8 +521,8 @@ export function receiptFrom(records = {}) {
       crossing: settlement ?? null,
       settlement_sha: settlement?.sha ?? null,
       says: opposedLawOf(row.refusal_check)
-        ? `opposed at candle ${row.window_id}, citing ${opposedLawOf(row.refusal_check)}: the parcel is over its limit and holds no ground${row.decided_at ? ` (${row.decided_at})` : ""}`
-        : `refused at candle ${row.window_id}${cause ? ` — ${cause}` : ""}${row.decided_at ? ` (${row.decided_at})` : ""}${next ? `: ${next}` : ""}`
+        ? `opposed at candle ${row.window_id}, citing ${opposedLawOf(row.refusal_check)}: the parcel is over its limit and holds no ground${row.decided_at ? ` (${iso(row.decided_at)})` : ""}`
+        : `refused at candle ${row.window_id}${cause ? ` — ${cause}` : ""}${row.decided_at ? ` (${iso(row.decided_at)})` : ""}${next ? `: ${next}` : ""}`
         + (cause ? "" : " — the check that refused it has no word in the bulletin's five yet; the row is named beside this"),
     };
   }
@@ -513,9 +538,13 @@ export function receiptFrom(records = {}) {
       && row.window_id != null && Number(row.window_id) <= Number(settled_window);
     const held = heldFiling(records, id, row.window_id);
     if (held) {
-      return { ...base, status: "locked", cause: "held-path-collision",
-        cause_row: records.held_from ?? null,
-        says: `locked at candle ${row.window_id} and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}` };
+      return { ...base, status: "locked", cause: held.crossing_output === "path-held-by-another-id" ? "held-path-collision" : held.crossing_output,
+        cause_row: held.held_from ?? records.held_from ?? null,
+        says: `locked at candle ${row.window_id}${WAITING_WORDS[held.crossing_output] ?? ""}` };
+    }
+    if (left) {
+      return { ...base, status: "locked", cause: "left-out", cause_row: "crossing_receipts.receipt.printout.left_out",
+        says: `locked at candle ${row.window_id} and kept for a later settlement: this one could not place it, and each one after tries again${left.reason === "mark-outside-declared-parent" ? ". A new place for the mark settles it" : ""}` };
     }
     if (closed) {
       return {
@@ -552,6 +581,11 @@ export function receiptFrom(records = {}) {
   }
 
   // 4 · DRAFT. Private, and it rides nothing until it is staked.
+  const posted = row?.status === "draft" ? rows.find((r) => r.status === "pending") : null;
+  if (posted) {
+    return { ...base, status: "draft", still_posted: { window: posted.window_id ?? null },
+      says: `draft — this change is on no docket and lives only in your own reading of the world, but ${STILL_POSTED} (candle ${posted.window_id}). Staking the change puts it forward in place of the posted one.` };
+  }
   if (row?.status === "draft" || sketchbook) {
     return {
       ...base, status: "draft",
@@ -564,12 +598,13 @@ export function receiptFrom(records = {}) {
     return { ...base, status: "withdrawn", says: "withdrawn — you let this one go, and the record holds no standing copy of it" };
   }
 
-  // 6 · THE RECORD NEVER SAW IT. The only case that may say "no mark".
+  // 6 · NO MARK STANDS UNDER THIS NAME. Said of a name the record never saw, and, to everybody but its maker and its holder, of one that has
+  // left (POS-1927): so it is true of both, and never says that there was none (Wright, 2027-01-01; the World's public record still shows one).
   return {
-    ...base, status: "never-was",
+    ...base, status: NONE_STANDS,
     says: rows === null
-      ? "the record holds no mark of this id — and the docket could not be read, so a claim standing on it would not show here"
-      : "the record holds no mark of this id: no canon entry, no claim on the docket, and nothing in your own compose space",
+      ? "no mark stands under this name in the World — and the docket could not be read, so a claim waiting on it would not show here"
+      : "no mark stands under this name: none is in the World, none is waiting on the docket, and none is in your own compose space",
   };
 }
 
@@ -719,8 +754,11 @@ export function settlementThatCarried(repo, path, { tags = null, ref = "HEAD" } 
  *              caller's own private drafts (007's row policy).
  * @param canon the mark's canon row when the caller already has it — the focus
  *              does, it just folded the world — else null and this reads it.
+ * @param forgotten  the mark has left the World, and this reader is told what they are told of one that never was (POS-1927,
+ *              makers-own-words.mjs): its old claims and the reader's own compose space are not asked.
  */
-export async function readMarkReceipt(id, { repo, key = null, canon = null, publishedSha = null, terrain = false, settled_window = null } = {}) {
+export async function readMarkReceipt(id, { repo, key: asker = null, canon = null, publishedSha = null, terrain = false, settled_window = null, forgotten = false } = {}) {
+  const key = forgotten ? null : asker;
   const markId = String(id ?? "").trim();
   if (!markId) return null;
 
@@ -775,7 +813,7 @@ export async function readMarkReceipt(id, { repo, key = null, canon = null, publ
     const { world2Enabled } = await import("./world2-acts.mjs");
     if (world2Enabled()) {
       const { claimRowsForSlug } = await import("./world2-claims.mjs");
-      claims = await claimRowsForSlug(markId, { key });
+      claims = forgotten ? [] : await claimRowsForSlug(markId, { key });
       // POS-1947/7: a pending claim's candle, read from its own row, so the receipt says when it is decided
       const newest = claims?.find((c) => c?.slug === markId);
       if (newest?.status === "pending") {

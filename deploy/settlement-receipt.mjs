@@ -186,6 +186,12 @@ const receipt = {
             // WLD-230: marks held (not written) because their filing is another id's published file; null when the printout reported none
             held_path_collision: printout.held_path_collision ?? null,
             held_path_collision_count: printout.held_path_collision_count ?? null,
+            // the marks it could not place and printed without, and those an earlier one left out that it carried
+            ...(printout.left_out ? { left_out: printout.left_out } : {}),
+            ...(printout.back_in ? { back_in: printout.back_in } : {}),
+            ...(printout.waits ? { waits: printout.waits } : {}),
+            // the ground welcomes this printout left out because a mark they name is not on the map: each pair, why, and the seal it was read from
+            ...(printout.ground_welcomes?.omitted?.length ? { welcomes_left_out: { read_from: { settlement: printout.settlement ?? null, ...(printout.snapshot ?? {}) }, pairs: printout.ground_welcomes.omitted } } : {}),
             summary: printout.summary ?? null,
           })
     : { ran: false, reason: "the crossing ended before its printout" },
@@ -236,6 +242,8 @@ const receipt = {
               : ((stateLog.crossings ?? []).find((c) => !c.byte_equal)?.first_difference ?? null),
             unnamed_households: [...new Set((stateLog.crossings ?? stateLog.windows ?? [])
               .flatMap((c) => c.unnamed_households ?? []))],
+            // POS-2087: the crossings whose spoken lines went out covered for now, the list of covered words being unreadable; the sentinel rings on them
+            ...Object.fromEntries(["words_left_out", "words_put_back", "words_still_owed"].filter((k) => stateLog[k]?.length).map((k) => [k, stateLog[k]])),
           })
     : { ran: false },
 

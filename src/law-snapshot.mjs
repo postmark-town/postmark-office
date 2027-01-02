@@ -226,9 +226,9 @@ async function defaultQuery(sql, params) {
  * PGlite. `deadlineMs` is how long callers wait before the refresh is let go
  * (§ A REFRESH HAS A DEADLINE); null waits for it however long it takes.
  */
-export function reloadLawSnapshot({ query = defaultQuery, force = false, deadlineMs = LAW_REFRESH_DEADLINE_MS } = {}) {
+export function reloadLawSnapshot({ query = defaultQuery, force = false, deadlineMs = LAW_REFRESH_DEADLINE_MS, first = false } = {}) {
   if (state.inflight) return state.inflight;
-  if (!startLoad()) {
+  if (!startLoad({ first })) {
     state.lastError = `${MAX_LOADS} store refreshes are still running (the cap); this one was skipped and the next tick asks again`;
     return Promise.resolve({ changed: false, busy: true, standing: lawStanding() });
   }
@@ -262,7 +262,7 @@ export function reloadLawSnapshot({ query = defaultQuery, force = false, deadlin
       return { changed: false, standing: lawStanding() };
     } finally {
       await session?.end();
-      endLoad();
+      endLoad({ first });
       if (state.inflight === live) state.inflight = null;
     }
   })();
@@ -295,7 +295,7 @@ export function startLawRefresher({ intervalMs = Number(process.env.LAW_REFRESH_
   if (state.timer) return;
   if (onChange) state.unhear = onLawPublish(onChange);
   const tick = () => reloadLawSnapshot({ query });
-  tick();
+  reloadLawSnapshot({ query, first: true });
   state.timer = setInterval(tick, intervalMs);
   state.timer.unref?.();
 }

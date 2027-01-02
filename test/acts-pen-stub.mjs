@@ -41,6 +41,7 @@ import { __setPoolForTest as __setActsPool } from "../src/world2-acts.mjs";
 import { __setPoolForTest as __setPenPool } from "../src/world2-pen.mjs";
 import { __clearHouseCache, resolveHouse } from "../src/household-deriver.mjs";
 import { registryFromRows, pinsFromRows } from "../src/registry-rows.mjs";
+import { housesPrint } from "../src/registry-store.mjs";
 
 /** The `identities` view's `handle, household` over seeded registry rows, by handle. */
 function identitiesOf(households, pins) {
@@ -185,9 +186,11 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     // forgot to parse a string here would not be flattered.
     //
     // The class filter is honoured because the callers pass one; an ORDER other
-    // than `id` falls through to the throw rather than being quietly ignored.
+    // than `id`, or the hold record's own two (the act's instant, then its id; and who-holds-what's, the same with the frozen era first), falls through to the throw rather than being quietly ignored.
     if (/^SELECT/i.test(q) && /FROM acts/i.test(q)) {
-      if (/ORDER BY/i.test(q) && !/ORDER BY id/i.test(q)) {
+      const eraFirst = /ORDER BY COALESCE\(\(payload->>'at'\)::timestamptz, acts\.at\), \(action <> 'legacy:attachment'\)/i.test(q);
+      const byInstant = eraFirst || /ORDER BY acts\.at, acts\.id/i.test(q);
+      if (/ORDER BY/i.test(q) && !/ORDER BY id/i.test(q) && !byInstant) {
         throw new Error(`acts-pen-stub only answers acts reads ordered by id; this one asks: ${q.slice(0, 200)}`);
       }
       const wantClass = /class = \$(\d+)/i.exec(q);
@@ -222,6 +225,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
           payload: typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload,
           witnesses: typeof r.witnesses === "string" ? JSON.parse(r.witnesses) : r.witnesses,
         }));
+      const bornAt = (r) => (eraFirst && r.payload?.at ? new Date(r.payload.at) : r.at), late = (r) => (eraFirst && r.action !== "legacy:attachment" ? 1 : 0);
+      if (byInstant) rows.sort((x, y) => bornAt(x) - bornAt(y) || late(x) - late(y) || Number(x.id) - Number(y.id));
       return { rows, rowCount: rows.length };
     }
 
@@ -277,21 +282,14 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     if (/^SELECT/i.test(q) && /FROM marks/i.test(q)) {
       if (/slug = \$1/i.test(q) && /status = 'standing'/i.test(q)) {
         const hit = marks.filter((m) => m.slug === params[0] && (m.status ?? "standing") === "standing").slice(0, 1);
-        return { rows: hit.map((m) => ({ id: String(m.id) })), rowCount: hit.length };
-      }
-      // THE CALENDAR'S PLACE READ (POS-207, events-store.mjs § placeFor): one
-      // slug, ANY status, with its geometry — a retired mark must come back as
-      // retired for the door to refuse it by name, so this does not filter.
-      if (/slug = \$1/i.test(q) && /geometry/i.test(q) && !/status = 'standing'/i.test(q)) {
-        const hit = marks.filter((m) => m.slug === params[0]).slice(0, 1);
-        return { rows: hit.map((m) => ({ slug: m.slug, status: m.status ?? "standing", kind: m.kind ?? "sited", geometry: m.geometry ?? null })), rowCount: hit.length };
+        // the calendar's place and a duplicate's mark ask the same way, with the columns they want (standing-mark.mjs, POS-1927)
+        return { rows: hit.map((m) => ({ id: String(m.id), slug: m.slug, status: "standing", kind: m.kind ?? "sited", geometry: m.geometry ?? null })), rowCount: hit.length };
       }
       // THE IDEA POST'S ID (POS-290, idea-store.mjs § mintIdeaId): an id a Think
       // Tank mark holds is never an idea post's, so the mint asks which of the
-      // author's ids the marks hold, and a duplicate asks whether one mark stands.
-      if (/^SELECT slug FROM marks WHERE slug (LIKE|=) \$1$/i.test(q)) {
-        const like = /LIKE/i.test(q);
-        const hit = marks.filter((m) => (like ? m.slug.startsWith(String(params[0]).replace(/%$/, "")) : m.slug === params[0]));
+      // author's ids the marks hold.
+      if (/^SELECT slug FROM marks WHERE slug LIKE \$1$/i.test(q)) {
+        const hit = marks.filter((m) => m.slug.startsWith(String(params[0]).replace(/%$/, "")));
         return { rows: hit.map((m) => ({ slug: m.slug })), rowCount: hit.length };
       }
       return { rows: [], rowCount: 0 };
@@ -334,7 +332,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
       const rows = identitiesOf(households, pins);
       return { rows, rowCount: rows.length };
     }
-    // The registry, as `registry-store.mjs`'s three fixed SELECTs ask for it.
+    // The registry, as `registry-store.mjs`'s three fixed SELECTs ask for it, and its print.
+    if (/^SELECT md5\(\(SELECT .* FROM households/i.test(q)) return { rows: [{ print: await housesPrint({ households, pins }) }], rowCount: 1 };
     if (/FROM households/i.test(q)) return { rows: households.map((r) => ({ ...r })), rowCount: households.length };
     if (/FROM household_pins/i.test(q)) return { rows: pins.map((r) => ({ ...r })), rowCount: pins.length };
     if (/FROM registry_meta/i.test(q)) return { rows: meta.map((r) => ({ ...r })), rowCount: meta.length };

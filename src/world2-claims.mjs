@@ -959,9 +959,12 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
       releasedActId = await insertAct(c, { ...actRow, written_at: new Date().toISOString() }, _seq ?? null,
         { lateArrival: LATE_ARRIVAL_PUT_FORWARD });
     }
+    // A draft composed while its mark was out of the World names no standing mark. If the author's own mark of this name stands
+    // now (a late stamp brought it back, POS-1776), the draft put forward is a change to it, not a second mark under one name.
     await c.query(
       `UPDATE claims SET status = 'pending', window_id = $1, submitted_at = now(),
               stake = GREATEST(stake, $2),
+              supersedes = COALESCE(supersedes, (SELECT m.id FROM marks m WHERE m.slug = claims.slug AND m.owner = claims.claimant AND m.status = 'standing')),
               data = (jsonb_build_object('_place_from', jsonb_build_object('draft', data->'date')) || (data - '_deferred_act'))
                      || CASE WHEN $4::text IS NULL THEN '{}'::jsonb
                              ELSE jsonb_build_object('_act_id', $4::text) END
@@ -1114,17 +1117,69 @@ export async function markStandingStatus({ slug }, env = process.env) {
   // "returned to your drafts". Asked in the SAME statement, so the stake door
   // gains no query. `claims_read` shows every non-draft row to any reader
   // (007/024), so the pool sees the public docket without a household.
+  // `owner` and `standing_children` (POS-2054): the withdraw door's question for a mark the settlement keeps waiting
+  // (world.mjs § journalWithdraw) — does it stand in its owner's name, and does anything standing hang on it.
+  // `own_settlement_printed` (POS-2054, the lead's FIX): has a printout been recorded for the window that locked it, or for
+  // a later one? Until then its own settlement's docket still holds it (fold-delta.mjs § THE DOCKET WINS ITS OWN CROSSING:
+  // the docket is `marks WHERE locked_window = w`), so that settlement prints it whatever is filed now; it is not waiting yet.
   const { rows } = await p.query(
-    `SELECT m.status, m.retired_window,
+    `SELECT m.status, m.retired_window, m.owner, m.locked_window,
+            (SELECT count(*)::int FROM marks k WHERE k.status = 'standing' AND k.slug <> m.slug
+               AND (k.parent = m.id OR k.data->>'parent_id' = m.slug)) AS standing_children,
+            EXISTS (SELECT 1 FROM world_snapshots s
+                     WHERE s.printout_sha IS NOT NULL AND s.window_id >= m.locked_window) AS own_settlement_printed,
+            -- the NEWEST recorded printout (POS-2054, Truey F1's finding A): the one the door's canon must have reached before a
+            -- mark absent from it is called waiting, since any printout up to it may have printed the mark
+            (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+              ORDER BY s.sealed_settlement DESC LIMIT 1) AS newest_printout_sha,
+            (SELECT s.sealed_settlement FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+              ORDER BY s.sealed_settlement DESC LIMIT 1) AS newest_printout_settlement,
             (SELECT c.window_id FROM claims c JOIN windows w ON w.id = c.window_id
               WHERE c.slug = $1 AND c.status = 'pending' AND w.status = 'open'
               ORDER BY c.window_id DESC LIMIT 1) AS docket_window
        FROM marks m WHERE m.slug = $1
       ORDER BY (m.status = 'standing') DESC LIMIT 1`, [slug]);
   if (!rows.length) return { known: true, found: false };
-  return { known: true, found: true, status: rows[0].status,
+  return { known: true, found: true, status: rows[0].status, owner: rows[0].owner, standing_children: Number(rows[0].standing_children ?? 0),
+           locked_window: rows[0].locked_window == null ? null : Number(rows[0].locked_window), own_settlement_printed: rows[0].own_settlement_printed === true,
+           newest_printout: rows[0].newest_printout_sha == null ? null
+             : { sha: rows[0].newest_printout_sha, settlement: Number(rows[0].newest_printout_settlement) },
            retired: rows[0].status === "retired", retired_window: rows[0].retired_window,
            docket_window: rows[0].docket_window == null ? null : Number(rows[0].docket_window) };
+}
+
+/**
+ * A WAITING MARK, ASKED AGAIN UNDER THE CANDLE (POS-2054; Truey F1's residual R on 8bfd109d, the lead's FIX). The withdraw door's
+ * pool read (§ markStandingStatus) decides a mark is waiting before any transaction opens; a clearing can decide a settlement after
+ * it. A settlement decided after that read, and not yet printed, may still print the mark (settlement-decides.mjs § stillHeld asks
+ * every held mark again), whatever the door files now, since its owed withdrawals were read when it decided. So the door asks again
+ * on its own write's client, after `DOOR_SHARES_THE_CANDLE` (the clearing decides under the same key, exclusive, and the lock is
+ * held to this write's COMMIT): no clearing decides between this answer and the act.
+ *
+ * `pending` is the lowest settlement decided (`settlement_decisions`) or sealed (`world_snapshots`) past the newest recorded
+ * printout with no printout recorded: publication work already decided that this door's canon cannot know. It covers a decision not
+ * yet sealed, a seal not yet printed, and a printout whose tag or record failed and stays unrecorded until a by-hand crossing records
+ * it. A phase-presence question only: no mark bodies are read.
+ */
+export async function waitingAskedAgain(client, { slug }) {
+  const { rows: [r] } = await client.query(
+    `WITH printed AS (SELECT s.printout_sha, s.sealed_settlement FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+                       ORDER BY s.sealed_settlement DESC LIMIT 1)
+     SELECT m.status, m.owner,
+            EXISTS (SELECT 1 FROM world_snapshots s
+                     WHERE s.printout_sha IS NOT NULL AND s.window_id >= m.locked_window) AS own_settlement_printed,
+            (SELECT printout_sha FROM printed) AS newest_printout_sha,
+            (SELECT sealed_settlement FROM printed) AS newest_printout_settlement,
+            LEAST((SELECT min(d.settlement) FROM settlement_decisions d
+                    WHERE d.settlement > coalesce((SELECT sealed_settlement FROM printed), 0)),
+                  (SELECT min(s.sealed_settlement) FROM world_snapshots s
+                    WHERE s.printout_sha IS NULL AND s.sealed_settlement > coalesce((SELECT sealed_settlement FROM printed), 0))) AS pending
+       FROM marks m WHERE m.slug = $1
+      ORDER BY (m.status = 'standing') DESC LIMIT 1`, [slug]);
+  if (!r) return { found: false };
+  return { found: true, status: r.status, owner: r.owner, own_settlement_printed: r.own_settlement_printed === true,
+           newest_printout: r.newest_printout_sha == null ? null : { sha: r.newest_printout_sha, settlement: Number(r.newest_printout_settlement) },
+           pending: r.pending == null ? null : Number(r.pending) };
 }
 
 /**
@@ -1261,12 +1316,38 @@ export async function claimRowsForSlug(slug, { key = null, env = process.env, p:
   const p = injected ?? await pool(env);
   const sql = `SELECT id, slug, class, claimant, household, status, window_id,
                       submitted_at, decided_at, refusal_check, stake, supersedes
-                 FROM claims WHERE slug = $1
-                ORDER BY submitted_at DESC, id DESC`;
+                 FROM claims WHERE slug = $1 AND status <> 'set_aside'
+                ORDER BY submitted_at DESC, id DESC`;   // 108: a returned copy set aside says nothing about its mark
   if (!key) return (await p.query(sql, [slug])).rows;
   const household = await householdKeyForKey(p, key);
   if (!household) return (await p.query(sql, [slug])).rows;
   return (await withKeyHousehold(p, key, (c) => c.query(sql, [slug]))).rows;
+}
+
+/** Of marks that are not in the World (`$1`): is a version waiting for the settlement, and is there a draft of it this reader may see? */
+export const COMING_BACK_SQL = `SELECT i.slug,
+    EXISTS (SELECT 1 FROM marks m WHERE m.slug = i.slug AND m.status = 'standing')
+      OR EXISTS (SELECT 1 FROM claims c WHERE c.slug = i.slug AND c.status IN ('pending', 'held_review')) AS waiting,
+    EXISTS (SELECT 1 FROM claims c WHERE c.slug = i.slug AND c.status = 'draft') AS draft
+  FROM unnest($1::text[]) AS i(slug)`;
+
+/**
+ * HOW FAR EACH OF THESE IS ON ITS WAY BACK (POS-1805): `Map(id → { waiting, draft })`. Ask it only of marks the World does not have.
+ * A locked version is told by the store's row, which the clearing stands up again: a mark's first claim stays `locked` for ever, so the
+ * claim alone would say so of everything. A draft is seen only by its own household, by the row policy, so `draft` needs the reader's `key`.
+ */
+export async function comingBackOf(slugs, { key = null, env = process.env, p: injected = null } = {}) {
+  const p = injected ?? await pool(env), ask = (c) => c.query(COMING_BACK_SQL, [slugs]);
+  const { rows } = key ? await withKeyHousehold(p, key, ask) : await ask(p);
+  return new Map(rows.map((r) => [String(r.slug), { waiting: r.waiting, draft: r.draft }]));
+}
+
+/** The marks standing on the public docket now, by id, with their words. A draft is private and never here. */
+export async function postedMarks(ids, env = process.env) {
+  if (!ids.length) return new Map();
+  const { rows } = await (await pool(env)).query(
+    "SELECT DISTINCT ON (slug) slug AS id, body FROM claims WHERE slug = ANY($1::text[]) AND status = 'pending' ORDER BY slug, submitted_at DESC", [ids]);
+  return new Map(rows.map((r) => [r.id, r]));
 }
 
 /**
@@ -1378,34 +1459,38 @@ export async function claimRowsSince(since, { claimants = [], slugs = [], key = 
  * `marks.status = 'retired'`, `retired_cause = 'settlement-withdraw'` (the
  * constant `claim-effects.mjs § WITHDRAW_RETIRE_CAUSE`, the writer's own
  * `retire-unpublished.mjs § WITHDRAW_CAUSE`) and `retired_window`, the window the
- * retire step ran in. No instant is recorded. So this hands back the window's
- * opening (`opens_at`) beside each row, and `claim-effects.mjs` dates the
- * retirement by the settlement that window opened for.
+ * retire step ran in. No instant is recorded. The retire step runs in the
+ * CLEARING of that window (clearing-job.mjs § settlementDecides), which then
+ * closes it, so this hands back the window's close (`closes_at`) beside each row,
+ * and `claim-effects.mjs` dates the retirement by the settlement at that close:
+ * the one that took the mark (POS-2129; the same edge the mark-taken alert reads
+ * since POS-2000).
  *
  * SCOPE IS THE MARK'S OWNER, the store's own column, and nothing else: not the
  * slug's prefix, not custody, not the ground the mark stood on. `marks` is a
  * public record (no row policy: `002_grants.sql` lets the office role read it
  * whole), so no household key rides here; the owners named are the scope.
  *
- * BOUNDED by the window, not by a row count: rows whose window opened a day
+ * BOUNDED by the window, not by a row count: rows whose window closed a day
  * before `since` or later, oldest settlements first, none dropped (as
  * `claimRowsSince` beside it drops none). A day of margin because the settlement
- * a window names is the NEXT one (up to twelve hours after the opening); the
- * caller filters by crossing again, and over-reading is the safe direction. A
- * retirement whose window is not in the store (the foreign key makes that a
- * defect, not a state) comes back with `opens_at: null` and is NOT filtered out:
- * the caller says it could not be placed.
+ * a window names is the NEXT one after its close (minutes later on the sweep's
+ * clock); the caller filters by crossing again, and over-reading is the safe
+ * direction. A retirement whose window is not in the store, or names no close
+ * (the foreign key makes the first a defect, not a state), comes back with
+ * `closes_at: null` and is NOT filtered out: the caller says it could not be
+ * placed, never dating it by the opening or by today.
  */
 export async function withdrawnRetirementsSince(since, { owners = [], env = process.env, p: injected = null } = {}) {
   if (!owners.length) return [];
   const p = injected ?? await pool(env);
   const { rows } = await p.query(
-    `SELECT m.slug, m.owner, m.household, m.retired_window, m.retired_cause, w.opens_at
+    `SELECT m.slug, m.owner, m.household, m.retired_window, m.retired_cause, w.closes_at
        FROM marks m LEFT JOIN windows w ON w.id = m.retired_window
       WHERE m.status = 'retired' AND m.retired_cause = $1
         AND m.owner = ANY($2::text[])
-        AND (w.opens_at IS NULL OR w.opens_at >= $3::timestamptz - interval '1 day')
-      ORDER BY w.opens_at ASC NULLS FIRST, m.slug COLLATE "C" ASC`,
+        AND (w.closes_at IS NULL OR w.closes_at >= $3::timestamptz - interval '1 day')
+      ORDER BY w.closes_at ASC NULLS FIRST, m.slug COLLATE "C" ASC`,
     ["settlement-withdraw", owners, since]);
   return rows;
 }
