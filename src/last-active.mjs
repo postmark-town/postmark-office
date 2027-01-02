@@ -39,6 +39,7 @@
 
 import { currentCrossing } from "./crossings.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
+import { residentLensVia } from "./resident-rename.mjs"; // POS-2257: what somebody did under a name they held before is theirs
 
 /**
  * The newest act per handle from each source, one row per (handle, source).
@@ -100,11 +101,18 @@ export function pickLastActive(rows) {
   return out;
 }
 
-/** The newest act for each of `handles`, in one statement on the caller's client. */
-export async function lastActiveFor(q, handles) {
+/**
+ * The newest act for each of `handles`, in one statement on the caller's client. A rename rewrites no act, letter or edit, so each is asked for under
+ * every name its resident has held, and answered under the name that was asked (POS-2257). `lens`: the names, from a caller that has just read the
+ * registry; asked of the same client otherwise.
+ */
+export async function lastActiveFor(q, handles, { lens: held = null } = {}) {
   const list = [...new Set((handles ?? []).filter(Boolean))];
   if (!list.length) return new Map();
-  return pickLastActive((await q.query(LAST_ACTIVE_SQL, [list])).rows);
+  const lens = held ?? await residentLensVia(q);
+  const names = [...new Set(list.flatMap((h) => lens.spellingsOf(h)))];
+  const found = pickLastActive((await q.query(LAST_ACTIVE_SQL, [names])).rows.map((r) => ({ ...r, handle: lens.current(r.handle) })));
+  return new Map(list.filter((h) => found.has(lens.current(h))).map((h) => [h, found.get(lens.current(h))]));
 }
 
 /** Write the two fields onto one row (a roster line or a card), from the map. */

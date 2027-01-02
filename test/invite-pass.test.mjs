@@ -22,12 +22,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { main, inviteMintArgv } from "../deploy/invite-pass.mjs";
 import { HOUSEHOLDS, PINS, INVITED_AT, REGISTRY, INVITE_TOWN_SKIP, invitedTown } from "./helpers/invite-town.mjs";
 import { pinnedPath, pinnedTown } from "./helpers/pinned-town.mjs";
+import { renameLensOf } from "../src/resident-rename.mjs";
 // POS-994: the argv builders check the town against the office's pins, so the
 // pure argv tests name a town that holds exactly the pinned files (removed at exit).
 const PT = pinnedTown();
@@ -129,6 +130,33 @@ test(`END TO END: a held invitation pays its 5 more and not its inviter's 10; ho
     const q = quiet();
     await main(["--town", repo, "--key", keyFile], { store: STORE(), registry: REGISTRY, now: new Date("2026-11-04T17:00:00.000Z"), env: {}, ...q });
     assert.deepEqual(inviteLines(repo).map((l) => / · (\d+) · /.exec(l)[1]), ["5"], "in its week: the 10 waits for the settlement");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+// ── an inviter renamed between the hold and the payment (POS-2257) ──────────
+
+test(`END TO END: held, renamed, lifted: the town's own verb pays the named inviter once, under the name of today ${E2E ? "(skipped: " + E2E + ")" : ""}`, { skip: E2E }, async () => {
+  const { repo, keyFile, pub } = invitedTown();
+  const hold = (state) => new Map([["keep", { state, moves: [] }]]);
+  const at = { now: NOW, env: {} };
+  try {
+    const q = quiet();
+    assert.equal(await main(["--town", repo, "--key", keyFile], { store: STORE(hold("held")), registry: REGISTRY, ...at, ...q }), 0, q.out.join("\n"));
+    assert.equal(inviteLines(repo).length, 1, "held: the 5 more alone");
+    // cleo becomes cleopatra: the room moves, the old pin is kept as a retired name, the house names the new one
+    const pins = { ...PINS, cleo: { id: 5, retired: "2026-11-04", renamed_to: "cleopatra" }, cleopatra: { id: 5 } };
+    const households = { ...HOUSEHOLDS, castle: { ...HOUSEHOLDS.castle, residents: ["carl", "cleopatra"] } };
+    renameSync(join(repo, "WHITE_PAGES", "cleo"), join(repo, "WHITE_PAGES", "cleopatra"));
+    writeFileSync(join(repo, "WHITE_PAGES", "cleopatra", "ADDRESS.md"), "---\nhandle: cleopatra\n---\n");
+    writeFileSync(join(repo, "tools", "github-ids.json"), JSON.stringify(pins));
+    writeFileSync(join(repo, "tools", "households.json"), JSON.stringify({ households }));
+    const lens = renameLensOf(pins), before = STORE(hold("lifted"));
+    const store = { ...before, houses: [before.houses[0], { slug: "castle", residents: households.castle.residents, formerly: [] }], facts: { ...before.facts, nameNow: lens.current } };
+    assert.equal(await main(["--town", repo, "--key", keyFile], { store, registry: { households, pins }, ...at, ...q }), 0, q.out.join("\n"));
+    assert.deepEqual(inviteLines(repo).map((l) => /MINT → (\S+) · (\d+) · /.exec(l).slice(1)), [["dora", "5"], ["cleopatra", "10"]], q.out.join("\n"));
+    assert.equal(await main(["--town", repo, "--key", keyFile], { store, registry: { households, pins }, spawn: noSpawn, ...at, ...q }), 0, "a second pass asks for nothing");
+    const v = await verify(repo, pub);
+    assert.equal(v.ok, true, v.problems.join("\n"));
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
