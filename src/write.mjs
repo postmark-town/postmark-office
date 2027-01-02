@@ -10,6 +10,7 @@
 
 import { freshenClone } from "./clone-fresh.mjs";
 import { gitNet } from "./git-net.mjs";
+import { fetchMainArgs } from "./clone-line.mjs"; // a World clone may call another branch of GitHub's `main`
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, rmdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, resolve } from "node:path";
@@ -207,6 +208,38 @@ const relTo = (clone, p) => {
 };
 
 /**
+ * What a transaction records before its write: HEAD, and the paths already changed. Null when there is no clone a restore could protect.
+ */
+export function penState(clone) {
+  // No clone, or no git in it, is nothing a restore could protect: the write
+  // either bounces before the clone is touched (a door's own checks) or fails
+  // at the pen the way it always did.
+  try {
+    if (!clone || !existsSync(clone)) throw new Error("no clone");
+    // …and a directory that is not the top of its OWN repository is not a
+    // clone: git would answer for whatever repository encloses it, and a
+    // restore would then put back somebody else's files.
+    const real = (d) => realpathSync.native(resolve(d)).toLowerCase();
+    if (real(git(clone, "rev-parse", "--show-toplevel")) !== real(clone))
+      throw new Error("not a clone's top");
+    return { recorded: git(clone, "rev-parse", "HEAD"), before: changedPaths(clone) };
+  } catch { return null; }
+}
+
+/** A transaction's undo, from what `penState` recorded. Exported for a save whose own process ended before it could run it (town-saves.mjs, POS-2091); `made`, when
+ *  given, are the only uncommitted paths it may put back. */
+export function penUndo(clone, { recorded, before, made: own = null }) {
+  const was = new Set(before);
+  abortRebase(clone);
+  const head = git(clone, "rev-parse", "HEAD");
+  const committed = head !== recorded && !landed(clone, head)
+    ? execFileSync("git", ["-C", clone, "diff", "--name-only", "-z", "--no-renames", recorded, head], { encoding: "utf8" }).split("\0").filter(Boolean)
+    : [];
+  const made = changedPaths(clone).filter((p) => !was.has(p) && (!own || own.includes(p)));
+  restore(clone, recorded, [...new Set([...committed, ...made])]);
+}
+
+/**
  * Run one write whole or not at all. `fn` may be sync or async; it answers,
  * throws, or answers `{ error }`. On a throw or an error answer every path it
  * changed is put back (see `restore`), then the throw is rethrown or the
@@ -216,30 +249,9 @@ export function penTransaction(clone, fn) {
   // Inside the drain's batch the act's undo is the batch's (§ THE PEN BATCH):
   // the same promise, kept from snapshots instead of a status per act.
   if (inPenBatch(clone)) return batchTransaction(activeBatch, fn);
-  // No clone, or no git in it, is nothing a restore could protect: the write
-  // either bounces before the clone is touched (a door's own checks) or fails
-  // at the pen the way it always did. Run it as it is.
-  let recorded, before;
-  try {
-    if (!clone || !existsSync(clone)) throw new Error("no clone");
-    // …and a directory that is not the top of its OWN repository is not a
-    // clone: git would answer for whatever repository encloses it, and a
-    // restore would then put back somebody else's files.
-    const real = (d) => realpathSync.native(resolve(d)).toLowerCase();
-    if (real(git(clone, "rev-parse", "--show-toplevel")) !== real(clone))
-      throw new Error("not a clone's top");
-    recorded = git(clone, "rev-parse", "HEAD");
-    before = new Set(changedPaths(clone));
-  } catch { return fn(); }
-  const undo = () => {
-    abortRebase(clone);
-    const head = git(clone, "rev-parse", "HEAD");
-    const committed = head !== recorded && !landed(clone, head)
-      ? execFileSync("git", ["-C", clone, "diff", "--name-only", "-z", "--no-renames", recorded, head], { encoding: "utf8" }).split("\0").filter(Boolean)
-      : [];
-    const made = changedPaths(clone).filter((p) => !before.has(p));
-    restore(clone, recorded, [...new Set([...committed, ...made])]);
-  };
+  const state = penState(clone);
+  if (!state) return fn(); // nothing to protect: run it as it is
+  const undo = () => penUndo(clone, state);
   const settle = (out) => { if (out?.error) undo(); return out; };
   let out;
   try { out = fn(); } catch (e) { undo(); throw e; }
@@ -274,6 +286,10 @@ export function penCommit(clone, addPaths, message, { rebase = true } = {}) {
 
 export const LOST_RACE = "lost-race";
 
+/** Told each commit's message just before it is made, and may answer the one to use, for a save whose undo may have to be run by another process (town-save-exec.mjs, POS-2091). */
+let committing = null;
+export const onPenCommit = (fn) => { committing = fn; };
+
 const lostRaceError = (commit) => Object.assign(
   new Error(`pen push lost a race: ${commit} is not on origin/main, and a commit decided against its head is never rebased`),
   { pen: LOST_RACE },
@@ -287,6 +303,7 @@ function commitAndLand(clone, addPaths, message, { rebase = true } = {}) {
   // nothing to commit (git would exit 1 and read as an office error)
   if (!git(clone, "status", "--porcelain", "--", ...addPaths)) return null;
   const base = git(clone, "rev-parse", "HEAD");
+  message = committing?.(message) ?? message;
   git(clone, "-c", `user.name=${name}`, "-c", `user.email=${email}`,
       "commit", "-q", "-m", message, "--author", `${name} <${email}>`);
   // THE COMMIT THIS WRITE NAMES IS THE ONE IT MADE (POS-922). HEAD is not it:
@@ -405,7 +422,7 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     for (let attempt = 1; ; attempt++) {
       try { gitRemote(clone, ...push); } catch (e) { if (!refusedByRemote(e)) unanswered = true; /* verified below, not here */ }
       let unread = null;
-      try { gitRemote(clone, "fetch", "-q", "origin", "main"); } catch (e) { unread = e; }
+      try { gitRemote(clone, ...fetchMainArgs(clone)); } catch (e) { unread = e; }
       // Landed is THIS commit on origin/main, whatever another writer put on
       // top of it (POS-922): its own sha is the answer.
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns

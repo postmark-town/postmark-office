@@ -1,4 +1,4 @@
-import { heldFiling, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
+import { heldFiling, leftOut, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 // mark-receipt.mjs — THE CANON RECEIPT: what happened to your mark, and where.
 //
 // THE PROMISE THIS KEEPS, verbatim, from the town's own bulletin entry
@@ -374,10 +374,11 @@ export const STILL_POSTED = "the version you posted is still on the docket as it
  * to be unread.
  */
 export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle";
+// an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)");
+// the pending sentence and both refusal sentences say their times through it (POS-1879)
+const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
 export function pendingSays(row = {}, candle = null) {
   const n = row?.window_id;
-  // an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)")
-  const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
   const head = `pending at candle ${n} — staked and on the public docket since ${iso(row?.submitted_at) ?? "its stake"}`;
   const at = candle?.closes_at ? new Date(candle.closes_at) : null;
   const closes = at && Number.isFinite(at.getTime()) ? at.toISOString().replace(/\.000Z$/, "Z") : null;
@@ -481,7 +482,9 @@ export function receiptFrom(records = {}) {
   // sentence names both and stays short: "published at S65, last amended at
   // S104". The shas, the dates and the candle are in the fields. A mark never
   // amended reads exactly as before.
-  if (canon) {
+  // A change the newest settlement could not place is not on the world, whatever stands there: its row below says it waits.
+  const left = leftOut(records, id, row?.window_id);
+  if (canon && !left) {
     // An amend carried by the first carriage itself (the claim and its amend in
     // one candle) is the version that was first published, not a later one.
     const amended = last_amended && Number.isInteger(Number(last_amended.s))
@@ -515,8 +518,8 @@ export function receiptFrom(records = {}) {
       crossing: settlement ?? null,
       settlement_sha: settlement?.sha ?? null,
       says: opposedLawOf(row.refusal_check)
-        ? `opposed at candle ${row.window_id}, citing ${opposedLawOf(row.refusal_check)}: the parcel is over its limit and holds no ground${row.decided_at ? ` (${row.decided_at})` : ""}`
-        : `refused at candle ${row.window_id}${cause ? ` — ${cause}` : ""}${row.decided_at ? ` (${row.decided_at})` : ""}${next ? `: ${next}` : ""}`
+        ? `opposed at candle ${row.window_id}, citing ${opposedLawOf(row.refusal_check)}: the parcel is over its limit and holds no ground${row.decided_at ? ` (${iso(row.decided_at)})` : ""}`
+        : `refused at candle ${row.window_id}${cause ? ` — ${cause}` : ""}${row.decided_at ? ` (${iso(row.decided_at)})` : ""}${next ? `: ${next}` : ""}`
         + (cause ? "" : " — the check that refused it has no word in the bulletin's five yet; the row is named beside this"),
     };
   }
@@ -535,6 +538,10 @@ export function receiptFrom(records = {}) {
       return { ...base, status: "locked", cause: held.crossing_output === "path-held-by-another-id" ? "held-path-collision" : held.crossing_output,
         cause_row: held.held_from ?? records.held_from ?? null,
         says: `locked at candle ${row.window_id}${WAITING_WORDS[held.crossing_output] ?? ""}` };
+    }
+    if (left) {
+      return { ...base, status: "locked", cause: "left-out", cause_row: "crossing_receipts.receipt.printout.left_out",
+        says: `locked at candle ${row.window_id} and kept for a later settlement: this one could not place it, and each one after tries again${left.reason === "mark-outside-declared-parent" ? ". A new place for the mark settles it" : ""}` };
     }
     if (closed) {
       return {

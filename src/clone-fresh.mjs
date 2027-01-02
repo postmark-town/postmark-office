@@ -25,6 +25,9 @@ import { join, resolve } from "node:path";
 
 export const NEEDS_TENDING = "needs-tending";
 
+/** The mark, in the clone's .git, of a stopped save whose undo is not confirmed (town-saves.mjs, POS-2091). No writer may pull over such a copy, clean files or not. */
+export const SAVE_OWED = "save-owed";
+
 /** How long an in-flight writer outside the town lock is waited for before the dirt is called abandoned. Measured: a pen write's write-then-commit is a fraction of a second. */
 export const WAIT_MS = 6_000;
 const STEP_MS = 200;
@@ -62,14 +65,14 @@ const git = (clone, args, opts = {}) => execFileSync("git", ["-C", clone, "--no-
 
 /**
  * What a `pull --rebase` would refuse on: every tracked path with uncommitted changes (modified, staged, deleted, conflicted), and a rebase or merge left half-way
- * (as `rebase-merge`, `rebase-apply` or MERGE_HEAD). Read-only (`--no-optional-locks`: a plain status rewrites the index and would hold the lock a write needs).
+ * (as `rebase-merge`, `rebase-apply` or MERGE_HEAD), or a stopped save's undo (SAVE_OWED). Read-only (`--no-optional-locks`: a plain status rewrites the index and would hold the lock a write needs).
  * Untracked files are not read. Returns the paths (a half-way operation is named by its marker); empty when the clone is clean.
  */
 export function cloneDirt(clone) {
   const out = git(clone, ["status", "--porcelain=v1", "-z", "--untracked-files=no"]);
   const paths = out.split("\0").filter(Boolean).map((entry) => entry.slice(3));
   const gitDir = resolve(clone, git(clone, ["rev-parse", "--git-dir"]).trim());
-  for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD"]) if (existsSync(join(gitDir, marker))) paths.push(`.git/${marker}`);
+  for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", SAVE_OWED]) if (existsSync(join(gitDir, marker))) paths.push(`.git/${marker}`);
   return paths;
 }
 
