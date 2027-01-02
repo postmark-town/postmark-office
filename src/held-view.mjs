@@ -39,7 +39,14 @@ export async function placedNow() {
   try { return (await keptFor(kept.key ?? "placed")).placed; } catch { return new Map(); }
 }
 
-/** The view `held.mjs § placeOf` reads, or null when the store cannot say. */
+/**
+ * The view `held.mjs § placeOf` reads, or null when the store cannot say.
+ *
+ * THE SAME VIEW WHILE NOTHING IT IS MADE OF CHANGED (POS-2219), so a reader can keep what it worked out from one (world.mjs § heldPlaced). It is made of two
+ * things, and each is a new object whenever anything in it is new: the hold record (who holds what, the set-downs, their places, the things made in hand:
+ * hold-record.mjs § compose makes a whole new record for every change and never touches an old one), and the cutoffs with the last places (§ keptFor).
+ */
+let lastView = { record: null, kept: null, view: null };
 export async function heldView() {
   if (!world2Enabled()) return null;
   try {
@@ -48,7 +55,9 @@ export async function heldView() {
     // the cutoffs and places are a second, small read: unread, no drop is laid over as printed
     // and no held anchor's last place is known, while who holds what (the record) still stands
     const k = await keptFor(`${record?.top ?? "-"}|${record?.epoch ?? "-"}`).catch(() => ({ from: null, through: null, placed: new Map() }));
-    return viewOf({ record, from: k.from, through: k.through, placed: k.placed });
+    if (!record) return null;
+    if (lastView.record !== record || lastView.kept !== k) lastView = { record, kept: k, view: viewOf({ record, from: k.from, through: k.through, placed: k.placed }) };
+    return lastView.view;
   } catch { return null; }
 }
 

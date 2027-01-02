@@ -120,6 +120,19 @@ test("a door with terms shows them and records NOTHING", { skip: "awaits entry-l
   assert.ok(o.written.length >= 1 && o.written.every((l) => / · enters /.test(l)));
 });
 
+test("POS-1768 · a first call without accept says what it entered and recorded on the way, and that the door with terms was not; the same call again records nothing", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const o = await officeWith(), law = o.deps.world;
+  // the boat's own terms, written here if this clone's record has none, so that the case never waits for the record
+  o.deps.world = async () => { const w = structuredClone(await law()); w.marks.find((m) => m.id === SHIP).entry ??= { edge: "aboard", body: "Mind the gap." }; return w; };
+  const call = (more = {}) => enterViaOffice(CLONE, { mark: SHIP, handle: "postmaster", ...more }, key("postmaster"), o.deps);
+  const first = await call();
+  assert.ok(first.entered.length >= 1 && !first.entered.includes(SHIP), "she stands in places that ask for nothing"); assert.equal(first.awaiting.mark, SHIP);
+  assert.equal(o.written.length, first.entered.length, "one row for each of them, and none for the boat");
+  assert.equal(first.note, `entered and recorded: ${first.entered.join(", ")}. ${SHIP} asks for your word first: its terms are under \`awaiting\`, and nothing about ${SHIP} was recorded. Call again with accept: true to enter it too, or stay where you are.`);
+  const again = await call(); assert.deepEqual(again.entered, []); assert.match(again.note, /^nothing was recorded\./); assert.equal(o.written.length, first.entered.length);
+  const aboard = await call({ accept: true }); assert.deepEqual(aboard.entered, [SHIP]); assert.match(aboard.note, /^occupancy is not stored/);
+});
+
 test("accepting the terms crosses the whole chain and the pen sees every link", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   const o = await officeWith();
   const answer = await enterViaOffice(CLONE, { mark: SHIP, handle: "postmaster", accept: true }, key("postmaster"), o.deps);

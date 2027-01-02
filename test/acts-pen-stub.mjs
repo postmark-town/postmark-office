@@ -282,21 +282,14 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     if (/^SELECT/i.test(q) && /FROM marks/i.test(q)) {
       if (/slug = \$1/i.test(q) && /status = 'standing'/i.test(q)) {
         const hit = marks.filter((m) => m.slug === params[0] && (m.status ?? "standing") === "standing").slice(0, 1);
-        return { rows: hit.map((m) => ({ id: String(m.id) })), rowCount: hit.length };
-      }
-      // THE CALENDAR'S PLACE READ (POS-207, events-store.mjs § placeFor): one
-      // slug, ANY status, with its geometry — a retired mark must come back as
-      // retired for the door to refuse it by name, so this does not filter.
-      if (/slug = \$1/i.test(q) && /geometry/i.test(q) && !/status = 'standing'/i.test(q)) {
-        const hit = marks.filter((m) => m.slug === params[0]).slice(0, 1);
-        return { rows: hit.map((m) => ({ slug: m.slug, status: m.status ?? "standing", kind: m.kind ?? "sited", geometry: m.geometry ?? null })), rowCount: hit.length };
+        // the calendar's place and a duplicate's mark ask the same way, with the columns they want (standing-mark.mjs, POS-1927)
+        return { rows: hit.map((m) => ({ id: String(m.id), slug: m.slug, status: "standing", kind: m.kind ?? "sited", geometry: m.geometry ?? null })), rowCount: hit.length };
       }
       // THE IDEA POST'S ID (POS-290, idea-store.mjs § mintIdeaId): an id a Think
       // Tank mark holds is never an idea post's, so the mint asks which of the
-      // author's ids the marks hold, and a duplicate asks whether one mark stands.
-      if (/^SELECT slug FROM marks WHERE slug (LIKE|=) \$1$/i.test(q)) {
-        const like = /LIKE/i.test(q);
-        const hit = marks.filter((m) => (like ? m.slug.startsWith(String(params[0]).replace(/%$/, "")) : m.slug === params[0]));
+      // author's ids the marks hold.
+      if (/^SELECT slug FROM marks WHERE slug LIKE \$1$/i.test(q)) {
+        const hit = marks.filter((m) => m.slug.startsWith(String(params[0]).replace(/%$/, "")));
         return { rows: hit.map((m) => ({ slug: m.slug })), rowCount: hit.length };
       }
       return { rows: [], rowCount: 0 };

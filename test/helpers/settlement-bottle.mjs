@@ -126,6 +126,8 @@ if (mode === "print") {
   const receipt = { settlement: ${SETTLEMENT}, window: ${WINDOW}, snapshot, base,
     written: [{ id: "alpha/one", path: "WORLD/marks/alpha/one/mark.md" }], removed: [{ slug: "alpha/old", path: "WORLD/marks/alpha/old/mark.md" }],
     reframed: [], framed: [], registry: { added: [], reclassed: [], removed: ["alpha/old"] },
+    ...(process.env.PRINTOUT_WELCOMES ? { ground_welcomes: { omitted: JSON.parse(process.env.PRINTOUT_WELCOMES) } } : {}),
+    ...(process.env.PRINTOUT_LEFT_OUT ? { left_out: JSON.parse(process.env.PRINTOUT_LEFT_OUT) } : {}),
     summary: { written: 1, unchanged: 0, removed: 1, reframed: 0 } };
   if (flag("--dry-run")) say({ status: "dry", quiet: false, ...receipt });
   git("add", "-A", "--", "WORLD");
@@ -177,7 +179,8 @@ process.stdout.write(JSON.stringify({ changed: was !== now, commit_message: "reg
 };
 
 // The real files the crossing composes its receipt and its history with (and the receipt's own import: WLD-224's reading).
-const REAL = ["deploy/settlement-auto.sh", "deploy/settlement-receipt.mjs", "deploy/parcel-captures-reading.mjs", "deploy/settlement-history.mjs", "deploy/settlement-retry.sh"];
+const REAL = ["deploy/settlement-auto.sh", "deploy/settlement-receipt.mjs", "deploy/parcel-captures-reading.mjs", "deploy/settlement-history.mjs", "deploy/settlement-retry.sh",
+  "deploy/world-bring-back.mjs", "deploy/world-line.sh", "src/clone-line.mjs"];
 
 let seq = 0;
 
