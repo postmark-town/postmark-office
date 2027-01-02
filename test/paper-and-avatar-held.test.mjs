@@ -16,6 +16,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync } from "node:fs";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -36,6 +37,8 @@ const { runSweep } = await import("../src/media-sweep.mjs");
 const { paperOnPool, paperworkPoolTypes } = await import("../src/paperwork.mjs");
 const acts = await import("../src/world2-acts.mjs");
 const { updateProfileAtDoor, updateProfileAvatar } = await import("../src/edit.mjs");
+const { townSave } = await import("../src/town-saves.mjs");
+const { endSession, inSession } = await import("../src/own-session.mjs");
 
 const pools = [];
 const fresh = (max = 3) => { const p = new pg.Pool({ connectionString: store.url("office_api"), max, types: paperworkPoolTypes(pg) }); p.on("error", () => {}); pools.push(p); return p; };
@@ -44,7 +47,7 @@ const owner = await store.connect("world2_owner");
 after(() => owner.end());
 
 const keyOf = (h) => ({ household: h, handles: new Set([h]) });
-for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy", "limen", "wright"].entries())
+for (const [i, h] of ["lee", "may", "nia", "kay", "oz", "sam", "ivy", "limen", "wright", "pia", "quin"].entries())
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1)", [h, i]);
 acts.__setPoolForTest(fresh(2));
 const LEDGER = paperOnPool(fresh());
@@ -214,4 +217,72 @@ test("AN AVATAR FOUND AGAIN, SAVED IN ITS OWN PROCESS, HELD BEFORE IT WRITES: th
     assert.match(profile, new RegExp(up.sha));
     assert.deepEqual([r.refused?.code, r.refused?.defect, asked], [409, "that file is still in use", []], JSON.stringify(r));
   }, up.url);
+});
+
+// ── a save stopped without an answer (POS-2091): what it started may still be running when its door lets go ─────────
+// The save's process is killed as its git commit waits on a hook, so it gives no answer and the git and its hook are left
+// in its session. The hook does not hear a TERM and stands for a git finishing its commit late: when the test says go, it
+// lets that git commit the bio, or, if that git was ended, commits the bio itself. The delete contends as the save's door
+// has let go, and the test says go as the delete is about to commit its claim: after its last town read. The delete
+// claims only once the gate (town-saves.mjs § copyFree) says every process of that save is over and its undo confirmed.
+const stoppedSave = async (h, url, { end }) => {
+  const t = heldTown(), clone = t.clone, dir = t.dir;
+  writeFileSync(join(clone, "WHITE_PAGES", "wright", "NOTE.md"), `${url.split("/").slice(0, -1).join("/")}/${"b".repeat(64)}.png\n`);
+  mkdirSync(join(clone, "WHITE_PAGES", h), { recursive: true });
+  writeFileSync(join(clone, "WHITE_PAGES", h, "ADDRESS.md"), `---\nhandle: ${h}\ngithub: ${h}\nsince: 2026-01-01\n---\n\n# ${h}\n`);
+  sh(clone, "add", "-A"); sh(clone, "commit", "-qm", "another picture, and the resident");
+  const hook = join(clone, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, [
+    "#!/bin/sh", "trap '' TERM",
+    `echo "$PPID $(awk '{print $4}' /proc/$PPID/stat) $$" > "${dir}/pids.new" && mv "${dir}/pids.new" "${dir}/pids"`,
+    "i=0", `while [ ! -f "${dir}/go" ] && [ -d "${dir}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done`,
+    `[ -f "${dir}/go" ] || exit 1`,
+    "kill -0 $PPID 2>/dev/null && exit 0", // its git is still there: that git commits the bio
+    "unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX",
+    `cd "${clone}" && git -c core.hooksPath=/dev/null commit -qam "the bio, late"`,
+  ].join("\n") + "\n");
+  chmodSync(hook, 0o755);
+  const lock = process.env.TOWN_LOCK;
+  process.env.TOWN_LOCK = join(dir, "town.lock"); // the undo takes the town lock
+  const pids = () => { try { return readFileSync(join(dir, "pids"), "utf8").trim().split(" ").map(Number); } catch { return null; } };
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const saved = townSave(clone, { door: "profile", args: { handle: h, bio: `the lamp I painted: ${url}` }, key: keyOf(h) }, { end }).then((v) => ({ v }), (e) => ({ e }));
+  await until(() => pids(), "the save's git is at its hook");
+  const [git, node, hooked] = pids();
+  process.kill(node, "SIGKILL"); // the save's process gives no answer; its git and the hook stay in its session
+  const { e } = await saved;
+  const head = sh(clone, "rev-parse", "HEAD");
+  return {
+    clone, dir, e, git, hooked, alive,
+    /** Say go, and wait for the bio to land, or for nobody to be left to land it. */
+    go: async () => { writeFileSync(join(dir, "go"), ""); await until(() => sh(clone, "rev-parse", "HEAD") !== head || (!alive(hooked) && !alive(git)), "the late bio, or nobody left to write it"); },
+    names: () => new RegExp(url.split("/").pop().split(".")[0]).test(execFileSync("git", ["-C", clone, "grep", "-h", "-I", "lamp", "HEAD", "--", "."], { encoding: "utf8" }).toString()),
+    async done() { writeFileSync(join(dir, "go"), ""); for (const pid of [git, hooked]) try { process.kill(pid, "SIGKILL"); } catch { /* over */ } if (lock === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = lock; await t.end(); },
+  };
+};
+const named = (s) => { try { return s.names(); } catch { return false; } };
+
+test("A SAVE STOPPED WITHOUT AN ANSWER, ITS GIT STILL ENDING: the delete claims only once every process of it is seen to be over, and then no town text names the file", async () => {
+  const up = await upload("pia"), asked = [];
+  // the office's own ending, with a TERM that is waited on longer than the delete takes to come
+  const s = await stoppedSave("pia", up.url, { end: (session) => endSession(session, { termMs: 8_000 }) });
+  try {
+    assert.ok(s.e, "the save gave no answer");
+    const r = await deleting("pia", up.url, { townClone: s.clone, del: async (k) => { asked.push(k); }, seams: { beforeCommit: () => s.go() } });
+    assert.equal(r.deleted === true && named(s), false, `the claim committed while a town text names the file: ${JSON.stringify(r)}`);
+    assert.deepEqual([r.deleted, asked.length > 0], [true, true], `once the save's processes are over and its undo is done, nothing names the file: ${JSON.stringify(r)}`);
+  } finally { await s.done(); }
+});
+
+test("A SAVE STOPPED WITHOUT AN ANSWER, ITS GIT NOT KNOWN TO END: the gate stays shut, and the delete claims nothing (503, unread)", async () => {
+  const up = await upload("quin"), asked = [], before = await stored("quin");
+  // an ending that finds the processes still there (one stuck in the kernel, or another user's): nothing proves them over
+  const s = await stoppedSave("quin", up.url, { end: async (session) => inSession(session) });
+  try {
+    assert.ok(s.e, "the save gave no answer");
+    const r = await deleting("quin", up.url, { townClone: s.clone, del: async (k) => { asked.push(k); }, seams: { beforeCommit: () => s.go() } });
+    assert.equal(r.deleted === true && named(s), false, `the claim committed while a town text names the file: ${JSON.stringify(r)}`);
+    assert.deepEqual([r.refused?.code, r.refused?.unread, asked], [503, ["town"], []], JSON.stringify(r));
+    assert.deepEqual(await stored("quin"), before, "nothing claimed, the quota as it was");
+  } finally { await s.done(); }
 });

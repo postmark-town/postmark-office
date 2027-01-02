@@ -32,6 +32,7 @@ import { asPaper } from "./paperwork.mjs";
 import { faultLogged } from "./fault-words.mjs"; // a storage refusal's own words go to the log; the resident reads the office's (POS-578)
 import { MEDIA_BASE, MEDIA_HOUSEHOLD_CAUSE, ensureMediaTable, inMediaLane, inTownLane, mediaLedgerHasStates, mediaObjectKeysOf, mediaUrlFor, mediaUrlParts, r2Delete } from "./media.mjs";
 import { KEY_WHERE, deleteObjects, gitKeys, keyArgs, referenceSet, rowKey, storeReferences, townRefs, townTips } from "./media-sweep.mjs";
+import { copyFree } from "./town-saves.mjs"; // POS-2091: no claim while a stopped save may still be writing the town's copy
 
 // ── the household's own delete ──────────────────────────────────────────────
 
@@ -156,6 +157,13 @@ export async function deleteOwnUpload({
     // from before its file write until its commit: so no text can land between this last town read and the claim.
     const d = await inMediaLane(mediaUrlFor(row.household, row.sha, row.ext), () => inTownLane(townClone, async () => {
       if (seams.inLane) await seams.inLane();
+      // AND ONLY ONCE NO SAVE IS STILL WRITING THE TOWN'S COPY (POS-2091, town-saves.mjs § copyFree). A save stopped
+      // without an answer lets its door go while what it started may still be running: a git that finishes its commit
+      // after this last read would name the file as it is claimed. The gate opens only once every process of such a
+      // save is seen to be over and its undo confirmed; a gate that stays shut (one will not end, or the undo cannot
+      // be done) claims nothing, as a place that could not be read.
+      const gate = copyFree(townClone);
+      if (gate && await gate) return { unread: [{ name: "town", error: "a stopped save's processes are not known to be over" }] };
       const moved = await townMovedHolds(townClone, townBefore, key);
       if (moved) return moved;
       return claimUnderLock(pool, { row, token, key, by, now, storeSources, session, seams, historyAt: slow.historyAt });
