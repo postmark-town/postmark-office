@@ -1537,14 +1537,14 @@ test("POS-1133 · every other preview keeps what it did: refused by name when it
   // a valid place with preview in args: still the unknown-field refusal, as before this fix
   for (const place of [{ at: { x: 120, y: 64 } }, { mark: "current-the-reader/the-snug-harbour" }, { at: { x: 0, y: 3 } }]) {
     const r = await householdApex({ do: "host", args: { ...base, place, preview: true } }, WRIGHT, {});
-    assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, "host does not take: preview", ["preview"]]);
+    assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, 'household { do: "host" } does not take: preview', ["preview"]]);
   }
   // an amendment asked as a preview is not the creation rule's: it keeps its unknown-field refusal too
   const amend = await householdApex({ do: "host", args: { event: "wright/some-event", place: { at: { x: 0, y: 0 } }, preview: true } }, WRIGHT, {});
-  assert.deepEqual([amend.code, amend.defect], [422, "host does not take: preview"]);
+  assert.deepEqual([amend.code, amend.defect], [422, 'household { do: "host" } does not take: preview']);
   // a malformed place with preview is not the Origin's refusal either
   const bent = await householdApex({ do: "host", args: { ...base, place: { at: { x: 0 } }, preview: true } }, WRIGHT, {});
-  assert.deepEqual([bent.code, bent.defect], [422, "host does not take: preview"]);
+  assert.deepEqual([bent.code, bent.defect], [422, 'household { do: "host" } does not take: preview']);
   nothingWritten(pen, events);
 });
 
@@ -1581,7 +1581,7 @@ test("POS-1135 · the real door: a top-level preview on an otherwise valid NEW h
   // the args door's answer, which this fix leaves alone: the words the top level must now hear too
   const inArgs = await householdApex({ do: "host", args: { ...base, place: { at: { x: 120, y: 64 } }, preview: true } }, WRIGHT, {});
   const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields];
-  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "host does not take: preview"]);
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, 'household { do: "host" } does not take: preview']);
   for (const [what, call] of [
     ["preview: true beside args", { do: "host", preview: true, args: { ...base, place: { at: { x: 120, y: 64 } } } }],
     ["preview: true, every field at the top level", { do: "host", ...base, place: { mark: "current-the-reader/the-snug-harbour" }, preview: true }],
@@ -1613,7 +1613,7 @@ test("POS-1135 · an amendment (host with event:) asked as a top-level preview i
   const r = await householdApex({ do: "host", preview: true, args: { event: id, title: "Renamed" } }, WRIGHT, {});
   assert.equal(pen.rows().length, acts, "an amend act was written under preview");
   assert.equal(JSON.stringify(posts.get(id)), before, "the event row changed under preview");
-  assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, "host does not take: preview", ["preview"]], JSON.stringify(r).slice(0, 240));
+  assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, 'household { do: "host" } does not take: preview', ["preview"]], JSON.stringify(r).slice(0, 240));
   // CONTROL: the same amendment without preview is written
   const ok = await householdApex({ do: "host", args: { event: id, title: "Renamed" } }, WRIGHT, {});
   assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
@@ -1647,7 +1647,7 @@ test("POS-1508 · the household apex: cancel-event asked with a top-level previe
   // the args door's answer, which this fix leaves alone: the words the top level must now hear too
   const inArgs = await householdApex({ do: "cancel-event", args: { event: id, preview: true } }, WRIGHT, {});
   const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields];
-  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "cancel-event does not take: preview"]);
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, 'household { do: "cancel-event" } does not take: preview']);
   for (const [what, call] of [
     ["preview: true beside args", { do: "cancel-event", preview: true, args: { event: id } }],
     ["preview: true, every field at the top level", { do: "cancel-event", event: id, preview: true }],
@@ -1696,7 +1696,7 @@ test("POS-1508 · POST /household's own context: cancel-event with a top-level p
     const r = await householdApex({ do: "cancel-event", preview, args: { event: id } }, WRIGHT, ctx);
     assert.equal(staked.close, 0, `preview: ${preview}: the hosting stake went home`);
     assert.equal(tables(), before, `preview: ${preview}: a table changed (acts, posts, responses, harnesses)`);
-    assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, "cancel-event does not take: preview", ["preview"]],
+    assert.deepEqual([r.error, r.code, r.defect, r.unknown_fields], ["bounce", 422, 'household { do: "cancel-event" } does not take: preview', ["preview"]],
       `preview: ${preview}: refused by name before the writer. Got ${JSON.stringify(r).slice(0, 240)}`);
   }
   // CONTROL: the same body without preview, in the same context, cancels and brings the stake home
@@ -1718,7 +1718,9 @@ test("POS-1508 · the town apex, in process (defence in depth): an event post wi
   const town = (args) => callTool("town", args, { key: WRIGHT });
   const inArgs = await town({ do: "post", args: { ...TOWN_EVENT(now), preview: true } });
   const want = [inArgs.error, inArgs.code, inArgs.defect, inArgs.hint, inArgs.unknown_fields, inArgs.did, inArgs.dispatched_to];
-  assert.deepEqual(want.slice(0, 3), ["bounce", 422, "town_post does not take: preview"], JSON.stringify(inArgs).slice(0, 240));
+  assert.deepEqual(want.slice(0, 3), ["bounce", 422, 'town { do: "post" } does not take: preview'], JSON.stringify(inArgs).slice(0, 240));
+  // the sentence names the public call (POS-1876); the machine fields still name the act and the verb it dispatches to
+  assert.deepEqual([inArgs.unknown_fields, inArgs.did, inArgs.dispatched_to], [["preview"], "post", "town_post"]);
   for (const [what, call] of [
     ["preview: true beside args", { do: "post", preview: true, args: TOWN_EVENT(now) }],
     ["preview: true, every field at the top level", { do: "post", ...TOWN_EVENT(now), preview: true }],
