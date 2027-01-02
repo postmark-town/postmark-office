@@ -295,6 +295,19 @@ test("3 · one second is all: a store that hangs, slow statements and no connect
   assert.equal(mod.PRINTS_WITHIN_MS, 1_000);
 });
 
+test("3 · one second is all, for both looks together: the second look has only what the first left over", async () => {
+  mod.__forgetPrintsForTest();
+  const rows = (d) => [{ handle: "wright", doorstep: d }], stub = { ...readers };
+  await (await mod.takePrints(["wright"], { nowMs: NOW, clone, readers: stub })).count(rows(page()));
+  let looks = 0;   // the first look is slow and comes in time; the second never answers
+  const key = Object.keys(stub)[0], slow = { ...stub, [key]: async (...a) => { looks += 1; if (looks > 1) return new Promise(() => {}); await new Promise((r) => setTimeout(r, 450)); return stub[key](...a); } };
+  const took = await mod.takePrints(["wright"], { nowMs: NOW, clone, readers: slow, withinMs: 600 });
+  const t = performance.now(), out = await took.count(rows(page({ mail: { total: 2 } }))), second = performance.now() - t;
+  assert.equal(looks, 2, "the page was in doubt, so the print was asked for again");
+  assert.deepEqual([out.missed, out.unknown, out.unread], [0, 1, { again: 1 }]);
+  assert.ok(second < 400, `what was left of the 600 ms, not 600 more: ${Math.round(second)} ms`);
+});
+
 test("3 · two bulk reads at once: the later one concludes nothing from the earlier, and the next one on its own does again", async () => {
   mod.__forgetPrintsForTest();
   const p = P({ day: "1" }, { wright: { mail: "a" } }), rows = (d) => [{ handle: "wright", doorstep: d }], stub = { ...readers };

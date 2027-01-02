@@ -405,15 +405,19 @@ async function within(ms, fn) {
 
 /**
  * The bulk door's two calls: `take` before the pages are composed, and the answer's `count` after. Neither ever throws or changes an answer, and neither
- * holds one up for longer than PRINTS_WITHIN_MS beside the hashing; what they found rides the access line (`timing.prints`, read-timing.mjs). `take`
+ * holds one up for longer than PRINTS_WITHIN_MS, the look before and the second look together, beside the hashing; what they found rides the access line (`timing.prints`, read-timing.mjs). `take`
  * answers null when the count is switched off. `gave_up`: the prints were not there in time, so nothing was compared, and nothing is forgotten either.
  */
 export async function takePrints(handles, { withinMs = PRINTS_WITHIN_MS, ...opts } = {}) {
   if (!printsOn(opts.env)) return null;
-  const t = clockMs(), began = ++clock;
-  const take = (list) => within(withinMs, (until) => doorstepPrints(list, { ...opts, until }));
+  const began = ++clock;
+  let left = withinMs;   // one allowance for both looks: the second has what the first left over, and with nothing left it concludes nothing
+  const take = async (list) => {
+    const t = clockMs();
+    try { return await within(left, (until) => doorstepPrints(list, { ...opts, until })); } finally { left = Math.max(0, left - (clockMs() - t)); }
+  };
   const prints = await take(handles);
-  const ms = clockMs() - t;
+  const ms = withinMs - left;
   return { async count(rows) {
     const at = clockMs();
     let out;

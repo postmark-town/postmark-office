@@ -127,7 +127,7 @@ fresh as the main thread:
 **The doorsteps' fingerprints (POS-1445).** A `/doorsteps` line also carries `timing.prints`: what reading the fingerprints of its residents cost (`ms`),
 and how they did against the pages that were composed (`src/doorstep-prints.mjs` § countPrints). `missed` is a page that moved although its fingerprint did
 not; `unexplained` is a part of a page that moved although none of the fingerprint's parts that stand for it did. Both must stay at zero before anything is
-ever left uncomposed. `raced` is a row that landed while the pages were composed. The fingerprints hold an answer up for a second at most (`gave_up`). Each worker compares with the last time it composed
+ever left uncomposed. `raced` is a row that landed while the pages were composed. The fingerprints hold an answer up for a second at most, the look before the pages and the second look together (`gave_up`; a second look that runs out is `unread.again`). Each worker compares with the last time it composed
 that resident itself. Names of parts and counts only. `DOORSTEP_PRINTS=0` in the office's environment and a restart switch all of it off.
 
 Measurement only (`src/read-timing.mjs`; nothing about routing, pools, transactions or answers changes). The doorstep and household doors (REST
