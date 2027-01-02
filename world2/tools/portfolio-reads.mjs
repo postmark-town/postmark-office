@@ -109,9 +109,12 @@ export const PORTFOLIO_LABELS = Object.freeze({
 });
 
 /** The fields of 1.0's answer this tier does not carry, and why. Served ON the answer. */
+const FOLD_WEIGHT = "the fold's ✦ figure and marks-fold.mjs § partsOf. It includes marks INSIDE this one fanning up — the world's tree, invisible from the ledger — so the store can answer `stamps` exactly and `weight` not at all. Absent rather than approximated: see world-stake.mjs § worldStakeRead's own note about two quantities under one word.";
 export const PORTFOLIO_TREE_ONLY = Object.freeze({
   "branch · main · draft": "a branch name and two git shas from the world clone (world-branches.mjs § draftDeltaForKey) — the store holds no per-household draft branch",
-  "published[].weight · published[].weight_parts": "the fold's ✦ figure and marks-fold.mjs § partsOf. It includes marks INSIDE this one fanning up — the world's tree, invisible from the ledger — so the store can answer `stamps` exactly and `weight` not at all. Absent rather than approximated: see world-stake.mjs § worldStakeRead's own note about two quantities under one word.",
+  "published[].weight · published[].weight_parts": FOLD_WEIGHT,
+  // POS-2239 (Rivet, R2): a received row is `published`'s own projection, so it lacks the same two fold quantities, at its own paths
+  "received[].weight · received[].weight_parts": FOLD_WEIGHT,
 });
 
 /**

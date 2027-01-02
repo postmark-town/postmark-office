@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { NO_WORLD, NO_TOWN, worldClone, townClone } from "./fixture-paths.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { markRecord } from "../src/mark-record.mjs";
+import { twinFindings } from "../world2/tools/falsifier-twins-equality.mjs";
 
 const WORLD = worldClone(), TOWN = townClone();
 const store = await startStore({ db: "maker_and_owner" });
@@ -45,6 +46,11 @@ const STANDS = { [CY]: { x: 1010, y: 10 }, [DEE]: { x: 2000, y: 10 } };
 const P = { w: 25, h: 25 }, T = { w: 1, h: 1 };
 const GIVEN = `${CY}/a-lamp-given`, LENT = `${CY}/a-lamp-lent`, PRINTED = `${CY}/a-lamp-long-given`, KEPT = `${CY}/a-lamp-kept`;
 const AT = { [GIVEN]: { x: 1040, y: 10 }, [LENT]: { x: 1042, y: 10 }, [PRINTED]: { x: 1044, y: 10 }, [KEPT]: { x: 1046, y: 10 } };
+// THE STORE'S CARRIAGE (Rivet, R1): two more lamps cy made and the store says dee owns (`owned_by`), both locked at the window the
+// newest settlement closed (the boundary: not "not yet carried"), and neither on the printed world, because that settlement held one
+// for want of its filing and printed without the other's change (its receipt, below). 1.0 reads the printed world and never sees them.
+const HELD = `${CY}/a-lamp-held-for-its-file`, LEFT = `${CY}/a-lamp-left-out`;
+const STORE_ONLY = { [HELD]: { x: 1048, y: 10 }, [LEFT]: { x: 1050, y: 10 } };
 
 let pool, callHoldTool, writeThingHolding, appendActFlipped, currentCrossing, worldInvestigate, worldMyMarks, world2MyMarks;
 if (!skip) {
@@ -88,7 +94,24 @@ export function sourceLabel() { return "home"; }
   ({ currentCrossing } = await import("../src/crossings.mjs"));
   ({ worldInvestigate, worldMyMarks } = await import("../src/world.mjs"));
   ({ world2MyMarks } = await import("../src/world2-serve.mjs"));
-  await seed(parcels, things);
+  const storeOnly = Object.entries(STORE_ONLY).map(([id, at]) => ({ id, by: CY, household: CY, slug: id.split("/")[1], kind: "sited", at, extent: T, owned_by: DEE }));
+  await seed(parcels, [...things, ...storeOnly]);
+  await settleHolding();
+}
+
+/** The newest settlement closed window WIN - 1 and recorded its receipt by the real recorder (crossing-receipts.mjs § recordReceipt):
+ *  the printout held HELD for want of its filing and printed without LEFT's change (the shapes lockedReceiptFacts reads). */
+async function settleHolding() {
+  const sha = "d".repeat(40);
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query("INSERT INTO settlements (number, tag_sha, published_at, window_id) VALUES (1, $1, now(), $2)", [sha, WIN - 1]);
+  } finally { await c.end(); }
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const got = await recordReceipt(JSON.stringify({ status: "published", world_to: sha, printout: { ran: true, status: "printed",
+    held_path_collision: [{ id: HELD, locked_window: WIN - 1, crossing_output: "parent-held" }],
+    left_out: [{ id: LEFT, locked_window: WIN - 1 }] } }));
+  assert.equal(got?.recorded, true, `the receipt was recorded: ${JSON.stringify(got)}`);
 }
 after(async () => {
   for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
@@ -223,4 +246,32 @@ test("THE PAGE: received pages with the other lists under the same limit, offset
   assert.ok(Buffer.byteLength(JSON.stringify(await mine(DEE))) < 9000, "the default page of this household is under the byte cap");
   const keyless = await worldMyMarks(null);
   assert.equal(keyless?.error, "bounce", "no key, no list");
+});
+
+test("THE TWIN'S CARRIAGE (R1): at the settled window, a received row the settlement held for its filing or printed without is on no shelf and in no count; a carried one stays", { skip }, async () => {
+  const twinDee = await world2MyMarks(keyOf(DEE), { p: pool });
+  // the candidates are there to be judged: the store holds both, standing, owned by dee, made by cy, at the settled window
+  const { rows } = await pool.query("SELECT slug, locked_window, data->>'owned_by' AS owned_by FROM marks WHERE slug = ANY($1) AND status = 'standing' ORDER BY slug", [[HELD, LEFT]]);
+  assert.deepEqual(rows.map((r) => [r.slug, r.locked_window, r.owned_by]), [[HELD, WIN - 1, DEE], [LEFT, WIN - 1, DEE]], "the control: both are standing candidates of dee's");
+  assert.ok(!("locked_unavailable" in twinDee), "the settled window was read, so carriage is judged, not unknown");
+  assert.ok(!ids(twinDee.received).includes(HELD), "held for want of its filing: not on the world, not received");
+  assert.ok(!ids(twinDee.received).includes(LEFT), "printed without its change: not on the world, not received");
+  assert.deepEqual(ids(twinDee.received), [PRINTED, GIVEN].sort(), "the carried received rows stay");
+  assert.equal(twinDee.counts.received, 2, "and the count is of what is on the shelf");
+  assert.deepEqual(ids((await mine(DEE)).received), ids(twinDee.received), "the twin and 1.0 name the same received rows");
+});
+
+test("THE TWIN'S DECLARATION (R2): a received row's missing fold quantities are declared at their own paths, on a shelf with rows", { skip }, async () => {
+  const one = await mine(DEE), two = await world2MyMarks(keyOf(DEE), { p: pool });
+  assert.ok(one.received.length > 0 && two.received.length === one.received.length, "the comparison has received rows on both sides");
+  assert.ok(one.received.every((r) => "weight" in r && "weight_parts" in r), "1.0's received rows carry the fold's two quantities");
+  assert.ok(two.received.every((r) => !("weight" in r) && !("weight_parts" in r)), "the twin's do not, and never an approximation");
+  // the twin comparator, as the equality falsifier runs it. This rig's printed world carries no `tier` or `body` for these lamps and the
+  // store's rows do, so those fields differ for the fixture's sake; the declaration under test is the two fold quantities
+  const f = twinFindings(one, two, { label: "my-marks" });
+  const weights = f.findings.filter((x) => /received\[\d+\]\.weight/.test(x));
+  assert.deepEqual(weights, [], `no undeclared fold quantity on the received shelf: ${JSON.stringify(weights)}`);
+  const excluded = f.excluded.map((e) => e.path);
+  for (let i = 0; i < one.received.length; i++) for (const k of ["weight", "weight_parts"])
+    assert.ok(excluded.includes(`received[${i}].${k}`), `received[${i}].${k} is excluded by the twin's own declaration: ${JSON.stringify(excluded)}`);
 });
