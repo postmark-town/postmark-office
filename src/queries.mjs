@@ -37,6 +37,8 @@ export const MORE_NOTES = Object.freeze({
   letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
   commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
   correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
+  // the pending view's standing letters (POS-1769): the sender's own, walked at the same door; the in_outbox half is counted, never listed
+  pending: (left, next) => `${left} further standing letter${s(left)} of yours — call again with offset: ${next} (limit up to 200)`,
   stamps: (left, next) => `${left} further account${s(left)} hold stamps — call again with offset: ${next} (limit up to 200). Accounts outnumber residents because escrow (stake:*) accounts are rows too.`,
   bulletin: (left, next) => `${left} older entr${left === 1 ? "y" : "ies"} stand on the board — town { read: "bulletin", args: { offset: ${next} } } walks to them, and town { read: "bulletin", args: { slug } } opens any one of them in full`,
   search: (left, next, q) => `${left} further letter${s(left)} match "${q}" — call again with offset: ${next} (limit up to 200)`,
