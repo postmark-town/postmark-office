@@ -40,7 +40,7 @@ import {
   stampsRosterPage, stampsDetailOf, stampParties,
   potBoardOf, questBoardWith, withGivers,
   excerpt, deliveryOf, LETTER_READING_LAW_LINE, withWhole, MAIL_PAGE, SEARCH_LETTERS, SEARCH_RESIDENTS,
-  mailListOf, letterListNoRegion, letterListPage, letterPageCap, correspondentsOf, mailAwaitingOf, searchPage, metricsMailOf,
+  mailListOf, letterListNoRegion, letterListPage, letterPageCap, correspondentsOf, mailAwaitingOf, deliveredLettersOf, searchPage, metricsMailOf,
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
@@ -53,7 +53,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
   NOT_INSTALLED, NOT_BUILT, noResident, resetNote } from "./town-discovery.mjs"; // POS-497: discovery's bounds, cursor and words
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
-import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { holdByLimit, holdByLimitAsync, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 import { TRIM_SET } from "./unknown-resident-note.mjs"; // what String.prototype.trim removes, for the database's btrim (read at call time: that module reads this one)
 import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
@@ -1590,20 +1590,60 @@ export async function mailAwaiting(q, handle, opts = {}) {
   return opts.resends?.size ? withResends(q, out, handle, opts.resends) : out;
 }
 /**
+ * The awaiting read held to the page's byte cap (POS-732, page-rows.mjs § holdByLimit) from ONE read of its rows: a page over the cap
+ * is composed again at a smaller `limit`, never read again (POS-1544's fix: the people's letter read made each re-read cost a query).
+ * Measured as before, the resent bounces joined, before the notes ride.
+ */
+export async function mailAwaitingHeld(q, handle, opts = {}, limit = PAGE_DEFAULT) {
+  const rows = await mailAwaitingRows(q, handle, opts);
+  return holdByLimitAsync(async (n) => {
+    const out = mailAwaitingFrom(rows, handle, { ...opts, limit: n });
+    return opts.resends?.size ? withResends(q, out, handle, opts.resends) : out;
+  }, limit);
+}
+/**
  * The SQL half of mailAwaiting: the law's row, the standing letters' roots and the ledger's newest day. The standing roots are read when the row exists
  * (a bent law is learned only when the row is parsed, after the connection is back; its roots are then dropped, as they always were).
  */
 async function mailAwaitingRows(q, handle, opts = {}) {
   const row = (await q.query("SELECT json FROM town_mail_state WHERE handle = $1", [handle])).rows[0];
   const standing = row ? await standingRoots(q, opts.standing) : [];
-  return { row, standing, newest: await ledgerNewest(q) };
+  return { row, standing, newest: await ledgerNewest(q), letters: await sharedLetterRows(q, handle) };
 }
-function mailAwaitingFrom({ row, standing, newest }, handle, opts = {}) {
+// the edge rows as letters, once per read: a held page composes again at each smaller limit over the same rows
+const deliveredOnce = new WeakMap();
+function mailAwaitingFrom({ row, standing, newest, letters = null }, handle, opts = {}) {
   // a bent law (json that does not parse) is no law: null
   let law = null;
   try { law = row ? JSON.parse(row.json) : null; } catch { law = null; }
   const { resends: _resends, ...rest } = opts;
-  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [] });
+  let delivered = null;
+  if (letters) { delivered = deliveredOnce.get(letters); if (!delivered) deliveredOnce.set(letters, (delivered = deliveredLettersOf(letters))); }
+  return mailAwaitingOf(law, newest, handle, { ...rest, standing: law ? standing : [], letters: delivered });
+}
+
+/**
+ * THE PEOPLE'S INPUT (POS-1544): every edge of every DELIVERED letter `handle` sent or received, `{ id, sender, recipient, date,
+ * delivered_at }`, for queries.mjs § correspondentPairsOf. Metadata only, from the letter edges (097: one row per letter and
+ * recipient, by the town law's own recipients) and the letter's index row (its box and two dates); no letter's json is read. A letter
+ * is delivered when it stands in an inbox: one still in an outbox is unsent or came back. One read, not one per person: the letter
+ * ids `handle` is a party of, then every edge of those letters, so a letter to several pairs `handle` with each party. A store without
+ * the edges, or whose edges have not been derived yet (no discovery generation, as `discover` reads it), answers null, and the view
+ * says the people are unknown: an empty table there is not a resident with no letters. That is asked first, not caught: this read
+ * runs inside the caller's one snapshot, and a failed statement would end it for every read after.
+ */
+async function sharedLetterRows(q, handle) {
+  const built = (await q.query(`SELECT to_regclass('town_letter_edges') IS NOT NULL AS present,
+    (SELECT value FROM town_meta WHERE key = 'discovery_epoch') AS epoch, (SELECT value FROM town_meta WHERE key = 'discovery_revision') AS revision`)).rows[0];
+  if (built?.present !== true) return null; // 097 not applied here: the people are unknown, not none
+  if (generationOf(built.epoch, built.revision) == null) return null; // the edges are not derived yet: unknown, not none
+  return (await q.query(`WITH mine AS (
+      SELECT letter_id FROM town_letter_edges WHERE sender COLLATE "C" = $1::text
+      UNION SELECT letter_id FROM town_letter_edges WHERE recipient COLLATE "C" = $1::text)
+    SELECT e.letter_id AS id, e.sender, e.recipient, l.date, l.delivered_at
+      FROM mine JOIN town_letter_edges e ON e.letter_id = mine.letter_id
+      JOIN town_letters l ON l.id = e.letter_id
+     WHERE l.box = 'inbox'`, [handle])).rows;
 }
 
 /**

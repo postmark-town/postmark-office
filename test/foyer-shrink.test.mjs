@@ -1476,6 +1476,42 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  30763 -> 31302 (+539) · slim  28324 (unchanged) · the file 59249 -> 59788 B,
   //   sha256 fd1dad55f4f07999f0d6b1453457459a02368719487963e5d2aa51100323de63
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-NINTH TIME, 2026-12-28 (lane POS-1544, on train/y1-w31 at d2432ed2): the awaiting segment answers one
+  // row per person beside its threads (queries.mjs § ONE ROW PER PERSON), and its words stop calling first-unanswered threads new
+  // mail. Captured with tools/capture-doorstep-golden.mjs, unchanged at GOLDEN_NOW_MS, exit 0, on the pool tree's pinned clones (town
+  // 3cce44ba; world at its pin 9ae5cf39 in a scratch clone carrying only the settlement tags merged into it, as CI's fetch does).
+  // Diffed leaf by leaf against the twenty-eighth golden: 1390 paths -> 1411, NONE removed, 21 added, 7 changed, all `awaiting`:
+  //   added   full: people_summary (people, their_word_last, your_word_last, reply_queued, bounced), people_total, people_scope,
+  //           people_shown, people_complete, and the one person row (limen: last_word "theirs", last_id, last_date, thread_of, threads);
+  //           slim: people_summary and people_total only (the slim skin drops the people rows, as it drops `threads`)
+  //   changed full: conversations_order, conversations_summary_scope, new_inbound_moved; slim: letter_threads_order,
+  //           letter_threads_summary_scope, new_inbound_moved, abridged (it names the dropped people rows)
+  //
+  //   full  31290 -> 31898 (+608) · slim  28312 -> 28616 (+304) · the file 59764 -> 60676 B,
+  //   sha256 d95c5037b2ed1ecce9b5ef8bb04fd7595561756d2c97ba4d1db492b995cabf95
+  //
+  // ⚠ AND RE-CAPTURED A THIRTIETH TIME, 2026-12-28 (lane POS-1544's fix, on its branch at 9096f53b): a person's last word is the
+  // latest delivered letter the two share, read from the store's letter edges (queries.mjs § correspondentPairsOf), not from the
+  // newest thread. The fixture town now carries discovery's edges and generation as the ingest derives them (fixture.mjs §
+  // withDiscovery). Captured the same way (exit 0, same pinned clones), and diffed leaf by leaf against the twenty-ninth golden: NONE
+  // removed or added beyond one renamed key, all in `full.awaiting`:
+  //   changed people_scope ("the latest delivered letter the two of you share"); the person row's last_date "2026-07-03" is now
+  //           last_at "2026-07-03T08:00:00.000Z" (the letter's delivery instant, correspondents' own tense); limen's word, letter and
+  //           thread are unchanged
+  //
+  //   full  31898 -> 31921 (+23) · slim  28616 (unchanged) · the file 60676 -> 60699 B,
+  //   sha256 e9246199ea8e7add8c3d4cf3471cd7ac585d2ffb4b1bc8d209dd7cb0eaa9228b
+  //
+  // ⚠ AND RE-CAPTURED A THIRTY-FIRST TIME, 2026-12-28 (lane POS-1544's owner fix, on its branch at 572bd832): a person row's
+  // reply_queued is a count of threads, no longer a list of letter ids (one person's 900 queued replies made a row the page hold
+  // could not shrink), and people_scope says where the ids are. Captured the same way (exit 0, same pinned clones), diffed leaf by
+  // leaf against the thirtieth golden: ONE leaf changed, none added or removed: full.awaiting.people_scope gains "reply_queued counts
+  // that person's threads holding a reply of yours not yet sailed; each one's id is its conversations row's queued_reply_id, and
+  // offset: walks them all". The fixture's one person has no queued reply, so no row changed.
+  //
+  //   full  31921 -> 32090 (+169) · slim  28616 (unchanged) · the file 60699 -> 60868 B,
+  //   sha256 afefcbd92f15fd4b95b52b8394677556a0c7c986ce6d9e0316cd6a8ef6f95e5c
+  //
   // ⚠ AND TWO TEACHING LEAVES CHANGED THEIR WORDS, 2026-12-28 (CORE-307; POS-1305/a, Darko 2026-12-17: "at stake, let a household decide
   // whether they want to keep the stamp in that pot month to month versus take it back at the month's close"), NOT RE-CAPTURED: both
   // said a keeping stake comes home at every close, which is no longer so for one its household keeps in the pot. Exactly
@@ -1494,6 +1530,16 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //
   //   full  31513 -> 32121 (+608, +1.93%)
   //   slim  28388 -> 28684 (+296, +1.04%)
+  //
+  // ⚠ AND MERGED, NOT RE-CAPTURED, 2027-01-02 (lane POS-1544 brought onto train/y1-w32): the three POS-1544 captures above and the
+  // two train patches above them met as a whole-file conflict. They touch different leaves: POS-1544 changed only `full.awaiting` and
+  // `slim.awaiting`, and the train changed neither. So the file is the train's golden with the branch's two awaiting segments set in,
+  // by a leaf-level three-way merge from the merge base. The script refused any leaf both sides changed (there was none), and was
+  // first checked to rebuild the branch's own golden from the base byte for byte. Against the train's golden, the only leaves that
+  // differ are the two awaiting segments, grown by exactly the branch's own delta (JSON characters):
+  //
+  //   full  32040 -> 32840 (+800) · slim  28612 -> 28916 (+304) · the file 60822 -> 61926 B,
+  //   sha256 620ce606ee079aa1002caeed522d81a6b18ca3d339872e56860b66851af5d649
   //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:

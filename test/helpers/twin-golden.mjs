@@ -131,6 +131,52 @@ export function withoutPeriod(label, text) {
   return { out: JSON.stringify(walk(JSON.parse(text))), found };
 }
 
+// THE AWAITING VIEW'S PEOPLE (POS-1544). The awaiting view (queries.mjs § mailAwaitingOf), and so the doorstep's and the house's
+// awaiting segments, now carry one row per person beside the law's threads: `people_summary`, `people_total` and, on the view and the
+// full doorstep, `people_scope`, `people_shown`, `people_complete`, the cursor pair and `people`; a threads row may carry
+// `person_last_word`. And four sentences now say they count threads, and what `new_inbound` is, and an empty page's threads note names
+// no range. This takes exactly those keys out of every awaiting answer on the LIVE side (an object with `thread_field`) and words those
+// sentences back to the record's; every other key and word stays to be compared. A sentence is worded back only when it is EXACTLY
+// the approved new one (AWAITING_NOW, or its pattern), so a sentence that changed again stays visible in the diff. A strip that finds
+// no awaiting answer is stale.
+export const AWAITING_RECORDED = Object.freeze({
+  new_inbound_moved: "not new mail: whose letter came last, however old. New mail is `unread` on your own doorstep. Kept one more release (POS-286)",
+  order: "next_actor: \"you\" first (bounced, they spoke again, new inbound — the town's own word), then the ledger's newest-first order within each group",
+});
+export const AWAITING_NOW = Object.freeze({
+  new_inbound_moved: "the town law's old name for a thread with no delivered word of yours yet, however old: first unanswered, not new or unread mail (that is your doorstep's `unread`). It counts threads; people_summary counts people",
+  order: "next_actor: \"you\" first (bounced, they spoke again, and first unanswered — the town law's new_inbound), then the ledger's newest-first order within each group",
+});
+const PEOPLE_KEYS = ["people_summary", "people_total", "people_scope", "people_shown", "people_complete", "people_offset", "people_next_offset", "people_more_note", "people_note", "people"];
+export function withoutPeople(label, text) {
+  let found = 0;
+  const back = (v) => {
+    const o = { ...v };
+    if (o.new_inbound_moved === AWAITING_NOW.new_inbound_moved) o.new_inbound_moved = AWAITING_RECORDED.new_inbound_moved;
+    for (const k of ["conversations_order", "letter_threads_order"]) if (o[k] === AWAITING_NOW.order) o[k] = AWAITING_RECORDED.order;
+    if (typeof o.conversations_summary_scope === "string")
+      o.conversations_summary_scope = o.conversations_summary_scope.replace(/^summary counts all (\d+) letter threads? in your ledger, never this page; people_summary counts people$/, "summary counts all $1 conversations in your ledger, never this page");
+    if (typeof o.letter_threads_summary_scope === "string")
+      o.letter_threads_summary_scope = o.letter_threads_summary_scope.replace(/; people_summary counts people$/, "");
+    if (typeof o.abridged === "string") o.abridged = o.abridged.replace(" and the `people` rows (people_summary above counts them)", "");
+    // the empty page's note: the record printed the populated range this lane retired ("threads 1–1 of 1" with no thread on the page)
+    if (typeof o.threads_note === "string")
+      o.threads_note = o.threads_note.replace(/^no threads on this page: offset (\d+) is at or past the end of the (\d+) threads? where the other side spoke last — offset: 0 starts them again, and /,
+        "threads $1–$1 of $2 where the other side spoke last, most recent first — the whole ledger walks with offset:, and ");
+    if (Array.isArray(o.threads)) o.threads = o.threads.map(({ person_last_word: _p, ...t }) => t);
+    return o;
+  };
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const awaiting = Object.hasOwn(v, "thread_field"); // a resident with no law read carries no `summary`, and still the people's keys
+    if (awaiting) found++;
+    const own = awaiting ? back(v) : v;
+    return Object.fromEntries(Object.entries(own).filter(([k]) => !(awaiting && PEOPLE_KEYS.includes(k))).map(([k, x]) => [k, walk(x)]));
+  };
+  return { out: JSON.stringify(walk(JSON.parse(text))), found };
+}
+
 // A DELIVERED LETTER SAYS SO (POS-1480). The by-id letter read (town-index-store.mjs § letter, through queries.mjs § deliveryOf) now adds
 // `delivery: { state: "delivered", delivered: true }` to an inbox copy whose delivery time is known; the record predates it. This takes
 // exactly that value out of exactly those letters on the LIVE side (an object with `box: "inbox"` and a non-empty `delivered_at`); a `delivery`

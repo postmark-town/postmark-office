@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, withoutDeliveredState } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutPeople, withoutDeliveredState } from "./helpers/twin-golden.mjs";
 import * as store from "../src/town-index-store.mjs";
 import { openOauthDb } from "../src/oauth.mjs";
 
@@ -95,7 +95,11 @@ after(async () => {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-const same = async (label, newAnswer) => TWINS.equal(label, JSON.stringify(await newAnswer));
+// POS-1544: an awaiting answer's people, and its four re-worded sentences, set aside (twin-golden.mjs § withoutPeople)
+const same = async (label, newAnswer) => {
+  const text = JSON.stringify(await newAnswer);
+  TWINS.equal(label, text?.includes('"thread_field"') ? withoutPeople(label, steady(text)).out : text);
+};
 const IDS = ["limen-2026-07-01-to-wright-the-gap", "wright-2026-07-11-to-many", "wright-2026-07-12-unsent", "nope"];
 // POS-1480: a by-id letter read of a delivered inbox copy now says `delivery: delivered`, which the record predates. The live side is
 // compared but for exactly that value on exactly those letters (twin-golden.mjs § withoutDeliveredState); every other byte, as recorded.
@@ -207,9 +211,11 @@ test("the MCP cases and household { read: mail | letter } answer as the unswitch
     // POS-732 (2026-12-10): the list reads it conformed answer the record but for their paging envelope (twin-golden.mjs § unpaged):
     // list_mail twice, search, list_letters, household mail inbox and outbox, and correspondents
     const PAGED = new Set([0, 1, 3, 4, 5, 6, 8]);
+    // POS-1544: an awaiting answer (ask 7) has its people, and its re-worded sentences, set aside (twin-golden.mjs § withoutPeople)
+    const live = (text) => (text?.includes('"thread_field"') ? withoutPeople("ask", steady(text)).out : text);
     // POS-1480: the letter reads among them are compared but for a delivered copy's new `delivery: delivered` (liveBy, above)
     for (const [i, ask] of asks.entries()) {
-      const v = JSON.stringify(await ask());
+      const v = live(JSON.stringify(await ask()));
       if (PAGED.has(i)) TWINS.equalUnpaged(`ask ${i}`, v);
       else assert.equal(liveBy(`ask ${i}`, v), TWINS.of(`ask ${i}`), `ask ${i}`);
     }

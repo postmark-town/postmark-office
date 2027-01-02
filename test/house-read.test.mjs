@@ -34,7 +34,7 @@ import { poolFromClone, RECORD_ON } from "./registry-pool-stub.mjs";
 const FRAME_LIMIT = "This reads the world as of the last settlement. A thing set down since then can change what the next sweep takes.";
 import { __setPoolForTest } from "../src/world2-acts.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
-import { putValues, emptyTown } from "./fixture.mjs";
+import { putValues, emptyTown, withDiscovery } from "./fixture.mjs";
 
 const AS_OF = "housefixture0000000000000000000000000000";
 const HOUSE = "fixture-house";
@@ -68,7 +68,7 @@ function houseDb() {
     unplaced_bounces: [{ date: "2026-06-16", path: "WHITE_PAGES/r000/outbox/x.md", reason: "no resident \"nobody\"" }],
     summary: { they_spoke_last: 0, new_inbound: 0, they_spoke_again: 0, reply_queued: 0, last_word_yours: 0, bounced: 1 },
   })]);
-  return db;
+  return withDiscovery(db); // the letters' edges, as the ingest derives them (POS-1544: the awaiting view's people read them)
 }
 
 const db = houseDb();
@@ -279,9 +279,15 @@ test("THE GATE, ON THE STORE: a threaded standing reply turns r000's thread queu
     // POS-720 review item 4: the page's row reads the same standing letters, so it is r000's own doorstep's
     const page = await housePage({ household: HOUSE }, sctx({ key }));
     const pr = page.members.find((m) => m.handle === "r000");
-    assert.deepEqual([pr.they_spoke_last, pr.new_inbound], [d.awaiting.summary.they_spoke_last, d.awaiting.summary.new_inbound],
+    assert.deepEqual([pr.their_word_last, pr.they_spoke_last], [d.awaiting.people_summary.their_word_last, d.awaiting.summary.they_spoke_last],
       "the page row is r000's own doorstep, the queued reply and all");
-    assert.equal(pr.new_inbound, 0, "the queued reply took the thread off new_inbound");
+    assert.equal(pr.they_spoke_last, 0, "the queued reply took the thread off they_spoke_last");
+    // POS-1544: the person's last DELIVERED word is still theirs (the reply has not sailed); the queued reply is said beside it, not folded
+    const own = await householdApex({ read: "mail", view: "awaiting", handle: "r000" }, key, sctx());
+    const person = own.people?.find((p) => p.handle === "r001");
+    assert.equal(person?.reply_queued, 1, "the person row counts the queued reply (a count: its id is the thread's own row)");
+    assert.equal(person.last_word, "theirs");
+    assert.equal(own.conversations.find((c) => c.conversation === answering)?.queued_reply_id, reply, "the id, on its conversations row");
 
     const anon = await houseBundle({ household: HOUSE }, sctx({}));
     assert.equal(JSON.stringify(anon).includes(reply), false, "no key: no trace of the standing reply");
@@ -557,7 +563,10 @@ test("THE PAGE (POS-720): one typed row per member, each the doorstep's own numb
     const d = await doorstep(m.handle, { fresh: { odb: null, clone: scratch, asOf: AS_OF }, nowMs: NOW });
     const s = d.awaiting?.summary ?? null;
     const t = d.stamps?.tenses ?? null;
-    assert.deepEqual([m.they_spoke_last, m.new_inbound, m.bounced], s ? [s.they_spoke_last, s.new_inbound, s.bounced || undefined] : [null, null, undefined], `${m.handle}'s mail is the doorstep's summary`);
+    // POS-1544: the person count beside the law's thread count, each the doorstep's own
+    assert.deepEqual([m.they_spoke_last, m.new_inbound, m.their_word_last, m.bounced],
+      s ? [s.they_spoke_last, s.new_inbound, d.awaiting.people_summary?.their_word_last ?? null, s.bounced || undefined] : [null, null, null, undefined],
+      `${m.handle}'s mail is the doorstep's summary, the law's legacy count kept beside the people`);
     assert.deepEqual([m.stamps, m.staked], t ? [t.liquid, t.staked] : [null, null], `${m.handle}'s stamps are the doorstep's tenses`);
     assert.equal(m.read, `household { read: "doorstep", handle: "${m.handle}" }`);
     assert.ok(!("unread" in m), "no key, no owner-only count");
@@ -567,7 +576,7 @@ test("THE PAGE (POS-720): one typed row per member, each the doorstep's own numb
   assert.ok(!("moving" in p.members[0]));
   assert.deepEqual([p.members[0].last_active, p.members[0].last_active_crossing], ["2026-09-26T08:00:00.000Z", 213]);
   assert.equal(p.members[1].at, null);
-  assert.deepEqual(Object.keys(p.members[0]), ["handle", "at", "last_active", "last_active_crossing", "they_spoke_last", "new_inbound", "bounced", "stamps", "staked", "read"]);
+  assert.deepEqual(Object.keys(p.members[0]), ["handle", "at", "last_active", "last_active_crossing", "they_spoke_last", "new_inbound", "their_word_last", "bounced", "stamps", "staked", "read"]);
   assert.equal(memberRow("x", { stands: { x: -606.5, y: 161.7, mark_id: null, moving: true } }).at, "-606, 162", "open ground reads as metres");
 });
 
@@ -628,12 +637,16 @@ test("THE PAGE (POS-720): a member row is about 300 characters as served", async
   // Starforge's busiest resident on 10-19 (house.out, 21:36 EDT): every field present.
   const busy = memberRow("jetto-of-starforge", {
     stands: { x: -606.5, y: 161.7, mark_id: null, moving: true },
-    awaiting: { summary: { they_spoke_last: 193, new_inbound: 52, bounced: 3 } },
+    awaiting: { summary: { they_spoke_last: 193, new_inbound: 52, bounced: 3 }, people_summary: { their_word_last: 47 } },
     stamps: { tenses: { liquid: 906, staked: 24, minted: 943 } },
     unread: 576,
   });
   Object.assign(busy, { last_active: "2026-10-20T01:06:25.633Z", last_active_crossing: 260 });
-  assert.ok(served(busy) <= 340, `a busy row is ${served(busy)} characters as served`);
+  // 340 held before POS-1544 added `their_word_last` beside the kept `new_inbound` (each accepted, neither dropped or clamped):
+  // measured with every field present, the busy row is 354 characters, 330 without the person count
+  assert.equal(served(busy), 354, `a busy row is ${served(busy)} characters as served`);
+  const { their_word_last: _people, ...before } = busy;
+  assert.ok(served(before) <= 340, `without the additive person count the row is ${served(before)} characters, as before`);
   const { readers } = worldReaders();
   const p = await housePage({ household: HOUSE }, ctx({ readers }));
   for (const m of p.members) assert.ok(served(m) <= 320, `${m.handle}'s row is ${served(m)} characters`);
@@ -731,7 +744,7 @@ test("#4800: the house glance labels its aggregate independently of the selected
       assert.equal(g.house.you, handle);
       assert.equal(g.mail.to_answer, 3);
       assert.equal(g.mail.key, zero.mail.key);
-      assert.match(g.mail.key, /read "mail", view "awaiting" \(what you owe\)/);
+      assert.match(g.mail.key, /read "mail", view "awaiting" \(who wrote last\)/); // POS-1544: an order, never "what you owe"
       const awaiting = await householdApex({ read: "mail", view: "awaiting", handle }, key, ctx());
       assert.equal(awaiting.handle, handle);
       assert.equal(awaiting.view, "awaiting");

@@ -21,6 +21,8 @@ import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TOWN_TABLES } from "../src/town-tables.mjs";
+import { discoveryRowsOf, DISCOVERY_EPOCH } from "../src/town-discovery.mjs";
+import { discoverySourcesOf, discoveryRevisionOf } from "../src/town-index.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
 /** A town with every table and no rows. */
@@ -209,6 +211,21 @@ export function fixtureTown() {
     description: "At the lamplight's edge, not far from the quay.", images: [],
   }));
 
+  return withDiscovery(town);
+}
+
+/**
+ * Discovery's pieces, letter edges and generation, derived from `town`'s letters, homes and residents as the ingest derives them on
+ * every box since 097 (POS-497). The awaiting view's people read the edges (POS-1544); a store without a generation reads them
+ * unknown. Rows are put by key, so deriving again after a test adds letters replaces what was there. Answers `town`.
+ */
+export function withDiscovery(town) {
+  const rowsOf = (name) => town[name].map((r) => TOWN_TABLES[name].cols.map((c) => r[c]));
+  const d = discoveryRowsOf(discoverySourcesOf(rowsOf("letters"), rowsOf("homes")));
+  for (const r of d.chunks) putValues(town, "discovery_chunks", r);
+  for (const r of d.edges) putValues(town, "letter_edges", r);
+  setMeta(town, "discovery_epoch", DISCOVERY_EPOCH);
+  setMeta(town, "discovery_revision", discoveryRevisionOf(d.chunks, d.edges, town.residents.map((r) => r.handle)));
   return town;
 }
 

@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod, withoutDeliveredState, withoutStakesClarity } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod, withoutPeople, withoutDeliveredState, withoutStakesClarity } from "./helpers/twin-golden.mjs";
 
 // POS-1946: a board's pots (`pots.list`) and a fund read's (`read: "fund"`, `pots`), reduced to the pots they name, on either side
 const potsByName = (text) => {
@@ -251,6 +251,9 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
     "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
+// AND THE MAIL VIEW'S GLOSS SAYS ORDER, NOT DEBT (POS-1544): awaiting is whose word came last, by person and by thread, never "what you owe".
+CHANGED["MCP household {}"].push(
+  ["| awaiting (what you owe) | correspondents", "| awaiting (whose word came last, by person and by thread) | correspondents"]);
 // AND A POT STAKE CAN CARRY THE BALANCE IT WAS PREVIEWED AT (the Double-Dipping Damselfly, 2026-12-28): the stake card's fields gain the
 // optional `if_liquid`, last. Nothing else in the answer moves.
 CHANGED["MCP household {}"].push(
@@ -347,6 +350,8 @@ const same = (what, label, answer, asked = null, { paged = false, entriesOnly = 
   // withoutPeriod). Every other byte is still compared.
   if (/quests|fund/.test(label)) { got = potsByName(got); was = potsByName(was); }
   got = withoutPeriod(label, got).out;
+  // POS-1544: an awaiting answer's people, and its four re-worded sentences, set aside (twin-golden.mjs § withoutPeople)
+  if (got.includes('"thread_field"')) { const p = withoutPeople(label, got); assert.ok(p.found, `${label}: no awaiting answer to strip, so this is stale`); got = p.out; }
   // POS-1480: a by-id letter read of a delivered inbox copy now says `delivery: delivered`, which the record predates (twin-golden.mjs §
   // withoutDeliveredState takes out exactly that value, on exactly those letters)
   got = withoutDeliveredState(label, got).out;
