@@ -239,7 +239,8 @@ export function inviterRecipient(named, residents = [], isMeep = () => false, na
  *   now     the instant the plan is for; the line's date is its town day
  *
  * THE INVITED SIDE is owed once its house holds a welcome line, to that
- * line's own recipient, and has no 5-more line yet. No wait, no hold, no cap.
+ * line's own recipient under the name they have today (POS-2257), and has no
+ * 5-more line yet. No wait, no hold, no cap.
  * THE INVITER SIDE is owed once the house activated within 30 days, the week
  * has passed to a settlement, no hold stands on it (held waits; cancelled is
  * never paid), no line pays it yet, and the inviting house has paid fewer than
@@ -257,6 +258,7 @@ export function planInvitePay({ rows = [], houses = [], facts = {}, ledger, hold
   const current = currentSlugOf(houses);
   const residentsOf = new Map(houses.map((h) => [h.slug, h.residents ?? []]));
   const isMeep = typeof ledger?.isMeep === "function" ? ledger.isMeep : () => false;
+  const nameNow = facts.nameNow ?? ((h) => h);
   const payDay = townDay(now);
   const month = payDay.slice(0, 7);
   const nowIso = iso(now);
@@ -295,9 +297,10 @@ export function planInvitePay({ rows = [], houses = [], facts = {}, ledger, hold
       };
       // ── the invited side ──
       const paidInvited = ledger.invitedPaid.get(r.slug);
+      const welcomed = welcome ? nameNow(welcome.handle) : null;
       row.invited_side = townOwn ? { status: "refused", why: "town" }
         : paidInvited ? { status: "paid", to: paidInvited.handle, on: paidInvited.date }
-          : welcome ? { status: "owed", to: welcome.handle, amount: 5, line: { side: "invited", handle: welcome.handle, invited: `hh:${r.slug}`, inviter: `hh:${inviter}` } }
+          : welcome ? { status: "owed", to: welcomed, amount: 5, line: { side: "invited", handle: welcomed, invited: `hh:${r.slug}`, inviter: `hh:${inviter}` } }
             : { status: "waiting", why: "its welcome bundle is not on the ledger yet" };
       // ── the inviter side, before the cap ──
       const paidInviter = ledger.inviterPaid.get(r.slug);
@@ -324,7 +327,7 @@ export function planInvitePay({ rows = [], houses = [], facts = {}, ledger, hold
     if (before >= INVITE_CAP_PER_MONTH) { row.inviter_side = { status: "over-cap", due: row.inviter_side.due, month, paid_this_month: before }; continue; }
     placed.set(k, (placed.get(k) ?? 0) + 1);
     if (row.backfill) placedLate.set(row.invited_by, (placedLate.get(row.invited_by) ?? 0) + 1);
-    const to = inviterRecipient(row.named, residentsOf.get(row.invited_by) ?? [], isMeep, facts.nameNow);
+    const to = inviterRecipient(row.named, residentsOf.get(row.invited_by) ?? [], isMeep, nameNow);
     row.inviter_side = to
       ? { status: "owed", due: row.inviter_side.due, to, amount: 10, nth_this_month: before + 1,
         line: { side: "inviter", handle: to, invited: `hh:${row.household}`, inviter: `hh:${row.invited_by}`, activated: townDay(row.activation.at) } }

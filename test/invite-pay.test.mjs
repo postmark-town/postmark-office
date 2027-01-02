@@ -72,6 +72,17 @@ test("a rename between the hold and the payment pays the named inviter once, whi
   assert.deepEqual(owedLines(renamed(ledgerOf(...welcomed, INVITER_LINE), hold("lifted"))), [], "paid under the old name before the rename: nothing more");
 });
 
+test("the invited side's 5 go to the person on the welcome line, under the name they have today, and once", () => {
+  const renamed = (...lines) => planInvitePay({ rows: [invited("keep", "castle", "cleo", INVITED_AT, ["dorothea"])], houses: houses.map((h) => (h.slug === "keep" ? { ...h, residents: ["dorothea"] } : h)),
+    facts: { letters: new Map(), homes: new Map(), ashore: new Map(), nameNow: (h) => (h === "dora" ? "dorothea" : h) }, ledger: ledgerOf(WELCOME, ...lines), now: new Date("2026-11-05T00:00:00.000Z") });
+  const row = one(renamed());
+  assert.deepEqual([row.invited_side.status, row.invited_side.to, row.invited_side.line.handle], ["owed", "dorothea", "dorothea"]);
+  assert.equal(row.welcome.to, "dora", "the welcome line itself keeps the name it was written to");
+  assert.equal(one(plan()).invited_side.line.handle, "dora", "control: nobody renamed");
+  assert.deepEqual(owedLines(renamed(INVITED_LINE)), [], "paid under the old name before the rename: nothing more");
+  assert.deepEqual(owedLines(renamed(INVITED_LINE.replace("dora", "dorothea"))), [], "paid under the new name: nothing more");
+});
+
 // ── the amounts and the lines ───────────────────────────────────────────────
 
 test("the amounts: the invited side is asked for 5 beside its welcome, the inviter side for 10, each naming both houses", () => {
