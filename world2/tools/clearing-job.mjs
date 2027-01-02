@@ -87,7 +87,7 @@ import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
 import { writeHoldThrough, setDownsWaiting, handsAtTheClose } from "./hold-through.mjs";
 import { onlyTheWords } from "../../src/amend-carry.mjs"; // CORE-340: a held thing's maker may change its words, and only those, with no stamp
-import { PLACE_FROM, inSomebodysHands } from "../../src/held.mjs";
+import { PLACE_FROM } from "../../src/held.mjs";
 import { pgAmendmentBefore } from "./guard-reads.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
@@ -512,36 +512,32 @@ try {
   let escrowSeen = null;
   const commonsSeen = new Set(), uncheckedSeen = new Set();
   const claimById = new Map(pending.map((c) => [String(c.id), c]));
-  // 5.5's ONE MARK WITHOUT A GROUND (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held"). While somebody holds a thing, its
+  // 5.5's ONE MARK WITHOUT A GROUND (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held"). While a thing is held, its
   // maker may change its words with no stamp behind it: it stands on no ground, so no ground's rule applies. Judged by whose hands it is in as
   // THIS WINDOW CLOSES, never by when the change was filed: else a thing picked up, changed and set down again within a minute would take the
   // commons' rule with it. One that was set down meanwhile is judged on the ground it was set down on (§ stoodAs), not where it stood before it
   // was taken, unless the change itself says a place (then its maker's word stands, hold-through.mjs). Only the words (amend-carry.mjs § onlyTheWords): any other change of a held thing is judged as ever, where the change puts it.
-  // One that lies in a chest isn't held (held.mjs § inSomebodysHands): it is judged on the ground the chest stands on; where the chest stands
-  // nowhere itself, being in somebody's hands, where the thing last stood, as before.
+  // A chest holds as a resident does (Wright, 2027-01-02): a thing in one is held, wherever the chest stands and whoever carries it. A thing that
+  // stays in its place while it is held isn't (hold-through.mjs § handsAtTheClose): it stands on that ground, and is judged there.
   // Asked once, and only when a claim changes a standing thing. Step 6.2 reads the hold record again to print it, and prints a thing judged held
   // here as held, whatever came in the seconds between (hold-through.mjs § writeHoldThrough, `judged`).
   const wordsOf = new Map();   // claim id -> its thing's slug, for a claim that changes a standing thing's words and nothing else
   let hands = null;
   const readHands = async () => {
     if (hands) return;
-    hands = { held: new Map(), setDown: new Map(), chest: new Map() };
+    hands = { held: new Map(), setDown: new Map() };
     const changes = pending.filter((c) => amends.has(String(c.id)) && c.class !== "parcel" && slugOf(c));
     if (!changes.length) return;
-    hands = { ...await handsAtTheClose(q, { windowId }), chest: new Map() };
-    const chests = [...new Set(changes.map((c) => hands.held.get(slugOf(c))).filter((h) => h && !inSomebodysHands(h) && !hands.held.has(h)))];
-    for (const m of chests.length ? (await q("SELECT slug, geometry FROM marks WHERE status = 'standing' AND geometry IS NOT NULL AND slug = ANY($1)", [chests])).rows : [])
-      hands.chest.set(m.slug, (hands.setDown.get(m.slug) ?? m.geometry).at);
+    hands = await handsAtTheClose(q, { windowId });
     for (const c of changes) {
       if (!hands.held.has(slugOf(c)) && !hands.setDown.has(slugOf(c))) continue;
       const { settled } = await pgAmendmentBefore({ query: (text, params) => q(text, params) }, slugOf(c));
       if (onlyTheWords(settled, { ...(c.data ?? {}), kind: c.class, body: c.body, ...(c.geometry ?? {}), slug: undefined })) wordsOf.set(String(c.id), slugOf(c));
     }
   };
-  const inHands = (c) => wordsOf.has(String(c.id)) && inSomebodysHands(hands.held.get(slugOf(c)));
+  const inHands = (c) => wordsOf.has(String(c.id)) && hands.held.has(slugOf(c));
   const setDownMeanwhile = (c) => wordsOf.has(String(c.id)) && c.data?.[PLACE_FROM] != null && hands.setDown.has(slugOf(c));
-  const inChest = (c) => (wordsOf.has(String(c.id)) ? hands.chest.get(hands.held.get(slugOf(c))) ?? null : null);
-  const stoodAs = (c) => (inChest(c) ? { ...c, geometry: { ...(c.geometry ?? {}), at: inChest(c) } } : setDownMeanwhile(c) ? { ...c, geometry: { ...(c.geometry ?? {}), ...hands.setDown.get(slugOf(c)) } } : c);
+  const stoodAs = (c) => (setDownMeanwhile(c) ? { ...c, geometry: { ...(c.geometry ?? {}), ...hands.setDown.get(slugOf(c)) } } : c);
   const carriedOver = [];   // claims this gate carries, pending, into window N+1
   async function escrowGate(judge, { carried = new Map() } = {}) {
     const laid = pending.filter((c) => !outcomes.has(c.id) && slugOf(c));

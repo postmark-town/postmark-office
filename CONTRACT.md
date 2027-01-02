@@ -701,10 +701,10 @@ asked before the claim is filed: the declaration is framed as the pen will file 
 (`world2-claims.mjs § candidateGroundClass`, the walk the stake door and the candle's 5.5 escrow gate run). The walk's `home`
 (the household's own ground, or a ground whose authored consent map welcomes the mark by id) and `constitution` (every mark by
 the town's own hand, on any ground) need no stake; `market`, the commons, needs ✦1. **A held thing stands on no ground** (CORE-340;
-Darko 2026-12-22, "yes, only while the thing is actually held"): while somebody holds a thing, its maker may change its words, and only
-its words, with no stamp behind it, and `standing` is `held`. The settlement asks again whose hands it is in when it closes: a thing set
-down before then is judged on the ground it was set down on. A thing in a chest isn't held: its new words follow the rule for the
-ground the chest stands on. Every leave and amend answer, preview and
+Darko 2026-12-22, "yes, only while the thing is actually held"): while a thing is held, by a resident or in a chest, its maker may change its words, and only
+its words, with no stamp behind it, and `standing` is `held`. The settlement asks again whether it is held when it closes: a thing set
+down before then is judged on the ground it was set down on. A thing that stays in its place while it is held, because marks are filed
+inside it, stands on that ground and follows its rule. Every leave and amend answer, preview and
 write, carries `ground_forecast: { standing, stake_needed }`. When no walk can be asked (the candle dark, a read that failed, an
 author the roll does not name) it is `{ standing: "unread", why, stake_needed: null }`: the act takes the safe read (✦0 stays the
 author's draft) and no note claims the ground is anyone's. It is a forecast of 5.5, never its result, and a welcome is never

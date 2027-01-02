@@ -47,13 +47,6 @@ export const heldBy = (m) => {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 };
 
-/**
- * IS THAT HOLDER SOMEBODY, OR A THING? (CORE-340) Only a resident's hands count as "actually held" (Darko, 2026-12-22): a thing in a chest follows
- * the ordinary rule for the ground the chest stands on. The one place this is said, for the door and the settlement both: to let a chest count
- * too, answer `holder != null`. A holder thing is named by its mark's id, which has a slash; a resident by a handle, which has none. PURE.
- */
-export const inSomebodysHands = (holder) => typeof holder === "string" && holder !== "" && !holder.includes("/");
-
 const pointOf = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) ? { x: Number(p.x), y: Number(p.y) } : null);
 // a hold row's act id; a frozen-era row has none (its `seq` is the old log's, not an act's), so it is the oldest
 export const actIdOf = (r) => { const n = r?.act_id == null ? NaN : Number(r.act_id); return Number.isFinite(n) ? n : -Infinity; };

@@ -827,7 +827,7 @@ test("CORE-340 a held thing that last stood on common ground: its maker's new wo
   for (const { out } of [bare, sent, written]) {
     assert.deepEqual([out.put_forward, out.ground_forecast], [true, { standing: "held", stake_needed: 0 }]);
     assert.equal(out.your_ground, undefined, "no note about anybody's ground");
-    assert.match(out.publishing?.note ?? "", /goes forward if somebody still holds it at the next settlement\. If it has been set down by then, the ordinary rule for that ground applies/);
+    assert.match(out.publishing?.note ?? "", /goes forward if it's still held at the next settlement\. If it has been set down by then, the ordinary rule for that ground applies/);
   }
   assert.equal(written.store.acts.length, 1);
 });
@@ -844,7 +844,7 @@ test("CORE-340 only the words, and only while it is held: every other change of 
   });
   for (const [what, out] of Object.entries(outs)) {
     assert.deepEqual([out.put_forward, out.ground_forecast?.standing], [false, "market"], `${what}: ${JSON.stringify(out.ground_forecast)}`);
-    assert[what === "unread hands" ? "doesNotMatch" : "match"](out.publishing?.heads_up ?? "", /somebody holds it, and while they do its words alone may change/, what);
+    assert[what === "unread hands" ? "doesNotMatch" : "match"](out.publishing?.heads_up ?? "", /it's being held, and while it is, its words alone may change/, what);
     assert.equal(out._held_more, undefined, what);
   }
 });
@@ -861,13 +861,15 @@ test("CORE-340 new words alone, over a change of the maker's still waiting that 
   assert.deepEqual([size.out.put_forward, size.out.ground_forecast?.standing], [true, "held"], "and the way out it names works");
 });
 
-test("CORE-340 in a chest isn't held: the new words are judged on the ground the chest stands on, not where the thing last stood", { skip }, async () => {
-  const [home, open] = await walkedHeld("amendment_loss_core340_chest", async () => [
-    await amendHeld({ slug: "the-far-cup", preview: true }, { hands: { holder: "alpha/alpha-parcel" } }),   // the far cup last stood on common ground
-    await amendHeld({ slug: "the-cup", preview: true }, { hands: { holder: "the-town/let-there-be-light" } }),   // stands at 0, 0, on nobody's parcel; the cup last stood on alpha's own
+test("CORE-340 in a chest is held, as in somebody's hands (Wright, 2027-01-02); held and still standing in its place, it isn't", { skip }, async () => {
+  const stays = { ...FAR_CUP, geometry: { at: { x: 300, y: 250 }, extent: { w: 1, h: 1 } }, data: { ...FAR_CUP.data, held_by: undefined, _placed: undefined } };
+  const [chest, placed] = await walkedHeld("amendment_loss_core340_chest", async () => [
+    await amendHeld({ slug: "the-far-cup", preview: true }, { hands: { holder: "the-town/let-there-be-light" } }),
+    await amendHeld({ slug: "the-far-cup", preview: true }, { rows: [CUP, stays, SAUCER] }),   // taken before the last settlement, which left it where it stood
   ]);
-  assert.deepEqual([home.out.put_forward, home.out.ground_forecast], [true, { standing: "home", stake_needed: 0 }]);
-  assert.deepEqual([open.out.put_forward, open.out.ground_forecast?.standing], [false, "market"]);
+  assert.deepEqual([chest.out.put_forward, chest.out.ground_forecast], [true, { standing: "held", stake_needed: 0 }]);
+  assert.deepEqual([placed.out.put_forward, placed.out.ground_forecast?.standing], [false, "market"]);
+  assert.doesNotMatch(placed.out.publishing?.heads_up ?? "", /being held/);
 });
 
 test("#5732 CONTROLS: a place the maker sends is taken as before; a thing in nobody's hands keeps its own (POS-1798), and one with no last place on record is still asked for it", { skip }, async () => {
