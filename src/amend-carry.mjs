@@ -358,6 +358,21 @@ export function versionOf(record) {
   return "v1-" + createHash("sha256").update(JSON.stringify(shape)).digest("hex").slice(0, 16);
 }
 
+/**
+ * DOES A CHANGE TOUCH THE WORDS AND NOTHING ELSE? (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held".) A held thing's
+ * maker may change its words with no stamp behind it, and only the words: its kind and class, where it last stood, its size and outline, and
+ * every other authored field (a picture, a class's property) are as the published record has them. `settled` is that record as guard-reads.mjs §
+ * pgAmendmentBefore reads it, with the place a held thing last stood in `_placed`; `next` is the whole declaration, after Carry. PURE.
+ * The one rule of the door that files such a change (world.mjs) and of the settlement that judges it (clearing-job.mjs § 5.5).
+ */
+export function onlyTheWords(settled, next) {
+  if (!settled || !next || next[HELD_BY] !== undefined || next[OWNED_BY] !== undefined) return false;
+  const last = settled.at ? settled : settled[PLACED];
+  const size = (r) => JSON.stringify([Number(r?.extent?.w), Number(r?.extent?.h), Array.isArray(r?.points) ? r.points : null]);
+  return classOfRecord(settled) === classOfRecord(next) && samePoint(last?.at, next.at) && size(last) === size(next)
+    && versionOf({ ...settled, body: "" }) === versionOf({ ...next, body: "" });
+}
+
 /** The answer's word for the version a leave just wrote, so the next amend can send it as `if_version`. */
 export const versionWords = (record) => { const v = versionOf(record); return v ? { declaration_version: v } : {}; };
 

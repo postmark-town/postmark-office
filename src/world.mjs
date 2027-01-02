@@ -5319,7 +5319,7 @@ export const TOWN_CENTRE = "the-town/the-town-centre";
  * THE WALK'S ANSWER, AS THE ACT SAYS IT (POS-625): `ground_forecast` on a leave's and an amend's answer, preview and write alike.
  * `standing` is the settlement's own word for the ground (`home`: the household's own ground, or a ground whose holder's consent map
  * welcomes this mark, which the walk does not tell apart and which is never ownership; `constitution`: a mark by the town's own hand,
- * on any ground; `market`: the commons), `stake_needed` the minimum the act was ruled on. A walk that could not be asked is `unread`,
+ * on any ground; `market`: the commons; `held`: no ground at all, a held thing whose maker changes only its words, CORE-340), `stake_needed` the minimum the act was ruled on. A walk that could not be asked is `unread`,
  * with its reason and no minimum: the act took the safe read, which is no finding. A forecast of the candle's 5.5, never its result.
  */
 export function groundForecastOf(g) {
@@ -5460,6 +5460,8 @@ export function amendmentPublishNote(verdict) {
   if (behind > 0) return `✦${behind} already stand in escrow behind it — the amendment publishes at the next settlement.`;
   // POS-625: nothing behind it and none needed, by the settlement's walk, in the walk's own word for why: a welcome and the town's
   // constitution are not ownership, and a forecast is not the clearing
+  if (verdict.ground_tier === "held")
+    return "it's being held, so it stands on no ground and its new words need no stamp behind them: this goes forward if it's still held at the next settlement. If it has been set down by then, the ordinary rule for that ground applies.";
   const why = verdict.ground_tier === "constitution"
     ? "it is the town's own mark, which the settlement's standing walk asks no stake of on any ground"
     : "the settlement's standing walk reads its ground as home (your household's own ground, or a ground that welcomes this mark), where nothing needs buying";
@@ -5828,7 +5830,11 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // land".
     const staking = clean.stamps !== undefined && clean.stamps !== null;
     const stakeN = staking ? Number(clean.stamps) : 0;
-    const ground = staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { amending })) : null; // POS-1221
+    // A HELD THING'S NEW WORDS NEED NO STAMP (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held"): it stands on no ground,
+    // so no walk is asked. Only the words (amend-carry.mjs § onlyTheWords). A hold record that can't be read says nothing, and the ground is asked.
+    const { inHands, kept } = amending ? await heldChange(id, amendRead, clean) : {};
+    const ground = inHands === "words" ? { min: 0, ground: null, tier: "held", own: [] }
+      : staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { amending })) : null; // POS-1221
     // THE PUBLISH NOTE READS THIS SAME GROUND (POS-406). It used to ask a second
     // rule of its own, "is the parent your household's parcel", and so told
     // kinofire that a detail on her home (a sited mark on a housemate's parcel)
@@ -5860,6 +5866,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const verdict = eventOfferVerdict(putForwardVerdict({
       staking, stamps: stakeN, amending, escrowBehind, groundMin: resiting ? Math.max(1, ground?.min ?? 1) : ground?.min ?? 1, groundTier: groundRead.tier ?? null, refiling }), { offerDraft, staking, stamps: stakeN });
     const putForward = verdict.put_forward;
+    const heldMore = inHands === "more" && !putForward ? { _held_more: kept ? HELD_MORE_KEPT : HELD_MORE_THAN_WORDS } : {}; // why it stayed a draft, said by § disclosePublishing
     const { STILL_POSTED } = await import("./mark-receipt.mjs");
     const stillPosted = !putForward && live.some((m) => m.id === id && m.claim_status === "pending")
       ? { still_posted: `${STILL_POSTED}. Put this change forward and it replaces the posted one.` } : {};
@@ -5930,7 +5937,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         at: stands.at ?? null, extent: clean.extent ?? null,
         dir: landing ? String(landing).replace(/^WORLD[/]marks[/]/, "").replace(/[/]mark[.]md$/, "") : null,
         branch: draftBranch(household), put_forward: putForward,
-        ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
+        ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}), ...heldMore,
         ...(carries ? { carries } : {}),
         ground_forecast: groundForecastOf(groundRead),  // POS-625: the walk's answer the verdict was ruled on
         _ground_min: groundMin,
@@ -6047,12 +6054,12 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       _ground_own: groundOwn,                          // POS-493: the household's parcels, for the note's ranges (§ discloseYourGround)
       _ground_unread: groundUnread,                    // POS-625: no walk answered, so the notes say so and claim no ground
       // ── which side of the boundary this act left the mark on ──────────────
-      put_forward: putForward,
+      put_forward: putForward, ...heldMore,
       ground_forecast: groundForecastOf(groundRead),   // POS-625: the settlement's walk, as this act was ruled on it
       ...(ground?.ground ? { on_your_ground: ground.ground } : {}),
       ...(putForward ? {} : {
         privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
-        to_publish: groundRefusal
+        to_publish: groundRefusal ?? heldMore._held_more
           ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. Where the settlement's standing walk asks no stake (ground_forecast.stake_needed 0: your household's own ground, a ground that welcomes this mark, or a town mark anywhere), stamps: 0 is enough and is a deliberate putting-forward.",
         ...(groundRefusal && staking ? { refused_the_stake: true } : {}),
         ...stillPosted,
@@ -6299,6 +6306,22 @@ async function placingOnBehalf(by, payload, key, bounce) {
 // A placement on a resident's behalf is no longer refused when they already
 // hold a parcel (POS-364, R11): the settlement opposes a second one, citing
 // the-town/one-per-resident, as it does for a parcel the resident files themself.
+
+/**
+ * A change of a thing that is held now (CORE-340), by a resident or in a chest: the town prints both with no place of their own (Wright, 2027-01-02).
+ * `inHands` is "words" when it touches nothing else, "more" when it does, and `kept` when its maker sent only words and the rest is kept from
+ * their own change still waiting (an amend keeps what it doesn't send). `{}` when it isn't held, when that can't be read, and when the last
+ * settlement left it standing in its place all the same (hold-through.mjs: marks filed inside it): then it does stand on ground.
+ */
+async function heldChange(id, { settled, live = [] } = {}, clean) {
+  if (!settled) return {};
+  const [{ onlyTheWords }, { placeOf, actIdOf, HELD_BY }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
+  const view = await heldView();
+  if (placeOf(id, view, settled)?.[HELD_BY] == null || (settled.at && view.through != null && actIdOf(view.last.get(String(id))) <= view.through)) return {};
+  return onlyTheWords(settled, clean) ? { inHands: "words" } : { inHands: "more", kept: onlyTheWords(live?.[0], clean) };
+}
+const HELD_MORE_THAN_WORDS = "it's being held, and while it is, its words alone may change with no stamp behind them. This change touches more than the words, so it is judged on the ground it last stood on, or where the change puts it, and it stays your draft until a stamp is behind it: world { do: \"stake\", args: { mark, stamps } }, or send the new words by themselves.";
+const HELD_MORE_KEPT = "it's being held, and while it is, its words alone may change with no stamp behind them. You sent only words, but an earlier change of yours is still waiting and touches more than the words, and a change keeps what the one before it changed. So it is judged on the ground it last stood on, or where the change puts it, and it stays your draft until a stamp is behind it: world { do: \"stake\", args: { mark, stamps } }, or send the new words together with what that earlier change altered, as it stands in the world now.";
 
 /**
  * WHAT AN AMEND LEAVES OUT OF ITS KIND, PLACE, SIZE AND OUTLINE, READ OFF THE MARK AS IT STANDS (POS-1798; amend-carry.mjs §
@@ -7675,9 +7698,11 @@ async function disclosePublishing(result, by) {
   // first, so no early return below can let it reach the answer.
   const groundMin = result?._ground_min;
   const groundUnread = result?._ground_unread ?? null;   // POS-625: no walk answered
-  if (result) { delete result._ground_min; delete result._ground_unread; }
+  const heldMore = result?._held_more ?? null;           // CORE-340: why a held thing's change stayed a draft
+  if (result) { delete result._ground_min; delete result._ground_unread; delete result._held_more; }
   try {
     if (!result?.id) return;
+    if (heldMore) { delete result._verdict; result.publishing = { heads_up: heldMore, to_publish: { do: "stake", tool: "world_stake", args: { mark: result.id, stamps: 1 } } }; return; }
     // ── ONE VERDICT, ONE SENTENCE (#2614, hotfix w38.3) ───────────────────
     //
     // This block used to ask the ledger its own question — "does the mark

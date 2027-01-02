@@ -85,7 +85,10 @@ import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting, handsAtTheClose } from "./hold-through.mjs";
+import { onlyTheWords } from "../../src/amend-carry.mjs"; // CORE-340: a held thing's maker may change its words, and only those, with no stamp
+import { PLACE_FROM } from "../../src/held.mjs";
+import { pgAmendmentBefore } from "./guard-reads.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
 
@@ -507,10 +510,37 @@ try {
   let escrowSeen = null;
   const commonsSeen = new Set(), uncheckedSeen = new Set();
   const claimById = new Map(pending.map((c) => [String(c.id), c]));
+  // 5.5's ONE MARK WITHOUT A GROUND (CORE-340; Darko, 2026-12-22: "yes, only while the thing is actually held"). While a thing is held, its
+  // maker may change its words with no stamp behind it: it stands on no ground, so no ground's rule applies. Judged by whose hands it is in as
+  // THIS WINDOW CLOSES, never by when the change was filed: else a thing picked up, changed and set down again within a minute would take the
+  // commons' rule with it. One that was set down meanwhile is judged on the ground it was set down on (§ stoodAs), not where it stood before it
+  // was taken, unless the change itself says a place (then its maker's word stands, hold-through.mjs). Only the words (amend-carry.mjs § onlyTheWords): any other change of a held thing is judged as ever, where the change puts it.
+  // A chest holds as a resident does (Wright, 2027-01-02): a thing in one is held, wherever the chest stands and whoever carries it. A thing that
+  // stays in its place while it is held isn't (hold-through.mjs § handsAtTheClose): it stands on that ground, and is judged there.
+  // Asked once, and only when a claim changes a standing thing. Step 6.2 reads the hold record again to print it, and prints a thing judged held
+  // here as held, whatever came in the seconds between (hold-through.mjs § writeHoldThrough, `judged`).
+  const wordsOf = new Map();   // claim id -> its thing's slug, for a claim that changes a standing thing's words and nothing else
+  let hands = null;
+  const readHands = async () => {
+    if (hands) return;
+    hands = { held: new Map(), setDown: new Map() };
+    const changes = pending.filter((c) => amends.has(String(c.id)) && c.class !== "parcel" && slugOf(c));
+    if (!changes.length) return;
+    hands = await handsAtTheClose(q, { windowId });
+    for (const c of changes) {
+      if (!hands.held.has(slugOf(c)) && !hands.setDown.has(slugOf(c))) continue;
+      const { settled } = await pgAmendmentBefore({ query: (text, params) => q(text, params) }, slugOf(c));
+      if (onlyTheWords(settled, { ...(c.data ?? {}), kind: c.class, body: c.body, ...(c.geometry ?? {}), slug: undefined })) wordsOf.set(String(c.id), slugOf(c));
+    }
+  };
+  const inHands = (c) => wordsOf.has(String(c.id)) && hands.held.has(slugOf(c));
+  const setDownMeanwhile = (c) => wordsOf.has(String(c.id)) && c.data?.[PLACE_FROM] != null && hands.setDown.has(slugOf(c));
+  const stoodAs = (c) => (setDownMeanwhile(c) ? { ...c, geometry: { ...(c.geometry ?? {}), ...hands.setDown.get(slugOf(c)) } } : c);
   const carriedOver = [];   // claims this gate carries, pending, into window N+1
   async function escrowGate(judge, { carried = new Map() } = {}) {
     const laid = pending.filter((c) => !outcomes.has(c.id) && slugOf(c));
-    const toJudge = laid.filter(judge);
+    await readHands();
+    const toJudge = laid.filter(judge).filter((c) => !inHands(c));
     if (!toJudge.length) return;
     // THE WALK INPUT IS prospective-standing.mjs's (POS-701), the one the stake
     // door asks too (POS-674), so the door and this gate read one walk. A claim
@@ -531,7 +561,7 @@ try {
     //   leaves `recomputeStanding` at step 7 as the crossing's single all-marks
     //   walk (standing.mjs § `only`; the export's default answer set).
     const candidates = [];
-    for (const c of laid) candidates.push(await candidateRowOf(q, c, { continues: amends.get(String(c.id)) ?? null }));
+    for (const c of laid) candidates.push(await candidateRowOf(q, stoodAs(c), { continues: amends.get(String(c.id)) ?? null }));
     const tiers = await prospectiveTiers(q, { candidates, carried, classes });
     const escrowByMark = await escrowPresenceAt(q, { townSha });
     const verdict = escrowAbsentAmong(
@@ -549,7 +579,8 @@ try {
       ...(carriedSlugs.length ? { carried: carriedSlugs } : {}),
       town_sha: townSha,
     };
-    for (const r of late.refused) decide(r.id, "refused", r.check);
+    // new words filed while somebody held the thing, and refused because it was set down meanwhile: the refusal says so (mark-receipt.mjs § CAUSE_NEXT)
+    for (const r of late.refused) decide(r.id, "refused", setDownMeanwhile(claimById.get(String(r.id))) ? r.check.replace(/^escrow-absent:/, "set-down-unbacked:") : r.check);
     for (const r of late.carried) { decide(r.id, "carried"); carriedOver.push(r); }
     // The strings are composed by `escrowLines`, not here, because this file is
     // a script and a line composed here is watched by nothing — which is how
@@ -616,6 +647,7 @@ try {
     await escrowGate(() => true, { carried });
     for (const claimId of [...carries.keys()]) if (["refused", "carried"].includes(outcomes.get(claimId)?.status)) carries.delete(claimId);
     for (const plan of carries.values()) console.log(`  ⚑ carry: ${carrySentence(plan)}`);
+    for (const c of pending) if (!outcomes.has(c.id) && inHands(c)) console.log(`  ⚑ held: ${slugOf(c)} — its maker's new words need no stamp, ${hands.held.get(slugOf(c))} has it`);
   }
 
   // 6 · everything still undecided LOCKS and materializes. The materialization
@@ -728,8 +760,9 @@ try {
   //     filed (so it is compared with the rows as this window leaves them), each
   //     under its own savepoint: one the store refuses is a note, never the window.
   //     hold-through.mjs carries the law and the cases it never prints.
+  const judged = new Map(pending.filter((c) => !outcomes.has(c.id) && inHands(c)).map((c) => [slugOf(c), hands.act.get(slugOf(c))]));   // CORE-340: § 5.5
   const held = await writeHoldThrough(q, {
-    windowId, houseOrRefusal, boxOf: (g) => boxOf(g.at, g.extent), liveHouseOf: () => liveHouseOfVia(q),
+    windowId, judged, houseOrRefusal, boxOf: (g) => boxOf(g.at, g.extent), liveHouseOf: () => liveHouseOfVia(q),
     materialize: ({ claims, amends, refuseEach }) => materializeClaims(q, { claims, amends, windowId, label: `window ${windowId} hold write-through`, refuseEach }),
   });
   for (const h of held.printed) console.log(`  ⚑ hold: ${h.slug} — ${h.why}`);
