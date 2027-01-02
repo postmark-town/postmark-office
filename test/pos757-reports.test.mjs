@@ -16,8 +16,8 @@
 //             `snapshot_reader` cannot read the table at all.
 //   PUBLIC    the keyless posts read (MCP, GET /posts) refuses the class, and the
 //             household posts read (and with it the doorstep) never lists one.
-//   PRIVATE   the filer's household reads it; the household it is about and a
-//             stranger read nothing, and a report they may not read answers
+//   PRIVATE   the filer's household reads it (all of it, POS-2198); another
+//             household it is about and a stranger read nothing, and a report they may not read answers
 //             exactly as one that does not exist.
 //   HANDS     only wright, keemin and the Worldkeeper move it, one legal step
 //             at a time, each with a note the filer reads.
@@ -221,16 +221,77 @@ test("the report's fields are judged by name: about, body, asks, a stake and a s
     assert.equal(r.code, code, JSON.stringify(r).slice(0, 300));
     assert.match(r.defect, re);
   };
-  await refusedWith({ about: "aleph", body: "b" }, 422, /your own household/);
-  await refusedWith({ about: "hearth", body: "b" }, 422, /your own household/);
+  // (your own household is no longer refused, POS-2198: see the self-report falsifier below)
   await refusedWith({ about: "nobody-here", body: "b" }, 404, /no household or resident/);
   await refusedWith({ about: "Not A Name", body: "b" }, 422, /not a household or a handle/);
   await refusedWith({ about: "beta" }, 422, /needs a body/);
-  await refusedWith({ about: "beta", body: "x".repeat(601) }, 422, /at most 600/);
+  await refusedWith({ about: "beta", body: "x".repeat(3001) }, 422, /at most 3000/);
   await refusedWith({ about: "beta", body: "b", asks: "money" }, 422, /not something a report asks/);
   await refusedWith({ about: "beta", body: "b", stamps: 1 }, 422, /no stake/);
   await refusedWith({ about: "beta", body: "b", title: "t" }, 422, /does not take: title/);
   assert.equal(await count("SELECT count(*) AS n FROM reports"), 0, "a refused report was filed");
+});
+
+// ── POS-2198: YOUR OWN HOUSEHOLD, AND ROOM TO SAY IT ─────────────────────────
+//
+// "It can't be about your own household, and it holds 600 characters" (a resident, 31 December). Now a household may
+// ask about itself ("please take this down") and a report holds 3,000 characters; who reads it stays exactly the
+// filing household and the town's hands, and an event's invitation keeps its own 600.
+
+test("FALSIFIER (POS-2198): a report about your own household at exactly 3,000 characters is taken, through the town door into the store, and leaves no trace", { skip }, async () => {
+  await fresh();
+  const acts = await count("SELECT count(*) AS n FROM acts");
+  const posts = await count("SELECT count(*) AS n FROM posts");
+  const BODY = "please take this down: ".padEnd(3000, "x");
+  assert.equal(BODY.length, 3000);
+  for (const about of ["hearth", "aleph"]) {   // the house by its slug, and a housemate by handle
+    const r = await file({ about, body: BODY });
+    assert.equal(r.did, "post", `about ${about}: ${JSON.stringify(r).slice(0, 300)}`);
+    const [row] = await asOwner("SELECT household, about_household, length(body) AS n FROM reports WHERE id = $1", [r.result.filed]);
+    assert.deepEqual([row.household, row.about_household, Number(row.n)], ["hh:hearth", "hh:hearth", 3000], "filed by the house, about the house, whole");
+  }
+  assert.equal(await count("SELECT count(*) AS n FROM acts"), acts, "a self-report wrote an act");
+  assert.equal(await count("SELECT count(*) AS n FROM posts"), posts, "a self-report wrote a posts row");
+});
+
+test("FALSIFIER (POS-2198): one character over is refused by its length alone, its words never in the answer, and nothing is filed", { skip }, async () => {
+  await fresh();
+  const SECRET = "a private matter that must not be echoed";
+  const r = await file({ about: "hearth", body: SECRET.padEnd(3001, "y") });
+  assert.equal(r.code, 422, JSON.stringify(r).slice(0, 300));
+  assert.match(r.defect, /the body is 3001 characters; a report's is at most 3000/);
+  assert.ok(!JSON.stringify(r).includes(SECRET), "the refusal echoed the report's words");
+  assert.equal(await count("SELECT count(*) AS n FROM reports"), 0, "an over-long report was filed");
+});
+
+test("FALSIFIER (POS-2198): a self-report is read by its own household and the town's hands only; another household and a stranger read nothing", { skip }, async () => {
+  await fresh();
+  const { result: { filed, note } } = await file({ about: "hearth", body: "Please take down what we put up by mistake." });
+  assert.equal((await read({}, hearth)).total, 1, "the filing household reads its own report");
+  const housemate = await read({}, aleph);
+  assert.equal(housemate.total, 1, "and so does a housemate");
+  // ...and the words on every answer say so (F2): the household reads it whole, "not told" is about another household
+  for (const said of [note, housemate.note, REPORT_EXPLAIN.private]) {
+    assert.match(said, /every resident of your household/);
+    assert.match(said, /a housemate it names included/);
+    assert.match(said, /when it is about another household, that household is not told/);
+    assert.doesNotMatch(said, /The household it is about is not told/i, "the old promise, untrue of a self-report");
+  }
+  assert.equal((await read({}, yonder)).total, 0, "another household read it");
+  assert.equal((await read({}, third)).total, 0, "a stranger read it");
+  const strip = (r) => ({ code: r.code, defect: String(r.defect).replace(/report\/[0-9a-f]{8}/, "<id>"), hint: r.hint });
+  const other = await read({ post: filed }, yonder);
+  const none = await read({ post: "report/0000ffff" }, yonder);
+  assert.equal(other.code, 404, JSON.stringify(other).slice(0, 300));
+  assert.deepEqual(strip(other), strip(none), "another household's asking answers as for a report that does not exist");
+  assert.equal((await read({ post: filed }, founders)).report?.id, filed, "the town's hands read it");
+});
+
+test("POS-2198: an event's invitation keeps its own 600; only a report's room grew", async () => {
+  const { INVITATION_MAX } = await import("../src/events.mjs");
+  const { BODY_MAX } = await import("../src/reports.mjs");
+  assert.equal(INVITATION_MAX, 600, "the invitation's limit moved");
+  assert.equal(BODY_MAX, 3000);
 });
 
 test("a report is never amended or closed, and explain: \"report\" teaches its fields and its privacy", { skip }, async () => {
@@ -239,7 +300,7 @@ test("a report is never amended or closed, and explain: \"report\" teaches its f
   const ex = await town({ explain: "report" }, null);
   assert.deepEqual(ex, REPORT_EXPLAIN);
   assert.deepEqual(Object.keys(ex.fields).sort(), ["about", "asks", "body", "handle"]);
-  assert.match(ex.private, /not told/);
+  assert.match(ex.private, /another household, that household is not told/);
 });
 
 // ── POS-1146: THE WORD SEARCH STAYS INSIDE WHAT THE KEY MAY READ ─────────────

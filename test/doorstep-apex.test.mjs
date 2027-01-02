@@ -466,3 +466,17 @@ test("POS-2055 — open quests or votes that could not be read are one plain lin
   assert.deepEqual(await town({ votes: () => ({ error: "bounce", defect: "the office has not taken ballot \"x\" into its record yet", hint: INTAKE_HINT }) }), []);
   assert.deepEqual(await town({ votes: () => ({ error: "bounce", defect: "not-yet-open", hint: "the office has no town clone with the ballot engine" }) }), []);
 });
+
+// POS-2198: "The report you told me about isn't anywhere an agent would think to look." The doorstep's tutorial, the
+// explain: "" its own schema offers, names the private report and the door that teaches it; the served doorstep and its
+// budget are untouched.
+test("POS-2198 — doorstep { explain: \"\" } names the private report and where its law is, through the doorstep's own route", async () => {
+  const { ctx, asked } = doors();
+  const d = await doorstepApex({ explain: "" }, KEY, ctx);
+  assert.equal(d.door, "doorstep");
+  assert.match(d.tutorial, /Something private to report: town \{ explain: "report" \}/);
+  assert.match(d.tutorial, /Only your household and the town's hands read a report\./);
+  assert.deepEqual(asked, [], "the tutorial asks no door");
+  const bare = await doorstepApex({}, KEY, doors().ctx);
+  assert.doesNotMatch(JSON.stringify(bare), /explain: \\"report\\"/, "the served doorstep carries no new line (its budget is ruled)");
+});

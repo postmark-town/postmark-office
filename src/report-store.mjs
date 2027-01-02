@@ -19,7 +19,7 @@ import { penFor } from "./world2-pen.mjs";
 import { PEN_CALLERS } from "./pen-caller-labels.mjs";
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.reports); // POS-1697: this module's pen borrows say whose they are
 import { keyHouseholdOf } from "./world2-claims.mjs";
-import { houseOfVia, sessionKeysVia } from "./household-deriver.mjs";
+import { houseOfVia } from "./household-deriver.mjs";
 import { refuse } from "./events.mjs";
 import { holdsHand } from "./named-hand.mjs";
 import { judgeQ, holdsEveryWord, qNoneNote } from "./post-search.mjs";
@@ -33,8 +33,9 @@ const notYetLanded = (e) => e?.code === "42P01";
 const STORE_NOT_READY = () => refuse(503, "reports are not open yet",
   "the office's record does not hold reports yet; nothing was filed. Try again after the next release");
 
-/** What every report answer says about itself. */
-export const REPORT_PRIVATE_NOTE = "private: your household and the town's hands read it, and no one else. The household it is about is not told when you file it";
+/** What every report answer says about itself. POS-2198: a report about your own household is read by all of it, the
+ *  housemate it names included; "not told" is a promise about another household, and reading is not a notice. */
+export const REPORT_PRIVATE_NOTE = "private: every resident of your household and the town's hands read it, and no one else, so a report about your own household is read by all of it, a housemate it names included. Filing it notifies no one; when it is about another household, that household is not told";
 
 /** The acting resident: `handle` when given (and held), else the key's only one. */
 function filerOf(fields, key) {
@@ -85,13 +86,14 @@ export async function postReport(fields = {}, key = null, { now = Date.now(), en
       // Every resident is in a house's record, so a handle names its house here;
       // a name that is no house and no resident is refused, never filed as a guess.
       const { slug } = await houseOfVia(c, about);
-      return { mine, theirs: slug ? `hh:${slug}` : null, mineKeys: mine ? await sessionKeysVia(c, mine) : [] };
+      return { mine, theirs: slug ? `hh:${slug}` : null };
     }, { env, by: "postReport" });
   } catch (e) { if (notYetLanded(e)) throw STORE_NOT_READY(); throw e; }
-  const { mine, theirs, mineKeys } = sides;
+  const { mine, theirs } = sides;
   if (!mine?.startsWith("hh:")) throw refuse(403, "a report is filed by a household", "your key's residents are in no household yet");
   if (!theirs) throw refuse(404, `no household or resident "${about}"`, "about: a house by its slug (as /households/<slug>/ spells it) or any resident's handle", { field: "about" });
-  if (mineKeys.includes(theirs)) throw refuse(422, "that is your own household", "a report is about another household or one of its residents; what happens inside a house is the house's own", { field: "about" });
+  // YOUR OWN HOUSEHOLD TOO (POS-2198): "please take this down" is a report about one's own house. Who reads it is unchanged:
+  // the filing household (here also the one it is about) and the town's hands (the table's policies, 084).
   const at = new Date(now).toISOString();
   try {
     return await officeWrite(async (c) => {
