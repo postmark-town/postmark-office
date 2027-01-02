@@ -53,6 +53,7 @@ import * as townIndexStore from "./town-index-store.mjs"; // the town index, the
 import { admittedRecord } from "./ashore.mjs"; // the record that a handle came ashore: the resident read's proof of admission (POS-1409)
 import { probeOf, isUnreachable, UNREACHABLE_DEFECT } from "./index-probe.mjs"; // the write path's questions of the index (POS-268)
 import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
+import { takePrints } from "./doorstep-prints.mjs"; // POS-1445: the doorsteps' fingerprints, counted and never acted on
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
 import { withRev, revOf, splitGlobal, parseKnown, GLOBAL_VERSION } from "./doorstep-rev.mjs"; // POS-1086: a doorstep's content revision, REST doors only
 import { giftAdmission, giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
@@ -820,11 +821,12 @@ const bounceFault = (res, defect, e, code = 500) => isPinStop(e)
 // Every write route below hands its body to `judgeOrBounce` with the route's
 // own name before anything else reads it. The route declares nothing but WHICH
 // ACT it is (one-contract.mjs § ROUTE_ACTS); the field list is that act's
-// schema — the same one its MCP card is projected from — and the refusal is the
-// apexes' own: 422, "<tool> does not take: <fields>", `unknown_fields`,
-// `allowed`. Until this, these routes read the fields they knew and dropped the
-// rest in silence (the #2529 class; test/one-contract.test.mjs, 25 of 30 legs
-// red at 6b86776).
+// schema — the same one its MCP card is projected from — and the judgement is
+// the apexes' own: 422, `unknown_fields`, `allowed`, said in the route's verb,
+// "<tool> does not take: <fields>" (the apex doors name their own call, as
+// `household { do: "<act>" }`; POS-1876). Until this, these routes read the
+// fields they knew and dropped the rest in silence (the #2529 class;
+// test/one-contract.test.mjs, 25 of 30 legs red at 6b86776).
 //
 // The schema map is the MCP tools' own, plus the one apex-only act this API
 // has a route for (fund-verify, whose schema lives on the household apex).
@@ -1739,7 +1741,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       if (path === "/world/orient" || path === "/world/eyes" || path === "/world/investigate") {
         const p = url.searchParams;
         const args = { x: p.get("x") ?? undefined, y: p.get("y") ?? undefined, crossing: p.get("crossing") ?? undefined, mark: p.get("mark") ?? undefined, depth: p.get("depth") ?? undefined, name: p.get("name") ?? undefined, handle: p.get("handle") ?? undefined, diagnostic: p.get("diagnostic") === "true" };
-        const fn = path === "/world/orient" ? worldOrient(args, key, { roll: townRoll() }) : path === "/world/eyes" ? worldEyes(args, key, { roll: townRoll() }) : worldInvestigate(args, key);
+        // POS-2191: a room's read may ask for up to the page's 40 things (`budget`); only this GET carries the word, bounded in worldInvestigate
+        const fn = path === "/world/orient" ? worldOrient(args, key, { roll: townRoll() }) : path === "/world/eyes" ? worldEyes(args, key, { roll: townRoll() }) : worldInvestigate(args, key, { budget: p.get("budget") });
         return fn.then((r) => j(res, r?.error === "bounce" ? 422 : 200, r)).catch((e) => bounceFault(res, "the world door tripped", e));
       }
       // GET /world/dials and GET /world/lights — THE PAGE'S TWO SOURCES (WLD-29,
@@ -2432,11 +2435,14 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // with its rev, exactly as with no `known`, so an older site reader can never carry a stale block.
         if (known && url.searchParams.get("global") !== String(GLOBAL_VERSION)) known = null;
         const ix = townIndexStore.storeIndexPooled(TOWN_CLONE);
-        return mapLanes(handles, async (handle) => {
+        // before the pages: a row that lands while they are composed must not be in the print (doorstep-prints.mjs)
+        const prints = takePrints(handles, { clone: TOWN_CLONE, odb });
+        return prints.then(() => mapLanes(handles, async (handle) => {
           const d = (await doorstepBundle(handle, { key: null, asOf: AS_OF, clone: TOWN_CLONE, odb, canWrite, ix, conversationsOffset: 0 })) ?? null;
           return { handle, doorstep: d };
-        })
-          .then((rows) => {
+        }))
+          .then(async (rows) => {
+            await (await prints)?.count(rows);
             if (!known) return j(res, 200, { doorsteps: rows.map((r) => ({ handle: r.handle, doorstep: withRev(r.doorstep) })) });
             const first = rows.find((r) => r.doorstep);
             return j(res, 200, {

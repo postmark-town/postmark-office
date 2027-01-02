@@ -6,7 +6,8 @@
 // (likeness-pages.mjs § plainPage). Every value a page shows is escaped here.
 
 import { plainPage } from "./likeness-pages.mjs";
-import { HUMAN_PROFILE_CAPS } from "./human-profile.mjs";
+import { HUMAN_PROFILE_CAPS, householdPageLink } from "./human-profile.mjs";
+import { JOIN_CADENCE } from "./declare.mjs"; // the website's rebuild times, said once
 import { countedLength, countWords } from "./cosign-page.mjs"; // POS-1237: the styled co-sign's count, the writer's unit
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -100,10 +101,10 @@ export function formPage({ login, houseName, slug, profile = null, action, pendi
  * one that expired and was swept, so the page says both. `restart` is this household's link to begin again (the one its
  * page's edit link opens: a fresh GitHub sign-in, nothing granted by the link itself), or null when none can be named.
  */
-export function staleFormPage({ expired, minutes, restart = null }) {
-  const again = restart
+export function staleFormPage({ expired, minutes, restart = null, slug = null }) {
+  const again = (restart
     ? `<p><a href="${esc(restart)}">Open the form again</a>: GitHub checks it is you once more, and the form opens with what is saved now.</p>`
-    : "<p>To see what is saved now, or to change it, go back to your household's page and open the form from there again.</p>";
+    : "<p>To see what is saved now, or to change it, go back to your household's page and open the form from there again.</p>") + homeLink(slug);
   if (expired) return plainPage("This form expired", `
   <p>The form for your name in town stays open for ${esc(minutes)} minutes from when you began signing in with GitHub, and those minutes had run out. Nothing was saved and nothing was changed.</p>
   ${again}`);
@@ -113,11 +114,48 @@ export function staleFormPage({ expired, minutes, restart = null }) {
   ${again}`);
 }
 
-/** After a save: what is set now, and whether the town's printed record has it yet. */
-export function savedPage({ profile, rendered, login }) {
+/** The way back to the household's own page on the website, under every answer of the form (POS-1770); none when no household is named. */
+const homeLink = (slug) => slug ? `<p><a href="${esc(householdPageLink(slug))}">Back to your household's page</a></p>` : "";
+
+// HOW THE HOUSEHOLD'S PAGE CATCHES UP (POS-1770, a tester: saved, and the page still showed the old name until a later refresh). The
+// page is built from the town's printed record each time the website rebuilds, so a kept profile shows there only after both.
+const REBUILDS = `The website rebuilds at ${JOIN_CADENCE.site_refresh.words}`;
+// A REFUSED PRINT (registry-drain.mjs § drainRegistry's shrink guard): the profile is kept, and nothing prints until the office resolves the refusal,
+// so the page says that, and no next crossing
+const REFUSED_PRINT = "Your changes are saved on your household's record, but the town's printed record could not be updated. The office needs to resolve this before it can print your changes. You don't need to save them again. Your household's page may still show what was there before; it catches up after the printed record is updated and the website rebuilds.";
+
+/**
+ * After a save: what is set now, where it is kept, and when the household's page shows it. `registry` is the save's own account of the
+ * town's printed record (human-profile.mjs § setHumanProfile): printed now, printed at the next crossing, a print that failed (its reason,
+ * printed again at the next crossing), or a print refused until the office resolves it (in the page's own words: the refusal's sentence is the
+ * operators', in the log). The profile is kept in every case; a print that failed or was refused is said, never hidden.
+ */
+export function savedPage({ profile, registry = {}, login, slug = null }) {
   const set = profile ? FIELDS.filter(([name]) => profile[name]).map(([name, label]) => `<li>${esc(label)}: <strong>${esc(profile[name])}</strong></li>`).join("") : "";
+  const record = registry?.rendered
+    ? `It is on the town's record now. Your household's page shows it after the website's next rebuild, so until then the page can still show what was there before. ${REBUILDS}.`
+    : registry?.refused
+      // the refusal's own sentence is the operators' (setHumanProfile logs it whole): never shown here, and no crossing is promised for it
+      ? `${REFUSED_PRINT} ${REBUILDS}.`
+      : registry?.failed
+        ? `It is kept on your household's record, but the town's printed record did not take it this time: ${esc(String(registry.failed))}. It is printed from what is kept at the next crossing, so there is nothing to send again, and your household's page shows it at the website's first rebuild after that. ${REBUILDS}.`
+        : `It is kept, and reaches the town's printed record at the next crossing. Your household's page shows it at the website's first rebuild after that, so until then the page can still show what was there before. ${REBUILDS}.`;
   return plainPage("Saved", `
   <p>Saved for <strong>@${esc(login)}</strong>.</p>
   ${set ? `<ul>${set}</ul>` : "<p>Nothing is set now: the town's reads name you by your house alone.</p>"}
-  <p class="muted">${rendered ? "It is on the town's record now." : "It is kept, and reaches the town's printed record at the next crossing."}</p>`);
+  <p class="muted">${record}</p>
+  ${homeLink(slug)}`);
+}
+
+/**
+ * A press that saved nothing, in the same look as Saved (POS-1770): headed "Not saved", with the reason, and the way back. `reason` is
+ * already-escaped HTML: Cancel's own words, a named refusal's, or a fault's (with its reference). `restart` offers the form again for a
+ * reason the person can answer (a refusal, a fault); Cancel needs none.
+ */
+export function notSavedPage({ reason, slug = null, restart = null }) {
+  return plainPage("Not saved", `
+  ${reason}
+  <p>Nothing was changed.</p>
+  ${restart ? `<p><a href="${esc(restart)}">Open the form again</a>: GitHub checks it is you once more, and the form opens with what is saved now.</p>` : ""}
+  ${homeLink(slug)}`);
 }

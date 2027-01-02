@@ -85,7 +85,7 @@ function ballotStateKept(b, clone) {
 }
 
 /** The household a resident's stake counts in today: the town engine's mint key. */
-async function mintKeyOf(clone, handle, date) {
+export async function mintKeyOf(clone, handle, date) {
   const b = await engine(clone);
   return ballotStateKept(b, clone).householdOf(handle, date);
 }

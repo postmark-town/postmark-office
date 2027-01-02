@@ -55,7 +55,7 @@ import { notLandedError, penTransaction, penCommit } from "../src/write.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { moveResident, planMove, describe, main, MOVE_REFUSALS } from "../tools/move-resident.mjs";
-import { LANDED_UNRECORDED, landedNotRecorded, stampedCommit } from "../src/stamp-lines.mjs";
+import { LANDED_UNRECORDED, landedNotRecorded, stampedCommit, verifyStampLinesVia } from "../src/stamp-lines.mjs";
 import { rekeyHousehold } from "../tools/rekey-household.mjs";
 
 const TOWN = townClone();
@@ -331,6 +331,25 @@ test("M3c · landed and not recorded: the move answers its commit and `unrecorde
   assert.equal(out.commit, "c".repeat(40));
   assert.equal(out.unrecorded?.code, LANDED_UNRECORDED);
   assert.match(out.unrecorded.hint, /do NOT retry/);
+});
+
+// POS-1568: THE REAL RUN WITH THE STAMP LINES IN THE STORE, as the box has it, and nothing stood in for the commit. Every test above it runs with the
+// switch off or hands the commit in, so a default that went back to the plain pen commit would have passed them all, and left the store behind its export.
+test("M3d · STAMP_LINES=store: the signed key line lands in the store's stamp_lines with the commit, by the tool's own default, and the store is its export", { skip: SKIP }, async () => {
+  const t = await town();
+  const env = { ...process.env, STAMP_LINES: "store" };
+  const c = await asOwner();
+  try {
+    await c.query("TRUNCATE stamp_lines");
+    const out = await withPen(t, () => moveResident({ handle: "moss", to: "harbor-lights", clone: t.dir, date: D, owner: asOwner, env }));
+    assert.match(out.commit, /^[0-9a-f]{40}$/);
+    assert.equal(out.unrecorded, undefined, "landed and recorded");
+    const held = (await c.query("SELECT canonical FROM stamp_lines ORDER BY seq")).rows.map((r) => r.canonical);
+    assert.equal(held.at(-1), `- ${D} · registry: moss = hh:harbor-lights`, "the store's last line is this move's");
+    const check = await withPen(t, () => verifyStampLinesVia(c, t.dir));
+    assert.deepEqual(check.problems, [], "the store holds exactly what the town's ledger shows");
+    assert.equal(check.held, check.exported);
+  } finally { await c.query("TRUNCATE stamp_lines"); await c.end(); }
 });
 
 // ── M4 only the owner ───────────────────────────────────────────────────────

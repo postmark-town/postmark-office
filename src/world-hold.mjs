@@ -1512,7 +1512,10 @@ async function ownLiveClaim(thing, key, actor) {
   try {
     const { guardedLiveMarks } = await import("./world2-guards.mjs");
     const live = await guardedLiveMarks(null, { household: key?.household, actor });
-    return (live ?? []).find((m) => m?.id === String(thing)) ?? null;
+    const own = (live ?? []).filter((m) => m?.id === String(thing));
+    // A posted claim can have a private change beside it. The draft is taken first: re-filing the posted one would write its
+    // record over the draft, and the author's private words would be gone.
+    return own.find((m) => m.claim_status === "draft") ?? own[0] ?? null;
   } catch { return null; }
 }
 
@@ -1521,7 +1524,7 @@ async function ownLiveClaim(thing, key, actor) {
  * household scope and statuses as `ownLiveClaim`, with SQL asked for this one thing (world2-guards.mjs §
  * guardedLiveClaimStatuses), so the drop's terms load none of the house's other claims (review of office #1601). Where a
  * draft and a pending claim are both live for it, the draft is the first row, by the read's own order (guard-reads.mjs §
- * pgLiveClaimStatuses), which `ownLiveClaim`'s first row does not promise.
+ * pgLiveClaimStatuses): `ownLiveClaim` takes the draft first too, so the terms and the refile speak of the same claim.
  */
 async function ownLiveClaimStatus(thing, key, actor) {
   try {

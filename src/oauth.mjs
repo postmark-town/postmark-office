@@ -1565,7 +1565,7 @@ async function handleOauthRoute(req, res, ctx) {
         const slug = String(held?.slug ?? body.household ?? "");
         // a name the household reads would take (households-read.mjs § HANDLE), or no link: the hint is never echoed as it came
         const restart = /^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug) ? `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}` : null;
-        return html(res, 400, staleFormPage({ expired: Boolean(row), minutes: PENDING_TTL_S / 60, restart }));
+        return html(res, 400, staleFormPage({ expired: Boolean(row), minutes: PENDING_TTL_S / 60, restart, slug: restart ? slug : null }));
       }
       // every other road's gone sign-in, in its own shell (week 50's pageFor: the berth co-sign's join look). A co-sign already
       // used (pressing back after co-signing) has no row left, and lands here too: refused, with the website's join beside the
@@ -1640,20 +1640,27 @@ async function handleOauthRoute(req, res, ctx) {
     // The ONE caller that says `browserSignIn`: the account this pending row carries was proved by a
     // GitHub sign-in in this browser. The writer re-reads the row and judges the fields and the binding.
     if (pending.kind === "human-profile") {
+      // every answer in the form's own look, with the way back to this household's page (POS-1770); statuses as before
+      const { savedPage, notSavedPage } = await import("./human-profile-pages.mjs");
+      const { humanProfileLink } = await import("./human-profile.mjs");
       if (body.decision !== "save")
-        return html(res, 200, page("Not saved", "<p>Nothing was changed.</p>"));
+        return html(res, 200, notSavedPage({ reason: "<p>You pressed Cancel, so nothing was saved.</p>", slug: pending.slug }));
       const fields = {};
       for (const f of ["town_name", "short_line", "pronouns"]) if (typeof body[f] === "string") fields[f] = body[f];
+      const restart = humanProfileLink(pending.slug);
       try {
         const { setHumanProfile } = await import("./human-profile.mjs");
         const done = await setHumanProfile({ slug: pending.slug, body: fields, ghId: pending.gh_id }, { clone: ctx.clone, browserSignIn: true });
-        const { savedPage } = await import("./human-profile-pages.mjs");
-        return html(res, 200, savedPage({ profile: done.human_profile, rendered: done.registry.rendered, login: pending.gh_login }));
+        return html(res, 200, savedPage({ profile: done.human_profile, registry: done.registry, login: pending.gh_login, slug: pending.slug }));
       } catch (e) {
-        // a named refusal (an HTTP code of the writer's own); a store error's code is a string like "23514" and is a fault, not a status
+        // a named refusal (an HTTP code of the writer's own); a store error's code is a string like "23514" and is a fault, not a status.
+        // A field's refusal has a person's words too (`plain`, human-profile.mjs § judgeHumanProfile), said instead of the API's.
         if (Number.isInteger(e?.code) && e.code >= 400 && e.code < 600 && e.code !== 500)
-          return html(res, e.code, page("Not saved", `<p><strong>${esc(e.defect)}</strong></p><p class="muted">${esc(e.hint ?? "")}</p><p>Nothing was changed.</p>`));
-        return html(res, 502, page("Not saved", `<p>The office couldn't keep that. ${faultLogged("the human's profile could not be kept", e)}</p><p>Nothing was changed.</p>`));
+          return html(res, e.code, notSavedPage({ slug: pending.slug, restart, reason: e.plain
+            ? `<p><strong>${esc(e.plain)}</strong></p>`
+            : `<p><strong>${esc(e.defect)}</strong></p><p class="muted">${esc(e.hint ?? "")}</p>` }));
+        return html(res, 502, notSavedPage({ slug: pending.slug, restart,
+          reason: `<p>The office couldn't keep that. ${faultLogged("the human's profile could not be kept", e)}</p>` }));
       }
     }
 

@@ -92,7 +92,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy, checked against the clone
 
@@ -315,9 +315,11 @@ const firstLine = (out) => (String(out.stderr ?? "").trim() || String(out.stdout
 export async function main(argv = process.argv.slice(2), { facts = null, spawn = run, printed = (t) => t, log = console.log, err = console.error, env = process.env } = {}) {
   const unit = scheduled(env);
   if (unit) { err(`post-award-plan: refused — ${unit}, and the award pass never runs from the tick or any timer: Wright runs it by hand (POS-290). Nothing read, nothing written.`); return 2; }
-  const town = arg("--town", argv);
+  // Absolute once, here: the town's verbs run with the town as their working folder, where a relative path would be resolved a second time (POS-1575).
+  const absolute = (path) => path && resolve(path);
+  const town = absolute(arg("--town", argv));
   const apply = argv.includes("--apply");
-  const keyPath = arg("--key", argv);
+  const keyPath = absolute(arg("--key", argv));
   const expect = arg("--expect", argv);
   if (!town || !existsSync(town)) { err("post-award-plan: --town <town-clone> is required and must exist"); return 1; }
   if (apply && (!keyPath || !existsSync(keyPath))) { err("post-award-plan: --apply needs --key <ed25519-private-pem>"); return 1; }
