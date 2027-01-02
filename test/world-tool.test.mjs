@@ -416,22 +416,22 @@ test("a stop's sentence carries no path on the box (the World folder is logged b
   }
 });
 
-// ── THE PINS THIS OFFICE BUILD BUNDLES (b5e34550, World train/2026-w53 as it ships, POS-1795) AND DEV'S TWO WORLDS ──────
+// ── THE PINS THIS OFFICE BUILD BUNDLES (ed9fc31a, World #657, POS-2196) AND DEV'S TWO WORLDS ──────
 
-// pin: the World commit this build's src/world-pins/ was written from: the head of World train/2026-w53 after it took World main at the
-// settlement before the launch, which is what World #591 merges into main (POS-1795). No pinned file moved from the previous pin, only the
-// commit named: World main's newest settlement is then the pin's ancestor and runs its own code until #591 lands. seed: an ancestor, which
-// runs its own code; previous: the earlier pins (e9ef3604, World #530's merge; 25f885cf) and World #517's merge on main (fb9977d0), all
-// ancestors of the pin, so each runs its own code.
-const SHIPPED = { pin: "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf",
-  previous: ["e9ef3604afe310c064c8f0d205037b1ea3a2497c", "25f885cf11e8f566f34e56354f68bd92c44b5a1a", "fb9977d0111a719df8ca87ed134e383c3127befe"] };
+// pin: the World commit this build's src/world-pins/ was written from: World #657's head on World train/y1-w32, where each mark is measured
+// once (POS-2196). Only marks-fold.mjs moved from the previous pin. It is written again at the train's head when that has taken World main at
+// the settlement before the launch, as for week 53 (POS-1795): World main's newest settlement is then the pin's ancestor and runs its own code
+// until the train lands. seed: an ancestor, which runs its own code; previous: the earlier pins (b5e34550, week 53's train as it shipped;
+// e9ef3604, World #530's merge; 25f885cf) and World #517's merge on main (fb9977d0), all ancestors of the pin, so each runs its own code.
+const SHIPPED = { pin: "ed9fc31a3a5c7c5a9c28dc0cba7230d64faa5a25", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf",
+  previous: ["b5e34550f5873e4faa89e472ba7eab5e3f2bbd61", "e9ef3604afe310c064c8f0d205037b1ea3a2497c", "25f885cf11e8f566f34e56354f68bd92c44b5a1a", "fb9977d0111a719df8ca87ed134e383c3127befe"] };
 const cloneHas = (sha) => { try { execFileSync("git", ["-C", join(ROOT, "world-clone"), "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" }); return true; } catch { return false; } };
 
-test("the pins this build bundles name World b5e34550", () => {
+test("the pins this build bundles name World ed9fc31a", () => {
   assert.equal(readPins(WORLD_PIN_ROOT).world_commit, SHIPPED.pin);
 });
 
-test("DEV, both Worlds green under one pin at b5e34550: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
+test("DEV, both Worlds green under one pin at ed9fc31a: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
   const clone = join(ROOT, "world-clone");
   if (!cloneHas(SHIPPED.pin)) return t.skip(`the World clone does not hold ${SHIPPED.pin.slice(0, 12)} (CI fetches only test/clone-pins.json's commit)`);
   for (const sha of [SHIPPED.seed, SHIPPED.pin]) {

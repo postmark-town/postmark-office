@@ -616,7 +616,7 @@ function loadStakes() {
 // mark-lint.mjs's `import { … rect, contains } from "./marks-fold.mjs"` is
 // unchanged. rects are centered on at, sized by extent) ----------
 export { rect, overlapArea, contains, marksContain, polygonOf, ringMatchesClaim } from "./geometry.mjs";
-import { rect, overlapArea, contains, marksContain, polygonOf, rectInsideRing, hasNoArea, pointsInside } from "./geometry.mjs";
+import { isIrregular, rect, overlapArea, contains, marksContain, polygonOf, rectInsideRing, hasNoArea, pointsInside } from "./geometry.mjs";
 
 // a parcel's rect: its written rect, a missing or zero side filled from the
 // dials' standard parcel (the whole fold, `admitDelta` and `sovereignInResult`
@@ -645,7 +645,12 @@ import { overlayGroundWelcomes, loadGroundWelcomes, printoutFrameAt, GROUND_WELC
 // area still ranks candidates (strictly larger; smallest containing wins).
 // Returns the container id, or null when only the world-root contains it
 // (null → root). `claim` is any { at, extent, points? }.
-export function placementParent(claim, marks, { worldScaleM = 50000 } = {}) {
+export function placementParent(claim, marks, { worldScaleM = 50000, ground = null } = {}) {
+  if (ground) {
+    const me = measured(claim), pointLike = isSparkIn(claim, kindIndexOf(marks)) && hasNoArea(me.r);
+    for (const g of ground) if (!(g.area <= me.area) && (pointLike ? pointsInside(g.m, me.r) : holds(g, me))) return g.m.id;
+    return null;
+  }
   const claimArea = rect(claim).w * rect(claim).h;
   let best = null, bestArea = Infinity;
   // ground by the class chain (G12): the fold is the record, so it asks the
@@ -704,6 +709,17 @@ export function placementParent(claim, marks, { worldScaleM = 50000 } = {}) {
 const leafSlugOf = (m) => m?.slug ?? String(m?.id ?? "").split("/").pop();
 export const worldRootOf = (marks) => marks.find((m) => leafSlugOf(m) === WORLD_ROOT_SLUG) ?? null;
 
+// A PASS OVER EVERY PAIR MEASURES EACH MARK ONCE (POS-2196). Asked mark by mark, `placementParent` measures every mark again for every other, and with
+// three thousand marks that was most of a fold. `measured` is one mark's rectangle, its area, and whether it has a true shape; `holds` is
+// `marksContain`, which for two plain rectangles is `contains` and nothing more; `groundBySize` is the ground smallest first, so the first that
+// holds is the smallest that does. Among equal areas the list's own order decides, as the plain walk's strict `<` does.
+const measured = (m) => { const r = rect(m); return { m, r, area: r.w * r.h, shaped: isIrregular(m) }; };
+const holds = (a, b) => (a.shaped || b.shaped ? marksContain(a.m, b.m) : contains(a.r, b.r));
+function groundBySize(marks, { worldScaleM = 50000 } = {}) {
+  const kidx = kindIndexOf(marks);
+  return marks.filter((m) => isGroundIn(m, kidx)).map(measured).filter((x) => !(Math.max(x.r.w, x.r.h) >= worldScaleM) && !Number.isNaN(x.area)).sort((a, b) => a.area - b.area);
+}
+
 // containmentParentOf — THE ONE CONTAINMENT QUESTION, asked of one mark.
 //
 // Everything that wants to know what holds a mark comes through here, so there
@@ -715,7 +731,7 @@ export const worldRootOf = (marks) => marks.find((m) => leafSlugOf(m) === WORLD_
 // `null` means the world root itself. A mark that nothing tighter holds returns
 // the root's id, never null — a chain that stops short of the frame is a chain
 // with a hole in it.
-export function containmentParentOf(mark, marks, root = worldRootOf(marks)) {
+export function containmentParentOf(mark, marks, root = worldRootOf(marks), ground = null) {
   const rootId = root?.id ?? null;
   if (rootId != null && mark.id === rootId) return null;
   // A spark stands in ground by geometry like any mark, so the standing walk
@@ -728,7 +744,7 @@ export function containmentParentOf(mark, marks, root = worldRootOf(marks)) {
   // parent to be STRICTLY larger than the claim, so a mark can never be its own
   // container, and neither can a twin sharing its rect. Filtering the array per
   // mark would be 960 copies of 960 elements for an answer that does not change.
-  const up = geometric ? placementParent(mark, marks) : (mark._parentMarkId ?? null);
+  const up = geometric ? placementParent(mark, marks, { ground }) : (mark._parentMarkId ?? null);
   return up ?? rootId;
 }
 
@@ -737,9 +753,10 @@ export function containmentParents(marks) {
   const root = worldRootOf(marks);
   const rootId = root?.id ?? null;
   const parent = new Map();
+  const ground = groundBySize(marks);
   for (const m of marks) {
     if (m._error || m.id == null || parent.has(m.id)) continue; // a duplicate id is the lint's error; first wins, as in the loader
-    parent.set(m.id, containmentParentOf(m, marks, root));
+    parent.set(m.id, containmentParentOf(m, marks, root, ground));
   }
   return { parent, rootId };
 }
@@ -1379,19 +1396,19 @@ function foldInner({ marks, terrain, stakes, prev = null, tick = 0, dials = DIAL
   // containment edges (computed, never authored): sited-in-sited by geometry; predicated/naming by parent ref
   const children = new Map(); const parentOf = new Map();
   const sited = [...byId.values()].filter(mk => sitedHere(mk));
-  for (const a of sited) for (const b of sited) {
-    if (a === b) continue;
-    const ra = rect(a), rb = rect(b);
+  const sizes = sited.map(measured), areaOf = new Map(sizes.map((x) => [x.m.id, x.area]));
+  for (const x of sizes) for (const y of sizes) {
+    const a = x.m, b = y.m;
     // nesting containment honors TRUE SHAPE — a mark's `points:` ring — via
     // marksContain; feature geometry is NEVER passed, so feature marks stay
     // claim-based (bbox) per the 07-23 ruling. Bbox area still ranks candidate
     // parents. Regular-vs-regular delegates to the analytic contains, so the
     // The water marks now carry rings, so this is live: the channel stopped being
     // the tree parent of eight dry-land marks. See CALLS.md's containment table.
-    if (ra.w * ra.h > rb.w * rb.h && marksContain(a, b)) {
+    if (x.area > y.area && holds(x, y)) {
       // smallest containing wins as parent
       const cur = parentOf.get(b.id);
-      if (!cur || rect(byId.get(cur)).w * rect(byId.get(cur)).h > ra.w * ra.h) parentOf.set(b.id, a.id);
+      if (!cur || areaOf.get(cur) > x.area) parentOf.set(b.id, a.id);
     }
   }
   for (const mk of byId.values()) {
@@ -1442,13 +1459,12 @@ function foldInner({ marks, terrain, stakes, prev = null, tick = 0, dials = DIAL
     const standing = [...byId.values()].filter((mk) => !gone.has(mk.id));
     const standingSited = standing.filter((mk) => sitedHere(mk));
     const root = worldRootOf([...byId.values()]);
+    const around = standingSited.map(measured);
     const smallestSitedAround = (b) => {
-      const rb = rect(b);
+      const me = measured(b);
       let best = null, bestArea = Infinity;
-      for (const a of standingSited) {
-        if (a === b) continue;
-        const ra = rect(a), area = ra.w * ra.h;
-        if (area > rb.w * rb.h && marksContain(a, b) && area < bestArea) { best = a; bestArea = area; }
+      for (const x of around) {
+        if (x.area > me.area && x.area < bestArea && holds(x, me)) { best = x.m; bestArea = x.area; }
       }
       return best ? best.id : null;
     };
