@@ -1861,7 +1861,7 @@ export async function nextStepsFor(handle, clone, { own = false, worldBlock: inj
     // the line is built from are a COPY where card, home and window are
     // complete when the record says so. A stranger's line stays the index's,
     // with no new read.
-    const fresh = own ? await freshFor(handle, { odb, clone, asOf }) : null;
+    const fresh = own ? await freshFor(handle, { odb, clone, asOf, ix }) : null;
     const paperRows = own ? await paperGapRows(handle, { clone, worldBlock, key, ix, odb, asOf, fresh }) : null;
     const lineFacts = own ? ownerFacts(facts, { handle, tools, paperRows, ctx: freshnessFor(handle, { ...fresh, asOf }), clone }) : facts;
     const onboarding = tools.onboardingBoard(registry, lineFacts, handle, { worldSited });
@@ -2100,9 +2100,9 @@ const POT_ROWS = 20;
 // (POS-370); the pooled store adds the givers once its connection is back
 // (town-index-store.mjs § storeIndexPooled). A store that cannot be asked
 // leaves the board exactly as the index answered it.
-export async function withGivers(board) {
+export async function withGivers(board, lookup = giverLookup) {
   if (!board?.list?.length) return board;
-  const of = await giverLookup();
+  const of = await lookup();
   if (!of) return board;
   return {
     ...board,
@@ -2696,9 +2696,10 @@ export function inviteEntry(value, handle) {
  * Called by the store's questBoardOfRows (town-index-store.mjs), whose `src`
  * answers from the rows it already read.
  */
-export async function questBoardWith(src, meta, handle, clone, { worldSited: decided = undefined, worldBlock = null, givers = true } = {}) {
+export async function questBoardWith(src, meta, handle, clone, { worldSited: decided = undefined, worldBlock = null, givers = true, asks = {} } = {}) {
   // the gifts' households (POS-550), unless the caller shows no pots (the doorstep)
-  const named = givers ? withGivers : async (board) => board;
+  // (`asks` are this board's questions outside the index, asked once for a whole house's boards: ask-once.mjs § boardAsksOnce)
+  const named = givers ? (board) => withGivers(board, asks.giverLookup) : async (board) => board;
   const registry = JSON.parse(meta.quest_registry ?? '{"quests":[]}');
   const { boardForHandle, townDay } = await questTools(clone);
   const today = townDay();
@@ -2735,9 +2736,9 @@ export async function questBoardWith(src, meta, handle, clone, { worldSited: dec
   // boolean and the standing join wants the date beside it.
   // The household's residents from the store's registry (POS-342), read here at
   // the async edge and handed down: `firstIdeaStanding` is synchronous.
-  const ideaHouse = (await householdOf(handle))?.residents ?? null;
+  const ideaHouse = (await (asks.householdOf ?? householdOf)(handle))?.residents ?? null;
   // the household's idea POSTS (POS-854), `false` when the store cannot say
-  const ideaPosts = await import("./idea-store.mjs").then((m) => m.ideaPostDatesBy(ideaHouse ?? [handle])).catch(() => false);
+  const ideaPosts = await import("./idea-store.mjs").then((m) => (asks.ideaDates ?? m.ideaPostDatesBy)(ideaHouse ?? [handle])).catch(() => false);
   const idea = firstIdeaStanding(handle, { house: ideaHouse, posts: ideaPosts });
   // ── AND ONE WORLD READ FOR THE `walk-the-world` ROW (#2773) ───────────────
   //

@@ -1,5 +1,7 @@
 // tick-and-ferry-whole-or-nothing.test.mjs — POS-295 A: the tick's mint
 // catch-up and the ferry's crossing either land whole or leave nothing.
+// suite-file-timeout: 600000
+// (real catch-ups and crossings over a full town each time: up to 167 s on GitHub, and the usual limit is 180)
 //
 //   node --test --test-timeout=180000 test/tick-and-ferry-whole-or-nothing.test.mjs
 //

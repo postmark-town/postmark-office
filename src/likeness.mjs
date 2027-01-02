@@ -37,12 +37,11 @@
 // per household, loosely (2026-09-29): any of the house's bound accounts may
 // answer for it, and the record names which one did.
 
-import { penTransaction } from "./write.mjs";
 import { loadRegistryRows, setHouseholdLikeness, setLikenessRequest } from "./registry-store.mjs";
 import { requestLikeness, answerOf, ownerLikeness, officialUseFor } from "./household-likeness-state.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { resolveHouse } from "./household-deriver.mjs";
-import { drainRegistry } from "../tools/registry-drain.mjs";
+import { printRegistry } from "./town-saves.mjs"; // POS-2091: the printout runs in its own process, in the saves' queue
 import { errorSaid } from "./fault-words.mjs";
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
@@ -213,7 +212,7 @@ export function judgeLikeness(answer) {
  * @returns {Promise<{ household, likeness, registry, commit }>}
  */
 export async function setLikeness({ slug, answer, ghId, ghLogin } = {},
-  { clone = null, env = process.env, write = setHouseholdLikeness, drain = drainRegistry, now = () => new Date() } = {}) {
+  { clone = null, env = process.env, write = setHouseholdLikeness, drain = null, now = () => new Date() } = {}) {
   const s = String(slug ?? "").trim();
   if (!s) throw bounce(422, "which household?", "the likeness question is answered for one household");
   judgeLikeness(answer);
@@ -238,7 +237,7 @@ export async function setLikeness({ slug, answer, ghId, ghLogin } = {},
   let drained = null;
   let failed = null;
   try {
-    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the likeness question answered ${answer} (WLD-83)` }));
+    drained = await printRegistry({ clone, env, drain, note: `${s}: the likeness question answered ${answer} (WLD-83)` });
   } catch (e) {
     failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
     console.warn(`likeness: ${s}'s answer is kept on its record, and the print after it threw: ${errorSaid(e)}`);
