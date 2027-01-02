@@ -131,12 +131,13 @@ test("THE STOPPER, ended: a mark the record has seen is NOT answered 'no mark'",
     "a resident is told what would move it, not merely that it has not moved");
 });
 
-test("a mark the record NEVER SAW still bounces — the only case that may", { skip }, async () => {
+test("a name no mark stands under bounces, and never says that there was none (POS-1927)", { skip }, async () => {
   const r = await (await door())({ mark: NEVER }, KEY);
   assert.equal(r.error, "bounce");
-  assert.match(r.defect, /no mark/);
-  assert.equal(r.receipt.status, "never-was",
-    "and even the bounce carries the receipt, so the reader can tell a never-was from an unreadable store");
+  assert.match(r.defect, /^no mark stands under /);
+  assert.equal(r.receipt.status, "none-stands",
+    "and even the bounce carries the receipt, so the reader can tell it from an unreadable store");
+  assert.doesNotMatch(JSON.stringify(r).replaceAll(NEVER, ""), /never|holds no mark/, "the same words answer for a mark that has left, so they may not say there was none");
 });
 
 // ── TERRAIN IS NOT A MARK, AND IT WAS NEVER MISSING ────────────────────────
@@ -169,12 +170,12 @@ test("a TERRAIN feature answers as terrain, and carries no 'the record never saw
   const r = await (await door())({ mark: TERRAIN }, KEY);
   assert.equal(r.error, undefined, "a terrain focus is a real answer about a real thing");
   assert.equal(r.kind, "terrain");
-  assert.notEqual(r.receipt?.status, "never-was",
+  assert.notEqual(r.receipt?.status, "none-stands",
     "the town's own river was being told the record holds nothing of its id");
   assert.equal(r.receipt?.status, "terrain",
     "terrain gets its OWN sentence — absence of a receipt would be a third silence, and this lane is about ending those");
   assert.match(r.receipt.says, /terrain/);
-  assert.ok(!/never saw|holds no mark/.test(r.receipt.says));
+  assert.ok(!/no mark stands/.test(r.receipt.says));
 });
 
 test("the `terrain:`-prefixed spelling answers the same — one thing, not two", { skip }, async () => {
@@ -190,7 +191,7 @@ test("a SPECTATOR (no key) sees the published mark and NOT another household's c
 
   const priv = await (await door())({ mark: SKETCH }, null);
   assert.equal(priv.error, "bounce", "a keyless caller has no compose space to be shown");
-  assert.equal(priv.receipt.status, "never-was");
+  assert.equal(priv.receipt.status, "none-stands");
   assert.ok(!JSON.stringify(priv).includes("a sketch"),
     "the draft's BODY must not reach a caller who is not its household — 007's law, at this door");
 });

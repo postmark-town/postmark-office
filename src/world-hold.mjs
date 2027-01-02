@@ -472,11 +472,12 @@ export async function reachContext(thing, actor, { key = null } = {}) {
         // answering noprotocol-keith on #553): the set is drop-recovery's
         // `standingClaim`, the one definition, never a copy here.
         if (!ownDraftExists) {
-          const [{ claimRowsForSlug }, { standingClaim }] = await Promise.all([
+          const [{ claimRowsForSlug, markStandingStatus }, { standingClaim }] = await Promise.all([
             import("./world2-claims.mjs"), import("./drop-recovery.mjs"),
           ]);
-          const rows = await claimRowsForSlug(thing, { key });
-          if (rows.some(standingClaim)) ownDraftExists = true;
+          const rows = (await claimRowsForSlug(thing, { key })).filter(standingClaim);
+          // a mark's first claim stays `locked` for ever, so a locked one speaks only while the store's own row stands (POS-1927)
+          ownDraftExists = rows.some((r) => r.status !== "locked") || (rows.length > 0 && !(await markStandingStatus({ slug: thing })).retired);
         }
         // DID YOU MEAN, from the same read. Added after the first review of
         // this fix (Emily, 2026-10-14): the commonest way to land in the refusal
