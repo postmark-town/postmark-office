@@ -51,6 +51,11 @@ export const ownedBy = (m) => {
   return typeof v === "string" && v.trim() ? v.trim() : null;
 };
 
+/** WHOSE A THING IS NOW, never who made it (postmark#5773; LOGOS § Maker and owner): the kept hold record where it holds an act on
+ *  the thing (`owners`, hold-record.mjs; null when unread), else the last printout's `owned_by`, else the maker. The rule
+ *  world-find.mjs § findMarks names `owner` by; the close look and the household's received list read it here (POS-2239). */
+export const ownerNowOf = (m, owners = null) => owners?.get(String(m?.id))?.owner ?? ownedBy(m) ?? m?.by ?? null;
+
 const isMarkId = (v) => typeof v === "string" && v.includes("/");
 const numOf = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
 /** A thing's maker: the record's `by`, which is the id's first segment. */

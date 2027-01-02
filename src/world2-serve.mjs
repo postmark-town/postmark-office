@@ -315,6 +315,23 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
     .filter((m) => !uncarriedIds.has(m.id) && residents.includes(m.by) && !draftIds.has(m.id) && !backedIds.has(m.id))
     .sort((a, b) => a.id.localeCompare(b.id));
 
+  // WHAT THE HOUSEHOLD OWNS AND DID NOT MAKE (POS-2239): 1.0's `received` (world.mjs § worldMyMarks), over the store's standing
+  // marks. The candidates are another household's marks printed as owned by one of these handles, or named theirs by the kept hold
+  // record; each is kept only when its owner now, by 1.0's one rule, is one of ours, and carries `published`'s row, `received`, `owned_by`.
+  // A CANDIDATE STANDS ON THE WORLD BY `published`'s OWN CARRIAGE RULE (Rivet, R1): not locked past the settled window, and not a mark
+  // the newest settlement held for want of its filing or printed without its change (heldFiling / leftOut, over the same receipt
+  // `facts` read above, which are the whole settlement's and so name every candidate). Each is judged before it is counted or paged.
+  const carried = (r) => !notYetCarried(r) && !heldFiling(facts, r.slug, r.locked_window) && !leftOut(facts, r.slug, r.locked_window);
+  const owners = await import("./world-kinds.mjs").then((k) => k.holdRecordNow()).then((rec) => rec?.owners ?? null).catch(() => null);
+  const { ownerNowOf } = await import("./ownership.mjs");
+  const heldOurs = owners ? [...owners].filter(([, o]) => belongs(o?.owner)).map(([id]) => String(id)) : [];
+  const { rows: receivedRows } = await p.query(portfolio.RECEIVED_MARKS_SQL, [[...handles], heldOurs]);
+  const received = receivedRows
+    .map((r) => [r, ownerNowOf({ id: r.slug, by: r.owner, owned_by: r?.data?.owned_by }, owners)])
+    .filter(([r, owner]) => owner && belongs(owner) && !belongs(r.owner) && !draftIds.has(r.slug) && carried(r))
+    .map(([r, owner]) => ({ ...portfolio.publishedRowOf(r, { stampsOf }), received: true, owned_by: owner }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+
   // ── THE LOCKED SHELF (bug post #4014, POS-865) ───────────────────────────────
   //
   // The same one function 1.0 calls (claim-effects.mjs § myMarksLocked), handed
@@ -348,7 +365,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const lockedBlock = await lockedReader([...handles], { key, facts, canonIds: new Set(carriedRows.map((m) => m.id)) });
 
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the five lists in step
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, received, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the six lists in step (`received`: POS-2239)
   });
 
   return {

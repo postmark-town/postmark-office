@@ -4,7 +4,8 @@
 //
 // ── WHAT 1.0 DOES, AND OUT OF WHAT ──────────────────────────────────────────
 //
-// `src/world.mjs § worldMyMarks` composes five lists from four readers:
+// `src/world.mjs § worldMyMarks` composes five lists from four readers (and, since POS-2239, a sixth, `received`, from the
+// canon marks and the kept hold record: RECEIVED_MARKS_SQL below):
 //
 //   drafts/docket  `guardedDraftsForKey(WORLD_CLONE, key)` — the overlay. Its
 //                  live half is ALREADY ported (`guard-reads.mjs §
@@ -57,6 +58,16 @@ export const PORTFOLIO_MARKS_SQL = `
     FROM marks WHERE status = 'standing' AND owner = ANY($1) ORDER BY slug`;
 
 /**
+ * THE CANDIDATES FOR A HOUSEHOLD'S RECEIVED SHELF (POS-2239): standing marks another household made that the last printout says
+ * one of these handles owns (`data.owned_by`), or that the kept hold record says one of them owns now (`$2`, their ids). The door
+ * then keeps only those whose owner now (1.0's rule, ownership.mjs § ownerNowOf) is one of the household's, as 1.0's `received` does.
+ */
+export const RECEIVED_MARKS_SQL = `
+  SELECT slug, kind, owner, household, body, geometry, data, locked_window
+    FROM marks WHERE status = 'standing' AND NOT (owner = ANY($1))
+     AND (data->>'owned_by' = ANY($1) OR slug = ANY($2)) ORDER BY slug`;
+
+/**
  * Every handle the store's roster puts in one household.
  *
  * `= ANY($1)` — THE SPELLING SET, not the one current key (POS-160 RULING 4).
@@ -92,13 +103,18 @@ export const PORTFOLIO_LABELS = Object.freeze({
   // holds the two equal.
   locked: "PUBLIC — the candle ruled for these and no settlement has carried them to the world yet; they reach it at the settlement that carries their candle. `world { read: \"leave-mark\", args: { mark: \"<by>/<slug>\" } }` carries its receipt.",
   published: "ON THE WORLD — carried by a settlement; the record holds it.",
+  // POS-2239: 1.0's `RECEIVED_LABEL` (world.mjs), verbatim
+  received: "RECEIVED — yours now, made by another household: `by` is its maker, `owned_by` whose it is now, and its words and editing stay its maker's.",
   backed: "YOUR STAMPS ON SOMEBODY'S MARK — `yours` says whether the mark itself is one of your residents'.",
 });
 
 /** The fields of 1.0's answer this tier does not carry, and why. Served ON the answer. */
+const FOLD_WEIGHT = "the fold's ✦ figure and marks-fold.mjs § partsOf. It includes marks INSIDE this one fanning up — the world's tree, invisible from the ledger — so the store can answer `stamps` exactly and `weight` not at all. Absent rather than approximated: see world-stake.mjs § worldStakeRead's own note about two quantities under one word.";
 export const PORTFOLIO_TREE_ONLY = Object.freeze({
   "branch · main · draft": "a branch name and two git shas from the world clone (world-branches.mjs § draftDeltaForKey) — the store holds no per-household draft branch",
-  "published[].weight · published[].weight_parts": "the fold's ✦ figure and marks-fold.mjs § partsOf. It includes marks INSIDE this one fanning up — the world's tree, invisible from the ledger — so the store can answer `stamps` exactly and `weight` not at all. Absent rather than approximated: see world-stake.mjs § worldStakeRead's own note about two quantities under one word.",
+  "published[].weight · published[].weight_parts": FOLD_WEIGHT,
+  // POS-2239 (Rivet, R2): a received row is `published`'s own projection, so it lacks the same two fold quantities, at its own paths
+  "received[].weight · received[].weight_parts": FOLD_WEIGHT,
 });
 
 /**
@@ -161,18 +177,18 @@ export function splitLive(live = []) {
  * no clone and no key.
  *
  * `pager` is 1.0's `portfolioTail` (world.mjs; POS-732, Darko's POS-1524/a: the
- * five lists page in step under one `limit` and `offset`, and what a page holds
+ * six lists (`received` since POS-2239) page in step under one `limit` and `offset`, and what a page holds
  * back is a count), handed in rather than imported, so this module stays free of
  * `src/` and the falsifier can hold the port to the ORIGINAL function rather
  * than to a copy of it.
  */
-export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], offset = 0, limit = null, pager }) {
+export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], received = [], backed = [], offset = 0, limit = null, pager }) {
   if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's portfolioTail as `pager` — a second pager is a second page bound");
   const { drafts, docket } = splitLive(live);
   // COUNT FIRST, SLICE AFTER — 1.0's own ordering, and its reason: "a bound and
   // its count are one change, never two" (the pager counts the whole lists before it cuts them).
-  return pager({ drafts, docket, locked, published, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
-    const { drafts: d, docket: k, locked: lk, published: p, backed: b, ...pages } = rest;
-    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
+  return pager({ drafts, docket, locked, published, received, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
+    const { drafts: d, docket: k, locked: lk, published: p, received: rc, backed: b, ...pages } = rest;
+    return { household, residents, drafts: d, docket: k, locked: lk, published: p, received: rc, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
   });
 }

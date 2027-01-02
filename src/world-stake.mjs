@@ -562,7 +562,9 @@ export async function worldPortfolioStakeSlice(key, marks = [], { also = [] } = 
     .filter((row) => onRoster(row.holder))
     .map((row) => backedRow(row, { mark: byId.get(row.mark), belongs: onRoster }))
     .sort((a, b) => a.id.localeCompare(b.id) || a.holder.localeCompare(b.holder));
-  return { household, residents, backed };
+  // `onRoster` too, the one answer to "is this handle one of ours": a thing received is matched by its owner, who need have made
+  // nothing, so the roster of authors (`residents`) cannot say (POS-2239, world.mjs § worldMyMarks `received`)
+  return { household, residents, backed, onRoster };
 }
 
 /**
