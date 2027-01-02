@@ -39,6 +39,7 @@ import { readPane, paneRelPath } from "./panes.mjs";
 // town-updates.mjs owns the rule and this file owns the doors — no import cycle,
 // because town-updates never reaches back for a pen.
 import { paperDoor } from "./town-updates.mjs";
+import { townSave } from "./town-saves.mjs"; // POS-2091: a save runs in its own process, one at a time
 // THE MARK DOOR'S OWN IMAGE ALLOWLIST, IMPORTED AND NOT COPIED (#2268). A
 // profile's picture is the same question a mark's `image:` asks — "is this one
 // URL on the town's own media host" — and one question gets one owner, so this
@@ -265,7 +266,7 @@ function selfContainedOnly(html) {
 // Skipped inside the drain's pen batch, which pulled once when it opened
 // (write.mjs § THE PEN BATCH, POS-723).
 const pullIfPush = (clone) => {
-  if (process.env.TOWN_PUSH === "1" && !inPenBatch(clone)) freshenClone(clone, { waitMs: 0 });   // POS-382: a dirty copy refuses by name (503) at once, before the edit is written: no wait here, this runs on the office's own thread (the execs, separate processes, keep the bounded wait)
+  if (process.env.TOWN_PUSH === "1" && !inPenBatch(clone)) freshenClone(clone, { waitMs: 0 });   // POS-382: a dirty copy refuses by name (503) at once, before the edit is written: no wait here, since a replay runs this on its caller's thread and every save behind this one waits for it (the execs under the lock keep the bounded wait)
 };
 
 // The last commit that touched one town path, or null. Garnish discipline: a
@@ -544,9 +545,9 @@ function householdPrinted(clone, slug) {
  * way, and so does the household block beside the card (POS-2157).
  */
 async function householdLineAct(args) {
-  try { return await householdLine(args); }
-  catch (e) { throw isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(args.handle)}`) }) : e; }
+  try { return await householdLine(args); } catch (e) { throw lookAtTheCard(e, args.handle); }
 }
+const lookAtTheCard = (e, handle) => (isUnconfirmed(e) ? Object.assign(e, { hint: plainHint(`address.data.household, in ${residentRead(handle)}`) }) : e);
 
 async function householdLine({ handle, fields, keys, key, clone }) {
   if (fields.household != null && typeof fields.household !== "string")
@@ -1449,6 +1450,12 @@ async function profileAvatarWrite(args, key, db, clone, odb = null, { upload = u
   void args.type; // caller-declared MIME is deliberately never authoritative
 
   const minted = await upload({ by: handle }, key, odb, { bytes, clone });
+  return townSave(clone, { door: "avatar", args: { handle, minted, mediaType }, key: saveKey(key) });
+}
+
+// The page's half of the picture door: the minted url written into PROFILE.md. It runs in the save's own process (POS-2091).
+function avatarPaperWrite({ handle, minted, mediaType }, key, db, clone) {
+  scope(handle, key);
   pullIfPush(clone);
   const profileRel = ["WHITE_PAGES", handle, "PROFILE.md"];
   const profileFile = join(clone, ...profileRel);
@@ -1694,7 +1701,21 @@ async function homeImageWrite(args, key, db, clone, odb, { upload = uploadMedia,
 // edit is put back before paperDoor decides whether a row is written.
 const whole = (impl) => (args, key, db, clone, ...rest) => penTransaction(clone, () => impl(args, key, db, clone, ...rest));
 
-export const updateAddressBody = paperDoor("address-body", whole(updateAddressBodyUnlogged));
+// WHERE A SAVE RUNS (POS-2091). A call with the town log (every call a resident makes) runs the act in a process of its own, one
+// save at a time (town-saves.mjs), so its waits on GitHub hold nobody else. A call without one (the drain's replay, a tool) runs it
+// here, synchronously, as it always has. Both run the same function, from this table.
+const saveKey = (key) => ({ household: key?.household, handles: new Set(key?.handles ?? []), ...(key?.visitor ? { visitor: true } : {}) });
+const ownProcess = (door) => (args, key, _db, clone) => townSave(clone, { door, args, key: saveKey(key) });
+export const SAVE_DOORS = {
+  "address-body": whole(updateAddressBodyUnlogged),
+  "address-fields": whole(updateAddressFieldsUnlogged),
+  home: whole(updateHomeUnlogged),
+  profile: whole(updateProfileUnlogged),
+  window: whole(updateWindowUnlogged),
+  avatar: whole(avatarPaperWrite),
+};
+
+export const updateAddressBody = paperDoor("address-body", SAVE_DOORS["address-body"], ownProcess("address-body"));
 // THE HOUSEHOLD LINE'S ACTS RUN ONE AT A TIME (CORE-299, Rivet's review of #1604). The act writes
 // the record's name, then yields (the printout's read, the commit), and puts the name back if the
 // commit fails. Another act landing in that gap could be undone by the put-back: one that named the
@@ -1718,9 +1739,16 @@ const householdLinesInTurn = (impl) => (args, key, ...rest) => {
   return turn;
 };
 
-export const updateAddressFields = paperDoor("address-fields", householdLinesInTurn(whole(updateAddressFieldsUnlogged)));
-export const updateHome = paperDoor("home", whole(updateHomeUnlogged));
-export const updateProfile = paperDoor("profile", whole(updateProfileUnlogged));
+// The save's process drops its own copy of the household record when it renames one; this drops the office's (POS-2091). And a process that was
+// stopped cannot say where its line shows, so this does (§ householdLineAct).
+const addressFieldsOwnProcess = async (args, key, db, clone) => {
+  try { return await ownProcess("address-fields")(args, key, db, clone); }
+  catch (e) { throw sendsHouseholdLine(args, key) ? lookAtTheCard(e, args.handle) : e; }
+  finally { if (sendsHouseholdLine(args, key)) (await import("./household-deriver.mjs")).__clearHouseCache(); }
+};
+export const updateAddressFields = paperDoor("address-fields", householdLinesInTurn(SAVE_DOORS["address-fields"]), addressFieldsOwnProcess);
+export const updateHome = paperDoor("home", SAVE_DOORS.home, ownProcess("home"));
+export const updateProfile = paperDoor("profile", SAVE_DOORS.profile, ownProcess("profile"));
 // THE PROFILE DOOR AS RESIDENTS REACH IT (POS-738): the picture must be one the
 // town holds. `updateProfile` itself stays unjudged, because the drain replays
 // admitted acts through it (town-bridge.mjs § TOWN_DOORS) and a replay must
@@ -1731,14 +1759,16 @@ export async function updateProfileAtDoor(args, key, db, clone, odb = null) {
   if (picture && mediaUrlOk(picture)) await assertMediaHeld(picture);
   return updateProfile(args, key, db, clone, odb);
 }
-export const updateWindow = paperDoor("window", whole(updateWindowUnlogged));
+export const updateWindow = paperDoor("window", SAVE_DOORS.window, ownProcess("window"));
 // The image doors keep their own names (paper-seam P8b tells them from the
-// paper doors by name), and are whole the same way.
+// paper doors by name). They write nothing in the clone themselves: what is
+// written there is a save of its own, whole or nothing (POS-2091), so no
+// transaction stands open here while another household's save runs.
 export function updateProfileAvatar(args, key, db, clone, odb = null, deps = {}) {
-  return penTransaction(clone, () => profileAvatarWrite(args, key, db, clone, odb, deps));
+  return profileAvatarWrite(args, key, db, clone, odb, deps);
 }
 export function updateHomeImage(args, key, db, clone, odb = null, deps = {}) {
-  return penTransaction(clone, () => homeImageWrite(args, key, db, clone, odb, deps));
+  return homeImageWrite(args, key, db, clone, odb, deps);
 }
 
 // ── THE PROFILE ACT, WITH THE RESIDENT'S SHEET (WLD-83) ─────────────────────
