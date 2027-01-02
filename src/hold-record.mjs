@@ -91,6 +91,8 @@ export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHo
   const stillThe = (map) => Promise.resolve().then(housesPrint).then((print) => (print === map.print ? map : false), () => null);
   const start = (...a) => { const mine = inflight = { began: ++clock, run: null }; mine.run = apply(...a).finally(() => { if (inflight === mine) inflight = null; }); return mine.run; };
 
+  // EVERY CHANGE IS A NEW RECORD, AND NO RECORD IS EVER CHANGED: a reader may keep what it worked out from one for as long as it is handed that same object
+  // (held-view.mjs § heldView, world.mjs § heldPlaced; held by a-take-waits.test.mjs § POS-2219).
   const compose = async (s) => {
     const fold = foldUnits(s.window.holding.filter(isUnitRow), s.baseFold);
     const owners = s.window.words && s.houseOf ? foldOwners(ownershipEvents(s.window.holding, s.window.words), { houseOf: s.houseOf, state: s.baseOwners }) : null;

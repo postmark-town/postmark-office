@@ -157,6 +157,19 @@ test("NEVER TWICE, THROUGH THE PEN · crossing-exec writes an arrival's enter on
     const rows = (await api.query("SELECT id::text AS id, payload->>'arrival_of' AS arrival_of FROM acts WHERE actor = 'ann' AND action = 'enter'")).rows;
     assert.deepEqual(rows, [{ id: String(first.seq), arrival_of: walkA }], "one enter, carrying its walk");
 
+    // AFTER A BREAK, OFF THE STORE (POS-2216): the act is read back with what it was for and its own lines. Ann's entered the room; cy's stopped at
+    // a door before it, and is no entry into the room.
+    const query = async (t, p) => (await api.query(t, p)).rows;
+    const cyWalk = await walkAct(api, { handle: "cy", from: { x: 0, y: 20 }, toward: { x: 100, y: 20 }, ms: Date.now() - 60_000 });
+    const cyLine = grammar.formatEnterExit({ handle: "cy", act: "enters", mark: "a/garden", at, word: "neutral", iso: new Date().toISOString() });
+    const cySeq = JSON.parse(spawnSync(process.execPath, [EXEC, JSON.stringify({ handle: "cy", act: "enter", at, lines: [cyLine], summary: "enters a/garden", mark: "a/room", arrival_of: cyWalk })], {
+      env: { ...process.env, WORLD_CLONE: CLONE, WORLD_SINGLE_LOG: "1", WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }, encoding: "utf8" }).stdout.trim().split("\n").at(-1)).seq;
+    for (const [walk, handle] of [[walkA, "ann"], [cyWalk, "cy"]]) await queueArrival({ walkActId: walk, handle, mark: "a/room", dueAt: new Date(Date.now() - 30_000).toISOString() }, { query });
+    await arrivalTick({ deferredIds: new Map(), now: Date.now(), query, enter: async () => { throw new Error("never judged again"); } });
+    const settled = (await api.query("SELECT handle, outcome, enter_act_id::text AS act, words FROM arrival_entries ORDER BY handle")).rows;
+    assert.deepEqual(settled.map((r) => [r.handle, r.outcome, r.act]), [["ann", "entered", String(first.seq)], ["cy", "refused", String(cySeq)]]);
+    assert.match(settled[1].words, /^you entered a\/garden, and the record shows no entry into a\/room itself/);
+
     // THE G4 RACE, IN THE PEN: bea's walk A is queued, then walk B reaches the
     // record (as during the town-lock wait); the entry for A is refused inside the
     // write's own transaction, and nothing is written

@@ -111,6 +111,9 @@ export async function advanceInvite(fields = {}, key = null, id, { now = Date.no
 export async function invitesAtOffice(fields = {}, key = null, { env = process.env, clone = null, now = Date.now() } = {}) {
   const one = String(fields?.post ?? "").trim();
   if (!key || !inviteHandOf(fields, key)) throw refuse(403, "the invitations' review is the town's hands'", "this read is Little Bird's and Darko's; your own household's stamps are at household { read: \"stamps\" }");
+  // the word search (POS-1146) reads a post's title and body, and an invitation has neither: q is refused by name, never ignored
+  if (fields?.q !== undefined && fields?.q !== null && fields?.q !== "")
+    throw refuse(422, "an invitation has no title or body for q to search", 'leave q off: town { read: "posts", args: { class: "invite" } } lists them, or post: "invite:<slug>" opens one', { field: "q" });
   if (one && !INVITE_ID_RE.test(one)) throw INVITE_NOT_FOUND(one);
   try {
     const read = await readPlan({ env, clone, now });
